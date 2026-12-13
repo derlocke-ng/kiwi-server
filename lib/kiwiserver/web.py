@@ -7122,6 +7122,27 @@ def make_app(control: Control):
             return shared_place(request, "/recovery", uimod.recovery(rep, error or ""))
         return page("breaks.html", request, "/recovery", rep=rep, error=error)
 
+    @app.get("/compliance/incident")
+    def incident_page(request: Request):
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/compliance", uimod.incident_place())
+
+    @app.get("/compliance/incident.md")
+    def incident_file(request: Request, since: str = "", until: str = "", lang: str = "de"):
+        """The incident report as a file (incident.py): from `since` until `until` (empty: now)."""
+        from . import incident
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "log in"}, status_code=401)
+        start, end = incident.parse_time(since), incident.parse_time(until) if until.strip() else time.time()
+        if start is None or end is None or start > end:
+            return shared_place(request, "/compliance", uimod.incident_place(),
+                                said=markupsafe.Markup('<p class="banner bad">From and until: like 2026-12-12 20:00.</p>'))
+        name, text = control.incident_report(start, end, lang if lang in ("de", "en") else "de", user=who)
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8",
+                                 headers={"Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
+
     @app.get("/compliance")
     def compliance_page(request: Request):
         """Compliance at a glance (conformity.py): each measure the rules ask for, checked against the network."""
@@ -7370,7 +7391,8 @@ def make_app(control: Control):
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
-                "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}}}
+                "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
+                "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)
         return act
 

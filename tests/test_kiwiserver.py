@@ -17144,6 +17144,18 @@ class TestWeb(WebBase):
         self.assertEqual(looked, [1])
         self.c.looking = False
 
+    def test_an_incident_report_from_the_audit_log(self):
+        """NIS2 §32, DSGVO Art. 33: Compliance, ⋮, Incident report: a period, a language, a Markdown file."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        page = self.ask("/compliance/incident?look=shared")[1]
+        self.assertIn('action="/compliance/incident.md"', page)
+        code, text = self.ask("/compliance/incident.md?since=2000-01-01&lang=en")[:2]
+        self.assertEqual(code, 200)
+        self.assertIn("# Security incident: report", text)
+        self.assertIn("| admin (", text)                                   # (the login just now, with its address)
+        self.assertIn("From and until", self.ask("/compliance/incident.md?since=yesterday")[1])
+        self.assertEqual(self.c.audit_tail(1)[0]["what"], "wrote an incident report")
+
     def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
         """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:
         application/json and a controller's token answers the place the page draws; a slot names the API with its data;

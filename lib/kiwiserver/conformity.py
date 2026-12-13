@@ -136,8 +136,9 @@ def checks(facts, hosts, fleet, pq=None, audit=None):
     add("updates", "Updates in a window", "partly" if manual else "ok",
         "Off: %s" % _names(manual) if manual else "Every machine, by itself",
         [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", "")], go="/settings")
-    add("incident", "Incident report", "open", "Planned: one file for 24 h and 72 h",
-        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Planned: what happened, from the audit log and the machines' reports.")
+    add("incident", "Incident report", "ok", "From the audit log, any period",
+        [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "
+        "the reports ask for.", "/compliance/incident")
     add("security", "Vulnerability handling", "ok", "SECURITY.md, SBOM, image scans",
         [("CRA", "Art. 14"), ("NIS2", "§30 (5)")], "Of the project: reporting address, a bill of materials per release.")
     return out

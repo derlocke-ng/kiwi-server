@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Incident report** (NIS2 §32 / BSIG 2025, DSGVO Art. 33; proposal 9 of docs/design/compliance.md): Compliance, ⋮,
+  *Incident report…*: a period and a language (de, en), and a Markdown file with the deadlines (24 h early warning,
+  72 h notifications, final report within a month), the fields the reports ask for, and what the audit log recorded
+  then: access (failed logins with their address), machines, changes (failed jobs with why), data.
+
 ## 2.345.0 — Compliance at a glance, jobs that say why, Update for one machine
 
 - **A failed update says why, and what is left** (kiwi2, 13 Dec 2026): an apply's or an update's job shows each machine

@@ -178,25 +178,27 @@ class StandbyTest(unittest.TestCase):
 class RestartGuardTest(unittest.TestCase):
     def test_an_update_does_not_restart_a_machine_that_cannot_unlock_by_itself(self):
         """kiwi2, 13 Dec 2026: Update network rebooted crumble-b, whose disk opens only with its LUKS password over SSH; it
-        waited at boot until morning. Its own maintenance window holds back for that; the update now does too."""
-        from unittest import mock
-        from kiwiserver import unlock
-        h = types.SimpleNamespace(name="crumble-b")
+        waited at boot until morning. Its own maintenance window holds back for that; the update now does too. And only
+        for that: 2.347.1 asked unlock.forwarded() of machines without any Tang server, which is true for all of them,
+        so no such machine was rebooted, unencrypted ones too."""
+        def host(target="debian", encrypt=False, **unlock_cfg):
+            return types.SimpleNamespace(name="x", target=target, cfg={"unlock": dict({"rings": [], "threshold": 1}, **unlock_cfg),
+                                                                       "debian": {"encrypt": encrypt}})
 
-        def ways(forwarded=False, way="by itself", wanted=True):
-            return mock.patch.multiple(unlock, forwarded=lambda x: forwarded, _way=lambda x: way, wanted=lambda x: wanted)
-
-        def answer(tgt, script):
-            return b""
+        def says(*words):
+            return lambda tgt, script: (" ".join(words) + " asked\n").encode()
 
         def silent(tgt, script):
-            raise KiwiError("exit status 1")
-        with ways(way="by a person"):
-            self.assertEqual(careful.kept_from_restart(h, "t", run=answer), "its disk opens only when someone unlocks it")
-        with ways(forwarded=True):
-            self.assertIn("forwarded", careful.kept_from_restart(h, "t", run=answer))
-        with ways():
-            self.assertEqual(careful.kept_from_restart(h, "t", run=answer), "")
-            self.assertIn("do not answer", careful.kept_from_restart(h, "t", run=silent))
-        with ways(way="not encrypted", wanted=False):
-            self.assertEqual(careful.kept_from_restart(h, "t", run=silent), "")
+            raise KiwiError("exit status 255")
+        person = "its disk opens only when someone unlocks it"
+        self.assertEqual(careful.kept_from_restart(host(), "t", run=says()), "")                  # not encrypted: rebooted
+        self.assertEqual(careful.kept_from_restart(host(encrypt=True, ssh=True), "t", run=says()), person)     # crumble-b
+        self.assertEqual(careful.kept_from_restart(host(target="coreos"), "t", run=says("key-only")), person)  # the machine says
+        ring = host(rings=["infra"])                                                               # opens by its Tang server
+        self.assertEqual(careful.kept_from_restart(ring, "t", run=says()), "")
+        self.assertIn("do not answer", careful.kept_from_restart(ring, "t", run=says("rings-silent")))
+        self.assertIn("forwarded", careful.kept_from_restart(host(rings=["infra"], via={"infra": "http://127.0.0.1:7500"}), "t", run=says()))
+        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], opens="by-a-person"), "t", run=says()))
+        self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
+        self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)
+        self.assertIn("/usr/local/sbin/kiwi-key-only", careful.GUARDS_SCRIPT % {"key": "/usr/local/sbin/kiwi-key-only", "rings": "/r"})

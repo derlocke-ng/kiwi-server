@@ -84,6 +84,8 @@ backup:
     containers: ["{{ container_prefix }}-accounts"]
     paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts/data", "${DOCKERDIR}/{{ container_prefix }}-accounts/signup"]
 
+# images its scripts run: pulled with the stack's images and kept by the prune
+helper_images: ["{{ tools_image }}"]
 settings:
   - key: accounts_hostname
     label: Host name

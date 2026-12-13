@@ -88,6 +88,8 @@ backup:
   # a public site's certificates and its ACME account: asking again is limited to a few a week
   paths: ["{% if public_names %}${DOCKERDIR}/{{ container_prefix }}-nginx/letsencrypt{% endif %}", "{% if public_names %}${DOCKERDIR}/{{ container_prefix }}-nginx/acme{% endif %}"]
 
+# images its scripts run: pulled with the stack's images and kept by the prune
+helper_images: ["{{ acme_image if public_names else '' }}"]
 settings:
   - key: federation
     type: object

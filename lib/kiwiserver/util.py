@@ -33,6 +33,17 @@ class NamedError(KiwiError):
         self.name = name
 
 
+
+def from_an_app():
+    """True when what is said is read in an app (the control page, Kiwi, Kiwi Server), not a terminal: it names the
+    app's buttons (Unlock disk), never a command to type (the owner, 7 Dec 2026: codes and buttons, not commands)."""
+    return bool(os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_FROM_APP"))
+
+
+def do(app, terminal):
+    """What to do, in the apps' words (a button) or the terminal's (a command): see from_an_app."""
+    return app if from_an_app() else terminal
+
 def error_name(e):
     """The name of an error, or None (most have none)."""
     return getattr(e, "name", None) or None

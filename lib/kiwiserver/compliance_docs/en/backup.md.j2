@@ -66,8 +66,11 @@ Three copies, one of them at another place (3-2-1):
   so what was deleted on it stays in them until the admin prunes: "Prune now" on the
   Backups page, or a timer kiwi-server sets up on a controller. Pruned,
   the backups keep what each backup server's settings say (above).
-- On the controller that wrote this, a timer that prunes {{ "is set up" if f.prune.timer else "is **not** set up" }}. The last prune noted here: {{ f.prune.last or "none" }}.
+{% if f.prune.control %}- The control node that wrote this prunes by itself. The last prune noted here: {{ f.prune.last or "none" }}.
+- How often pruning runs: every {{ f.prune.every }}
+{% else %}- On the controller that wrote this, a timer that prunes {{ "is set up" if f.prune.timer else "is **not** set up" }}. The last prune noted here: {{ f.prune.last or "none" }}.
 - How often pruning runs: {{ w.OPEN }}
+{% endif %}
 - **The backups are not an archive.** They keep months, not the 6, 8 or 10 years of § 147 AO,
   and they can be pruned. Documents that have to be kept that long: {{ w.BLANK }}
 

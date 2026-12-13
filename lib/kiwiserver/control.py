@@ -4214,6 +4214,20 @@ class Control:
         return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
 
+    def names_line(self, name):
+        """The line that tells a machine that answers for names (a master, a site's gateway) which zone to take,
+        `names SUM AT SIGNATURE`, signed with its key as the want line is (zone.py, docs/design/names.md). None
+        for every other machine and while there is no zone. No agent takes it yet: it skips a line it does not know."""
+        from . import pieces
+        zone = pieces.read_names(self.pieces_dir)
+        if not zone or name not in zone["takers"]:
+            return None
+        key = self._agent_keys().get(name)
+        if not key:
+            return None
+        at = int(self.clock())
+        return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
+
     def piece(self, name, when, sign, kind):
         """(the piece as it travels, its signature) for the machine that asks, or (None, why not). The
         secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is (atrest.py):
@@ -4229,6 +4243,14 @@ class Control:
         why = pieces.check_request(key, name, when, sign, kind, self.clock())
         if why:
             return None, why
+        if kind == pieces.NAMES:            # the network's zone: to the machines that answer for names only
+            zone = pieces.read_names(self.pieces_dir)
+            if not zone or name not in zone["takers"]:
+                return None, "this machine answers for no names"
+            blob = pieces.read_zone(self.pieces_dir)
+            if blob is None:
+                return None, "no zone yet"
+            return (blob, pieces.signature(key, blob)), None
         if kind == "secret":
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)

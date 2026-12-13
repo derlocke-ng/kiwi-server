@@ -23096,6 +23096,24 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(e.exception.code, 403)
         e.exception.close()
 
+        # the network's zone (zone.py, docs/design/names.md): a master answers for names, so its answer names the zone
+        # too, signed with its key. The agent above passed over that line every time
+        def answer(who):
+            when, body = int(time.time()), b"facts\n"
+            k = agentmod.key(fleet, fleet.hosts[who])
+            head = {"X-Kiwi-Host": who, "X-Kiwi-Time": str(when), "X-Kiwi-Boot": "b1", "Content-Type": "text/plain",
+                    "X-Kiwi-Sign": agentmod.signature(k, who, when, "b1", body), "X-Kiwi-Orders": "1", "X-Kiwi-Engine": "1"}
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/api/report", data=body, method="POST", headers=head)) as r:
+                return [x.split() for x in r.read().decode().splitlines()], k
+        zone = pieces.read_names(self.c.pieces_dir)
+        self.assertIn(name, zone["takers"])
+        got, k = answer(name)
+        _n, total, at, sign = next(x for x in got if x[0] == "names")
+        self.assertEqual((total, sign), (zone["sum"], pieces.names_signature(k, name, total, int(at))))
+        self.assertTrue(any(x[0] == "want" for x in got))
+        for other in sorted(set(fleet.hosts) - set(zone["takers"]))[:1]:
+            self.assertFalse([x for x in answer(other)[0] if x[0] == "names"])
+
     def test_restarts_held_before_an_apply_are_not_shown_after_it(self):
         """9 Dec 2026, the lab: the control node's machine applied itself (the page's Apply), which restarted what
         waited for its window. Its page still named the restarts of its report from before ("reverse-proxy,

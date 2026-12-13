@@ -2906,11 +2906,13 @@ def ring_tree_files(fleet, roles, ms, h):
 
 def cmd_pieces(args):
     """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
-    control node serves them from. One line per machine: its name and the two checksums."""
-    from . import machineagent
+    control node serves them from. One line per machine: its name and the two checksums. Beside them the
+    network's zone, which the machines that answer for names fetch (zone.py)."""
+    from . import machineagent, zone as zonemod
     fleet, roles, ms = load(args)
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
+    zonemod.keep(fleet, roles, ms, args.out, r)
     failed = []
     for h in hosts:
         try:

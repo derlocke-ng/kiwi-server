@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The control node makes the network's zone** (backlog 4, engine step 3; docs/design/names.md): every name under
+  the network's domain in one file, with its address on each master, its LAN address and site, and whether it
+  answers on the mesh only; the moving names, `dns.extra_records` and the linked networks' TXT records too, no
+  public name. It is made with the pieces and offered to the masters and gateways as a signed `names` line, beside
+  their `want` line. No machine uses it yet: the agents pass over that line, and nothing else changes.
 - **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
   the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
   copy here follows. `--show` stays here.

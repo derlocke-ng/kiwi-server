@@ -9296,6 +9296,11 @@ class TestPrune(Base):
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "store", "XDG_CONFIG_HOME": os.path.join(self.tmp, "cfg")}):
             self.assertIn("the control node prunes it every week", backup.prune_note(f, "other", now=92 * 86400)[1])
             self.assertNotIn("kiwi-server prune", backup.prune_note(f, "other", now=92 * 86400)[1])
+        f.hosts["store"].cfg["node"]["backup-server"]["prune_every"] = "off"         # the switch (backup-server 1.4.0)
+        rolesmod.resolve_settings(self.roles["node"], f.hosts["store"], self.ms)
+        self.assertEqual(backup.prune_every(f.hosts["store"]), "off")
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "store"}):
+            self.assertIn("pruning is off here", backup.prune_note(f, "store", now=92 * 86400)[1])
 
     def test_nothing_stored_yet_is_nothing_to_do(self):
         def runner(argv, input=None, capture_output=True):

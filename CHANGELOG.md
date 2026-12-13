@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.169.0**: a machine's own names lead to its proxy (a master's led to 127.0.0.1, where nothing
+  answers: seen on crumble); the images a part's scripts run (restic, certbot, rclone, Kanidm's tools) are pulled at the
+  apply and kept by the prune; backup-server 1.4.0 with `prune_every`.
 - **The control node prunes the backup servers by itself** (the research of 13 Dec 2026): once a week (kiwi-modules
   0.169.0, backup-server's `prune_every`: week, day or off), by each server's `keep_*` rules. Before, only a timer on
   a PC pruned, and the server's note told people to type `kiwi-server prune --every week`. Each server keeps its own

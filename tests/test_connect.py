@@ -19,8 +19,10 @@ class TestConnectable(unittest.TestCase):
         self.assertEqual(names["vault"], ("vault.papaya.home", "/identity/connect/oidc-signin"))
         self.assertEqual(names["immich"], ("immich.papaya.home", ("/auth/login", "/user-settings", "/api/oauth/mobile-redirect")))
         self.assertEqual(names["control"], ("play.papaya.home", "/back"))                 # the game page
-        self.assertEqual(cli.PKCE, {"immich", "control"})
-        self.assertEqual(cli.GROUPED, {"control": ("play_group", "games")})
+        self.assertEqual(names["control-page"], ("control.papaya.home", "/login/back"))    # the control page, its admins
+        self.assertEqual(cli.PKCE, {"immich", "control", "control-page"})
+        self.assertEqual(cli.GROUPED, {"control": ("play_group", "games"), "control-page": ("admin_group", "admins")})
+        self.assertEqual(cli.SSO_MODULE, {"control-page": "control"})
 
     def test_a_vault_with_its_own_address_is_found_there(self):
         h = types.SimpleNamespace(hostname="papaya.home")
@@ -39,7 +41,7 @@ class TestConnectable(unittest.TestCase):
         self.assertEqual([m for m, _ in ast.literal_eval(value)], list(cli.CONNECTABLE))
         with open(os.path.join(root, "lib", "kiwiserver", "web.py")) as f:
             page = f.read()
-        self.assertIn("for m in uimod.SSO_MODULES if m in", page)          # each by its module's title
+        self.assertIn("for m in uimod.SSO_MODULES\n                       if uimod.SSO_MODULE.get(m, m) in", page)   # each by its module's title
         from kiwiserver import ui
         self.assertEqual(list(ui.SSO_MODULES), list(cli.CONNECTABLE))
 

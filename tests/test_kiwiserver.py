@@ -12305,6 +12305,29 @@ class TestModuleSources(Base):
             self.assertEqual(listed["pages"]["grow"]["label"], "Grow lights")
 
 
+class TestControlPageSignIn(Base):
+    """The control page for the admins by their own account (docs/design/compliance.md, proposal 2): its own client at
+    the accounts, for the group admins only, back at control.<its machine>/login/back."""
+
+    def test_its_client_is_made_for_the_admins_only(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "id1": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                    "node": {"modules": ["reverse-proxy", "accounts", "control"], "vpn": False}}}})
+        sent = []
+
+        def run(tgt, script, *a, **kw):
+            sent.append(script)
+            return b'{"client": "control-page-id1", "secret": "s", "issuer": "https://id.id1.kiwi/oauth2/openid/control-page-id1"}\n'
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@id1"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["accounts", f.path, "connect", "id1", "control-page"])
+        self.assertEqual(rc in (0, None), True, err.getvalue())
+        self.assertIn("oauth control-page-id1 'Control page on id1' https://control.id1.kiwi "
+                      "https://control.id1.kiwi/login/back --pkce --group admins", sent[0])
+        self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
+
+
 class TestEraseCommand(Base):
     """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
     erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
@@ -17155,6 +17178,32 @@ class TestWeb(WebBase):
         self.assertIn("| admin (", text)                                   # (the login just now, with its address)
         self.assertIn("From and until", self.ask("/compliance/incident.md?since=yesterday")[1])
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "wrote an incident report")
+    def test_an_admin_logs_in_with_their_account_and_the_audit_log_names_them(self):
+        """docs/design/compliance.md, proposal 2: Log in with your account, at the accounts (its second factor there),
+        back to the control page; only the admins group; the store opens with the password only."""
+        from kiwiserver import play as playmod
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)       # (the store open)
+        client = {"client": "control-page-a", "secret": "s", "issuer": "https://id.a.kiwi/oauth2/openid/control-page-a"}
+        got = {}
+
+        def finish(conf, cl, secret, code, verifier, back, ca, group):
+            got.update(code=code, back=back, group=group)
+            return "anna"
+        with mock.patch.object(self.c, "admin_client", lambda: client), \
+                mock.patch.object(self.c, "admin_back", lambda: "https://control.a.kiwi/login/back"), \
+                mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
+                mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "finish", finish):
+            mine, self.cookie = self.cookie, None
+            self.assertIn('href="/login/account">Log in with your account', self.ask("/login")[1])
+            code, where = self.ask("/login/account")[:2]
+            self.assertEqual(code, 303)
+            self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
+            self.assertEqual(self.ask("/login/back?code=c&state=x")[:2], (303, "/"))
+            self.assertEqual(got, {"code": "c", "back": "https://control.a.kiwi/login/back", "group": "admins"})
+            self.assertTrue(self.cookie and self.cookie != mine)               # (a session of anna's)
+        self.assertEqual(self.c.audit_tail(1)[0]["user"], "account:anna")
+        with mock.patch.object(self.c, "locked", lambda: True):
+            self.assertIsNone(self.c.login_person("anna"))         # (a closed store opens with the password only)
 
     def test_a_controller_gets_every_place_as_the_page_draws_it_and_runs_its_buttons(self):
         """Kiwi, 12 Dec 2026 (the owner: "it's nothing like the webui at all"): a place route asked with Accept:

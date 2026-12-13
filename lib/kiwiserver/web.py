@@ -495,7 +495,8 @@ TEMPLATES = {
 {% if auto and auto.disk %}<p class="muted">Locked by hand, or its key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}
 <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
+<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button>
+{% if account_login %}<a class="btn" href="/login/account">Log in with your account</a>{% endif %}</div></form>
 <details><summary>I forgot the password</summary><p><a href="/recover">Set a new one with your recovery key</a>,
 the one you wrote down when the network was made.</p><p class="muted">Or in the Kiwi Server app on the controller the
 network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
@@ -3816,7 +3817,8 @@ def make_app(control: Control):
     def login_form():
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged())
+        return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
+                    account_login=bool(control.admin_client() and control.admin_back()))
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -3831,6 +3833,47 @@ def make_app(control: Control):
         r = RedirectResponse("/", status_code=303)
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        return r
+
+    ACCOUNT_STATE = "kiwi_login_state"
+
+    @app.get("/login/account")
+    def login_account(request: Request):
+        """An admin logs in with their own account at the network's accounts (and its second factor there): the audit
+        log names them (docs/design/compliance.md, proposal 2). Only with the store open: it opens with the password."""
+        c, back = control.admin_client(), control.admin_back()
+        if not c or not back:
+            return RedirectResponse("/login", status_code=303)
+        try:
+            where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), back)
+        except KiwiError as e:
+            return page("login.html", locked=control.locked(), auto=control.auto_state(), error=str(e))
+        r = RedirectResponse(where, status_code=303)
+        r.set_cookie(ACCOUNT_STATE, state, httponly=True, samesite="lax", secure=True, max_age=600)
+        return r
+
+    @app.get("/login/back")
+    def login_account_back(request: Request, code: str = "", state: str = "", error: str = ""):
+        c, back = control.admin_client(), control.admin_back()
+        if not c or not back:
+            return RedirectResponse("/login", status_code=303)
+        verifier = playmod.verifier_of(control._session_key, request.cookies.get(ACCOUNT_STATE), state)
+        fail = None
+        if error or not code or not verifier:
+            fail = "The sign-in did not finish%s." % (" (%s)" % error[:80] if error else "")
+        else:
+            try:
+                person = playmod.finish(control.play_conf(c["issuer"]), c["client"], c["secret"], code, verifier, back,
+                                        control.play_ca(), str(c.get("group") or "admins"))
+            except KiwiError as e:
+                fail = str(e)
+        token = None if fail else control.login_person(person, address(request))
+        if not token:
+            return page("login.html", locked=control.locked(), auto=control.auto_state(),
+                        account_login=True, error=fail or "That account may not manage the network.")
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=True, max_age=12 * 3600)
+        r.delete_cookie(ACCOUNT_STATE)
         return r
 
     @app.get("/recover")
@@ -6242,9 +6285,11 @@ def make_app(control: Control):
         id_host = uimod.accounts_host(info.get("hosts"))
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
-        connectable = [{"host": h["name"], "module": m, "label": "Game page (play)" if m == "control" else titlesmod.title(m),
+        connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page (admins)"}.get(
+                            m) or titlesmod.title(m),
                         "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
-                       for h in info.get("hosts") or [] for m in uimod.SSO_MODULES if m in (h.get("modules") or [])]
+                       for h in info.get("hosts") or [] for m in uimod.SSO_MODULES
+                       if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]
         if not classic(request):        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, error=error,
                                         shown=kw.get("shown")), now)

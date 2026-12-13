@@ -2170,7 +2170,8 @@ def federation_changes(partners, typed):
 
 
 # ---- Accounts ----
-SSO_MODULES = ("git", "cloud", "paperless", "vault", "immich", "control")      # what the accounts can sign people in to
+SSO_MODULES = ("git", "cloud", "paperless", "vault", "immich", "control", "control-page")      # what the accounts can sign people in to
+SSO_MODULE = {"control-page": "control"}       # (a sign-in that is no module of its own: the module it comes with)
 
 
 def account_people(raw, play_group=""):

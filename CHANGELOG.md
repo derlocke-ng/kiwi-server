@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A RAM master's own keys win over the network's copy** (the research of 13 Dec 2026): the copy kept of a running
+  master (its Tang keys, its certificates) was put back before every apply unless its certificates' folder was there,
+  so a master without public names (crumble, with a Tang server) had its Tang keys unpacked over the live ones each
+  time. Now any kept folder that is there means it did not boot empty, and nothing is put back.
+
 ## 2.351.0 — buttons for what had none
 
 - **Server snapshot** in a rented machine's ⋮ (the page, Kiwi Server): a copy of its disk at its hosting provider,

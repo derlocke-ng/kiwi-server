@@ -3350,6 +3350,20 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
 
+    def where(self):
+        """{name, lan}: the control page's name on the network and this node's static LAN addresses (its machine's
+        network.address), for a controller's second way when the VPN is away."""
+        from . import config, machineagent as agent
+        fleet = config.Fleet.load(self.fleet_path)
+        url = agent.url(fleet, None) or ""
+        name = url.split("://", 1)[-1].split("/", 1)[0]
+        me = fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or agent.control_host(fleet)
+        net = (me.cfg.get("network") or {}) if me is not None else {}
+        lan = []
+        if not net.get("dhcp", True) and net.get("address"):
+            lan.append(str(net["address"]).split("/")[0])
+        return {"name": name, "lan": lan}
+
     def boot_key(self, name):
         """The key a machine's boot system shows when it is not on record: {address, port, key, fingerprint}, {} when
         there is none, or {error}. Asked live (ssh-keyscan; nothing is logged into)."""

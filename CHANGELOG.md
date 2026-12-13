@@ -5,6 +5,9 @@
 - **Power on, Apply over IP address and Install and reboot now are shared rows** (the research of 13 Dec 2026, D7;
   Kiwi's session): they were the control page's own HTML, so Kiwi had none of them. Now in a machine's Overview on
   the page, in Kiwi and in Kiwi Server; Apply over IP address is a form with its address.
+- **Kiwi reaches the control node over the LAN too** (the research of 13 Dec 2026, B6; Kiwi's session): with the
+  control module's `controller_lans` (kiwi-modules 0.173.0) a controller's token is taken from those networks, never
+  the page's login, and `GET /api/control/where` tells Kiwi the control node's name and LAN addresses.
 
 ## 2.354.0 — updates said and by themselves, Update for one, agents over the LAN
 

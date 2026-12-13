@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import math
+import ipaddress
 import os
 import re
 import subprocess
@@ -2833,6 +2834,37 @@ def make_app(control: Control):
             request.scope["raw_path"] = request.scope["path"].encode()
         return await call_next(request)
 
+    # networks from which a controller reaches this node when the VPN is away (control module's controller_lans; the
+    # research of 13 Dec 2026, B6): the proxy lets them in, and here only a controller's token counts from there, never
+    # the page's login (nginx cannot check a token). Before a token: hello, the CA, health; signed reports and pieces.
+    LANS = []
+    for _n in os.environ.get("KIWI_CONTROLLER_LANS", "").split():
+        try:
+            LANS.append(ipaddress.ip_network(_n, strict=False))
+        except ValueError:
+            pass
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report")
+    LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
+
+    def from_lan(request):
+        """Does this request come from a controller LAN (not the VPN, not this node)?"""
+        try:
+            ip = ipaddress.ip_address((request.client.host if request.client else "") or "")
+        except ValueError:
+            return False
+        return any(ip in n for n in LANS)
+
+    @app.middleware("http")
+    async def lan_token_only(request: Request, call_next):
+        if LANS and from_lan(request):
+            path = request.url.path
+            path = "/api/" + path[8:] if path.startswith("/api/v1/") else path
+            request.state.lan_only = True
+            if path not in LAN_OPEN and not path.startswith(LAN_SIGNED) \
+                    and not (request.headers.get("authorization") or "").startswith("Bearer "):
+                return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
+        return await call_next(request)
+
     @app.middleware("http")
     async def keep_session(request: Request, call_next):
         """A page used: the login lasts another SESSION_IDLE_MINUTES. The page's own reloads
@@ -2991,7 +3023,10 @@ def make_app(control: Control):
 
     def user(request):
         """Who asks: the page's login (its cookie), or a controller by its token (Kiwi draws the page's places, 12 Dec
-        2026: GET a place with Accept: application/json, POST a form as the page does)."""
+        2026: GET a place with Accept: application/json, POST a form as the page does). From a controller LAN the
+        token only (lan_token_only)."""
+        if getattr(request.state, "lan_only", False):
+            return bearer(request) if "authorization" in request.headers else None
         return control.session(request.cookies.get(COOKIE)) or (bearer(request) if "authorization" in request.headers else None)
 
     def wants_json(request):
@@ -3006,6 +3041,8 @@ def make_app(control: Control):
         Origin header: under the proxy's no-referrer policy browsers send `Origin: null` with
         a form, the same as a hostile page can. The session's token in the form is what another
         site cannot know, and the cookie is SameSite=Strict besides."""
+        if getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
+            return bearer(request) if "authorization" in request.headers else None
         u = control.session(request.cookies.get(COOKIE))
         if u and hmac.compare_digest(control.csrf(request.cookies.get(COOKIE)), csrf or ""):
             return u
@@ -8229,6 +8266,14 @@ def make_app(control: Control):
     def bearer(request):
         auth = request.headers.get("authorization") or ""
         return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+
+    @app.get("/api/control/where")
+    def control_where(request: Request):
+        """Where a controller finds this control node: its name and its LAN addresses (Kiwi tries them when the name
+        gives no connection; TLS keeps the name). The research of 13 Dec 2026, B6."""
+        if not user(request):
+            return JSONResponse({"error": "log in first"}, status_code=401)
+        return JSONResponse(control.where(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/invite")
     def api_invite(request: Request):

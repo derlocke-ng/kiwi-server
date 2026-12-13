@@ -13570,6 +13570,21 @@ peers=4 3
         f = facts.parse(sample.replace("secureboot_ca=missing", "secureboot_ca="), local_now=1000)
         self.assertEqual(f["failed_units"], ["bootloader-update.service"])
 
+    def test_an_update_of_the_apps_that_did_not_finish_is_said(self):
+        """The research of 13 Dec 2026: a postponed update (a registry away) was told to nobody, and a full disk's
+        one-by-one update missed images without a word (kiwi-stack 0.9.54 marks both, and tries again in 6 h)."""
+        def problem(extra):
+            f = facts.parse(self.SAMPLE + "\n" + extra, local_now=1000)
+            return next((p for p in facts.assess(f)[1] if p["key"] == "update-missed"), None)
+        self.assertIsNone(problem(""))
+        p = problem("update_postponed=2026-12-13T00:10:00Z")
+        self.assertEqual((p["level"], p["text"]), ("warn", "apps not updated: a registry did not answer (tried again in 6 h)"))
+        p = problem("update_missed=docker.io/dockurr/tor docker.io/pihole/pihole")
+        self.assertEqual(p["text"], "apps not updated: tor, pihole (a full disk; tried again in 6 h)")
+        self.assertIn("tries again by itself", p["hint"])
+        self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
+        self.assertIn("update-missed", facts.QUIETABLE)
+
     def test_what_is_wrong_is_said(self):
         f = facts.parse(self.SAMPLE, local_now=1000)
         state, problems, notes = facts.assess(f)
@@ -18660,6 +18675,14 @@ if args[0] == "enroll":
             self.assertEqual(code, 400)
             self.assertIn("updates.length_minutes", out["wrong"])
             self.assertEqual(api("POST", "/api/settings", "tok", ["a"])[0], 400)
+            # a JSON list for a list, a JSON object for a map: their items (kiwi2, 13 Dec 2026: ["away"] was kept as
+            # one ring called "['away']"); the wrong kind is refused
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"unlock.rings": ["away", "home"]}})
+            self.assertEqual(code, 200, out)
+            rings = yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"]["unlock"]["rings"]
+            self.assertEqual(rings, ["away", "home"])
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"unlock.rings": {"x": 1}}})
+            self.assertEqual((code, list(out["wrong"])), (400, ["unlock.rings"]))
             code, out = api("GET", "/api/settings", "tok")                         # the defaults
             self.assertEqual((code, out["host"]), (200, None))
 

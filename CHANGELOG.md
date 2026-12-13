@@ -11,6 +11,12 @@
 
 ## 2.349.0 — unlock from every app, updates that do what they say
 
+- **The settings API takes a JSON list for a list and an object for a map** (kiwi2, 13 Dec 2026: `["away"]` for
+  `unlock.rings` was kept as one Tang server called `['away']`); a value of the wrong kind is refused, not kept as text.
+- **An update of a machine's apps that did not finish is said** (the research of 13 Dec 2026): kiwi-stack 0.9.54
+  vendored, which tries a postponed update again in six hours (not a week) and marks the images a full disk's
+  one-by-one update missed; the machine's report carries both, and it shows the warning "apps not updated: …" (it
+  can be quieted, as other warnings).
 - **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and
   the Unreachable banner of one that does not answer), on the page, in Kiwi and in Kiwi Server; before, Help said
   "reboot it in its hosting provider's panel" (the research of 13 Dec 2026). A job of its own, beside any other.

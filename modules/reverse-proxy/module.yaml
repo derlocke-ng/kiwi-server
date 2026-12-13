@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
-  version: 1.4.1
+  version: 1.4.3
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
@@ -32,6 +32,8 @@ firewall:
 # timer keeps today's and yesterday's as it always did
 derived:
   logs_kept: "{{ 'yes' if public_names and logs_days | int > 0 else '' }}"
+  # a log file past this many MB keeps its last lines (hourly): a master in RAM keeps them in memory
+  logs_cap_mb: "50"
 
 validate:
   - { when: "logs_days | int < 0", error: "logs_days is a number of days, 1 or more (0: today's and yesterday's)" }
@@ -55,6 +57,9 @@ templates:
   logs_service: nginx-logs.service.j2
   logs_timer: nginx-logs.timer.j2
   logs_script: nginx-logs.sh.j2
+  logs_size_script: nginx-logs-size.sh.j2
+  logs_size_service: nginx-logs-size.service.j2
+  logs_size_timer: nginx-logs-size.timer.j2
 
 outputs:
   nginx: { path: "{{ container_prefix }}-nginx/nginx.conf", mode: 0644 }
@@ -69,6 +74,9 @@ outputs:
   logs_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.service", when: public_names }
   logs_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.timer", when: public_names }
   logs_script: { path: "kiwi/nginx-logs.sh", mode: 0755, when: logs_kept }
+  logs_size_script: { path: "kiwi/nginx-logs-size.sh", mode: 0755, when: public_names }
+  logs_size_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.service", when: public_names }
+  logs_size_timer: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs-size.timer", when: public_names }
   acme_timer: { kind: host_unit, name: "{{ container_prefix }}-acme.timer", when: public_names }
 
 storage:

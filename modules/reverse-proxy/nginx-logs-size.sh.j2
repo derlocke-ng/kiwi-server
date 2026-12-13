@@ -1,0 +1,14 @@
+#!/bin/sh
+# nginx's log files on {{ hostname }} when a flood makes them large: every hour, by
+# {{ container_prefix }}-nginx-logs-size.timer. Past {{ logs_cap_mb }} MB a file keeps its last lines, in place: nginx
+# appends on and fail2ban reads on. The daily copies aside (nginx-logs) are left as they are. A master in RAM keeps
+# these files in memory, and a day of a flood filled it (the research of 13 Dec 2026).
+cd {{ docker_dir }}/{{ container_prefix }}-nginx/log || exit 0
+cap=$(({{ logs_cap_mb }} * 1024 * 1024))
+for f in access.log error.log; do
+    [ -f "$f" ] || continue
+    [ "$(stat -c %s "$f")" -gt "$cap" ] || continue
+    (umask 077; tail -n 20000 "$f" > "$f.cut") && cat "$f.cut" > "$f"
+    rm -f "$f.cut"
+done
+true

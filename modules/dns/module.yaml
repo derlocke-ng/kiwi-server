@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: dns
   title: DNS server (Pi-hole)
-  version: 1.2.1
+  version: 1.2.2
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 

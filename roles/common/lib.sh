@@ -873,10 +873,20 @@ ks_took() { # LABEL: the time since the last call
 # log, and the script carries the stack's files (keys, passwords) in its variables: under
 # `bash -x` every one of them would be written there (27 Nov 2026: a timing trace on papaya put
 # 35,000 lines into a log every user of the machine could read).
+KS_LOG_KEEP=${KS_LOG_KEEP:-5000}      # lines of the log kept from the runs before, once it passes 5 MB
 ks_log_open() {
     case $- in *x*) set +x; echo "kiwi-server: no trace of this script (it carries the stack's secrets): switched off" >&2 ;; esac
     touch "$KS_LOG" 2>/dev/null || true
     chmod 0600 "$KS_LOG" 2>/dev/null || true
+    # it grew with every apply, for ever (the research of 13 Dec 2026; a RAM master keeps it in memory): its last lines
+    local size
+    size=$(stat -c %s "$KS_LOG" 2>/dev/null || echo 0)
+    if (( size > 5 * 1024 * 1024 )); then
+        # (root's alone from the first byte: written under umask 077, then in its place)
+        if (umask 077; tail -n "$KS_LOG_KEEP" "$KS_LOG" > "$KS_LOG.tmp"); then
+            ks_replace "$KS_LOG.tmp" "$KS_LOG" 2>/dev/null || rm -f "$KS_LOG.tmp"
+        fi
+    fi
 }
 
 # ---- what an apply changed, so a running stack restarts only that (problem 55) ------------

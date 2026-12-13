@@ -1,0 +1,7 @@
+[Unit]
+Description=nginx's log files on {{ hostname }}, cut to their last lines past {{ logs_cap_mb }} MB
+Documentation=https://github.com/derlocke-ng/kiwi-server
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh {{ docker_dir }}/kiwi/nginx-logs-size.sh

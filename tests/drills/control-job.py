@@ -4,6 +4,10 @@
 
 For drills on a test network, when nobody is at a phone: `podman exec -i kn-control python3 - update < this file`,
 or with machines: `… - apply crumble`. Nothing is printed of the key or the token. The audit log names "control".
+
+`… - settings MACHINE name=value…` saves settings as the page's Save does (POST /api/settings): a list as words
+(`unlock.rings=away`), a map as `name=value` lines joined by `;` (`master.tang.rings=away=7501`). Never write the
+control node's network file from outside: its restart puts back what its store holds (kiwi2, 13 Dec 2026).
 """
 import json
 import os
@@ -25,6 +29,16 @@ def main(argv):
     api = controlsync.Api(URL)
     api.timeout = 30
     api.login("control", key, "/run/kiwi-drill")
+    if action == "settings":
+        if len(hosts) < 2 or not all("=" in x for x in hosts[1:]):
+            sys.exit("settings MACHINE name=value…")
+        values = {}
+        for x in hosts[1:]:
+            k, v = x.split("=", 1)
+            values[k] = v.replace(";", "\n")
+        code, out = api.call("POST", "/api/settings", {"host": hosts[0], "values": values, "apply": False})
+        print(code, json.dumps(out))
+        return 0 if code == 200 else 1
     code, out = api.call("POST", "/api/jobs", {"action": action, "hosts": hosts})
     if code != 200 or not out.get("job"):
         sys.exit("refused (%s): %s" % (code, json.dumps(out)[:300]))

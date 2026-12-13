@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A RAM master's scratch disk** (the owner, 13 Dec 2026: "no space left on crumble", a newer Tor image did not fit
+  its 2 GB of RAM): `ram.scratch_disk` (e.g. `/dev/vda`, Settings, RAM) names the server's disk, which is erased at
+  every boot and encrypted with a key only RAM holds; the container images go there. Nothing on it survives a reboot,
+  secrets and the stack's files stay in RAM. A new live image brings it (`kiwi-server vps install`).
 - **Defaults, one name** (the owner, 13 Dec 2026: "Settings" in the menu read like the app's own settings): what every
   machine takes unless it sets its own is *Defaults* everywhere, as the network file calls it (`defaults:`): the menu,
   its page, Machines' ⋮, the help, the form hints ("from Defaults"), the messages and the docs. A machine's own tab

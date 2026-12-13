@@ -127,6 +127,7 @@ DEFAULTS = {
     "ram": {
         # target coreos-ram (docs/design/ram-master.md)
         "copy_to_ram": False,    # the image into RAM too (about 900 MB more, 3 GiB at least); off: read from the medium
+        "scratch_disk": "",      # a disk wiped at every boot, encrypted with a key only RAM holds: the container images there
     },
     "debian": {
         "release": "trixie",

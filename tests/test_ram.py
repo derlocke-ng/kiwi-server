@@ -79,6 +79,27 @@ class TestRam(Base):
         self.assertIn("ssh-ed25519-cert-v01@openssh.com", files[sshca.HOST_CERT]["contents"]["inline"])
         self.assertIn("TrustedUserCAKeys %s" % sshca.USER_CA, files[sshca.DROP_IN]["contents"]["inline"])
 
+    def test_a_scratch_disk_is_erased_and_encrypted_anew_at_every_boot(self):
+        """The owner, 13 Dec 2026: no room in crumble's RAM for a newer image, its server's disk unused. Opt-in: the disk
+        named, erased at every boot, opened with a key from /dev/urandom; the images go there, nothing else."""
+        h, bu = self.butane(self.ram_fleet(ram={"scratch_disk": "/dev/vda"}))
+        files = self.files(bu)
+        script = files[ram.SCRATCH_SCRIPT_PATH]["contents"]["inline"]
+        self.assertEqual(files[ram.SCRATCH_SCRIPT_PATH]["mode"], 0o755)
+        self.assertIn("dev=/dev/vda\n", script)
+        self.assertIn("--key-file /dev/urandom", script)
+        self.assertIn("mount --bind /run/kiwi-scratch/containers /var/lib/containers", script)
+        self.assertNotIn("/home/user/docker", script)                      # the stack's files and secrets stay in RAM
+        unit = next(u for u in bu["systemd"]["units"] if u["name"] == ram.SCRATCH_UNIT)
+        self.assertTrue(unit["enabled"])
+        self.assertIn("ExecStart=%s" % ram.SCRATCH_SCRIPT_PATH, unit["contents"])
+        self.assertIn("Before=podman.service", unit["contents"])
+        _h, plain = self.butane(self.ram_fleet())
+        self.assertNotIn(ram.SCRATCH_SCRIPT_PATH, self.files(plain))         # off unless a disk is named
+        bad = self.fleet({"defaults": self.base_defaults(target="coreos-ram", role="master"),
+                          "hosts": {"a": {"master": self.master(), "ram": {"scratch_disk": "vda"}}}})
+        self.assertIn("ram.scratch_disk: a whole disk, as /dev/vda", " ".join(bad.hosts["a"].validate(self.roles)))
+
     def test_kernel_arguments(self):
         h, _bu = self.butane(self.ram_fleet())
         self.assertEqual(ram.live_kargs(h), [])

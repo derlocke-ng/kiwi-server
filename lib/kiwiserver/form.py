@@ -221,6 +221,9 @@ BASE_GROUPS = [
         dict(path=("ram", "copy_to_ram"), type="bool", label="Copy the OS image into RAM", default=False,
              help="Off: the system reads its image from the medium, which stays attached; whatever it writes is in RAM. On: the image too, about 900 MB more, 3 GiB at least, and the medium may go",
              doc="docs/design/ram-master.md"),
+        dict(path=("ram", "scratch_disk"), type="string", label="Scratch disk", default="",
+             help="e.g. /dev/vda: ERASED at every boot and encrypted with a new key that only RAM holds; the container images go there instead of into RAM. Nothing on it survives a reboot. Empty: RAM only",
+             doc="docs/design/ram-master.md"),
     ]),
     ("Debian", [
         dict(path=("debian", "release"), type="string", label="Release", default="trixie", help="The Debian release the installer installs, e.g. trixie"),

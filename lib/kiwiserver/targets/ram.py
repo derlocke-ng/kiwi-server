@@ -32,7 +32,44 @@ KEEP_EVERY = 3600       # watch refreshes the fleet's copies of a running master
 
 
 def settings(host):
-    return {"copy_to_ram": bool((host.cfg.get("ram") or {}).get("copy_to_ram"))}
+    r = host.cfg.get("ram") or {}
+    return {"copy_to_ram": bool(r.get("copy_to_ram")), "scratch_disk": str(r.get("scratch_disk") or "").strip()}
+
+
+# ---- the scratch disk: room for the container images, nothing at rest -------------------
+# The owner, 13 Dec 2026: crumble's 2 GB of RAM had no room for a newer Tor image ("no space left"), and its rented
+# server has a disk nobody used. At every boot the disk is erased and opened with a key from /dev/urandom that only RAM
+# holds (dm-crypt plain): the container images and podman's downloads go there. After a reboot, or to whoever takes
+# the disk, it is noise, as RAM is. Secrets and the stack's files (/home/user/docker) stay in RAM.
+SCRATCH_UNIT = "kiwi-scratch.service"
+SCRATCH_SCRIPT_PATH = "/usr/local/libexec/kiwi-scratch"
+SCRATCH_SCRIPT = r"""#!/bin/bash
+# kiwi-server: the scratch disk of a RAM master (docs/design/ram-master.md). Erased at every boot.
+set -eu
+dev=%s
+for _ in $(seq 1 30); do [ -b "$dev" ] && break; sleep 1; done
+if [ ! -b "$dev" ]; then echo "kiwi-scratch: no $dev: the container images stay in RAM"; exit 0; fi
+if lsblk -nro MOUNTPOINTS "$dev" | grep -q . || [ "$(lsblk -ndo TYPE "$dev")" != disk ] || [ "$(lsblk -ndo RO "$dev")" = 1 ]; then
+    echo "kiwi-scratch: $dev is in use, read-only or no disk: left alone, the container images stay in RAM"; exit 0
+fi
+cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file /dev/urandom "$dev" kiwi-scratch
+mkfs.xfs -q -f /dev/mapper/kiwi-scratch
+mkdir -p /run/kiwi-scratch
+mount -o noatime /dev/mapper/kiwi-scratch /run/kiwi-scratch
+mkdir -p /run/kiwi-scratch/containers /run/kiwi-scratch/tmp /var/lib/containers
+chmod 1777 /run/kiwi-scratch/tmp
+mount --bind /run/kiwi-scratch/containers /var/lib/containers
+mount --bind /run/kiwi-scratch/tmp /var/tmp
+restorecon -R /var/lib/containers /var/tmp 2>/dev/null || true
+echo "kiwi-scratch: $dev erased and encrypted with a key only RAM holds; the container images are there"
+"""
+
+
+def scratch_unit():
+    return ("[Unit]\nDescription=kiwi-server: the scratch disk, erased and encrypted anew at every boot\n"
+            "After=local-fs.target systemd-udev-settle.service\nBefore=podman.service podman.socket multi-user.target\n"
+            "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=%s\n[Install]\nWantedBy=multi-user.target\n"
+            % SCRATCH_SCRIPT_PATH)
 
 
 # ---- the host key: the image's one secret ---------------------------------------------
@@ -103,6 +140,10 @@ def build_butane(host):
     files.append(f("/etc/systemd/journald.conf.d/50-kiwi-ram.conf", "[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n"))
     files.append(f("/etc/issue.d/50-kiwi-ram.issue", ISSUE))
     dirs.append({"path": ROLE_DIR, "mode": 0o700})
+    disk = settings(host)["scratch_disk"]
+    if disk:
+        files.append(f(SCRATCH_SCRIPT_PATH, SCRATCH_SCRIPT % shlex.quote(disk), mode=0o755))
+        units.append({"name": SCRATCH_UNIT, "enabled": True, "contents": scratch_unit()})
     coreos_t.passthrough(co, files, dirs, units)
     return coreos_t.assemble(user, files, dirs, links, units)
 
@@ -250,6 +291,9 @@ def problems(host):
     errs = []
     if not isinstance((c.get("ram") or {}).get("copy_to_ram"), bool):
         errs.append("ram.copy_to_ram must be true or false")
+    disk = (c.get("ram") or {}).get("scratch_disk")
+    if disk and not (isinstance(disk, str) and disk.startswith("/dev/") and " " not in disk):
+        errs.append("ram.scratch_disk: a whole disk, as /dev/vda")
     if (c.get("unlock") or {}).get("rings"):
         errs.append("unlock.rings: a coreos-ram master has no disk to unlock")
     for k in ("luks", "boot_device"):

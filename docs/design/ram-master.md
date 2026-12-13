@@ -80,6 +80,13 @@ image, booted. Backups are the `backup` app's settings. `coreos.stream`, `kernel
   starts the server from it (2.53.0). The live image attached before is removed from netcup's
   image storage.
 
+- **A scratch disk** (`ram.scratch_disk`, 13 December 2026, after crumble's RAM had no room for
+  a newer Tor image): the rented server's own disk, named, is erased at every boot and opened
+  with a key from `/dev/urandom` that only RAM holds (dm-crypt plain, XFS). The container images
+  (`/var/lib/containers`) and podman's downloads (`/var/tmp`) go there; secrets and the stack's
+  files stay in RAM. After a reboot, or for whoever takes the disk, it is noise, as RAM is.
+  Off unless a disk is named.
+
 ## Later
 
 - **The phoenix spin**: an OS image like it with the master's container images inside, so nothing

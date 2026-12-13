@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`mtu --write` on a computer is measured and written on the control node** when the network has one (backlog 5,
+  step 2), as the page's button does; `--master` or `--ssh` keep it on this computer.
+
 ## 2.357.1 — the fleet file never on the control node's disk
 
 - **A move or switch on the control node no longer leaves the fleet file on its disk in plain text** (found 13 Dec

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
+  machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
+  image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.
+  Kiwi Server's Add, which runs `add`, goes there with it. `bare` and a node without `--home` stay here.
 - **`client remove` (desktop remove) on a computer goes to the control node** when the network has one (backlog 5,
   step 2): there it is the page's Remove… (DELETE /api/desktops/NAME); the copy here follows by a pull, it is not edited.
 - **`remove` on a computer goes to the control node** when the network has one (backlog 5, the control node's data
@@ -9,10 +13,9 @@
   with what changed). Without a control node, or on it, nothing changes.
 - **`mtu --write` on a computer is measured and written on the control node** when the network has one (backlog 5,
   step 2), as the page's button does; `--master` or `--ssh` keep it on this computer.
-- **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
-  machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
-  image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.
-  Kiwi Server's Add, which runs `add`, goes there with it. `bare` and a node without `--home` stay here.
+- **`client add` (desktop add) on a computer goes to the control node** when the network has one (backlog 5, step 2):
+  there it is Add on the page (POST /api/add: desktop or managed, its group, its traffic, with or without its VPN), and
+  the join code for Kiwi Agent comes back; the copy here follows by a pull.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

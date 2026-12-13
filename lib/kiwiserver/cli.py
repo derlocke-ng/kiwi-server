@@ -6318,6 +6318,15 @@ def cmd_client(args):
             raise KiwiError("%s is a desktop already" % name)
         if name in fleet.hosts:
             raise KiwiError("%s is a machine of the network" % name)
+        # a network with a control node: it adds the desktop (its data, not this copy; as Add on the page), the copy follows
+        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
+            made = controlsync.add_api(fleet.dir, "managed" if args.managed else "desktop", name, group=args.group or "",
+                                       traffic=("everything" if args.full else "network") if args.vpn else None, vpn=bool(args.vpn))
+            controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+            util.say("%s is a desktop of the network, added on the control node" % name)
+            if made.get("join_code"):
+                util.say("its join code for Kiwi Agent (shown once): %s" % made["join_code"])
+            return
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
         block = {"kind": "managed"} if args.managed else {}

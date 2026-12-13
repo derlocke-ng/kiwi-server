@@ -67,6 +67,8 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [A runbook](design/runbook.md) | admins decide beforehand what happens in which case; each machine agent acts on its own cases. Built: the lines checked and shown, an app that is down acted on by the machine |
 | [Services for the public](design/public-services.md) | accounts, sign-up, landing page, status |
 | [A public website](design/website.md) | the front page from a pinned repository of pages |
+| [The master's VPN server without wg-easy](design/wireguard-plain.md) | plain WireGuard as an option per master. Built |
+| [One look](design/look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 
 The source of these pages is the `docs/` folder of
 [derlocke-ng/kiwi-server](https://github.com/derlocke-ng/kiwi-server).

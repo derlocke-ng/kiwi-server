@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Kiwi Server names its buttons**: what it says when it syncs with the control node ("Sync now", "Open it first",
+  "Update network on its page") instead of `kiwi-server control push`, `secrets open` or an `apply … --update` line; a
+  terminal keeps the commands (the research of 13 Dec 2026).
 - **"It follows within a minute" only while it can** (the research of 13 Dec 2026): a machine that keeps itself
   current and has not reported for over two minutes says "No report since 14:02: it follows once it is back", not
   "within a minute" for ever while it is off, asleep or refused.

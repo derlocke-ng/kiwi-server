@@ -10,6 +10,7 @@ Image=docker.io/library/nginx:1-alpine
 ContainerName=km-nginx
 Network=container:km-vpn-server
 AutoUpdate=registry
+PodmanArgs=--oom-score-adj=-500
 Volume=/home/user/docker/km-nginx/nginx.conf:/etc/nginx/nginx.conf:ro,z
 Volume=/home/user/docker/km-nginx/fullchain.pem:/etc/nginx/fullchain.pem:ro,z
 Volume=/home/user/docker/km-nginx/privkey.pem:/etc/nginx/privkey.pem:ro,z

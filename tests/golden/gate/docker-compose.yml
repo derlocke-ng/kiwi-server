@@ -28,6 +28,7 @@ services:
     - net.ipv4.tcp_mtu_probing=1
     - net.ipv4.tcp_base_mss=1024
     restart: unless-stopped
+    oom_score_adj: -500
     healthcheck:
       test:
       - CMD
@@ -77,6 +78,7 @@ services:
     - net.ipv4.conf.all.src_valid_mark=1
     - net.ipv4.ip_nonlocal_bind=1
     restart: unless-stopped
+    oom_score_adj: -500
     healthcheck:
       test:
       - CMD-SHELL
@@ -115,6 +117,7 @@ services:
     - NET_ADMIN
     - SYS_NICE
     restart: unless-stopped
+    oom_score_adj: -500
     healthcheck:
       test:
       - CMD-SHELL
@@ -149,6 +152,7 @@ services:
     container_name: km-nginx
     network_mode: service:km-vpn-server
     restart: unless-stopped
+    oom_score_adj: -500
     healthcheck:
       test:
       - CMD

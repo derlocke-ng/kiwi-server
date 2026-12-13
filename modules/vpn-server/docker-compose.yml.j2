@@ -74,6 +74,8 @@ services:
       - net.ipv4.ip_nonlocal_bind=1
 {% endif %}
     restart: unless-stopped
+    # the network's spine: the last the kernel stops when memory runs out (a greedy app goes first)
+    oom_score_adj: -500
     # the WireGuard interface is up (the image's own check)
     healthcheck:
       test: ["CMD-SHELL", "wg show | grep -q interface"]

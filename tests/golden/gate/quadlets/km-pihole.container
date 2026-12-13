@@ -12,6 +12,7 @@ Network=container:km-vpn-server
 AutoUpdate=registry
 AddCapability=NET_ADMIN
 AddCapability=SYS_NICE
+PodmanArgs=--oom-score-adj=-500
 Environment=TZ=Europe/Berlin
 Environment=FTLCONF_dns_upstreams=172.64.0.2;1.1.1.1;1.0.0.1
 Environment=FTLCONF_misc_dnsmasq_lines=strict-order;no-hosts;local=/home/;hostsdir=/etc/kiwi-names;hostsdir=/etc/mullvad-socks

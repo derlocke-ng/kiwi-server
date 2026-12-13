@@ -1,0 +1,9 @@
+[Unit]
+Description=An hour of nginx's log files on {{ hostname }}: cut when a flood made them large
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -9,6 +9,7 @@ ContainerName=kn-nginx
 Network=knet-node.network
 IP=172.128.0.5
 AutoUpdate=registry
+PodmanArgs=--oom-score-adj=-500
 AddHost=m1.home:172.128.0.5
 AddHost=pihole.m1.home:172.128.0.5
 AddHost=dl.m1.home:172.128.0.5

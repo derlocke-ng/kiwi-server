@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.170.0 and kiwi-stack 0.9.57**: the VPN, DNS and proxy are the last the kernel stops when memory
+  runs out; nginx's log files are cut to their last lines past 50 MB, hourly; the role log keeps its last 5,000 lines.
 - **A RAM master's own keys win over the network's copy** (the research of 13 Dec 2026): the copy kept of a running
   master (its Tang keys, its certificates) was put back before every apply unless its certificates' folder was there,
   so a master without public names (crumble, with a Tang server) had its Tang keys unpacked over the live ones each

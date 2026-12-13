@@ -5362,6 +5362,18 @@ class TestSetup(Base):
         self.assertEqual(sent, [("remove", ["b"], "")])
         self.assertEqual(util.read_text(f.path), before)
 
+    def test_mtu_write_on_a_copy_with_a_control_node_is_done_there(self):
+        """The control node's data is the truth (authority.md §1b, step 2): `mtu --write` on a controller whose network
+        has a control node is measured and written there (its "mtu-write" job); --master or --ssh keep it here."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}})
+        write(os.path.join(os.path.dirname(f.path), "control", "remote"), json.dumps({"url": "https://control.x"}))
+        before = util.read_text(f.path)
+        sent = []
+        with mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts, kw.get("module"))) or True):
+            self.assertEqual(cli.main(["mtu", f.path, "b", "--write"]), 0)
+        self.assertEqual(sent, [("mtu-write", ["b"], "")])
+        self.assertEqual(util.read_text(f.path), before)
+
     def test_a_part_moves_to_another_machine_with_its_secrets_and_its_name(self):
         """partmove: the plan, what stops it, the fleet file after it, the secrets pinned to the new
         machine, and the old machine's way into its backups for the one restore."""

@@ -3414,6 +3414,12 @@ def cmd_notify(args):
 def cmd_mtu(args):
     """How big a packet really gets through one tunnel, and what to set."""
     fleet, roles, ms = load(args)
+    # --write on a computer whose network has a control node: measured and written there (its "mtu-write" job), so the
+    # change is the node's and not a copy's (the control node's data as the truth, step 2). --master and --ssh are
+    # this computer's choices: then here, as before
+    if getattr(args, "write", False) and not args.master and not args.ssh and \
+            forward_to_control(fleet, "mtu-write", [args.target], ""):
+        return 0
     _domain, master_ip, _mesh, master_mtu = fleet_facts(fleet, roles, ms)
     masters = [h for h in fleet.hosts.values() if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of]
     if args.master:

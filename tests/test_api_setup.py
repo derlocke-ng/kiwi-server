@@ -22,8 +22,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, write  # noqa: E402
-from kiwiserver import control as controlmod, remote, starter, store, util  # noqa: E402
+from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, serve_app, write  # noqa: E402
+from kiwiserver import control as controlmod, starter, store, util  # noqa: E402
 
 PW = "a long enough password"
 CLASSIC = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
@@ -34,22 +34,13 @@ CLASSIC = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "dire
 class TestFirstRunApi(StoreBase):
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.dir = os.path.join(self.tmp, "node")
         os.makedirs(self.dir)
         self.c = controlmod.Control(os.path.join(self.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"),
                                     kiwi_cmd=[sys.executable, "-c", "print('ran')"])
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
 
     def call(self, method, path, body=None, kind="application/json", headers=None):
         """(status, the answer as JSON, its headers)."""
@@ -466,23 +457,13 @@ class TestStarterFingerprint(StoreBase):
     the page serves."""
 
     def test_the_qr_code_carries_the_certificate_the_page_serves(self):
-        import uvicorn
         from kiwiserver import web
         key, cert, fp = web.self_signed(os.path.join(self.tmp, "tls"))
         said = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-fingerprint", "-sha256"],
                               capture_output=True, text=True).stdout.strip().split("=", 1)[-1]
         self.assertEqual(fp, said)                                                 # as openssl and a browser show it
         # the certificate the page serves, as serve() serves it: the files the fingerprint was said of
-        port = remote.free_port()
-        server = uvicorn.Server(uvicorn.Config(web.redirect_app(8743), host="127.0.0.1", port=port, log_level="error",
-                                               ssl_keyfile=key, ssl_certfile=cert))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(server, "should_exit", True), t.join(5)))
-        for _ in range(600):
-            if server.started:
-                break
-            time.sleep(0.05)
+        _server, port = serve_app(self, web.redirect_app(8743), log_level="error", ssl_keyfile=key, ssl_certfile=cert)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
         with socket.create_connection(("127.0.0.1", port), timeout=10) as raw, ctx.wrap_socket(raw) as tls:

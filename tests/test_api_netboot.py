@@ -9,7 +9,6 @@ import json
 import os
 import re
 import sys
-import threading
 import time
 import unittest
 import urllib.error
@@ -19,8 +18,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import KEY, StoreBase, _have_web, have, write  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, netboot, remote, roles as rolesmod, store, timeline  # noqa: E402
+from test_kiwiserver import KEY, StoreBase, _have_web, have, serve_app, write  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, netboot, roles as rolesmod, store, timeline  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -150,7 +149,6 @@ class TestStates(unittest.TestCase):
 class TestNetbootApi(StoreBase):
     def setUp(self):
         super().setUp()
-        import uvicorn
         from kiwiserver import web
         self.f = self.fleet({"defaults": self.base_defaults(target="debian"), "hosts": HOSTS})
         self.init()
@@ -165,16 +163,8 @@ class TestNetbootApi(StoreBase):
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
         self.enterContext(mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "ctl"}))
         self.said("lime", "luks=2\nswap=ok\n")
-        port = remote.free_port()
-        self.server = uvicorn.Server(uvicorn.Config(web.make_app(self.c), host="127.0.0.1", port=port, log_level="error"))
-        t = threading.Thread(target=self.server.run, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (setattr(self.server, "should_exit", True), t.join(5)))
+        self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
-        for _ in range(600):
-            if self.server.started:
-                break
-            time.sleep(0.05)
 
     def said(self, name, report):
         """The netboot node's last report: what it says of its disk and its swap."""

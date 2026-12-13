@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.354.0 — updates said and by themselves, Update for one, agents over the LAN
 
 - **A machine's agent reaches the control node over the LAN too** (kiwi2, 13 Dec 2026: crumble-b, the standby
   master, never reported: its route to the VPN led into its own idle VPN server). An agent on the control node's LAN

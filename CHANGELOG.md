@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fixes from a review of 13 Dec 2026's changes**: the masters' watch skips a round while a long job holds the network
+  instead of holding the looks, the runbook and the notifications (a weekly prune could take hours); a prune holds
+  only its backup servers; a job whose state cannot be written (a full RAM disk) still ends, kept in memory; Stop
+  reaches a job's process that was started in the same instant; "an update has waited N days" counts from when the
+  machine first said so after its last boot, not from the newest update staged.
+
 ## 2.352.0 — a home's name opens the Tang gate, a RAM master keeps its keys
 
 - **kiwi-modules 0.171.0**: a home's dynamic DNS name opens the Tang gate on the master (vpn-server `relay_names`):

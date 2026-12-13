@@ -318,6 +318,7 @@ class Control:
         self._working = {}                    # a running job's id -> its machines, or EVERY
         self._procs = {}                      # a running job's id -> its process (Stop: control.stop)
         self._stopped = {}                    # a job's id -> who stopped it
+        self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
@@ -2343,7 +2344,7 @@ class Control:
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
     SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build",
-                    "vps-snapshot")
+                    "vps-snapshot", "prune")     # prune: its backup servers only (restic locks the repository itself)
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more
@@ -3637,8 +3638,15 @@ class Control:
             self._put(os.path.join(self.run, "recover.json"), json.dumps(kept))
 
     def _write(self, meta):
-        os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
-        util.write_text(os.path.join(self.jobs_dir, meta["id"] + ".json"), json.dumps(meta), 0o600)
+        """A job's state into its file; kept in memory when the RAM disk refuses it, so that its thread goes on to its
+        end and the page reads how it went (the review of 13 Dec 2026: a full RAM disk left it "running" for ever)."""
+        try:
+            os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
+            util.write_text(os.path.join(self.jobs_dir, meta["id"] + ".json"), json.dumps(meta), 0o600)
+            self._unwritten.pop(meta["id"], None)
+        except OSError as e:
+            self._unwritten[meta["id"]] = json.loads(json.dumps(meta))
+            util.warn("control: job %s: its state could not be written (%s): kept in memory" % (meta["id"], e.strerror or e))
 
     SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
 
@@ -3647,6 +3655,8 @@ class Control:
         one kept on disk when it ended (the control node restarted in between: its own apply, an update)."""
         if not jid.replace("-", "").isalnum():
             return None
+        if jid in self._unwritten:
+            return dict(self._unwritten[jid])
         path = os.path.join(self.jobs_dir, jid + ".json")
         if os.path.isfile(path):
             meta = json.loads(util.read_text(path))
@@ -3721,6 +3731,11 @@ class Control:
             # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
             # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             self._stopped[jid] = user
+            late = self._procs.get(jid)         # registered meanwhile, past _run's own look: signalled here
+            if late is not None and late.poll() is None:
+                import signal
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(late.pid, signal.SIGTERM)
             self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
             return True
         if proc is None or proc.poll() is not None:
@@ -5694,9 +5709,13 @@ class Control:
                     # a backup overdue on a machine whose runbook says so: one now (docs/design/runbook.md)
                     for name in self.backups_due():
                         self.start("save", [name], user="runbook")
-                if self.watch_seconds and self.has_ram_masters():
-                    with self.lock:
+                # the masters' watch when the network is free; a long job (a prune, a restore) skips a round and
+                # never holds the looks, the runbook and the notifications (the review of 13 Dec 2026)
+                if self.watch_seconds and self.has_ram_masters() and self.lock.acquire(blocking=False):
+                    try:
                         subprocess.run(self.argv("watch"), capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                    finally:
+                        self.lock.release()
             except Exception as e:              # a look that fails must not end the timers
                 util.warn("control: %s" % e)
             stop.wait(self.watch_seconds or 60)

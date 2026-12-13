@@ -15,6 +15,11 @@
   "Unlock disk opens it", "Unlock disk sends its LUKS password" or "type its LUKS password at its screen" on Home, the
   page, Kiwi and Kiwi Server, no command and no file path; the apply's lines say "Update on its page", "Apply on its
   page", "Apply on Home", "kiwi-role's log on its page says why". A terminal keeps the commands.
+- **"It follows within a minute" only while it can** (the research of 13 Dec 2026): a machine that keeps itself
+  current and has not reported for over two minutes says "No report since 14:02: it follows once it is back", not
+  "within a minute" for ever while it is off, asleep or refused.
+- **A job whose log cannot be written ends as failed** (the RAM disk full) instead of standing "running" for ever, and
+  the files of jobs beyond the newest 300 leave the control node's RAM.
 - **A job that hangs is stopped by itself** (the research of 13 Dec 2026): one that says nothing for an hour is stopped
   as Stop stops it, by the control node, with the reason in its log and the audit log, and the next job goes on. Jobs
   that copy data (backup, restore, move, switch, prune) may be quiet for hours: Stop is theirs.

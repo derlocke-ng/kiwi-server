@@ -2374,34 +2374,41 @@ class Control:
             self._write(meta)
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
             env = self._env()
-            with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
-                try:
-                    if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
-                        fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
-                        rc = 1
-                    else:
-                        # its own process group: Stop ends it and whatever it started (ssh, age), not this node
-                        proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
-                                                stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
-                                                start_new_session=True)
-                        self._procs[meta["id"]] = proc
-                        if meta["id"] in self._stopped:     # stopped while it was being started
-                            import signal
-                            with contextlib.suppress(ProcessLookupError, PermissionError):
-                                os.killpg(proc.pid, signal.SIGTERM)
-                        try:
-                            if secret is not None:
-                                with contextlib.suppress(OSError):      # (BrokenPipe: it ended before it read it)
-                                    proc.stdin.write((secret + "\n").encode())
-                                    proc.stdin.close()
-                            rc = self._wait(proc, meta, log)
-                        finally:
-                            self._procs.pop(meta["id"], None)
-                        if meta["id"] in self._stopped:
-                            fh.write("\nstopped by %s\n" % self._stopped[meta["id"]])
-                except OSError as e:
-                    fh.write("could not start: %s\n" % e)
-                    rc = 127
+            # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
+            # says so, never "running" for ever with its thread gone
+            try:
+                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
+                    try:
+                        if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
+                            fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
+                            rc = 1
+                        else:
+                            # its own process group: Stop ends it and whatever it started (ssh, age), not this node
+                            proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
+                                                    stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
+                                                    start_new_session=True)
+                            self._procs[meta["id"]] = proc
+                            if meta["id"] in self._stopped:     # stopped while it was being started
+                                import signal
+                                with contextlib.suppress(ProcessLookupError, PermissionError):
+                                    os.killpg(proc.pid, signal.SIGTERM)
+                            try:
+                                if secret is not None:
+                                    with contextlib.suppress(OSError):      # (BrokenPipe: it ended before it read it)
+                                        proc.stdin.write((secret + "\n").encode())
+                                        proc.stdin.close()
+                                rc = self._wait(proc, meta, log)
+                            finally:
+                                self._procs.pop(meta["id"], None)
+                            if meta["id"] in self._stopped:
+                                fh.write("\nstopped by %s\n" % self._stopped[meta["id"]])
+                    except OSError as e:
+                        fh.write("could not start: %s\n" % e)
+                        rc = 127
+            except OSError as e:
+                util.warn("control: job %s: its log could not be written: %s" % (meta["id"], e))
+                meta["error"] = "its log could not be written here: %s" % e.strerror if e.strerror else str(e)
+                rc = 125
             with self._ending:      # one job's ending at a time: the fleet's files, the book of waiting applies
                 try:
                     if not self._pushed():      # a push during the job wins: the next look takes it
@@ -2425,6 +2432,7 @@ class Control:
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
                 self._write(meta)
+                self._sweep_jobs()
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
                         selfupdate.ended(self.dir, time.time())
@@ -3759,6 +3767,22 @@ class Control:
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
 
+    KEEP_JOBS = 300         # the newest jobs whose files stay in RAM; older ones go (their end is in the audit log)
+
+    def _sweep_jobs(self):
+        """Files of ended jobs beyond the newest KEEP_JOBS out of RAM (the research of 13 Dec 2026: none was ever
+        removed, and they share the RAM disk with the install media and the open store)."""
+        try:
+            names = sorted((f[:-5] for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)
+        except OSError:
+            return
+        for jid in names[self.KEEP_JOBS:]:
+            if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
+                continue
+            for ext in (".json", ".log"):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.jobs_dir, jid + ext))
+
     def jobs(self, n=20):
         names = sorted((f for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)[:n]
         return [json.loads(util.read_text(os.path.join(self.jobs_dir, f))) for f in names]
@@ -3993,8 +4017,14 @@ class Control:
                 told = dict(told, held=[])
             st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
             if st:
+                # one that has not reported for a while follows only once it is back (the research of 13 Dec 2026:
+                # "it follows within a minute" stood for ever under a machine that was off, asleep or refused)
+                if st["state"] == "follows" and self.clock() - came > self.ENGINE_AWAY:
+                    st["away"] = time.strftime("%H:%M" if self.clock() - came < 86400 else "%d %b %H:%M", time.localtime(came))
                 out[name] = st
         return out
+
+    ENGINE_AWAY = 150       # seconds without a report after which a machine that follows is said to be away
 
     def want(self, name):
         """The line that tells a machine which pieces to run, signed with its key; None when there are none

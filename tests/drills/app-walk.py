@@ -422,7 +422,9 @@ def script(win):
             disks = {d["model"] for d in madeup.PAPAYA_DRIVES}      # (its Disks group: rows of their own)
             if [r for r in rows if r not in waits + ("Install firmware updates…",) and r not in disks] != ["Check now", "Preview"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
-            rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU if k != "mtu" or win.value_of(node, "role", "") == "node"]
+            rented = bool((win.status.get(node) or {}).get("provider"))     # (Restart at provider: a rented machine's only)
+            rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU
+                     if (k != "mtu" or win.value_of(node, "role", "") == "node") and (k != "vps-restart" or rented)]
             if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []

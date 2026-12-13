@@ -277,24 +277,30 @@ cut -d' ' -f1,2 $k.pub
 # installed anew). The update reboots ask this first. Exit 0: go ahead.
 RINGS_ANSWER_PATH = "/usr/local/sbin/kiwi-rings-answer"
 RINGS_ANSWER = r'''#!/bin/sh
-# kiwi-server: do the unlock rings of this machine's disk answer right now?
-# 0: yes, or no disk here opens through a ring. 1: too few answer; a restart would lock it.
+# kiwi-server: can the unlock rings of this machine's disks open them right now?
+# 0: yes, or no disk here opens through a ring. 1: one cannot; a restart would leave it waiting locked.
+# Proved where clevis can: its rings give the disk's key now (clevis luks pass, the key thrown away at once). A Tang
+# server that only answers proved nothing: one that made new keys after a power cut answers and opens nothing (the
+# research of 13 Dec 2026). Without clevis-luks-pass: as before, enough of them answer.
 for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
-    clevis luks list -d "/dev/$name" 2>/dev/null | while read -r slot; do
-        case $slot in *tang*) ;; *) continue ;; esac
-        need=$(printf '%s' "$slot" | grep -o '"t":[0-9]*' | head -n 1 | cut -d: -f2)
-        ok=0
-        for url in $(printf '%s' "$slot" | grep -o '"url":"[^"]*"' | cut -d'"' -f4); do
-            curl -fs --max-time 5 -o /dev/null "$url/adv" && ok=$((ok + 1))
-        done
-        [ "$ok" -ge "${need:-1}" ] && exit 3          # this slot opens the disk
+    list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
+    fine=0
+    for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
+        if command -v clevis-luks-pass >/dev/null 2>&1; then
+            if timeout 40 clevis luks pass -d "/dev/$name" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
+        else
+            line=$(printf '%s\n' "$list" | grep "^$slot:")
+            need=$(printf '%s' "$line" | grep -o '"t":[0-9]*' | head -n 1 | cut -d: -f2)
+            ok=0
+            for url in $(printf '%s' "$line" | grep -o '"url":"[^"]*"' | cut -d'"' -f4); do
+                curl -fs --max-time 5 -o /dev/null "$url/adv" && ok=$((ok + 1))
+            done
+            if [ "$ok" -ge "${need:-1}" ]; then fine=1; break; fi
+        fi
     done
-    case $? in
-        3) ;;                                           # a slot of this disk is fine
-        *) clevis luks list -d "/dev/$name" 2>/dev/null | grep -q tang || continue
-           echo "kiwi-server: the unlock rings of /dev/$name do not answer: no restart now, it would wait locked"
-           exit 1 ;;
-    esac
+    [ "$fine" = 1 ] && continue
+    echo "kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
+    exit 1
 done
 exit 0
 '''

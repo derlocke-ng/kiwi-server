@@ -410,6 +410,15 @@ tight() {
 # running containers stay as they are. Anything but a registry that cannot be reached is a failure, as before.
 KS_UPDATE_WAITS=${KS_UPDATE_WAITS:-"60 180"}
 POSTPONED=${KS_POSTPONED:-/run/kiwi-stack/update-postponed}
+NOT_UPDATED=${KS_NOT_UPDATED:-/run/kiwi-stack/update-not-done}   # the images a full disk's one-by-one update did not get
+AGAIN_IN=${KS_UPDATE_AGAIN:-6h}
+# A postponed or half done update is tried again in a few hours, not at the next weekly window (the research of
+# 13 Dec 2026), and the machine's report says it (kiwi-server reads the two marks above).
+again_later() {
+    command -v systemd-run >/dev/null 2>&1 || return 0
+    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit=kiwi-stack-update-again \
+        /usr/local/bin/kiwi-stack update >/dev/null 2>&1 || true      # (one already waits: it stays)
+}
 REGISTRY_AWAY='pinging container registry|dial tcp|i/o timeout|connection refused|no such host|TLS handshake timeout|503 Service|502 Bad Gateway|429 Too Many|connection reset'
 tries() {
     local out rc wait
@@ -423,18 +432,32 @@ tries() {
         sleep "$wait"
     done
     mkdir -p "${POSTPONED%/*}" && date -u +%FT%TZ > "$POSTPONED"
-    echo "update postponed: a registry did not answer three times; the running containers stay, the next window tries again"
+    again_later
+    echo "update postponed: a registry did not answer three times; the running containers stay; tried again in $AGAIN_IN"
     return 0
 }
 # one image at a time: pull it, restart what runs it, drop the old copy; room for one new image is enough
 update_one_by_one() {
-    local unit image state
+    local unit image state failed=()
     while read -r unit image state; do
         [[ $state == pending ]] || continue
         echo "update: $image (for $unit), one at a time: the disk is nearly full"
-        podman pull -q "$image" </dev/null >/dev/null && systemctl restart "$unit" </dev/null
+        if podman pull -q "$image" </dev/null >/dev/null; then
+            systemctl restart "$unit" </dev/null
+        else
+            echo "update: $image not updated: its pull failed ($unit keeps the image it has)"
+            failed+=("$image")
+        fi
         podman image prune -f </dev/null >/dev/null
     done < <(podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' 2>/dev/null)
+    mkdir -p "${NOT_UPDATED%/*}"
+    if (( ${#failed[@]} )); then
+        printf '%s\n' "${failed[@]}" > "$NOT_UPDATED"
+        again_later
+    else
+        rm -f "$NOT_UPDATED"
+    fi
+    return 0
 }
 if [[ $STACK_RUNTIME == podman ]]; then
     case "${1:-}" in

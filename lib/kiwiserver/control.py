@@ -60,6 +60,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
     "doctor": ("doctor", False),        # are this node's own tools here (install media, checks)
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
     "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
@@ -79,7 +80,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-CHANGES = {"apply", "backup", "update", "self-update", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot"}
@@ -2010,6 +2011,10 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
+        if action == "vps-restart":
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["vps", "restart", self.fleet_path, hosts[0]]
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
@@ -2305,7 +2310,7 @@ class Control:
     # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
     # also beside an update that waits for that very machine to come back (the research of 13 Dec 2026: Unlock disk
     # waited behind the update that waited for the disk)
-    FREE = ("unlock", "wake")
+    FREE = ("unlock", "wake", "vps-restart")
 
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
@@ -2321,6 +2326,8 @@ class Control:
                 refuse = ("network data was pushed to this control node and it could not take it yet (busy for %d minutes): "
                           "nothing was done; start it again" % (self.PUSHED_WAIT // 60))
         mine = self._machines_of(meta)
+        if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
+            refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
         free = meta["action"] in self.FREE and bool(meta.get("hosts"))
         with (contextlib.nullcontext() if free else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._working_on(meta):
@@ -2330,8 +2337,8 @@ class Control:
             env = self._env()
             with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                 try:
-                    if refuse:
-                        fh.write(refuse + "\n")
+                    if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
+                        fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                         rc = 1
                     else:
                         # its own process group: Stop ends it and whatever it started (ssh, age), not this node
@@ -3626,6 +3633,12 @@ class Control:
         watch, and only a console ended it): its whole process group, gently, then for good after STOP_WAIT seconds.
         What it changed until then stays; its machines say it at their next look. True when it was running."""
         proc = self._procs.get(jid)
+        meta = self.job(jid) or {}
+        if proc is None and meta.get("state") == "waiting":
+            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything
+            self._stopped[jid] = user
+            self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
+            return True
         if proc is None or proc.poll() is not None:
             return False
         self._stopped[jid] = user

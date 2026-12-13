@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.349.0 — unlock from every app, updates that do what they say
 
 - **The settings API takes a JSON list for a list and an object for a map** (kiwi2, 13 Dec 2026: `["away"]` for
   `unlock.rings` was kept as one Tang server called `['away']`); a value of the wrong kind is refused, not kept as text.
@@ -8,12 +8,15 @@
   vendored, which tries a postponed update again in six hours (not a week) and marks the images a full disk's
   one-by-one update missed; the machine's report carries both, and it shows the warning "apps not updated: …" (it
   can be quieted, as other warnings).
+- **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and
+  the Unreachable banner of one that does not answer), on the page, in Kiwi and in Kiwi Server; before, Help said
+  "reboot it in its hosting provider's panel" (the research of 13 Dec 2026). A job of its own, beside any other.
 - **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
   machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
   copies of Docker Hub's images cover a master and the usual parts.
 - **Stop for a running job** (the research of 13 Dec 2026: a job has no time limit, and one that hung held every other
   job, the look and the RAM masters' watch until someone went to a console): the job page has *Stop*, controllers
-  `POST /api/jobs/ID/stop`. Its whole process group ends (an ssh it started too), gently, then for good after 10
+  `POST /api/jobs/ID/stop` (a job that still waits never begins). Its whole process group ends (an ssh it started too), gently, then for good after 10
   seconds; the job reads "stopped" and offers *Retry* for the machines left. Each stop is in the audit log.
 - **The unlock kit says which boot systems Kiwi can talk to**: an apply records the dropbear version of each Debian
   or Armbian boot system, and the kit says per machine `dropbear` and `pq` (a hybrid post-quantum key exchange:

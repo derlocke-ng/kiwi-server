@@ -230,6 +230,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
+            "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None}
 
@@ -551,7 +552,8 @@ def machine_place(net, name, tab="overview"):
     place = {"key": "machine", "title": name, "sub": m["hostname"], "back": {"to": "/machines", "label": "Machines"},
              "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
-                      for key, label, line, sec in areas.MACHINE_MENU if key != "mtu" or m["role"] == "node"],
+                      for key, label, line, sec in areas.MACHINE_MENU
+                      if (key != "mtu" or m["role"] == "node") and (key != "vps-restart" or m.get("provider"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -567,6 +569,11 @@ def machine_banner(m, now=None):
     if m["locked"]:
         return {"kind": "banner", "title": "Its disk waits for unlock at boot",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
+    if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
+        # a rented server that does not answer: off and on at its hosting provider is the next step there
+        seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
+        return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
+                "button": button("Restart at provider", "machine:vps-restart:%s" % name, "suggested")}
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
                 "button": button("Check now", "check:%s" % name, "suggested")}
@@ -1796,7 +1803,7 @@ def help_place(version="", auto=None):
            ("…add a machine?", "Add machine, at the top of Machines", "It asks its kind, install method, preset and name.",
             "Add machine", "add:machine"),
            ("…get an unreachable machine back?", "Check that it is on and online",
-            "A rented server: reboot it in its hosting provider's panel. Or the control node does: choose restart in the "
+            "A rented server: Restart at provider, under ⋮ on its page. Or the control node does: choose restart in the "
             "runbook, in Defaults. It then powers a master unreachable for 15 minutes off and on, at most "
             "three times a day.",
             "Settings", "/settings")]

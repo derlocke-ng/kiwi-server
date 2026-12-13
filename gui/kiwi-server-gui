@@ -12145,6 +12145,7 @@ class Window(Adw.ApplicationWindow):
                 "mtu": (lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name))
                 if self.value_of(name, "role", "bare") == "node" else False,
                 "apply": lambda: self.confirm_apply(name),
+                "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(self.ui_machine(name))
@@ -12906,6 +12907,18 @@ class Window(Adw.ApplicationWindow):
         self.messages = []
         save_messages(self.messages)
         self.fill_bell()
+
+    def vps_restart_ask(self, name):
+        """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
+        dlg = Adw.AlertDialog(heading="Restart %s at its provider?" % name,
+                              body="It is switched off and on: what it was doing stops, as with a power cut.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Restart")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(["vps", "restart", self.doc.path, name],
+                                                                         "Restarting %s at its provider…" % name))
+        dlg.present(self)
 
     def show_luks(self, name):
         """A machine's LUKS password from the network's secrets here (the store is open), with Copy: for its screen when

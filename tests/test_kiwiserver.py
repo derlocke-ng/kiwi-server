@@ -16655,6 +16655,43 @@ class WebBase(StoreBase):
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+
+class TestControllerLan(WebBase):
+    """The research of 13 Dec 2026 (B6), Kiwi's session: a controller reaches the control node at its LAN address when the
+    VPN is away. From a network in controller_lans (KIWI_CONTROLLER_LANS) only a controller's token counts, never the
+    page's login: the proxy lets the LAN in, and nginx cannot check a token."""
+
+    def setUp(self):
+        os.environ["KIWI_CONTROLLER_LANS"] = "127.0.0.0/8"          # the test's own address stands for the LAN
+        self.addCleanup(os.environ.pop, "KIWI_CONTROLLER_LANS", None)
+        super().setUp()
+
+    def raw(self, path, method="GET", headers=None, data=None):
+        req = urllib.request.Request(self.url + path, data=data, headers=headers or {}, method=method)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read().decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read().decode(errors="replace")
+
+    def test_from_a_controller_lan_only_a_token_counts(self):
+        self.assertEqual(self.raw("/healthz")[0], 200)                              # before a token: health
+        self.assertNotEqual(self.raw("/api/ca")[0], 403)                            # ...and the CA
+        code, body = self.raw("/")
+        self.assertEqual(code, 403)
+        self.assertIn("a controller's token only", body)
+        login = urllib.parse.urlencode({"password": self.PW}).encode()
+        self.assertEqual(self.raw("/login", "POST", {"Content-Type": "application/x-www-form-urlencoded"}, login)[0], 403)
+        # a made-up token passes the guard and is no one: the place asks for a login, nothing is shown
+        code, body = self.raw("/api/control/where", headers={"Authorization": "Bearer made-up"})
+        self.assertEqual(code, 401)
+        # a controller's token: where the control node is, its LAN addresses (Kiwi's second way)
+        with mock.patch.object(self.c, "controller", lambda tok: "kiwi-phone" if tok == "good" else None), \
+                mock.patch.object(self.c, "where", lambda: {"name": "control.damson.internal", "lan": ["192.168.2.71"]}):
+            code, body = self.raw("/api/control/where", headers={"Authorization": "Bearer good"})
+            self.assertEqual((code, json.loads(body)), (200, {"name": "control.damson.internal", "lan": ["192.168.2.71"]}))
+
 class TestWeb(WebBase):
     """The control page's own pages."""
 

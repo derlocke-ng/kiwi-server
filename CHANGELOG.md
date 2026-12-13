@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.352.0 — a home's name opens the Tang gate, a RAM master keeps its keys
 
 - **kiwi-modules 0.171.0**: a home's dynamic DNS name opens the Tang gate on the master (vpn-server `relay_names`):
   after a power cut that gave the home a new address, its machines wait at boot without the VPN and could not open it

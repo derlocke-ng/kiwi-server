@@ -61,6 +61,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
     "vps-revert": ("vps", True),        # ...its disk back to one of its server snapshots (at: the snapshot's name)
     "vps-rescue": ("vps", True),        # ...into its provider's rescue system and out again (at: on or off)
@@ -2059,6 +2060,12 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0]]
+        if action == "boot-key-accept":
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", at or ""):
+                raise KiwiError("which key? (its SHA256 fingerprint)")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--accept-boot-key", at]
         if action in ("vps-revert", "vps-rescue"):     # asked on the page first: --yes here
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -3261,6 +3268,19 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
 
+    def boot_key(self, name):
+        """The key a machine's boot system shows when it is not on record: {address, port, key, fingerprint}, {} when
+        there is none, or {error}. Asked live (ssh-keyscan; nothing is logged into)."""
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--boot-key", "--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
+        if r.returncode != 0:
+            return {"error": ((r.stderr or r.stdout).strip().splitlines() or ["it did not answer"])[-1]}
+        try:
+            return json.loads(r.stdout or "{}") or {}
+        except ValueError:
+            return {}
     def vps_server(self, name):
         """A rented machine at its provider, for its Server page: {snapshots: [{name, creationTime, online,
         description}], rescue_password: bool} — or {error}. Asked live (netcup's API, the token in the store)."""

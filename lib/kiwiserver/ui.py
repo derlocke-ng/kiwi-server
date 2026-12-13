@@ -578,7 +578,7 @@ def machine_banner(m, now=None):
                 "button": button("Restart at provider", "machine:vps-restart:%s" % name, "suggested")}
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
-                "button": button("Check now", "check:%s" % name, "suggested")}
+                "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
         seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)
@@ -1351,6 +1351,27 @@ def recovery(rep, error="", now=None):
 # ---- NBDE ----
 NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers "
              "answer. The switch is for a machine with a Tang server of its own (its settings, NBDE): it runs or stops at once.")
+
+
+def boot_key_place(name, seen):
+    """A boot system that shows an SSH key not on record (installed anew, or another machine there): its fingerprint,
+    and "It is my machine" to put it on record (the research of 13 Dec 2026). A wrong yes sends its disk's key to
+    whoever answers there: the question says so."""
+    parts = []
+    if seen.get("error"):
+        parts.append({"kind": "banner", "title": seen["error"], "level": "bad"})
+    elif not seen.get("fingerprint"):
+        parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to accept",
+                      "desc": "Its boot system shows no key that is not on record now."})
+    else:
+        parts.append(group("", [row("Address", "%s, port %s" % (seen["address"], seen["port"])),
+                                row(seen["fingerprint"], "The key it shows", copy=True, lines=0),
+                                row("It is my machine", "Installed anew by you: its key goes on record",
+                                    buttons=[button("Accept…", "boot-key-accept:%s:%s" % (seen["fingerprint"], name), "suggested")])],
+                           info="Accept only a machine you installed anew. Unlock disk then sends its disk's key to whoever "
+                                "answers there with this key."))
+    return {"key": "boot-key", "title": "Boot key", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": parts}
 
 
 

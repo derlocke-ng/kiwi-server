@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
 
 - **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,
   and the job ran on.

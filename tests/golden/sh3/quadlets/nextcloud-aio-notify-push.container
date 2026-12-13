@@ -6,7 +6,7 @@ Wants=nextcloud-aio-nextcloud.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-notify-push:latest
+Image=ghcr.io/nextcloud-releases/aio-notify-push:20261202_125732
 ContainerName=nextcloud-aio-notify-push
 Network=knet-node.network
 AutoUpdate=registry

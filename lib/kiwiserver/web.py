@@ -319,9 +319,9 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{colo
 details.pm{position:relative;display:inline-block;margin:0;vertical-align:middle}details.pm>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:6px;border:0;background:var(--btn);color:var(--fg)}
 details.pm>summary::-webkit-details-marker{display:none}details.pm>summary:hover,details.pm[open]>summary{background:var(--btnh)}details.pm>summary .ico{width:18px;height:18px}
 details.pm.flat>summary{border-color:transparent;background:none}details.pm.flat>summary:hover,details.pm.flat[open]>summary{background:var(--hover)}
-.pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:250px;max-width:min(340px,92vw);background:var(--card);border:1px solid var(--line2);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.18);text-align:left;white-space:normal}
+.pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;width:max-content;min-width:250px;max-width:min(340px,92vw);background:var(--card);border:1px solid var(--line2);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.18);text-align:left;white-space:normal}
 details.pm.start>.pop{left:0;right:auto}.pop form{display:block;margin:0}
-.mi{display:flex;align-items:center;gap:12px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--fg);text-decoration:none;font:inherit;text-align:left;cursor:pointer;list-style:none}
+.mi{display:flex;align-items:center;gap:12px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--fg);text-decoration:none;font:inherit;text-align:left;cursor:pointer;list-style:none;white-space:normal}
 .mi:hover,.mi:focus-visible,details.sub[open]>summary.mi{background:var(--hover)}.mi .ico{width:20px;height:20px;color:var(--muted)}.mi>span{display:flex;flex-direction:column;min-width:0;flex:1}
 .mi b{font-weight:600;font-size:.92rem}.mi small{color:var(--muted);font-size:.8rem;line-height:1.3}.mi .go{flex:none;color:var(--muted);font-size:1.1rem}
 summary.mi::-webkit-details-marker{display:none}details.sub{margin:0}details.sub[open]>summary .go{transform:rotate(90deg)}

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: tor
   title: Tor SOCKS proxy
-  version: 1.1.0
+  version: 1.2.0
   description: "A Tor SOCKS5 proxy for the VPN, pinned to a set of countries; shares the WireGuard server's network on a master"
   category: security
   node_types: [master, node]
@@ -63,5 +63,5 @@ settings:
     default: de,ch,at,nl,fr
   - key: image
     group: Advanced
-    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default has no tag, so it follows each new release."
-    default: docker.io/dockurr/tor
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: docker.io/dockurr/tor:0.4.9.18

@@ -24554,7 +24554,7 @@ class TestRecovery(Base):
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         b = r.script(f.hosts["papaya"])[1]
         svc = b.compose["services"]["kn-ai"]
-        self.assertEqual(svc["image"], "ghcr.io/ggml-org/llama.cpp:server")
+        self.assertEqual(svc["image"], "ghcr.io/ggml-org/llama.cpp:server-b13235")
         self.assertNotIn("devices", svc)
         key = f.hosts["papaya"].module_settings["ai"]["api_key"]
         self.assertRegex(key, r"^[A-Za-z0-9]{16,}$")

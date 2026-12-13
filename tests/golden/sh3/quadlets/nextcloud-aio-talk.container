@@ -4,7 +4,7 @@ Description=kiwi stack: nextcloud-aio-talk
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-talk:latest
+Image=ghcr.io/nextcloud-releases/aio-talk:20261202_125732
 ContainerName=nextcloud-aio-talk
 Network=knet-node.network
 AutoUpdate=registry

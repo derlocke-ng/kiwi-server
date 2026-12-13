@@ -39,6 +39,7 @@ HealthInterval=60s
 HealthTimeout=10s
 HealthStartPeriod=30s
 HealthRetries=3
+HealthOnFailure=kill
 LogDriver=journald
 
 [Service]

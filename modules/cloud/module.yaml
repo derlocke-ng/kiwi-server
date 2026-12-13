@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: cloud
   title: Files (Nextcloud)
-  version: 2.2.0
+  version: 2.3.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -426,5 +426,5 @@ settings:
     default: ghcr.io/nextcloud-releases/
   - key: image_tag
     group: Advanced
-    help: "The tag of all the AIO container images this app runs, which pins their version. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
-    default: latest
+    help: "The tag of all the AIO container images this app runs, which pins their version. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: "20261202_125732"

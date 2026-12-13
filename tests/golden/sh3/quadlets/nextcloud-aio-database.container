@@ -4,7 +4,7 @@ Description=kiwi stack: nextcloud-aio-database
 StartLimitIntervalSec=0
 
 [Container]
-Image=ghcr.io/nextcloud-releases/aio-postgresql:latest
+Image=ghcr.io/nextcloud-releases/aio-postgresql:20261202_125732
 ContainerName=nextcloud-aio-database
 Network=knet-node.network
 AutoUpdate=registry

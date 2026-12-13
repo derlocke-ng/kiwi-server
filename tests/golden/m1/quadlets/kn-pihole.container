@@ -4,7 +4,7 @@ Description=kiwi stack: kn-pihole
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/pihole/pihole:latest
+Image=docker.io/pihole/pihole:2026.11.0
 ContainerName=kn-pihole
 Network=knet-node.network
 IP=172.128.0.4
@@ -32,6 +32,7 @@ HealthInterval=60s
 HealthTimeout=10s
 HealthStartPeriod=60s
 HealthRetries=3
+HealthOnFailure=kill
 LogDriver=journald
 
 [Service]

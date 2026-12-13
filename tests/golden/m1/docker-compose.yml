@@ -41,7 +41,7 @@ services:
     - jd.m1.home:172.128.0.5
     - portainer.m1.home:172.128.0.5
   kn-pihole:
-    image: docker.io/pihole/pihole:latest
+    image: docker.io/pihole/pihole:2026.11.0
     container_name: kn-pihole
     hostname: pihole
     environment:
@@ -73,6 +73,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:
@@ -98,7 +99,7 @@ services:
     volumes:
     - /home/user/docker/kn-pihole/Corefile:/Corefile:ro,z
   kn-dhcphelper:
-    image: docker.io/homeall/dhcphelper:latest
+    image: docker.io/homeall/dhcphelper:2026.12.02
     container_name: kn-dhcphelper
     network_mode: host
     environment:
@@ -133,6 +134,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+    x-kiwi-health-on-failure: kill
     logging:
       driver: json-file
       options:
@@ -151,7 +153,7 @@ services:
     - 172.128.0.4
     - 1.1.1.1
   kn-transmission:
-    image: lscr.io/linuxserver/transmission:latest
+    image: lscr.io/linuxserver/transmission:4.1.5-r0-ls374
     container_name: kn-transmission
     network_mode: service:kn-vpn-client
     depends_on:
@@ -183,7 +185,7 @@ services:
     - /mnt/dl:/downloads:z
     - /home/user/docker/kiwi/transmission:/custom-cont-init.d:ro,z
   kn-jdownloader:
-    image: docker.io/jlesage/jdownloader-2:latest
+    image: docker.io/jlesage/jdownloader-2:v26.12.1
     container_name: kn-jdownloader
     network_mode: service:kn-vpn-client
     depends_on:
@@ -205,7 +207,7 @@ services:
     - /home/user/docker/kn-jdownloader:/config:z
     - /mnt/dl:/output:z
   kn-portainer:
-    image: docker.io/portainer/portainer-ce:lts
+    image: docker.io/portainer/portainer-ce:2.45.5
     container_name: kn-portainer
     command: --admin-password-file /run/kiwi/portainer-admin
     ports:
@@ -234,7 +236,7 @@ services:
     - 172.128.0.4
     - 1.1.1.1
   kn-sftp:
-    image: docker.io/jmcombs/sftp
+    image: docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557ec95cb7b4d3ac44a0274d8166475
     container_name: kn-sftp
     volumes:
     - /home/user/docker/kn-sftp/users.conf:/etc/sftp/users.conf:ro,z

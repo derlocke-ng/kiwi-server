@@ -9276,6 +9276,32 @@ class TestPrune(Base):
             backup.record_prune(f, ["store"], ["papaya.kiwi"], now=99 * 86400)
             self.assertIn("failed for papaya.kiwi", backup.prune_note(f, "store", now=100 * 86400)[1])
 
+    def test_each_backup_server_keeps_its_own_last_prune(self):
+        """The control node prunes the servers that are due (control.prune_tick): a run for one must not make the
+        other look never pruned, or the two would take turns every few hours."""
+        f = self.prune_fleet()
+        with open(f.resolve_path("output/prune.json") if os.path.isdir(f.resolve_path("output")) else
+                  (os.makedirs(f.resolve_path("output")) or f.resolve_path("output/prune.json")), "w") as fh:
+            json.dump({"time": 80 * 86400, "nodes": ["store", "other"], "failed": []}, fh)     # as written before
+        self.assertEqual(backup.last_prune(backup.read_prune(f), "other"), (80 * 86400, []))
+        backup.record_prune(f, ["store"], ["papaya.kiwi"], now=90 * 86400, failed_by={"store": ["papaya.kiwi"]})
+        rec = backup.read_prune(f)
+        self.assertEqual(backup.last_prune(rec, "store"), (90 * 86400, ["papaya.kiwi"]))
+        self.assertEqual(backup.last_prune(rec, "other"), (80 * 86400, []))       # kept
+        backup.record_prune(f, ["other"], [], now=91 * 86400, failed_by={})
+        rec = backup.read_prune(f)
+        self.assertEqual((backup.last_prune(rec, "store"), backup.last_prune(rec, "other")),
+                         ((90 * 86400, ["papaya.kiwi"]), (91 * 86400, [])))
+        self.assertEqual(backup.last_prune(rec, "nobody"), (None, []))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "store", "XDG_CONFIG_HOME": os.path.join(self.tmp, "cfg")}):
+            self.assertIn("the control node prunes it every week", backup.prune_note(f, "other", now=92 * 86400)[1])
+            self.assertNotIn("kiwi-server prune", backup.prune_note(f, "other", now=92 * 86400)[1])
+        f.hosts["store"].cfg["node"]["backup-server"]["prune_every"] = "off"         # the switch (backup-server 1.4.0)
+        rolesmod.resolve_settings(self.roles["node"], f.hosts["store"], self.ms)
+        self.assertEqual(backup.prune_every(f.hosts["store"]), "off")
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "store"}):
+            self.assertIn("pruning is off here", backup.prune_note(f, "store", now=92 * 86400)[1])
+
     def test_nothing_stored_yet_is_nothing_to_do(self):
         def runner(argv, input=None, capture_output=True):
             return subprocess.CompletedProcess(argv, 0, b"[]\n", b"")
@@ -9515,12 +9541,21 @@ class TestUnlock(Base):
 
     def test_a_locked_machine_is_told_what_really_opens_it(self):
         h = self.coreos_host()                                   # its ring is at home, nothing is forwarded
-        said = unlock.locked_advice(h, "fleet.yaml")
+        said = unlock.locked_advice(h, "fleet.yaml", app=False)
         self.assertIn("Power one of them on and it unlocks automatically", said)
         self.assertIn("secrets/luks/plum.key", said)
         self.assertNotIn("kiwi-server unlock", said)             # that command could not help here
+        # in the apps (the control page, Kiwi, Kiwi Server): what to press or do there, no command, no file
+        said = unlock.locked_advice(h, "fleet.yaml", app=True)
+        self.assertIn("or type its LUKS password at its screen", said)
+        self.assertNotIn("secrets/", said)
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "damson"}):
+            self.assertEqual(unlock.locked_advice(h, "fleet.yaml"), said)          # the control node is an app
         h.cfg["unlock"]["via"] = {"house": "http://127.0.0.1:7500"}
-        self.assertEqual(unlock.locked_advice(h, "fleet.yaml"), "kiwi-server unlock fleet.yaml plum")
+        self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=False), "kiwi-server unlock fleet.yaml plum")
+        self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=True), "Unlock disk opens it")
+        h.cfg["unlock"].update(rings=[], via={})                 # no Tang server: its password only
+        self.assertEqual(unlock.locked_advice(h, "fleet.yaml", app=True), "Type its LUKS password at its screen")
 
     def test_ignition_binds_a_coreos_disk_to_the_ring(self):
         bu = coreos_t.build_butane(self.coreos_host(), "#!/bin/sh\n")
@@ -23180,6 +23215,83 @@ class TestFirstRunPage(StoreBase):
         own = timeline.merge(log=[{"time": "2026-12-13T05:00:00+0000", "user": "anna", "what": "apply", "hosts": [a], "job": "j9",
                                    "result": "restarted"}])[0]
         self.assertEqual(own["state"], "ok")                                    # its own restart at its last step: done
+
+    def test_the_control_node_prunes_the_backup_servers_once_a_week(self):
+        """The research of 13 Dec 2026 (D4): only a timer on a PC pruned, so the control node never did, and its own
+        note told people to type a command. It prunes each backup server that is due, a week after its last prune."""
+        from kiwiserver import backup, config
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        started = []
+        T = 1000 * 86400
+        with mock.patch.object(self.c, "fleet_info", return_value={"hosts": [{"name": a, "modules": ["backup-server"]}]}), \
+                mock.patch.object(self.c, "start", side_effect=lambda action, hosts, **kw: started.append((action, hosts, kw.get("user"))) or "j1"):
+            self.assertEqual(self.c.prune_tick(now=T), "j1")
+            self.assertEqual(started, [("prune", [a], "control")])
+            self.assertIsNone(self.c.prune_tick(now=T + 60))                # not again at once
+            backup.record_prune(config.Fleet.load(self.c.fleet_path), [a], [], now=T, failed_by={})
+            self.assertIsNone(self.c.prune_tick(now=T + 7 * 3600))          # pruned: not due for a week
+            self.assertEqual(self.c.prune_tick(now=T + 7 * 86400 + 60), "j1")
+            backup.record_prune(config.Fleet.load(self.c.fleet_path), [a], ["x.kiwi"], now=T + 7 * 86400 + 60, failed_by={a: ["x.kiwi"]})
+            self.assertEqual(self.c.prune_tick(now=T + 7 * 86400 + 7 * 3600), "j1")   # one that failed: tried again
+        self.assertEqual([e for e in self.c.audit_tail(10) if e["what"] == "the backup servers' prune"][-1]["hosts"], [a])
+
+    def test_a_machine_that_follows_and_does_not_report_is_said_to_be_away(self):
+        """The research of 13 Dec 2026 (F11): "it follows within a minute" stood for ever under a machine that was off,
+        asleep or refused. Past ENGINE_AWAY without a report it says since when, and that it follows once back."""
+        from kiwiserver import pieces
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        report = os.path.join(self.c.reports_dir, a + ".txt")
+        util.write_text(report, "x\n", 0o600)
+        follows = {"state": "follows", "held": [], "window": "", "said": "", "tries": 0, "whole": True, "first": False}
+        with mock.patch.object(self.c, "_agent_keys", return_value={a: "key"}), \
+                mock.patch.object(pieces, "said", return_value={"held": [], "runs": ("p", "s")}), \
+                mock.patch.object(pieces, "state", side_effect=lambda sums, told: dict(follows)):
+            self.assertNotIn("away", self.c.engine()[a])                        # it reported just now
+            old = time.time() - 3600
+            os.utime(report, (old, old))
+            self.assertEqual(self.c.engine()[a]["away"], time.strftime("%H:%M", time.localtime(old)))
+            body = self.ask("/hosts/" + a, cookie=cookie)[1]
+            self.assertIn("No report since %s: it follows once it is back." % time.strftime("%H:%M", time.localtime(old)), body)
+            self.assertNotIn("it follows within a minute", body)
+
+    def test_a_job_whose_log_cannot_be_written_ends_and_old_job_files_go(self):
+        """The research of 13 Dec 2026 (F12): a log that could not be opened (the RAM disk full) killed the job's thread
+        and left it "running" for ever; and no job's files ever left the RAM disk."""
+        from kiwiserver import control as controlmod
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.kiwi = [sys.executable, "-c", "print('ran')"]
+        real = os.open
+
+        def full(path, *args, **kw):
+            if str(path).endswith(".log"):
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kw)
+        with mock.patch.object(controlmod.os, "open", full):
+            jid = self.c.start("status", [a], user="anna")
+            for _ in range(200):
+                if self.c.job(jid)["state"] not in ("waiting", "running"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(self.c.job(jid)["state"], "failed")
+        self.assertIn("No space left on device", self.c.job(jid)["error"])
+        for i in range(12):                                     # older jobs, ended
+            util.write_text(os.path.join(self.c.jobs_dir, "20000101-0000%02d-aaaaaa.json" % i),
+                            json.dumps({"id": "20000101-0000%02d-aaaaaa" % i, "state": "ok"}), 0o600)
+            util.write_text(os.path.join(self.c.jobs_dir, "20000101-0000%02d-aaaaaa.log" % i), "x\n", 0o600)
+        self.c.KEEP_JOBS = 5
+        done = self.c.start("status", [a], user="anna")
+        for _ in range(200):
+            if self.c.job(done)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        left = sorted(f for f in os.listdir(self.c.jobs_dir) if f.endswith(".json"))
+        self.assertEqual(len(left), 5)
+        self.assertIn(done + ".json", left)                     # the newest stay
+        self.assertFalse(os.path.exists(os.path.join(self.c.jobs_dir, "20000101-000000-aaaaaa.log")))
 
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the

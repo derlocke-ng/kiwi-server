@@ -587,28 +587,61 @@ def _prune_record(fleet):
     return fleet.resolve_path("output/prune.json")
 
 
-def record_prune(fleet, nodes, failed, now=None):
-    path = _prune_record(fleet)
+def read_prune(fleet):
+    try:
+        return json.loads(util.read_bytes(_prune_record(fleet)))
+    except (OSError, ValueError):
+        return {}
+
+
+def last_prune(rec, host):
+    """(when, [repositories that failed]) of this backup server's last prune, or (None, []): each server on its own, as
+    the control node prunes the ones that are due (a record of one run only, as before, for the ones it named)."""
+    one = (rec.get("each") or {}).get(host)
+    if one:
+        return one.get("time"), list(one.get("failed") or [])
+    if host in (rec.get("nodes") or []):
+        return rec.get("time"), list(rec.get("failed") or [])
+    return None, []
+
+
+def record_prune(fleet, nodes, failed, now=None, failed_by=None):
+    """The prune of `nodes` now; `failed_by`: {server: [repositories that failed]} (all of `failed` on each, unsaid)."""
+    path, now = _prune_record(fleet), int(now if now is not None else time.time())
+    old = read_prune(fleet)
+    each = dict(old.get("each") or {})
+    for n in old.get("nodes") or []:            # (a record from before: kept per server)
+        if n not in each and old.get("time"):
+            each[n] = {"time": old["time"], "failed": list(old.get("failed") or [])}
+    for n in nodes:
+        each[n] = {"time": now, "failed": list((failed_by or {}).get(n, failed if failed_by is None else []))}
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    util.write_bytes(path, json.dumps({"time": int(now if now is not None else time.time()), "nodes": nodes,
-                                       "failed": list(failed)}).encode(), 0o600)
+    util.write_bytes(path, json.dumps({"time": now, "nodes": nodes, "failed": list(failed), "each": each}).encode(), 0o600)
+
+
+def prune_every(h):
+    """How often the control node prunes this backup server: week (as it is unless said), day or off."""
+    node = h.cfg.get(h.role) or {}
+    return str((node.get("backup-server") or {}).get("prune_every") or "week")
 
 
 def prune_note(fleet, host, now=None):
     """(level or None, text) about when this backup node was last pruned from here."""
-    path, now = _prune_record(fleet), now if now is not None else time.time()
-    try:
-        rec = json.loads(util.read_bytes(path))
-    except (OSError, ValueError):
-        rec = None
-    timer = "a weekly or daily timer prunes it" if timer_on(fleet.path) else "no timer prunes it: kiwi-server prune --every week"
-    if not rec or host not in rec.get("nodes", []):
+    now = now if now is not None else time.time()
+    when, failed = last_prune(read_prune(fleet), host)
+    h = fleet.hosts.get(host)
+    every = prune_every(h) if h else "week"
+    if os.environ.get("KIWI_CONTROL_HOST"):         # the control node prunes it by itself (control.prune_tick)
+        timer = "the control node prunes it every %s" % every if every in ("week", "day") else "pruning is off here (prune_every)"
+    else:
+        timer = "a weekly or daily timer prunes it" if timer_on(fleet.path) else "no timer prunes it: kiwi-server prune --every week"
+    if not when:
         return ("warn", "never pruned from here; %s" % timer)
-    days = (now - rec["time"]) / 86400
-    when = "today" if days < 1 else util.count(days, "day") + " ago"
-    if rec.get("failed"):
-        return ("warn", "the last prune (%s) failed for %s; %s" % (when, ", ".join(rec["failed"]), timer))
-    return ("warn" if days * 86400 > PRUNE_LATE else None, "pruned %s; %s" % (when, timer))
+    days = (now - when) / 86400
+    ago = "today" if days < 1 else util.count(days, "day") + " ago"
+    if failed:
+        return ("warn", "the last prune (%s) failed for %s; %s" % (ago, ", ".join(failed), timer))
+    return ("warn" if days * 86400 > PRUNE_LATE else None, "pruned %s; %s" % (ago, timer))
 
 
 # ---- a master's WireGuard identity ------------------------------------------------------

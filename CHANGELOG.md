@@ -6,6 +6,9 @@
   of 13 Dec 2026): its restart in the update window asked its Tang servers once, found them silent while their own
   machine restarted, and waited a week. Now it asks again every 30 s, for up to 30 minutes, and restarts in the same
   window once they open its disk again; still never past the window's end.
+- **Adding a smartphone shows when it is on the VPN** (backlog 83): after its QR code, the page and Kiwi Server show
+  "Waiting for NAME on the VPN…" until its first handshake with a master's VPN server, then "NAME is on the VPN."
+  New: `kiwi-server device seen NETWORK NAME` and `GET /api/devices/NAME/seen` (its public key asked, never another's).
 
 ## 2.356.0 — every image pinned, no morning VPN restart at home
 

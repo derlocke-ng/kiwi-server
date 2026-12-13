@@ -9025,9 +9025,58 @@ def cmd_version(_args):
     print("kiwi-server %s" % VERSION)
 
 
+# when a device last shook hands with a master's VPN server: its public key asked, never `wg show dump`
+SEEN_SH = """. /etc/kiwi-server/stack.env 2>/dev/null
+rt=${STACK_RUNTIME:-podman}
+"$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null | awk -v k=%s '$1 == k { print $2 }'
+"""
+
+
+def device_public_key(fleet, name):
+    """A device's WireGuard public key: its .pub (a key made on the phone), else from its config's private key."""
+    pub = fleet.resolve_path("secrets/devices/%s.pub" % name)
+    if os.path.isfile(pub):
+        return util.read_text(pub).strip()
+    conf = fleet.resolve_path("secrets/devices/%s.conf" % name)
+    if not os.path.isfile(conf):
+        raise KiwiError("there is no device called %s" % name)
+    key = wgeasy.private_key(util.read_text(conf))
+    if not key:
+        raise KiwiError("%s: its config has no key to tell it by" % name)
+    return wgeasy.public_key(key)
+
+
+def device_seen(fleet, name, run=None):
+    """{master: when the device last shook hands with its VPN server (seconds since the epoch), 0: never, None: the
+    master did not answer}. The add-a-device page's live row asks this until the phone is on (backlog 83)."""
+    run = run or remote.run
+    key = device_public_key(fleet, name)
+    out = {}
+    for m in fleet.masters():
+        try:
+            said = run(remote.reach(m), SEEN_SH % shlex.quote(key), timeout=30).decode(errors="replace").split()
+        except KiwiError:
+            out[m.name] = None
+            continue
+        out[m.name] = int(said[0]) if said and said[0].isdigit() else 0
+    return out
+
+
 def cmd_device(args):
-    """`device add|remove NETWORK NAME` and `device qr FILE`: the word list's names (8 Dec 2026) for
-    `enroll`, `enroll --remove` and `qr`, which keep working."""
+    """`device add|remove NETWORK NAME`, `device seen NETWORK NAME` and `device qr FILE`: the word list's names
+    (8 Dec 2026) for `enroll`, `enroll --remove` and `qr`, which keep working."""
+    if args.action == "seen":
+        if not args.name:
+            raise KiwiError("which device? kiwi-server device seen <network> <name>")
+        fleet, _roles, _ms = load(args)
+        seen = device_seen(fleet, args.name.strip().lower())
+        if args.porcelain:
+            print(json.dumps({"name": args.name, "seen": max([t for t in seen.values() if t] or [0]), "masters": seen}))
+            return 0
+        for m, t in seen.items():
+            util.say("%s on %s: %s" % (args.name, m, "no answer" if t is None else "not seen yet" if not t
+                                       else "last handshake %d s ago" % max(0, int(time.time()) - t)))
+        return 0
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
         return cmd_qr(args)
@@ -9093,6 +9142,7 @@ USAGE = """kiwi-server — scripts, configs and install media for the machines o
   kiwi-server device add|remove <network> <name> [--group G] [--split] [--public-key KEY] [--qr]
                                                 a device (a phone, tablet, laptop or router) on the VPN, through the
                                                 master's wg-easy; a node's config goes to secrets/ (old name: enroll)
+  kiwi-server device seen <network> <name>      when a device last shook hands with each master's VPN server
   kiwi-server device qr <file> [--png|--svg]    a device's WireGuard config as a QR code, for the Kiwi app or the
                                                 WireGuard app (old name: qr)
   kiwi-server control push|pull <network>       the network data to the control node, or back (encrypted)
@@ -9552,8 +9602,9 @@ def build_parser():
                        help="print the WireGuard config as a QR code, for the Kiwi app (or the WireGuard app on a device without it)")
 
     s = sub("device", cmd_device)
-    s.add_argument("action", choices=["add", "remove", "qr"],
-                   help="add, remove: a device on the VPN (old name: enroll, enroll --remove); qr: a WireGuard config as a QR code (old name: qr)")
+    s.add_argument("action", choices=["add", "remove", "qr", "seen"],
+                   help="add, remove: a device on the VPN (old name: enroll, enroll --remove); qr: a WireGuard config as a QR code (old name: qr); "
+                        "seen: when it last shook hands with each master's VPN server")
     s.add_argument("fleet", metavar="network", help="the fleet file; qr: the device's WireGuard config")
     s.add_argument("name", nargs="?", help="add, remove: a machine of the network, or a device's name")
     peer_options(s, True)

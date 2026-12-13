@@ -2145,6 +2145,14 @@ setTimeout(look,3000)})()</script>
 {{ qr_steps(made.name, qr, made.kind == "phone") }}
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ made.name }}"><button>Download config ({{ made.name }}.conf)</button></form>
 <p class="warn small">Whoever has this QR code or WireGuard config is on your VPN as {{ made.name }}. Do not send it around.</p>
+{% if not made.invite %}<p class="row" id="vpn-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} on the VPN…</span></span></p>
+<script>(function(){var w=document.getElementById('vpn-wait');if(!w||!window.fetch)return;w.hidden=false;var n=w.dataset.name,
+t=w.querySelector('.dot+span'),d=w.querySelector('.dot'),end=Date.now()+20*60000;
+function look(){fetch('/api/devices/'+encodeURIComponent(n)+'/seen',{credentials:'same-origin',headers:{'Accept':'application/json'}})
+.then(function(r){return r.ok?r.json():null}).then(function(j){if(j&&j.seen>0){t.textContent=n+' is on the VPN.';d.className='dot ok';return}
+if(Date.now()<end)setTimeout(look,5000);else{t.textContent=n+' is not on the VPN yet. Its QR code still works.';d.className='dot warn'}})
+.catch(function(){if(Date.now()<end)setTimeout(look,10000)})}
+setTimeout(look,3000)})()</script>{% endif %}
 {% if not made.invite %}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add{{ "?kind=phone" if made.kind == "phone" else "" }}">Add another</a></div>{% endif %}</div>
 {% if made.invite %}{{ invite_card(made.name, made.invite) }}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div>{% endif %}{% endif %}
 {% elif not kind %}<div class="tiles">{% for k, title, text in aw.KINDS %}<a class="tile" href="/add?kind={{ k }}"><b>{{ title }}</b><span>{{ text }}</span></a>{% endfor %}</div>
@@ -6853,6 +6861,17 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"removed": name, "controllers": controller_rows(who)}
+
+    @app.get("/api/devices/{name}/seen")
+    def api_device_seen(request: Request, name: str):
+        """{name, seen, masters}: when a device last shook hands with each master's VPN server (seconds since the
+        epoch; 0: not yet), for the live row "waiting for NAME on the VPN" on the last step of adding it."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        got = control.device_seen(name.strip().lower())
+        if got is None:
+            return JSONResponse({"error": "there is no device called %s, or its master does not answer" % name}, status_code=404)
+        return JSONResponse(got, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/devices/{name}")
     def api_device(request: Request, name: str):

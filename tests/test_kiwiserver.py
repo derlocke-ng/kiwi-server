@@ -18288,6 +18288,49 @@ class TestWeb(WebBase):
             code, out, _ = ask("PUT", "/api/devices/annas-phone", "tok", {"split": False})
             self.assertEqual((code, changed), (200, [("annas-phone", False, "phone")]))
 
+    def test_the_last_step_of_adding_a_phone_waits_for_it_on_the_vpn(self):
+        """Backlog 83: after the QR code, the page shows "Waiting for NAME on the VPN…" until the phone's first
+        handshake with a master's VPN server (kiwi-server device seen; GET /api/devices/NAME/seen)."""
+        import types
+        import urllib.request
+        import urllib.error
+        # the CLI's part: each master asked for that one public key; one that does not answer is None
+        m1, m2 = types.SimpleNamespace(name="sorbet"), types.SimpleNamespace(name="crumble")
+        fleet = types.SimpleNamespace(masters=lambda: [m1, m2])
+        asked = []
+
+        def run(tgt, script, timeout=None):
+            asked.append((tgt, script))
+            if tgt == "admin@crumble":
+                raise KiwiError("no answer")
+            return b"1796000000\n"
+        with mock.patch.object(cli, "device_public_key", lambda f, n: "pub+key/="), \
+                mock.patch.object(cli.remote, "reach", lambda h: "admin@" + h.name):
+            self.assertEqual(cli.device_seen(fleet, "annas-phone", run=run), {"sorbet": 1796000000, "crumble": None})
+        self.assertIn("latest-handshakes", asked[0][1])
+        self.assertIn("-v k=pub+key/= ", asked[0][1])                # its public key only
+        self.assertNotIn("dump", asked[0][1])                         # never the keys of the others
+        # the control node's part: asked through the CLI, kept 10 s
+        answer = {"name": "annas-phone", "seen": 1796000000, "masters": {"sorbet": 1796000000}}
+        self.c.kiwi = [sys.executable, "-c", "import json; print(json.dumps(%r))" % answer]
+        with mock.patch.object(self.c, "devices", lambda: ["annas-phone"]), mock.patch.object(self.c, "locked", lambda: False):
+            self.assertEqual(self.c.device_seen("annas-phone"), answer)
+            self.c.kiwi = [sys.executable, "-c", "raise SystemExit(1)"]
+            self.assertEqual(self.c.device_seen("annas-phone"), answer)          # kept: a page asks every 5 s
+            self.assertIsNone(self.c.device_seen("nobody"))
+
+            def ask(path, token=None):
+                req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + token} if token else {})
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.loads(r.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read() or b"{}")
+            with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+                self.assertEqual(ask("/api/devices/annas-phone/seen")[0], 401)
+                self.assertEqual(ask("/api/devices/annas-phone/seen", "tok"), (200, answer))
+                self.assertEqual(ask("/api/devices/nobody/seen", "tok")[0], 404)
+
     def test_a_phone_sends_its_own_public_key(self):
         """docs/design/phone-vpn.md: the Kiwi app makes the phone's WireGuard key and sends the public half with the
         device's name. The masters take it (enroll --public-key); the config that comes back has an empty PrivateKey

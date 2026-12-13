@@ -16,6 +16,11 @@
 - **`client add` (desktop add) on a computer goes to the control node** when the network has one (backlog 5, step 2):
   there it is Add on the page (POST /api/add: desktop or managed, its group, its traffic, with or without its VPN), and
   the join code for Kiwi Agent comes back; the copy here follows by a pull.
+- **The control node makes the network's zone** (backlog 4, engine step 3; docs/design/names.md): every name under
+  the network's domain in one file, with its address on each master, its LAN address and site, and whether it
+  answers on the mesh only; the moving names, `dns.extra_records` and the linked networks' TXT records too, no
+  public name. It is made with the pieces and offered to the masters and gateways as a signed `names` line, beside
+  their `want` line. No machine uses it yet: the agents pass over that line, and nothing else changes.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

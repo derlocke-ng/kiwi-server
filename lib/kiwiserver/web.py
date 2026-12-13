@@ -5904,6 +5904,13 @@ def make_app(control: Control):
                     want = None
                 if want:
                     lines.append(want)
+                # a master or a site's gateway: the network's zone, the third piece (zone.py)
+                try:
+                    names = await run_in_threadpool(control.names_line, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError):
+                    names = None
+                if names:
+                    lines.append(names)
             return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
 

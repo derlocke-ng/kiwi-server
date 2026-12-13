@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`remove` on a computer goes to the control node** when the network has one (backlog 5, the control node's data
+  as the truth, step 2): it runs there as the page's Remove does, and the copy here is not edited (it comes back
+  with what changed). Without a control node, or on it, nothing changes.
 - **`mtu --write` on a computer is measured and written on the control node** when the network has one (backlog 5,
   step 2), as the page's button does; `--master` or `--ssh` keep it on this computer.
 

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: hub
   title: Hub (kiwi-framework)
-  version: 1.2.2
+  version: 1.3.0
   description: "A hub built on kiwi-framework (Armory, or your fork) as a container behind the reverse proxy at hub.<hostname>: its relays, policy and public area set here, so a private hub inside the VPN, a semi-public one with a public chat, or a public one come from the same image"
   category: productivity
   node_types: [master, node]
@@ -144,5 +144,5 @@ settings:
   - key: image
     group: Advanced
     label: Image
-    help: "A distribution built with kiwi-framework's container/Dockerfile. Armory's is the default; a fork publishes its own."
-    default: ghcr.io/derlocke-ng/armory:latest
+    help: "A distribution built with kiwi-framework's container/Dockerfile. Armory's is the default, pinned by its digest; a fork publishes its own. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: ghcr.io/derlocke-ng/armory:latest@sha256:7272c1da535919ef4a9a5896326a7ce2f25577688efb6626bf744634810c7d24

@@ -2,9 +2,16 @@
 
 ## Unreleased
 
+- Docs: engine.md, clients.md and disks.md say what is built (backlog 54).
 - **A ⋮ menu on the page no longer cuts long lines** (backlog 25): a line that did not fit ran out past the menu's
   edge ("Update…" on a machine: "…a reboot where one waits"). Lines wrap now, and the menu keeps its width.
-- Docs: engine.md, clients.md and disks.md say what is built (backlog 54).
+- **kiwi-modules 0.174.0 and 0.175.0, kiwi-stack 0.9.60 and 0.9.61** (backlog 7, 11, 72, 76, 85): every app's
+  image pinned, and a weekly check proposes newer ones; nginx, Pi-hole and the VPN server killed and started again
+  when they stay unhealthy, the relay has a health check; no daily VPN restart on a node whose tunnel goes to the
+  network's own master (the timer that was there goes); one image that cannot be pulled no longer stops the rest of
+  a stack's start.
+- Old job files are swept before a job's end is written, so whoever sees the job ended sees them gone (a test caught
+  the moment between, under load).
 
 ## 2.355.0 — Kiwi over the LAN, power on and apply over IP for Kiwi
 

@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: paperless
   title: Documents (Paperless)
-  version: 1.1.0
+  version: 1.2.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -154,8 +154,8 @@ settings:
     default: {}
   - key: image
     group: Advanced
-    help: "The container image of Paperless, pinned by tag. Change it to try another version or to pin a newer one. The default, latest, follows each new release."
-    default: ghcr.io/paperless-ngx/paperless-ngx:latest
+    help: "The container image of Paperless, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: ghcr.io/paperless-ngx/paperless-ngx:3.6.0
   - key: db_image
     group: Advanced
     help: "The container image of Paperless's database, PostgreSQL, pinned by tag. Change it to try another version or to pin a newer one. A new PostgreSQL major version cannot open the old one's data."

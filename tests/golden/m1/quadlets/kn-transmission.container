@@ -6,7 +6,7 @@ After=kn-vpn-client.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=lscr.io/linuxserver/transmission:latest
+Image=lscr.io/linuxserver/transmission:4.1.5-r0-ls374
 ContainerName=kn-transmission
 Network=container:kn-vpn-client
 AutoUpdate=registry

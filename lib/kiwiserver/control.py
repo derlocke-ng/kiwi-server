@@ -2538,8 +2538,8 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
+                self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
                 self._write(meta)
-                self._sweep_jobs()
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
                         selfupdate.ended(self.dir, time.time())

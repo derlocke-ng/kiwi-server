@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: sftp
   title: File transfer (SFTP)
-  version: 1.0.0
+  version: 1.1.0
   description: "An SFTP server on its own port for fetching downloads from the LAN or the VPN"
   category: storage
   node_types: [node]
@@ -74,5 +74,5 @@ settings:
     default: ""
   - key: image
     group: Advanced
-    help: atmoz/sftp or a fork of it (jmcombs/sftp adds arm64) — both read /etc/sftp/users.conf.
-    default: docker.io/jmcombs/sftp
+    help: "atmoz/sftp or a fork of it (jmcombs/sftp adds arm64) — both read /etc/sftp/users.conf. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557ec95cb7b4d3ac44a0274d8166475

@@ -665,12 +665,23 @@ def machine_overview(m):
         parts.append({"kind": "slot", "name": "next-step", "title": "Next step"})
     if m["problems"]:
         parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
-    # the control page's own: Power on for one that sleeps, Apply over an IP address it types, Install and reboot now
-    parts.append({"kind": "slot", "name": "extras", "where": "page"})
+    # Power on for one that sleeps, Apply over an IP address, Install and reboot now: shared rows now, so Kiwi has them
+    # too (the research of 13 Dec 2026, D7; they were the page's own HTML)
+    if m["state"] == "asleep":
+        parts.append(group("", [row(word("asleep"), fit(capital((m["notes"] or [""])[0]), TEXT_LIMITS["sub"])[0],
+                                    buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if m["wol"] else [])]))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
-                                           buttons=[button("Apply over IP address…", "apply-at:%s" % name)])]))
+                                           buttons=[button("Apply over IP address…", "apply-at:%s" % name)])], where="app"))
+        addr = str(m.get("address") or "")
+        parts.append({"kind": "form", "title": "Address", "do": "apply-at:%s" % name, "where": "page",
+                      "info": "Its name does not resolve from here, and no other address of it is on record. Applied once "
+                              "over its IP address, the control node remembers that address.",
+                      "submit": button("Apply over IP address", "apply-at:%s" % name),
+                      "fields": [{"name": "at", "label": "IP address", "hint": "192.168.1.30", "required": True,
+                                  "value": addr.split("/")[0] if addr and addr != "dhcp" else "",
+                                  "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
     # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
@@ -706,6 +717,9 @@ def machine_overview(m):
     if m["ok"] and fw:
         rows.append(row("Install firmware updates…", fit("fwupd offers %s" % fw["list"], TEXT_LIMITS["sub"])[0],
                         go="firmware:%s" % name, act=True))         # (what restarts: in its question)
+        if fw.get("needs_restart"):     # the same, and it reboots at once to finish them
+            rows.append(row("Install and reboot now…", fit(str(fw.get("now") or ""), TEXT_LIMITS["sub"])[0],
+                            go="firmware-now:%s" % name, act=True))
     parts.append(group("Actions", rows))
     menu = [label.rstrip("…") for _k, label, _l, _s in areas.MACHINE_MENU]
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})

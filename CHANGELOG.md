@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Power on, Apply over IP address and Install and reboot now are shared rows** (the research of 13 Dec 2026, D7;
+  Kiwi's session): they were the control page's own HTML, so Kiwi had none of them. Now in a machine's Overview on
+  the page, in Kiwi and in Kiwi Server; Apply over IP address is a form with its address.
+
 ## 2.354.0 — updates said and by themselves, Update for one, agents over the LAN
 
 - **A machine's agent reaches the control node over the LAN too** (kiwi2, 13 Dec 2026: crumble-b, the standby

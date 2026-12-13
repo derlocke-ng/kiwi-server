@@ -300,6 +300,23 @@ class PlacesTest(unittest.TestCase):
         m["luks_kept"] = False
         self.assertNotIn("machine:luks:%s" % m["name"], [e["do"] for e in ui.machine_place(net, m["name"])["menu"]])
 
+    def test_power_on_apply_over_ip_and_reboot_now_are_shared_rows(self):
+        """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
+        own HTML; Kiwi had none of them. Shared rows now; Apply over IP address a form with its `at` on the page's side."""
+        net = made_up_net(checked=1)
+        m = dict(net["machines"][0], state="asleep", wol=True, notes=["suspended until 07:00"])
+        rows = [r for p in ui.machine_overview(m) if p["kind"] == "group" for r in p["rows"]]
+        self.assertIn(("Suspended", "Suspended until 07:00", ["run:wake:%s" % m["name"]]),
+                      [(r["title"], r.get("sub"), [b["do"] for b in r.get("buttons") or []]) for r in rows])
+        m = dict(net["machines"][0], answered=True, ok=False, output="ssh: could not resolve hostname x", address="192.168.1.30/24")
+        parts = ui.machine_overview(m)
+        form = next(p for p in ui.for_side(parts, "page") if p["kind"] == "form")
+        self.assertEqual((form["do"], form["fields"][0]["name"], form["fields"][0]["value"]), ("apply-at:%s" % m["name"], "at", "192.168.1.30"))
+        self.assertTrue(any(p.get("title") == "Address" for p in ui.for_side(parts, "app") if p["kind"] == "group"))
+        m = dict(net["machines"][0], ok=True, firmware={"list": "BIOS 1.2", "needs_restart": True, "now": "it reboots at once"})
+        acts = [r.get("go") for p in ui.machine_overview(m) if p["kind"] == "group" and p.get("title") == "Actions" for r in p["rows"]]
+        self.assertIn("firmware-now:%s" % m["name"], acts)
+
     def test_a_boot_key_not_on_record_has_its_own_banner(self):
         """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key not on record; its page said Unreachable."""
         m = {"name": "crumble-b", "locked": False, "answered": True, "ok": False, "state": "down", "wol": False, "last_seen": 0,

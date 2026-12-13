@@ -2888,6 +2888,35 @@ class Control:
             return None
         return got if all(isinstance(got.get(k), str) and got.get(k) for k in ("client", "secret", "issuer")) else None
 
+    def admin_client(self):
+        """The control page's own client at the network's accounts ({client, secret, issuer}), for the admins by their
+        account (`kiwi-server accounts <fleet> connect <this node> control-page`); None before, or while locked (the
+        store opens with the page's password, never with an account)."""
+        me = os.environ.get("KIWI_CONTROL_HOST") or ""
+        if self.locked() or not HOST.match(me):
+            return None
+        try:
+            with open(os.path.join(self.fleet_dir, "secrets", "accounts", "%s-control-page.json" % me)) as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return got if got.get("client") and got.get("secret") and got.get("issuer") else None
+
+    def admin_back(self):
+        """Where the accounts send an admin back to: the control page's own name (control.<its machine's name>)."""
+        me = os.environ.get("KIWI_CONTROL_HOST") or ""
+        hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
+        return "https://control.%s/login/back" % hn if hn else ""
+
+    def login_person(self, person, address="?"):
+        """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
+        names them, account:<name>. Only while the store is open."""
+        if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
+            return None
+        who = "account:" + person
+        self.audit(who, "login", address=address)
+        return self._token(who, int(self.clock()))
+
     def play_ca(self):
         return os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.pem")
 

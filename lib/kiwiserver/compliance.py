@@ -626,7 +626,9 @@ def checked(fleet, roles, ms):
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
     audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
-    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit)
+    acc = fleet.resolve_path("secrets/accounts")
+    people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
+    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
     return {"checks": found, "score": conformity.score(found)}
 
 

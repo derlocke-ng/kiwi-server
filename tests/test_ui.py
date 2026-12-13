@@ -273,6 +273,19 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_a_machines_luks_password_is_shown_on_asking(self):
+        """The research of 13 Dec 2026: no surface showed a machine's LUKS password, the one thing that opens its disk at
+        its screen. A group with Show where one is on record; the password itself is in no place (Kiwi asks the API)."""
+        net = made_up_net(checked=1)
+        m = net["machines"][0]
+        m["luks_kept"] = True
+        parts = ui.machine_overview(m)
+        g = next(p for p in parts if p.get("title") == "LUKS password")
+        self.assertEqual((g["secret"], [b["do"] for b in g["rows"][0]["buttons"]]),
+                         ("/api/hosts/%s/luks-password" % m["name"], ["luks:%s" % m["name"]]))
+        m["luks_kept"] = False
+        self.assertFalse(any(p.get("title") == "LUKS password" for p in ui.machine_overview(m)))
+
     def test_a_boot_key_not_on_record_has_its_own_banner(self):
         """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key not on record; its page said Unreachable."""
         m = {"name": "crumble-b", "locked": False, "answered": True, "ok": False, "state": "down", "wol": False, "last_seen": 0,

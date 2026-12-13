@@ -1650,6 +1650,8 @@ def cmd_list(args):
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": unlock._way(h), "unlock_ssh": bool(h.cfg["unlock"].get("ssh")) and unlock.debian_like(h),
+                     # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
+                     "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.current_key(h)),
                      "vpn_ip": mesh_ip,
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),

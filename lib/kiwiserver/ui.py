@@ -229,6 +229,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "notes": said.get("notes") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
+            "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None}
 
@@ -656,6 +657,11 @@ def machine_overview(m):
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
                                            buttons=[button("Apply over IP address…", "apply-at:%s" % name)])]))
+    if m.get("luks_kept"):
+        # for its screen, when nothing else can open it (the research of 13 Dec 2026: no surface showed it). Shown on
+        # asking, each time in the audit log; a controller keeps it in no place (secret: Kiwi asks the API)
+        parts.append(group("LUKS password", [row("Show", "Each time is in the audit log", buttons=[button("Show", "luks:%s" % name)])],
+                           info=MACHINE_LUKS_INFO, secret="/api/hosts/%s/luks-password" % name))
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
     if notes:
         parts.append(group("Details", [note_row(t) for t in notes]))
@@ -1534,6 +1540,8 @@ ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting"
 DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                   "master, unless the group names another), and through the other while that one is unreachable. Its "
                   "machine agent moves it.")
+MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "
+                     "Keep it where you would keep a house key.")
 DESK_LUKS_INFO = "NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password."
 
 

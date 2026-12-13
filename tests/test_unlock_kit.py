@@ -53,6 +53,12 @@ class UnlockKitTest(Base):
         f.hosts["damson"].target = "coreos"                               # (no password over SSH there: no line)
         self.assertEqual(len(unlock.authorized_lines(f.hosts["damson"])), 1)
 
+    def test_which_dropbear_offers_a_hybrid_post_quantum_key_exchange(self):
+        self.assertTrue(unlock.pq_kex("2025.89"))           # mlkem768x25519
+        self.assertTrue(unlock.pq_kex("2022.83"))           # sntrup761x25519 (Debian 12)
+        self.assertFalse(unlock.pq_kex("2020.81"))          # Debian 11: none
+        self.assertIsNone(unlock.pq_kex(""))                # not known yet
+
     def test_the_kit_holds_what_an_unlock_needs_and_says_when_it_is_ready(self):
         f = self.network()
         h = f.hosts["damson"]
@@ -67,11 +73,14 @@ class UnlockKitTest(Base):
         self.assertNotEqual(changed["sum"], kit["sum"])                  # its key came: Kiwi fetches the kit again
         self.assertFalse(changed["machines"][0]["ready"])                # not in the boot system yet
         ran = []
-        with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: ran.append(data) or (BOOT + "\n").encode()):
+        with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: ran.append(data) or
+                               ("updated\n%s\ndropbear 2025.89\n" % BOOT).encode()):
             unlock._initramfs_ssh(h, "core@damson")                      # an apply, or the boot-keys job
         self.assertIn(PHONE.encode(), ran[0])                            # the line reached its authorized_keys
         ready = unlock.kit(f, "phone")
         self.assertTrue(ready["machines"][0]["ready"])
+        # its boot system's dropbear offers a hybrid post-quantum key exchange (Kiwi takes no other, 13 Dec 2026)
+        self.assertEqual((ready["machines"][0]["dropbear"], ready["machines"][0]["pq"]), ("2025.89", True))
         self.assertFalse(unlock.kit(f, "tablet")["machines"][0]["ready"])            # another controller: not its key
         self.assertEqual(unlock.kit(f, "phone")["sum"], ready["sum"])    # the same again: the same sum (not the time)
         unlock.set_controller_key(f, "phone", OTHER)                     # a new key: not ready until it is written

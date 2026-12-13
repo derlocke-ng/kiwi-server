@@ -5,6 +5,17 @@
 - **kiwi-modules 0.168.0**: backup 1.3.1, a backup server that does not answer is not "nothing stored" (a rebuilt
   machine no longer marks itself restored without restoring, and backs up its empty state on top), and the GHCR
   copies of Docker Hub's images cover a master and the usual parts.
+- **Stop for a running job** (the research of 13 Dec 2026: a job has no time limit, and one that hung held every other
+  job, the look and the RAM masters' watch until someone went to a console): the job page has *Stop*, controllers
+  `POST /api/jobs/ID/stop`. Its whole process group ends (an ssh it started too), gently, then for good after 10
+  seconds; the job reads "stopped" and offers *Retry* for the machines left. Each stop is in the audit log.
+- **The unlock kit says which boot systems Kiwi can talk to**: an apply records the dropbear version of each Debian
+  or Armbian boot system, and the kit says per machine `dropbear` and `pq` (a hybrid post-quantum key exchange:
+  sntrup761x25519 since 2022.83, mlkem768x25519 since 2025.88; Kiwi's SSH takes no other). `GET /api/unlock` lists
+  the boot systems without one in `kit.no_pq`.
+- **A machine's LUKS password on asking** (the research of 13 Dec 2026: no surface showed it, the one thing that
+  opens its disk at its screen when nothing else can): its overview has *LUKS password*, *Show*, on the page, in Kiwi
+  and in Kiwi Server; the page and Kiwi ask the control node, which writes each time into the audit log.
 - **The unlock kit, the control node's side** (the owner, 13 Dec 2026: the one machine at home, also the control node,
   waited at boot and neither the page nor Kiwi could open it; docs/design/unlock-kit.md): a controller gives its own
   SSH key for the boot systems (`POST /api/unlock/key`; the command `unlock` only, written there at once by the new

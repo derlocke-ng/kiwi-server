@@ -313,6 +313,8 @@ class Control:
         self.lock = Gate()                    # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
+        self._procs = {}                      # a running job's id -> its process (Stop: control.stop)
+        self._stopped = {}                    # a job's id -> who stopped it
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
@@ -2332,9 +2334,19 @@ class Control:
                         fh.write(refuse + "\n")
                         rc = 1
                     else:
-                        feed = {"input": (secret + "\n").encode()} if secret is not None else {"stdin": subprocess.DEVNULL}
-                        rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
-                                            **feed).returncode
+                        # its own process group: Stop ends it and whatever it started (ssh, age), not this node
+                        proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
+                                                stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
+                                                start_new_session=True)
+                        self._procs[meta["id"]] = proc
+                        try:
+                            if secret is not None:
+                                proc.communicate((secret + "\n").encode())
+                            rc = proc.wait()
+                        finally:
+                            self._procs.pop(meta["id"], None)
+                        if meta["id"] in self._stopped:
+                            fh.write("\nstopped by %s\n" % self._stopped[meta["id"]])
                 except OSError as e:
                     fh.write("could not start: %s\n" % e)
                     rc = 127
@@ -2358,7 +2370,8 @@ class Control:
                 if meta["action"] == "erase":
                     self._accounts_kept = {}        # the Accounts page asks anew
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
-                meta.update(state="ok" if rc == 0 else "failed", ended=self.clock(), rc=rc)
+                meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
+                            ended=self.clock(), rc=rc)
                 self._write(meta)
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
@@ -2937,7 +2950,9 @@ class Control:
         kit = self._kit(name)
         return {"sum": kit["sum"], "key": name in unlock.controller_keys(config.Fleet.load(self.fleet_path)),
                 "ready": [m["name"] for m in kit["machines"] if m["ready"]],
-                "waits": [m["name"] for m in kit["machines"] if not m["ready"]]}
+                "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
+                # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
+                "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False]}
 
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
@@ -3167,6 +3182,15 @@ class Control:
         from . import clientagent, config, machtable
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
+
+    def machine_password(self, name):
+        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""
+        from . import config, luks, unlock
+        fleet = config.Fleet.load(self.fleet_path)
+        h = fleet.hosts.get(name)
+        if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
+            return None
+        return luks.current_key(h) or None
 
     def desk_password(self, name):
         """A desktop's LUKS password, when the network keeps it; None when its person does."""
@@ -3595,6 +3619,33 @@ class Control:
                 self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                            result="restarted", **({"left": left} if left else {}))
 
+    STOP_WAIT = 10          # seconds a stopped job gets to end by itself before it is killed
+
+    def stop(self, jid, user="admin"):
+        """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
+        watch, and only a console ended it): its whole process group, gently, then for good after STOP_WAIT seconds.
+        What it changed until then stays; its machines say it at their next look. True when it was running."""
+        proc = self._procs.get(jid)
+        if proc is None or proc.poll() is not None:
+            return False
+        self._stopped[jid] = user
+        meta = self.job(jid) or {}
+        self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return True
+
+        def hard():
+            try:
+                proc.wait(self.STOP_WAIT)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+        threading.Thread(target=hard, daemon=True).start()
+        return True
+
     def summary(self, meta):
         from . import jobsummary
         try:
@@ -3603,7 +3654,7 @@ class Control:
         except OSError:
             lines = []
         return jobsummary.summarize(meta.get("hosts") or [], lines,
-                                    meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
+                                    "failed" if meta.get("state") == "stopped" else meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
 
     def _keep(self, meta):
         """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""

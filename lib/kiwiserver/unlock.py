@@ -176,6 +176,7 @@ if [ "$(cat $h 2>/dev/null)" != "$hook" ]; then
 fi
 [ -z "$changed" ] || { update-initramfs -u >/dev/null 2>&1; echo updated >&2; }
 dropbearkey -y -f $d/dropbear_ed25519_host_key | grep '^ssh-ed25519' | cut -d' ' -f1,2
+v=$(dropbear -V 2>&1 | grep -o 'v[0-9][0-9.]*' | head -1); echo "dropbear ${v#v}"
 '''
 
 # The same on CoreOS: dracut-sshd, layered, with a host key of its own since the boot
@@ -900,6 +901,16 @@ def authorized_line(host):
 # in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
 CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store
 CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: [key prints its boot system has]}
+BOOT_DROPBEAR = "secrets/boot_dropbear.json"                          # {machine: dropbear's version in its boot system}
+# Kiwi's SSH takes hybrid post-quantum key exchange only (the owner, 13 Dec 2026: "post quantum+asymmetric algos
+# combined"): sntrup761x25519-sha512 since dropbear 2022.83 (Debian 12), mlkem768x25519-sha256 since 2025.88
+PQ_DROPBEAR = (2022, 83)
+
+
+def pq_kex(version):
+    """Does a dropbear of this version ("2025.89") offer a hybrid post-quantum key exchange? None: not known."""
+    m = re.match(r"(\d{4})\.(\d+)", str(version or ""))
+    return None if not m else (int(m.group(1)), int(m.group(2))) >= PQ_DROPBEAR
 _SSH_PUBLIC = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{60,80}={0,2}$")
 
 
@@ -970,6 +981,7 @@ def kit(fleet, controller):
     `sum` changes when anything in it does (not the time)."""
     mine = controller_keys(fleet).get(controller) or ""
     installed = _json_at(fleet, CONTROLLER_KEYS_IN)
+    versions = _json_at(fleet, BOOT_DROPBEAR)
     machines = []
     for h in fleet.hosts.values():
         try:
@@ -979,7 +991,9 @@ def kit(fleet, controller):
             continue
         machines.append({"name": h.name, "addresses": remote.addresses(h), "port": ssh_port(h), "host_key": _boot_key_of(h),
                          "password": luks.current_key(h),
-                         "ready": bool(mine) and key_print(mine) in (installed.get(h.name) or [])})
+                         "ready": bool(mine) and key_print(mine) in (installed.get(h.name) or []),
+                         # its boot system's dropbear, and whether it offers a hybrid post-quantum key exchange
+                         "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name))})
     machines.sort(key=lambda m: m["name"])
     total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
     return {"made": int(time.time()), "sum": total, "machines": machines}
@@ -1006,10 +1020,16 @@ def _initramfs_ssh(host, tgt, servers=None):
     keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
-    out = remote.run(tgt, script, keys)
-    key = out.decode(errors="replace").strip()
-    if not key.startswith("ssh-ed25519 "):
+    out = remote.run(tgt, script, keys).decode(errors="replace").splitlines()
+    key = next((ln.strip() for ln in out if ln.startswith("ssh-ed25519 ")), "")
+    if not key:
         raise KiwiError("%s: the initramfs has no SSH host key" % host.name)
+    said = next((ln.split(None, 1)[1].strip() for ln in out if ln.startswith("dropbear ") and len(ln.split()) > 1), "")
+    if said:                    # which key exchanges its boot system offers (the unlock kit's `pq`)
+        got = _json_at(host.fleet, BOOT_DROPBEAR)
+        if got.get(host.name) != said:
+            got[host.name] = said
+            util.write_text(host.fleet.resolve_path(BOOT_DROPBEAR), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
     path = _known_hosts(host)
     lines = util.read_bytes(path).decode().splitlines() if os.path.isfile(path) else []
     for address in remote.addresses(host):

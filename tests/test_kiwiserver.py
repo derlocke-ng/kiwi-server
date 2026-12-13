@@ -17375,8 +17375,18 @@ class TestWeb(WebBase):
             with mock.patch.object(self.c, "desk_password", lambda n: "pw-of-" + n):
                 code, out, h = call("/api/hosts/a/luks-password")
             self.assertEqual((code, out["place"], out["shown_once"][0]["code"], {k.lower(): v for k, v in h.items()}.get("cache-control")), (200, None, "pw-of-a", "no-store"))
-            with mock.patch.object(self.c, "desk_password", lambda n: None):
+            with mock.patch.object(self.c, "desk_password", lambda n: None), mock.patch.object(self.c, "machine_password", lambda n: None):
                 self.assertEqual(call("/api/hosts/a/luks-password")[0], 404)
+            # a machine's, as a person's computer's (the research of 13 Dec 2026: no surface showed it), logged
+            with mock.patch.object(self.c, "desk_password", lambda n: None), \
+                    mock.patch.object(self.c, "machine_password", lambda n: "disk-of-" + n):
+                code, out, h = call("/api/hosts/a/luks-password")
+            self.assertEqual((code, out["shown_once"][0]["code"], out["here"]), (200, "disk-of-a", "/hosts/a"))
+            self.assertEqual(out["shown_once"][0]["text"], __import__("kiwiserver.ui", fromlist=["ui"]).MACHINE_LUKS_INFO)
+            line = self.c.audit_tail(1)[0]
+            self.assertEqual((line["what"], line["hosts"]), ("LUKS password shown", ["a"]))
+            self.assertNotIn("disk-of-a", json.dumps(self.c.audit_tail(5)))
+            self.assertEqual(call("/api/hosts/a;b/luks-password")[0], 404)
             # and the page's form, with the token instead of a session
             with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or ["quiet"]):
                 code, _out, h = call("/hosts/a/quiet", form={"key": "disk-plain"})
@@ -23122,6 +23132,54 @@ class TestFirstRunPage(StoreBase):
         own = timeline.merge(log=[{"time": "2026-12-13T05:00:00+0000", "user": "anna", "what": "apply", "hosts": [a], "job": "j9",
                                    "result": "restarted"}])[0]
         self.assertEqual(own["state"], "ok")                                    # its own restart at its last step: done
+
+    def test_a_running_job_can_be_stopped(self):
+        """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the
+        RAM masters' watch; only a console ended it. Stop ends its whole process group, and the next job goes on."""
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        child = os.path.join(self.tmp, "child.pid")
+        # a job that hangs, with a child of its own (an ssh that waits for ever)
+        self.c.kiwi = [sys.executable, "-c", "import subprocess, sys, time\n"
+                       "if '--porcelain' in sys.argv: sys.exit(0)\n"         # (the look's own status: not this job)
+                       "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+                       "open(%r, 'w').write(str(p.pid)); time.sleep(600)" % child]
+        jid = self.c.start("status", [a], user="anna")
+        for _ in range(200):
+            if os.path.exists(child) and self.c.job(jid)["state"] == "running":
+                break
+            time.sleep(0.05)
+        pid = int(util.read_text(child))                                   # (before the next job writes its own)
+        after = self.c.start("status", [a], user="anna")                  # waits behind it
+        self.assertEqual(self.c.job(after)["state"], "waiting")
+        self.assertTrue(self.c.stop(jid, user="anna"))
+        for _ in range(400):
+            if self.c.job(jid)["state"] == "stopped":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.c.job(jid)["state"], "stopped")
+
+        def gone():         # (or a zombie nobody reaps: its parent went with it)
+            try:
+                with open("/proc/%d/stat" % pid) as fh:
+                    return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+            except OSError:
+                return True
+        for _ in range(300):                                               # its child went with it
+            if gone():
+                break
+            time.sleep(0.05)
+        self.assertTrue(gone())
+        self.assertIn("stopped by anna", self.c.log(jid, 0)[0])
+        line = [e for e in self.c.audit_tail(10) if e["what"] == "stopped a job"][-1]
+        self.assertEqual((line["user"], line["job"]), ("anna", jid))
+        self.assertFalse(self.c.stop(jid))                                 # not running any more
+        self.c.stop(after)
+        for _ in range(400):
+            if self.c.job(after)["state"] in ("ok", "failed", "stopped"):
+                break
+            time.sleep(0.05)
+        self.assertIn(self.c.job(after)["state"], ("ok", "failed", "stopped"))     # the next one ran
 
     def test_jobs_on_different_machines_run_side_by_side(self):
         cookie, _csrf = self.made()

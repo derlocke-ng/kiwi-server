@@ -449,7 +449,7 @@ class Form:
         if scope != "defaults":             # the page's "Only what papaya sets itself"
             self.only = Gtk.CheckButton(active=bool(getattr(win, "settings_only_set", False)), margin_start=10, margin_end=6,
                                         margin_top=6, margin_bottom=8,
-                                        tooltip_text="Hides what this machine takes from Settings for every machine")
+                                        tooltip_text="Hides what this machine takes from Defaults")
             self.only.set_child(Gtk.Label(label="Only what %s sets itself" % scope, wrap=True, xalign=0, max_width_chars=18,
                                           css_classes=["caption"]))
             self.only.connect("toggled", lambda *_: None if self.quiet else self.show_only(True))
@@ -657,7 +657,7 @@ class Form:
             # it sets nothing: all of it is shown. Ticked here, that is said and the choice is off; met on
             # the way from another machine, the choice stays for the next one
             if said:
-                self.win.toast("%s sets nothing itself: all of it is as for every machine" % self.scope)
+                self.win.toast("%s sets nothing itself: all of it comes from Defaults" % self.scope)
                 self.win.settings_only_set = False
             self.quiet = True
             self.only.set_active(False)
@@ -830,7 +830,7 @@ class Form:
                 exp.remove(r)
             rows.clear()
             inherited = self.current(field) is None and self.scope != "defaults"
-            exp.set_subtitle("%d groups%s" % (len(groups), ", as for every machine" if inherited else ""))
+            exp.set_subtitle("%d groups%s" % (len(groups), ", from Defaults" if inherited else ""))
             for name in sorted(groups):
                 g = groups[name] or {}
                 reach = g.get("reach", ["all"])
@@ -921,7 +921,7 @@ class Form:
         tv.get_buffer().set_text(to_text(field["type"], cur) if cur is not None else "")
         inh = self.inherited(field)
         if self.scope != "defaults" and inh:
-            exp.set_subtitle(esc("as for every machine: %s" % to_text(field["type"], inh).replace("\n", " · ")[:80], -1))
+            exp.set_subtitle(esc("from Defaults: %s" % to_text(field["type"], inh).replace("\n", " · ")[:80], -1))
         if cur is not None:
             exp.set_expanded(True)
 
@@ -1085,7 +1085,7 @@ class Form:
         threading.Thread(target=work, daemon=True).start()
 
     def documents_group(self):
-        """Documents for audits, as on the control page's Settings for every machine: drafts written
+        """Documents for audits, as on the control page's Defaults: drafts written
         from the network's file (kiwi-server compliance), saved as one zip where the person chooses."""
         g = Adw.PreferencesGroup(
             title="Documents for audits",
@@ -8480,7 +8480,7 @@ class Window(Adw.ApplicationWindow):
             self.content_title.set_title("Home")
             self.content_title.set_subtitle(self.checked_line())
         elif scope == "defaults":
-            self.content_title.set_title("Settings for every machine")
+            self.content_title.set_title("Defaults")
             self.content_title.set_subtitle("what a machine does not set itself")
         elif key:
             self.content_title.set_title(next((title for k, title, _p, _g in areasmod.keys() if k == key), key))
@@ -9717,7 +9717,7 @@ class Window(Adw.ApplicationWindow):
                     continue                # a machine's own (its hostname): found when one looks at a machine
                 where = "defaults" if kind == "defaults" else here
                 out.append(("setting", f["label"], "%s, %s" % (SECTION_LABELS.get(key, title),
-                                                               "of %s" % where if where != "defaults" else "for every machine"),
+                                                               "of %s" % where if where != "defaults" else "in Defaults"),
                             lambda section=section, where=where: self.open_settings(where, section)))
         return out
 

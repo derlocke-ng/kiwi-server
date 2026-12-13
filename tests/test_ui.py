@@ -379,7 +379,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(rows["quince"]["state"][:2], ("warning", "warn"))
         self.assertTrue(rows["anna-pc"]["desk"])
         self.assertEqual([b["label"] for b in t["buttons"]], ["Update network…", "Add machine"])
-        self.assertIn("Settings for every machine", [e["label"] for e in t["menu"]])
+        self.assertIn("Defaults", [e["label"] for e in t["menu"]])
         # a count is a filter, and a second click takes it out again
         down = next(c for c in t["counts"] if "unreachable" in c["label"])
         self.assertEqual(down["go"], "/machines?q=state%3Adown")

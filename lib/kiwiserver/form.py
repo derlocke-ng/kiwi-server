@@ -20,7 +20,7 @@ from .util import KiwiError
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
-             help="Empty: <name>.<domain>, the domain from Settings for every machine", default=""),
+             help="Empty: <name>.<domain>, the domain from Defaults", default=""),
         dict(path=("target",), type="enum", label="Operating system", options=[], default="ucore",
              help="What gets installed"),
         dict(path=("role",), type="enum", label="Role", options=[], default="bare",
@@ -76,9 +76,9 @@ BASE_GROUPS = [
         dict(path=("admin", "ssh_password_auth"), type="bool", label="Allow SSH password login", default=False, help="Off: SSH takes SSH keys only, the console password is for the console. On only while a machine has no SSH key yet"),
     ]),
     ("LAN", [
-        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the static IP address below, or the next free one from the static address pool in Settings for every machine"),
+        dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the static IP address below, or the next free one from the static address pool in Defaults"),
         dict(path=("network", "address"), type="string", label="Static IP address (CIDR)", default="",
-             help="192.168.1.20/24 — or leave empty and set a static address pool in Settings for every machine"),
+             help="192.168.1.20/24 — or leave empty and set a static address pool in Defaults"),
         dict(path=("network", "gateway"), type="string", label="Default gateway", default="", help="The router's address, e.g. 192.168.1.1. Only without DHCP"),
         dict(path=("network", "dns"), type="list", label="DNS servers", default=[], help="Space separated"),
         dict(path=("network", "site"), type="string", label="Site", default="home",

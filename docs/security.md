@@ -520,7 +520,7 @@ work. kiwi-server writes drafts of them from the fleet file, in German or in Eng
 | Verfahrensdokumentation | An outline after GoBD Rz. 151 ff. for the apps where tax-relevant documents commonly are (Paperless, Nextcloud). |
 | Machines and apps | Every machine with its kind, operating system, site and whether its disk is encrypted, and the apps of each. |
 
-On the control page they are under *Settings for every machine*, *Documents for audits*:
+On the control page they are under *Defaults*, *Documents for audits*:
 choose the language, then *Download*. In Kiwi Server they are in the same place, with *Save the
 documents…*. Both give one zip file. From a terminal:
 

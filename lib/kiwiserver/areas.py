@@ -15,7 +15,7 @@ NAV = (("/", "Home", "home", ""), ("/machines", "Machines", "server", ""), ("/se
        ("/backups", "Backups", "box", "Safety"), ("/recovery", "Recovery", "buoy", "Safety"),
        ("/unlock", "NBDE", "lock", "Safety"), ("/compliance", "Compliance", "shield", "Safety"),
        ("/controllers", "Controllers", "screen", "Safety"),
-       ("/activity", "Audit log", "pulse", "More"), ("/settings", "Settings", "sliders", "More"),
+       ("/activity", "Audit log", "pulse", "More"), ("/settings", "Defaults", "sliders", "More"),
        ("/modules", "Module sources", "stack", "More"), ("/help", "Help", "help", "More"))
 # what the + in the corner adds (the owner, 8 Dec 2026: "maybe use a nice popup menu and then ppl can choose what to
 # add"): one popup menu on the control page and in Kiwi Server, in this order and these words, each entry opening the

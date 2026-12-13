@@ -850,7 +850,7 @@ def machines(net, q="", now=None):
                          button("Add machine", "add:machine", "suggested")],
              "menu": [{"label": "Render every machine", "line": "Their files, to look at; nothing is applied", "do": "render-all"},
                       {"label": "Make all install media…", "line": "An install medium for every machine", "do": "build-all"},
-                      {"label": "Settings for every machine", "line": "Time zone, OS updates and what else they share",
+                      {"label": "Defaults", "line": "What every machine takes unless it sets its own",
                        "do": "/settings"}],
              "bar": {"hint": "Tick machines or desktops to act on several at once:",
                      "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
@@ -1774,19 +1774,19 @@ def help_place(version="", auto=None):
            ("…find the password of a service?", "Its machine's Logins",
             "They list each service's user name and show the password when you ask.", "Services", "/services"),
            ("…change a setting?", "Open the machine, then Settings",
-            "What all machines share is under Settings for every machine. Save and apply brings it to the machines.",
+            "What all machines share is under Defaults. Save and apply brings it to the machines.",
             "Settings", "/settings"),
            ("…restore something that broke?", "Recovery says what to press",
             "For an app's data, a lost machine, the master, a lost device or controller: what happens by itself and what "
             "to press. It also says now whether you could.", "Recovery", "/recovery"),
            ("…hand an auditor the documents?", "Documents for audits, in Settings",
-            "Under Settings for every machine: drafts of the measures, the record of processing, the crypto and backup "
+            "Under Defaults: drafts of the measures, the record of processing, the crypto and backup "
             "concepts, for your data protection officer or tax advisor to check and complete.", "Settings", "/settings"),
            ("…add a machine?", "Add machine, at the top of Machines", "It asks its kind, install method, preset and name.",
             "Add machine", "add:machine"),
            ("…get an unreachable machine back?", "Check that it is on and online",
             "A rented server: reboot it in its hosting provider's panel. Or the control node does: choose restart in the "
-            "runbook, Settings for every machine. It then powers a master unreachable for 15 minutes off and on, at most "
+            "runbook, in Defaults. It then powers a master unreachable for 15 minutes off and on, at most "
             "three times a day.",
             "Settings", "/settings")]
     rows = [row(q, expand=[row(a, lines=0, info=more, buttons=[button(label, do, "flat")])], mark=("question", str(i)))
@@ -2781,7 +2781,7 @@ def settings_index(base_groups, schemas, net, here="defaults"):
             if kind == "host" and here == "defaults":
                 continue                    # a machine's own (its hostname): found when one looks at a machine
             where = "defaults" if kind == "defaults" else here
-            out.append((f["label"], "%s, %s" % (SECTION_LABELS.get(key, title), "of %s" % where if where != "defaults" else "for every machine"),
+            out.append((f["label"], "%s, %s" % (SECTION_LABELS.get(key, title), "of %s" % where if where != "defaults" else "in Defaults"),
                         ("/settings?section=%s" % section) if where == "defaults" else "/hosts/%s?tab=settings&section=%s" % (where, section)))
     return out
 
@@ -2851,7 +2851,7 @@ def setting(f, host=None, typed=None, wrong=None):
         options = [{"value": "", "label": "Every machine: %s" % usual if usual else "Every machine"}] + options
     hint = ""
     if f.get("secret"):
-        hint = "set; empty keeps it" if f.get("set") else "set for every machine; empty keeps it" if f.get("inherited_set") else ""
+        hint = "set; empty keeps it" if f.get("set") else "set in Defaults; empty keeps it" if f.get("inherited_set") else ""
     elif kind in ("entry", "text", "multi") and here and inh:
         hint = "every machine: %s" % inh.replace("\n", " · ")
     elif kind in ("entry", "text") and f.get("placeholder"):
@@ -2926,7 +2926,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
             items.append({"key": "role", "title": "Role", "parts": parts})
     if advanced:
         items.append({"key": "base:Advanced", "title": "Advanced", "parts": advanced})
-    if not here:                    # what the control page's Settings for every machine has under them
+    if not here:                    # what the control page's Defaults has under them
         items.append({"key": "base:Documents", "title": "Documents for audits", "parts": [{"kind": "slot", "name": "documents",
                                                                                          "title": "Documents for audits"}]})
     if modules:
@@ -2985,7 +2985,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
         if any(not it.get("heading") for it in out):
             items = out
         else:
-            only, said = False, "%s sets nothing itself: all of it is as for every machine." % host
+            only, said = False, "%s sets nothing itself: all of it comes from Defaults." % host
     at = ""
     for it in items if wrong else ():      # what was wrong is shown: its section open
         if any((r.get("field") or {}).get("name") in wrong or any((x.get("field") or {}).get("name") in wrong for x in r.get("expand") or [])
@@ -2997,7 +2997,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
                       "do": "/hosts/%s?tab=settings%s" % (host, "" if only else "&only=set")} if here else None,
              "buttons": [button("Save", "settings-save:" + (host or ""), "suggested"),
                          button("Save and apply", "settings-apply:" + (host or ""))]}
-    return {"key": "settings", "title": "Settings of %s" % host if here else "Settings", "sub": "", "parts": [pages]}
+    return {"key": "settings", "title": "Settings of %s" % host if here else "Defaults", "sub": "", "parts": [pages]}
 
 
 def settings_saved(host, saved, running, error=""):

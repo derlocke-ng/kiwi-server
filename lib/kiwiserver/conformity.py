@@ -73,7 +73,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     short = logs is not None and dns is not None and logs <= 14 and dns <= 14
     add("logs", "Logs kept briefly", "ok" if short else "partly" if logs or dns else "open",
         "Logs %s, DNS %s" % ("%d days" % logs if logs else "unlimited", "%d days" % dns if dns else "91 days"),
-        [("DSGVO", "Art. 5 (1e)")], "privacy: logs_days and dns_days in the settings for every machine.", "/settings")
+        [("DSGVO", "Art. 5 (1e)")], "privacy: logs_days and dns_days in Defaults.", "/settings")
     # transport and cryptography
     proxies = [m["name"] for m in machines if m.get("public")]
     standard = [n for n in proxies if str(_set(hosts, n, "reverse-proxy").get("tls_profile") or "standard") != "bsi"]

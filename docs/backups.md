@@ -29,7 +29,7 @@ machines and the network backup goes to them, into
 kiwi-server backup ~/kiwi/fleet.yaml sorbet papaya
 ```
 
-With this in the settings for every machine, every successful render or build
+With this in *Defaults*, every successful render or build
 sends a network backup to those machines:
 
 ```yaml

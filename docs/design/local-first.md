@@ -68,7 +68,9 @@ at most a day. Decided the same evening (the owner's rules: secrets at rest, mac
   2026, after a review: secrets enforced, encryption for all). Its swap too: zram, encrypted or none; its RAM for
   the installers is `noswap` where the system takes it (after a re-review, same day).
 
-Not built: a button on the page and in the app, the files through the LAN's cache, ARM machines.
+Released in 2.339.0. Since 2.340.0 a machine's ⋮ has *Reinstall over the network…* on the control
+page and in Kiwi Server, and Kiwi has it too (kiwi-app 0.1.204). Not built: the files through the
+LAN's cache, ARM machines.
 
 Raspberry Pis do not PXE boot like PCs (their firmware netboots from TFTP on its own terms);
 a Pi starts from a disk image on an SD card.

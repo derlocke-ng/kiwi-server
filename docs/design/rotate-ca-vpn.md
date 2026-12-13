@@ -6,8 +6,8 @@ rotated before (`kiwi-server rotate`). This page adds the two that could not: th
 and each master's WireGuard key. Both matter when a controller is lost, and when an algorithm
 has to be swapped for another one.
 
-Status: designed, a first version built and tried on a made-up network of virtual machines
-(see [Tried](#tried) at the end). Not released.
+Status: built in 2.340.0, tried on a made-up network of virtual machines (see [Tried](#tried) at
+the end).
 
 ## The CA
 
@@ -48,7 +48,7 @@ window; the cross certificate covers it until then, and the finish waits for it.
 | Desktops | their next profile: the system's trust, and the CA the agent checks the control node with (agent 19) | none |
 | Controllers (Kiwi Server, `kiwi-server`) | every pull: the CA they check the control node with (`control/ca.pem`) | a controller that does not sync before *Finish* has to join again |
 | The control page | `/api/ca` shows both | none |
-| Kiwi app (Android) | not built: it keeps the CA of its join and checks a page's certificate by its first certificate only | pages inside the Kiwi app fail from step 2 on, until the Kiwi app fetches `/api/ca` again (a change in kiwi-app) |
+| Kiwi (the Android app) | `/api/ca` after each login, every half hour and when the registry names another CA; it takes a new CA only when the CA it trusts signed its cross certificate (kiwi-app 0.1.209) | a phone not opened during the whole overlap joins again |
 | Devices where a person imported `kiwiCA.pem` | by hand | they work through the cross certificate until *Finish* |
 | Linked networks | not built: their copy of this network's CA, and the certificates this network signed for their machines | a new link file before *Finish* |
 
@@ -89,7 +89,8 @@ looks after takes it by itself:
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
    agent that Kiwi Agent installed). One that reaches the control node gets new pieces or a new
-   profile with the new key anyway. A device with only a WireGuard app needs its new WireGuard
+   profile with the new key anyway. Kiwi does the same for its phone after 3 minutes without a
+   handshake (kiwi-app 0.1.211). A device with only a WireGuard app needs its new WireGuard
    config: its QR code on Devices. The control page lists those devices before the switch.
 4. **Finish,** a day after every machine and desktop answers through the new key, and the master
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
@@ -161,7 +162,7 @@ The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | -
 
 ## Open
 
-- The Kiwi app and linked networks, as in the table above.
+- Linked networks, as in the table above.
 
 ## Tried
 

@@ -1,9 +1,10 @@
 # Roadmap and known issues
 
 This page says where kiwi-server stands and what comes next. Its first two
-sections are the current picture (20 November 2026, kiwi-server 2.279.0). The
-sections after them are the roadmap as it grew from 2.4.0 on: the problems that
-were found and how each one was fixed, and the items as they were raised. They
+sections are the current picture (20 November 2026, kiwi-server 2.279.0; what
+was built until 2.355.0 is marked with its release). The sections after them
+are the roadmap as it grew from 2.4.0 on: the problems that were found and how
+each one was fixed, and the items as they were raised. They
 stay for their history. Where one of them has been built since, a note in
 italics says so. [CHANGELOG.md](https://github.com/derlocke-ng/kiwi-server/blob/main/CHANGELOG.md) has every release.
 The words this page uses are explained in [the glossary](words.md).
@@ -11,21 +12,29 @@ The words this page uses are explained in [the glossary](words.md).
 ## Where it stands
 
 - **Machines install themselves.** Fedora CoreOS, uCore and Debian from
-  unattended install media; Armbian boards adopted as they are (`adopt`); a
+  unattended install media; Armbian boards adopted as they are (`adopt`) or
+  installed from an encrypted disk image that kiwi-server builds (2.303.0); a
   server at netcup installed through its API (`vps`); a master that runs in RAM
   only (`target: coreos-ram`); a waiting machine from the starter stick; a
   machine at another site that comes onto the VPN by itself and is set up over
-  it (`install.over_vpn`). Machines at home wake by Wake-on-LAN and can be
+  it (`install.over_vpn`). A machine at home can be installed again over the
+  network: a node of its site gives it its installer at its next network boot
+  (netboot, 2.339.0; *Reinstall over the network…* in its ⋮ since 2.340.0).
+  Machines at home wake by Wake-on-LAN and can be
   suspended by day (`asleep`). A machine is powered off or rebooted with
   `power`, which says first what that means.
 - **One private network.** The master is the only machine reachable from the
   Internet. It runs the WireGuard server that every other machine and device
   connects to (the VPN), leaves to the Internet through a commercial VPN
   (Mullvad, Riseup) and can have a standby master: the same master on a second
-  machine that takes over when the first is gone (failover). Linked networks
-  reach each other's shared services and can be each other's exit to the
-  Internet, also two with the same VPN subnet or domain (translated at the
-  link), with their pages trusted on each other's devices.
+  machine that takes over when the first is gone (failover). Two masters can
+  also be in use at once, each with its own VPN subnet and exit (2.336.0). A
+  site's DNS, DHCP and default gateway can run on two machines that share a
+  virtual IP, an address that moves to the other machine when one stops
+  (2.296.0, 2.301.0). Linked networks reach each other's shared services and
+  can be each other's exit to the Internet, also two with the same VPN subnet
+  or domain (translated at the link), with their pages trusted on each other's
+  devices.
   Access rules are set per group of devices and per machine, linked
   networks included. Services can be open to the Internet through the master or
   as Tor onion services; a public name leads through the master from
@@ -54,11 +63,11 @@ The words this page uses are explained in [the glossary](words.md).
   data, its secrets and its name (`move`). An app can have a warm standby: a
   second machine fetches its data every minute into a replica and has the
   app's containers made, not started (`keep_ready`, `standby`). A switchover
-  (`switch`) runs the app there within a minute, its name included; the
-  control node switches over by itself when the app's machine is gone and the
-  warm standby does not reach it either, and the two stay a pair. Tried on real
-  machines, with power cuts: the app ran on its warm standby six and a half
-  minutes after the cut.
+  (`switchover`) runs the app there within a minute, its name included, and
+  the two stay a pair. A person starts it. The control node's switchover by
+  itself, tried on real machines with power cuts (the app ran on its warm
+  standby six and a half minutes after the cut), was taken out in 2.294.0: no
+  app with data moves by itself ([design/authority.md](design/authority.md)).
 - **Looking after itself.** Updates in a maintenance window, a backup every
   night with restic to other machines, network backups, restore, a preview of
   what changes before an update (`plan`) and a name check of whether everything
@@ -75,8 +84,11 @@ The words this page uses are explained in [the glossary](words.md).
   run side by side, and an apply works on all its machines at once and waits
   for one that is off. Kiwi Server shows a running job in a strip under its
   window. More controllers join; their network data is kept in sync and their
-  differences shown. Kiwi, the Android app, reads the network through the
-  control node's API. The control page follows changes as they happen
+  differences shown. Kiwi, the Android app, works through the control node's
+  API, which gives it every place of the control page as data since 2.343.0.
+  Desktops and laptops are kept by the network through Kiwi Agent, the app
+  and agent on a desktop (2.329.0 to 2.336.0). The control page follows
+  changes as they happen
   (`/api/v1/events`), and so does Kiwi Server.
 - **A face for strangers**: a website from a pinned repository of pages (the
   template dlhost-eu), the status page and the sign-up, all in the control
@@ -101,11 +113,13 @@ The designs and the order to build in are in
    The starter stick and a network without a master on a real machine. The
    guided session from the docs. Phones following the standby master by dynamic
    DNS. A real mail from the notifications. The authenticator, Firefox Sync
-   from a browser, XMPP clients.
+   from a browser, XMPP clients. Netboot (tried on virtual machines) and two
+   masters in use (tried in the lab).
 2. **Half-built.**
-   - The machine agent reports, and runs one job (stop an app that went to its
-     warm standby). Other jobs, and a vote between the machine agents for when
-     the control node itself is gone, are missing.
+   - The machine agent reports, takes orders (2.326.0) and keeps its machine
+     current (2.335.0). Open: what is left of the runbook (`notes/TODO.md`,
+     item 5). A vote between the machine agents for when the control node
+     itself is gone was dropped on 22 November 2026.
    - Moving an app to another machine is built (2.266.0, 2.267.0). Renumbering
      a network (another VPN subnet or domain) is a preview only: `kiwi-server move
      FLEET --mesh … --domain …` says what would change and changes nothing
@@ -114,36 +128,44 @@ The designs and the order to build in are in
      and pushed changes are built; one data store for all of it and Kiwi Server
      on kiwi-template's kit (the components the Kiwi desktop apps share) are
      not. The kit's job strip is.
-   - Boards: kiwi-server does not build the encrypted Armbian disk image.
    - netcup: user images are not used (the rescue system and server snapshots
      are, since 2.271.0).
    - VLANs: the gateway node's DHCP, DNS and routing per VLAN.
-   - Kiwi uses status, machines, the audit log and the service directory only.
-     The control node's other routes (2.213.0) wait for it.
+   - Data disks picked from what a machine reports, the apps' data on them
+     (design/disks.md, decided 12 Dec 2026): a machine shows its disks since
+     2.344.0; using one for data is not built.
 3. **The control page and Kiwi Server lack what the command line has.** Kiwi
    Server's settings do not go through the control node's API. The control
    page does not take a `.tar.enc` network backup or a synced folder.
-4. **Asked for, not started.** Netboot (PXE). A backup repository per app;
-   DNS, DHCP and the gateway twice; site controllers; high availability at one
-   site (the order is in design/scale.md). The join token, and the phoenix OS
-   image with the container images inside. More hosting providers (cloud-init,
+4. **Asked for, not started.** A backup repository per app; site controllers;
+   high availability at one site (the order is in design/scale.md). The join
+   token for machines (generic install media that fetch their role), and the
+   phoenix OS image with the container images inside; computers join with a
+   join code since 2.336.0. More hosting providers (cloud-init,
    Hetzner first), IPv6 end to end, NFSv4 with kernel TLS. `probe`,
    `build --boot`, `images.lock`, `migrate`, `master.exit`.
-   Data disks picked from what a machine reports, the apps' data on them
-   (design/disks.md, decided 12 Dec 2026). Backups of desktops and the phone, Kiwi
-   Agent (the app on a desktop), Windows. Mastodon, Matrix and email modules
-   (the owner: not yet).
+   Backups of desktops and the phone, Windows. Mastodon, Matrix and email
+   modules (the owner: not yet).
+
+*Taken off this list on 13 December 2026, built since and described under
+"Where it stands": netboot, DNS, DHCP and the default gateway twice, the
+encrypted Armbian image, two masters in use, Kiwi Agent, and Kiwi's use of the
+control node's API.*
 
 Named in earlier roadmaps, not started and not on the list: the OpenWrt
 package, rootless podman for the minimal preset, managed masters (the orchard).
 Two known gaps: the SSH key for Debian's initramfs cannot be bound to an address
 (`from=`; Dropbear has no such option), and a master in RAM has little room for
-updates (crumble: 913 MB for its images, about 160 MB free at 2.230.0). Later,
-when the network is stable, the repositories move to the GitHub organization
-kiwi-eco. The live v1 network moves only when its owner decides.
+updates (crumble: 913 MB for its images, about 160 MB free at 2.230.0; since
+2.347.0 its container images can go on a scratch disk, `ram.scratch_disk`).
+Later, when the network is stable, the repositories move to the GitHub
+organization kiwi-eco. The live v1 network moves only when its owner decides.
 
 Decided against: two masters that share the load (it splits the network in
-two); the standby master takes over instead (failover).
+two); the standby master takes over instead (failover). *Replaced on
+7 December 2026: two masters of one network, both in use, each with its own
+VPN subnet ([design/two-masters.md](design/two-masters.md), built in 2.336.0).
+A standby master stays possible for each.*
 
 ## Done by 2.4.0
 
@@ -764,7 +786,9 @@ The six steps agreed with the owner, with the items above folded in.
    *Status: not built. kiwi-server uses no phoenix OS image and has no join
    token. Machines are installed from per-machine install media, or from the
    starter stick (2.104.0), which is one image for any machine with no network
-   in it.*
+   in it. Since 2.342.0 a machine's install media carry its machine agent
+   when the network has a control node, and it reports from the first start.
+   Computers (desktops and laptops) join with a join code since 2.336.0.*
 6. **Workloads.** Built in 2.176.0 to 2.178.0, without a remote API: one
    container of a machine started, stopped, restarted or its log read over SSH
    (`kiwi-server service`, the machine's page, Kiwi Server); game servers that
@@ -790,8 +814,10 @@ desktop apps, which also binds a desktop's disk to its Tang servers).
 rotation in 2.220.0, on the control page and in Kiwi Server since 2.221.0).
 The standby master is built (2.164.0; phones follow it by dynamic DNS since
 2.166.0, which is untested with real phones). Linked networks are built
-(2.54.0; between two admins by link files since 2.164.0). Not built: rootless
-podman, the OpenWrt package, the orchard, the Bluefin desktop.*
+(2.54.0; between two admins by link files since 2.164.0). The Bluefin
+desktop's first step, its enrolment with its disk bound to Tang servers, is
+built (Kiwi Agent, 2.330.0 to 2.332.0). Not built: rootless podman, the OpenWrt
+package, the orchard.*
 
 ## New items worth adding
 
@@ -1014,8 +1040,9 @@ Asked for by the owner in November 2026:
   app (`keep_ready`, `kiwi-server switch`, 2.267.0, tried on real machines): a person decides,
   and the warm standby has the data it fetched in the last minute (its
   replica), not the last backup. An app's snapshots from another machine's
-  backups are restored with `backups … --restore --from OTHER` (2.266.0). Not
-  built: a switchover by itself.*
+  backups are restored with `backups … --restore --from OTHER` (2.266.0). A
+  switchover by itself was built in 2.276.0 and taken out in 2.294.0: no app
+  with data moves by itself.*
   The plan as it was written: as a backup server it wakes for the night: by its own
   RTC alarm (nobody has to be awake to send anything) and by Wake-on-LAN when
   something wants it sooner, such as `prune`; WOL does not cross the VPN or NAT, so
@@ -1029,8 +1056,8 @@ Asked for by the owner in November 2026:
   (`kiwi-server failover <module> <host>`) and automation comes later if at all.
   Overlaps with the standby master.
 - **Local first** (design/local-first.md), asked for 12 November 2026: the LAN's cache
-  (built, 2.57.0: container images and Debian packages; installer images and locally
-  built container images of our own still to come), netboot (below), and the control
+  (built, 2.57.0: container images and Debian packages; installer images since 2.299.0;
+  locally built container images of our own still to come), netboot (below), and the control
   node with a web UI.
 - **Controllers** (design/controllers.md), asked for 13 November 2026: controllers join
   the network through the control node and are accepted, denied or removed on its control
@@ -1059,10 +1086,12 @@ Asked for by the owner in November 2026:
   in a container like the other images. Then a real board: N2+ first.
   *Built: `target: armbian` (2.59.0), from Armbian's own image and not from
   its build framework. An encrypted Odroid N2+ unlocks by its Tang servers (2.251.0,
-  tried on the board). Not built: kiwi-server building the encrypted disk image.*
-- **Netboot at home: PXE and Wake-on-LAN**, raised 10 November 2026. *Netboot: a first
-  slice is built and tried on virtual machines (kiwi-modules' `netboot`, `kiwi-server netboot`,
-  `tests/drills/netboot-vm.sh`); not on real hardware, no Secure Boot, no page or app button yet.
+  tried on the board). kiwi-server builds the encrypted disk image since 2.303.0
+  (on the control node's machine since 2.336.0, a whole build there not tried yet).*
+- **Netboot at home: PXE and Wake-on-LAN**, raised 10 November 2026. *Netboot: built in
+  2.339.0 and tried on virtual machines with Secure Boot on (kiwi-modules' `netboot`, `kiwi-server
+  netboot`, `tests/drills/netboot-vm.sh`); the button Reinstall over the network… in a machine's ⋮
+  since 2.340.0; not tried on real hardware.
   Wake-on-LAN is built (2.228.0: `network.wol`, `kiwi-server wake`,
   each apply learns the machine's MAC address); waking real hardware is
   untested.* A rebuilt VPS needs nobody since 2.38 (`vps install`, the one-time LUKS

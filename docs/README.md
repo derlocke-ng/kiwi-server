@@ -39,20 +39,20 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [The control plane](design/control-plane.md) | where kiwi-server is going |
 | [A master in RAM](design/ram-master.md) | `target: coreos-ram` |
 | [Linked networks](design/federation.md) | two networks sharing services |
-| [Two masters, both in use](design/two-masters.md) | two masters with their own VPN subnets and exits; the network stays up when one is down (being built) |
+| [Two masters, both in use](design/two-masters.md) | two masters with their own VPN subnets and exits; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [The phone's VPN in Kiwi](design/phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
 | [GDPR, GoBD and security rules](design/compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](design/lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](design/recovery.md) | what runs by itself when something breaks, and what is planned |
-| [Desktops and Kiwi Agent](design/clients.md) | desktops, laptops and pentest systems known and kept by the network (designed) |
+| [Desktops and Kiwi Agent](design/clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](design/onion.md) | services for strangers over Tor, never through a home connection |
 | [The starter stick](design/starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](design/decisions.md) | what is decided, and where each is explained |
-| [Machines that keep themselves current](design/engine.md) | how a change reaches a machine without a person applying it (design, not built) |
-| [Rotating the CA and the WireGuard keys](design/rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off (designed, a first version tried) |
+| [Machines that keep themselves current](design/engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
+| [Rotating the CA and the WireGuard keys](design/rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
 | [Names are asked, not copied](design/names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](design/no-master.md) | one machine at home first, a master later |
-| [Data disks](design/disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them (decided, not built) |
+| [Data disks](design/disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
 | [Controllers](design/controllers.md) | several controllers managing one network: join, sync, rotation |
 | [Local first](design/local-first.md) | the LAN cache, network installs |
 | [A standby master](design/standby.md) | the same master on a second machine, which takes over when the first is gone |
@@ -63,7 +63,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [The control page, Kiwi Server and Kiwi as server management](design/ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](design/scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |
 | [One truth, permissions and policy](design/authority.md) | what was wrong with how kiwi-server decided things by itself, and the rebuild: one writer of the network data, permissions that run out (unused since 2.294.0), one policy table per app, a diagnosis before a decision; no app with data moves by itself |
-| [The basics twice](design/basics-twice.md) | DNS, DHCP and the default gateway on two machines of a site, with a virtual IP. Not built |
+| [The basics twice](design/basics-twice.md) | DNS, DHCP and the default gateway on two machines of a site, with a virtual IP. Built (2.296.0, 2.301.0) |
 | [A runbook](design/runbook.md) | admins decide beforehand what happens in which case; each machine agent acts on its own cases. Built: the lines checked and shown, an app that is down acted on by the machine |
 | [Services for the public](design/public-services.md) | accounts, sign-up, landing page, status |
 | [A public website](design/website.md) | the front page from a pinned repository of pages |

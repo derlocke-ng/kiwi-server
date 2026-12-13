@@ -38,16 +38,19 @@ L: days. New ideas go to the end of their section.
    its own (tests/drills/dhcp-pair.sh, 14 of 14). The gateway's switch with a device behind it:
    drilled (2.302.0, tests/drills/vip-gateway.sh: a device in a network namespace on medlar lost 3
    of 58 fetches over two switches). Open: DHCP on a real LAN (at the move). S
-8. The app: the Machines and Devices tables by site with ticks and filters (ui.md). M-L
+8. ~~The app: the Machines and Devices tables by site with ticks and filters (ui.md). M-L~~ Done
+   (2.333.0: Machines, the page's table; 2.340.0, pull request 584: Devices as the page's tables).
 9. ~~The Devices table by site on the page, as Machines (ui.md).~~ Done (2.295.0).
-10. The client side: devices enrolled and kept by the network (bundles, the app, phones). The owner,
+10. ~~The client side: devices enrolled and kept by the network (bundles, the app, phones). The owner,
     23 Nov 2026: his workstation's own system (Bluefin-DX, beside lemonaide's uCore on the same
-    machine) is to be managed by kiwi-server later too. M-L
+    machine) is to be managed by kiwi-server later too. M-L~~
     Built (2.329.0-2.332.0, docs/design/clients.md): the client agent (report, profile with CA, VPN
     and disk policy, orders, renewal, leave), the join command, the Devices page, the app Kiwi
-    Agent (repo kiwi-agent), install media for Silverblue/Bluefin/Bluefin-DX. Next (the owner, 28
+    Agent (repo kiwi-agent), install media for Silverblue/Bluefin/Bluefin-DX. ~~Next (the owner, 28
     Nov): managed company computers, accounts as a domain (Kanidm + kanidm-unixd; Kanidm's SELinux
-    note is the owner's choice), policy (dconf, polkit, Flatpak, browser); NixOS later.
+    note is the owner's choice), policy (dconf, polkit, Flatpak)~~ Done (2.332.0: managed computers;
+    their logins tried in a VM in 2.336.0); the join code instead of a command (2.336.0).
+    Open: a browser policy; NixOS later.
 11. ~~The agent takes orders from the control node: restart a service, update now (scale.md; the
     runbook's actions, asked for by a person).~~ Done (2.326.0): `control order`, `POST /api/orders`,
     signed with the machine's key, in the answer to its report; its answer at once (2.326.1).
@@ -63,9 +66,10 @@ L: days. New ideas go to the end of their section.
     Built (2.307.1): the window, the control node types a waiting machine's key for the next N minutes
     (`unlock.window`). Built (2.308.0, the owner: "just stop the tang servers"): switched rings, a
     machine's own ring (`unlock.switch`) stopped and started, or run for a while; drilled on quince.
-    Next: desktops
+    ~~Next: desktops
     (the Bluefin disk of lemonaide's workstation, dev devices with a ring of their own) with the
-    auto-unlock and emergency rings, which needs item 10. M-L
+    auto-unlock and emergency rings, which needs item 10. M-L~~ Done: a desktop's disk opens by the
+    network's Tang servers (2.331.0), set on its page (2.334.0).
 13. ~~A local AI (docs/design/ai.md, the owner, 23 Nov 2026; a priority: it helps him go through
     his data before the move): the `ai` module with Unsloth Studio (web UI and OpenAI API) on LAN
     and/or VPN, its tools off; a machine that is off on purpose (`on_demand`) shown as no problem;
@@ -119,7 +123,7 @@ L: days. New ideas go to the end of their section.
 - A "through the VPN" switch for any module, instead of hand-written `network_mode` (onion.md). M
 - The VPN name of a public instance, `<site>-public.<machine>.home` (public-services.md). S-M
 - With an exit through a partner, DNS lookups still leave from the network's own master. M
-- `unlock.opens`: by itself, by a person, at home, as a setting (unlock.md step 2). M
+- ~~`unlock.opens`: by itself, by a person, at home, as a setting (unlock.md step 2). M~~ Done (2.307.0).
 - ~~The cache keeps install images (FCOS, Debian netinst) for the network (local-first.md §1).~~ Done (2.299.0): the netinst 77 s from the Internet, 4 s from the cache.
 - The LAN's DNS pointing Debian's plain-HTTP package servers at the cache, for every device (the owner's idea, 22 Nov): a setting, off at first; drill what a cache that is down does. S-M
 - Debian: a host firewall and a sysctl baseline by default (ROADMAP problem 57). M
@@ -144,7 +148,8 @@ L: days. New ideas go to the end of their section.
   with a stand-in, with and without server-side encryption (27 Nov); Vaultwarden with an
   account and an item (27 Nov); the games on lemonaide (tests/drills/minecraft-takeover.sh,
   enshrouded-takeover.sh, abiotic-takeover.sh, satisfactory-takeover.sh, the night of 27 Nov).
-  Open: mulberry goes (`kiwi-server remove`, its VM on sh3): the owner's word. S
+  ~~Open: mulberry goes (`kiwi-server remove`, its VM on sh3): the owner's word. S~~ Done: removed
+  on 28 Nov 2026 (2.328.0 names the rollout that took its names away).
 - ~~cloud: after a change of its name Talk keeps the old name in three lists.~~ Done
   (kiwi-modules 0.126.1, in 2.313.0).
 - Games, found at the takeover rehearsals (27 Nov 2026): a public Minecraft server with `sleep` is
@@ -195,7 +200,9 @@ Decisions:
 - recovery.md: who may answer an `ask` from a phone? `recovery: reinstall` (cannot be undone).
 - scale.md: teams and users: admins who log in as themselves, rights per site, WebAuthn.
 - public-services.md: authentik or a second Kanidm per public door, when a public side needs accounts.
-- A new CA and new WireGuard keys (every device imports again; controllers.md, rotate.py).
+- ~~A new CA and new WireGuard keys (every device imports again; controllers.md, rotate.py).~~ Done
+  (2.340.0, docs/design/rotate-ca-vpn.md): both rotated with an overlap; only a device with a
+  plain WireGuard app needs its new config.
 - The stack networks sit in public address space (172.64/172.128): fixing it recreates them everywhere, v1 included.
 - The page taking a disk key by hand; a synced folder on the page; the app's settings through the control node's API.
 - Firefox policy in the device bundle (CA in, DNS over HTTPS off): needs root on the device.

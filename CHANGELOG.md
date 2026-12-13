@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: ROADMAP, TODO, the design index, two design pages and two notes say what is done (backlog 54, 55).
 - **A ⋮ menu on the page no longer cuts long lines** (backlog 25): a line that did not fit ran out past the menu's
   edge ("Update…" on a machine: "…a reboot where one waits"). Lines wrap now, and the menu keeps its width.
 - **kiwi-modules 0.174.0 and 0.175.0, kiwi-stack 0.9.60 and 0.9.61** (backlog 7, 11, 72, 76, 85): every app's

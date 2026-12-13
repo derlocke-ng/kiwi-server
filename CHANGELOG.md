@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A careful update gets past a master** (kiwi2, 13 Dec 2026: Update network stopped at crumble twice, "pihole.crumble.internal:000,
+  wg.crumble.internal:000", while both answered): a master's own sites were asked on its own system, where its names
+  lead to 127.0.0.1 and its reverse proxy is not (it lives in the VPN server's network), so they never answered. They
+  are asked with the network's sites through its Pi-hole now, after its apply and after its reboot.
+
 ## 2.347.1 — updates that leave locked machines alone
 
 - **An update does not reboot a machine that cannot unlock by itself** (kiwi2, 13 Dec 2026: Update network rebooted

@@ -169,7 +169,9 @@ class StandbyTest(unittest.TestCase):
         master = types.SimpleNamespace(name="crumble", hostname="crumble.internal", domain="internal", role="master", standby_of=None)
         standby = types.SimpleNamespace(name="crumble-b", hostname="crumble.internal", domain="internal", role="master",
                                         standby_of="crumble")
-        self.assertEqual(careful.to_ask(renderer, roles, master), (["pihole.crumble.internal", "wg.crumble.internal"], True))
+        # a master's own sites are asked with the network's, through its Pi-hole: on its own system they lead to
+        # 127.0.0.1, where its reverse proxy is not, and every careful update stopped at crumble (13 Dec 2026)
+        self.assertEqual(careful.to_ask(renderer, roles, master), ([], True))
         self.assertEqual(careful.to_ask(renderer, roles, standby), ([], False))
 
 

@@ -2293,6 +2293,11 @@ class Control:
             return set(meta["hosts"])
         return EVERY
 
+    # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
+    # also beside an update that waits for that very machine to come back (the research of 13 Dec 2026: Unlock disk
+    # waited behind the update that waited for the disk)
+    FREE = ("unlock", "wake")
+
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
     def _run(self, meta, argv, secret=None):
@@ -2307,7 +2312,9 @@ class Control:
                 refuse = ("network data was pushed to this control node and it could not take it yet (busy for %d minutes): "
                           "nothing was done; start it again" % (self.PUSHED_WAIT // 60))
         mine = self._machines_of(meta)
-        with (self.lock if mine is EVERY else self.lock.machines(mine)), self._working_on(meta):
+        free = meta["action"] in self.FREE and bool(meta.get("hosts"))
+        with (contextlib.nullcontext() if free else self.lock if mine is EVERY else self.lock.machines(mine)), \
+                self._working_on(meta):
             meta.update(state="running", started=self.clock())
             self._write(meta)
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")

@@ -1647,6 +1647,9 @@ def cmd_list(args):
                      "modules": list(h.modules), "disk": h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
+                     # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
+                     # the Reboot and Power off questions say on every surface (power.words)
+                     "opens": unlock._way(h), "unlock_ssh": bool(h.cfg["unlock"].get("ssh")) and unlock.debian_like(h),
                      "vpn_ip": mesh_ip,
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),
@@ -8675,7 +8678,17 @@ def cmd_unlock(args):
         unlock.type_key(hosts[0], address=args.address, port=args.port, timeout=args.timeout)
         return
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-    unlock.open_disk(hosts[0], servers, ring=args.ring, address=args.address, port=args.port, timeout=args.timeout)
+    h = hosts[0]
+    try:
+        unlock.open_disk(h, servers, ring=args.ring, address=args.address, port=args.port, timeout=args.timeout)
+    except KiwiError as e:
+        # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
+        # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
+        # research of 13 Dec 2026)
+        if args.ring or not (unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and luks.current_key(h)):
+            raise
+        util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
+        unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
 
 
 def cmd_ring(args):

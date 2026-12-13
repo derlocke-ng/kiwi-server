@@ -252,16 +252,10 @@ def restart(target, updates, how=""):
 
 def now_words(role, modules, how=""):
     """What restarting it now means, as Restart says it (power.what), without a command."""
-    out = "It is unreachable for a few minutes, then back automatically."
-    if role == "master":
-        out += " It is the master: the VPN and everything reached through it stop until it is back."
-    if "control" in (modules or []):
-        out += " It runs the control page: the page goes away until it is back."
-    if how == "key":
-        out += " Its disk then waits for its LUKS password: Unlock disk on its page."
-    elif "rings" in str(how or ""):
-        out += " Its disk unlocks automatically at boot if enough of its Tang servers answer."
-    return out
+    from . import power
+    return " ".join(power.words("restart", master=role == "master", control="control" in (modules or []),
+                                opens="by a person" if how == "key" else "by itself" if "rings" in str(how or "") else "",
+                                ssh=True))
 
 
 def offer(facts, name, target, updates, role="", modules=()):

@@ -9715,6 +9715,35 @@ class TestUnlock(Base):
             self.assertEqual(cli.main(["unlock", f.path, "tart"]), 0)
         self.assertEqual(typed, ["tart"])
 
+    def test_unlock_types_the_password_when_no_tang_server_can_open_it(self):
+        """The research of 13 Dec 2026: Unlock disk only forwarded a Tang server; with that Tang server's machine gone the
+        button ended in "type the LUKS password … at its console". It types the password where the boot system takes it."""
+        f = self.unlock_fleet()
+        f.hosts["lychee"].cfg["unlock"]["ssh"] = True
+        util.write_text(f.path, util.read_text(f.path).replace("rings:", "ssh: true\n      rings:", 1))
+        typed = []
+
+        def no_ring(*a, **kw):
+            raise KiwiError("lychee: no machine of this network runs the Tang server infra now")
+        with mock.patch.object(unlock, "open_disk", no_ring), \
+                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name) or True):
+            rc = cli.main(["unlock", f.path, "lychee"])
+        self.assertEqual((rc, typed), (0, ["lychee"]))
+        typed.clear()
+        with mock.patch.object(unlock, "open_disk", no_ring), \
+                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name) or True):
+            self.assertEqual(cli.main(["unlock", f.path, "lychee", "--ring", "infra"]), 1)      # a Tang server asked for: said
+        self.assertEqual(typed, [])
+
+    def test_a_coreos_disk_with_its_password_only_opens_by_a_person(self):
+        """Such a machine (the starter's TPM gave way to its LUKS password) was "not encrypted" to the NBDE area and to
+        the guard of an update's reboot (the research of 13 Dec 2026)."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": {"role": "node", "node": {"vpn_ip": "10.8.0.9", "preset": "minimal"}}}})
+        h = f.hosts["fig"]
+        self.assertEqual((h.target, unlock._way(h)), ("ucore", "not encrypted"))
+        write(luks.key_file(h), "itskey\n")
+        self.assertEqual(unlock._way(h), "by a person")
+
     def test_the_key_goes_over_ssh_without_a_line_end(self):
         f, h = self.tunnel_host()
         seen = []
@@ -23040,6 +23069,30 @@ class TestFirstRunPage(StoreBase):
         ended("j4", "apply", ":: %s: applied\nerror: %s: the role script exited with 1\n" % (a, b))
         self.assertEqual({h: e["action"] for h, e in self.c.waiting().items()}, {b: "apply"})     # an apply: as before
 
+    def test_unlock_and_power_on_run_beside_everything(self):
+        """The research of 13 Dec 2026: Unlock disk waited behind the update that waited for that very disk."""
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.assertTrue(self.c.lock.acquire(timeout=5))             # an update of the network holds everything
+        try:
+            done = threading.Event()
+            jid = self.c.start("unlock", [a], user="anna")
+            for _ in range(200):
+                if self.c.job(jid)["state"] in ("ok", "failed"):
+                    done.set()
+                    break
+                time.sleep(0.05)
+            self.assertTrue(done.is_set(), self.c.job(jid))
+            waits = self.c.start("status", [a], user="anna")        # another job: after the update, as before
+            time.sleep(0.3)
+            self.assertEqual(self.c.job(waits)["state"], "waiting")
+        finally:
+            self.c.lock.release()
+        for _ in range(400):
+            if self.c.job(waits)["state"] in ("ok", "failed"):
+                break
+            time.sleep(0.05)
+
     def test_a_job_cut_by_the_nodes_restart_says_so(self):
         """The research of 13 Dec 2026: a job the control node's restart cut kept the summary from its start, read
         "Updated" in the audit log and, in green, "its own update. It is back." on its page."""
@@ -24189,9 +24242,21 @@ class TestRecovery(Base):
         self.assertIn("It is the master: the VPN and everything reached through it stop until it is back.", off)
         self.assertIn("Start it again at its hosting provider.", off)
         self.assertIn("Only someone at the machine can power it on again.", powermod.what(quince, self.roles, "off"))
-        self.assertTrue(powermod.what(quince, self.roles, "restart")[0].startswith("quince reboots"))
+        self.assertEqual(powermod.what(quince, self.roles, "restart")[0], "It is away for a few minutes, then back by itself.")
         with self.assertRaises(KiwiError):
             powermod.what(quince, self.roles, "explode")
+        # one text for every surface, true for the machine and without a command (the research of 13 Dec 2026: the page
+        # said "back by itself" for every machine, and Kiwi Server's named a shell command)
+        person = powermod.words("restart", opens="by a person", ssh=True)
+        self.assertEqual(person, ["It is away for a few minutes.", "Its disk waits for its LUKS password: Unlock disk on its page sends it."])
+        own = " ".join(powermod.words("restart", control=True, opens="by a person", ssh=True))        # the control node's own
+        self.assertIn("no page can send it then: Kiwi Server on a computer at home can, or type it at its screen", own)
+        self.assertIn("typed at its screen", " ".join(powermod.words("restart", opens="by a person")))
+        self.assertIn("unlocks by its Tang servers", " ".join(powermod.words("restart", opens="by itself")))
+        self.assertIn("sets it up again by itself", " ".join(powermod.words("restart", opens="in RAM", master=True)))
+        self.assertIn("When it starts again, its disk waits", " ".join(powermod.words("off", opens="by a person", ssh=True, wol=True)))
+        for said in (person, [own], powermod.words("off", wol=True), powermod.words("off", rented=True)):
+            self.assertNotRegex(" ".join(said), r"kiwi-server|--|'|\"")          # no command, nothing a confirm() trips on
         told = []
         with mock.patch.object(remote, "run", lambda t, sc, *a, **kw: told.append(sc) or b"ok"), \
                 mock.patch.object(remote, "reach", lambda h, o=None: "core@quince"):

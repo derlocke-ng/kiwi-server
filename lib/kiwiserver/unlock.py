@@ -1370,7 +1370,20 @@ def _way(host):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH
     if host.target == "armbian" and (host.cfg.get("armbian") or {}).get("encrypt"):
         return "by a person"
+    if host.target in ("coreos", "ucore") and _password_on_record(host):
+        # a disk the starter stick encrypted, whose TPM gave way to its LUKS password (drop_standin): typed at its
+        # screen. The fleet file does not say it; the password on record does (the research of 13 Dec 2026: such a
+        # machine was called "not encrypted" here, and an update would have rebooted it into its prompt)
+        return "by a person"
     return "not encrypted"
+
+
+def _password_on_record(host):
+    """Is there a LUKS password of this machine in the network's secrets (asked of the file's name, not read)?"""
+    try:
+        return os.path.isfile(luks.key_file(host))
+    except (AttributeError, TypeError):         # (a machine no fleet holds: a test's, a sketch's)
+        return False
 
 
 def picture(fleet, roles, ms):

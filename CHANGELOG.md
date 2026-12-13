@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Unlock, first part** (the research of 13 Dec 2026, notes/research-2026-12-13/1-unlock.md):
+  - *Reboot* and *Power off* ask with one text on every surface, true for the machine and without a command: a disk
+    that then waits for its LUKS password is said (the page said "back by itself" for every machine), and for the
+    control node's own machine that no page can send it then (`power.words`; the machine list carries `opens`).
+  - *Unlock disk* types the machine's LUKS password when no Tang server can open it (its Tang server's machine is
+    gone), where the boot system takes it over SSH; before, the button ended in "type it at its console".
+  - *Unlock disk* and *Power on* run beside every other job, also beside the update that waits for that very machine.
+  - A Fedora CoreOS or uCore machine whose disk opens with its LUKS password only is "by a person" in the NBDE area
+    and for the update's reboot guard (it was "not encrypted").
 - **Updates do what they say** (the research of 13 Dec 2026, notes/research-2026-12-13/3-updates-jobs.md):
   - *Update* for the ticked machines, and a failed update's *Retry* and *Skip*, update the machines they name (the page
     ran the whole network for each; Kiwi Server ran the ticked ones from the computer, now through the control node).

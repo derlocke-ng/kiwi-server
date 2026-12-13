@@ -5,6 +5,22 @@
 - **Kiwi Server names its buttons**: what it says when it syncs with the control node ("Sync now", "Open it first",
   "Update network on its page") instead of `kiwi-server control push`, `secrets open` or an `apply … --update` line; a
   terminal keeps the commands (the research of 13 Dec 2026).
+
+## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
+
+- **Stop takes a job that is just starting**: a Stop in the instant between "running" and its process was ignored,
+  and the job ran on.
+- **kiwi-modules 0.169.0**: a machine's own names lead to its proxy (a master's led to 127.0.0.1, where nothing
+  answers: seen on crumble); the images a part's scripts run (restic, certbot, rclone, Kanidm's tools) are pulled at the
+  apply and kept by the prune; backup-server 1.4.0 with `prune_every`.
+- **The control node prunes the backup servers by itself** (the research of 13 Dec 2026): once a week (kiwi-modules
+  0.169.0, backup-server's `prune_every`: week, day or off), by each server's `keep_*` rules. Before, only a timer on
+  a PC pruned, and the server's note told people to type `kiwi-server prune --every week`. Each server keeps its own
+  last prune, so one run no longer makes another look never pruned; the compliance documents say who prunes.
+- **Buttons, not commands, in the apps** (the research of 13 Dec 2026): a machine that waits for unlock says
+  "Unlock disk opens it", "Unlock disk sends its LUKS password" or "type its LUKS password at its screen" on Home, the
+  page, Kiwi and Kiwi Server, no command and no file path; the apply's lines say "Update on its page", "Apply on its
+  page", "Apply on Home", "kiwi-role's log on its page says why". A terminal keeps the commands.
 - **"It follows within a minute" only while it can** (the research of 13 Dec 2026): a machine that keeps itself
   current and has not reported for over two minutes says "No report since 14:02: it follows once it is back", not
   "within a minute" for ever while it is off, asleep or refused.

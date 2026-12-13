@@ -1003,7 +1003,7 @@ class Control:
             raise KiwiError("the control node takes the network's secrets only as the secret store: "
                             "kiwi-server secrets init %s first" % self.fleet_path)
         if not self.store.is_open():
-            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s first" % self.fleet_path)
+            raise util.NamedError("store-locked", "the secret store is closed: log in")
         salt = pysecrets.token_hex(16)
         public = storemod.public_of(self._password_key(password, salt))
         if any(name == "control" for name, _key in self.store.ways()):
@@ -1467,6 +1467,45 @@ class Control:
             util.warn("control: the daily network backup: %s" % e)
             return None
         self.audit("control", "the daily network backup")
+        return jid
+
+    PRUNE_EVERY = {"week": 7 * 86400, "day": 86400}     # backup-server.prune_every
+    PRUNE_RETRY = 6 * 3600          # a prune that could not start is tried again after this long
+
+    def prune_tick(self, now=None):
+        """Old snapshots off the backup servers, by their keep_* rules, as often as each one's prune_every says (a week
+        unless said): the research of 13 Dec 2026 found only a timer on a PC (`prune --every`), so the control node
+        never pruned and its own note told people to type a command. One job for the servers that are due, or None."""
+        from . import backup as backupmod, config
+        if self.locked():
+            return None
+        now = self.clock() if now is None else now
+        if now - getattr(self, "_prune_tried", -1e12) < self.PRUNE_RETRY:
+            return None
+        info = self.fleet_info() or {}
+        servers = [h["name"] for h in info.get("hosts") or [] if "backup-server" in (h.get("modules") or [])]
+        if not servers:
+            return None
+        fleet = config.Fleet.load(self.fleet_path)
+        rec = backupmod.read_prune(fleet)
+        due = []
+        for name in servers:
+            h = fleet.hosts.get(name)
+            every = backupmod.prune_every(h) if h else "week"
+            if every not in self.PRUNE_EVERY:
+                continue
+            when, failed = backupmod.last_prune(rec, name)
+            if failed or now - (when or 0) >= self.PRUNE_EVERY[every]:
+                due.append(name)
+        if not due:
+            return None
+        self._prune_tried = now
+        try:
+            jid = self.start("prune", due, user="control")
+        except KiwiError as e:          # a job holds the node: tried again later
+            util.warn("control: the prune of %s: %s" % (", ".join(due), e))
+            return None
+        self.audit("control", "the backup servers' prune", hosts=due)
         return jid
 
     def handed_tick(self, now=None):
@@ -2349,6 +2388,10 @@ class Control:
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                     start_new_session=True)
                             self._procs[meta["id"]] = proc
+                            if meta["id"] in self._stopped:     # stopped while it was being started
+                                import signal
+                                with contextlib.suppress(ProcessLookupError, PermissionError):
+                                    os.killpg(proc.pid, signal.SIGTERM)
                             try:
                                 if secret is not None:
                                     with contextlib.suppress(OSError):      # (BrokenPipe: it ended before it read it)
@@ -3667,8 +3710,9 @@ class Control:
         What it changed until then stays; its machines say it at their next look. True when it was running."""
         proc = self._procs.get(jid)
         meta = self.job(jid) or {}
-        if proc is None and meta.get("state") == "waiting":
-            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything
+        if proc is None and meta.get("state") in ("waiting", "running"):
+            # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
+            # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             self._stopped[jid] = user
             self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
             return True
@@ -5606,6 +5650,10 @@ class Control:
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the daily network backup: %s" % e)
+                try:                            # old snapshots off the backup servers, once a week
+                    self.prune_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the backup servers' prune: %s" % e)
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

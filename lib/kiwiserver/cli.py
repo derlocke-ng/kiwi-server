@@ -4613,11 +4613,11 @@ def cmd_apply(args):
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 out = remote.run(tgt, self_apply(update)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
-                    util.say("%s: it is applying itself already: nothing started a second time; on the machine: "
-                             "journalctl -u kiwi-self-apply -f" % h.name)
+                    util.say("%s: it is applying itself already: nothing started a second time%s"
+                             % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
                     return
-                util.say("%s: applying itself, detached (this page may drop for a moment); on the machine: "
-                         "journalctl -u kiwi-self-apply -f" % h.name)
+                util.say("%s: applying itself, detached (this page may drop for a moment)%s"
+                         % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
                 # what it was sent, noted now: the apply goes on without this process, and a machine whose
                 # role was sent counts as having it (22 Nov 2026: the control node's machine stayed
                 # "changes not applied yet" after every switch)
@@ -4634,11 +4634,13 @@ def cmd_apply(args):
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
             rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
             if rc != 0:
-                raise KiwiError("the role script exited with %d — journalctl -u kiwi-role on the machine" % rc)
+                raise KiwiError("the role script exited with %d — %s"
+                                % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
                 util.say("%s: newer container images into use" % h.name)
                 if remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix) != 0:
-                    util.warn("%s: the container images were not updated — sudo kiwi-stack update on the machine" % h.name)
+                    util.warn("%s: the container images were not updated — %s"
+                              % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
@@ -4795,12 +4797,13 @@ def cmd_apply(args):
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
             list(pool.map(lambda h: one(h, h.name), wave))
     for server, new in sorted(backup_untold(fleet).items()):
-        util.warn("%s does not take the backups of %s yet: kiwi-server apply %s %s"
-                  % (server, ", ".join(new), shown_path(fleet.path), server))
+        util.warn("%s does not take the backups of %s yet: %s"
+                  % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
     others = changed_since_apply(fleet, roles, r, skip={h.name for h in hosts})
     if others:          # what this change reaches beyond the machines just applied
-        util.warn("%s ha%s changes not applied yet: kiwi-server apply %s --changed"
-                  % (", ".join(others), "s" if len(others) == 1 else "ve", shown_path(fleet.path)))
+        util.warn("%s ha%s changes not applied yet: %s"
+                  % (", ".join(others), "s" if len(others) == 1 else "ve",
+                     util.do("Apply on Home", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
     if failed:
         raise KiwiError("failed: %s" % ", ".join(failed))
     if away:
@@ -5632,12 +5635,14 @@ def cmd_status(args):
                         "facts": {}}
             at = unlock.waiting_at(h)
             stranger = None if at else unlock.boot_key_unknown(h)
+            shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
             if at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
+                shown = "waiting for unlock at %s: %s" % (at, unlock.locked_advice(h, args.fleet, app=True))
             elif stranger:
-                e = "waiting for unlock at %s, with a boot key not on record" % stranger
+                e = shown = "waiting for unlock at %s, with a boot key not on record" % stranger
             key = "locked" if at else "boot-key" if stranger else "unreachable"
-            problems = [{"level": "bad", "text": ("%s" if at or stranger else "unreachable: %s") % e, "key": key,
+            problems = [{"level": "bad", "text": ("%s" if at or stranger else "unreachable: %s") % shown, "key": key,
                          "hint": facts.HINTS[key], "actions": facts.actions(key)}]
             # its story: install media newer than its last apply mean it is being installed anew, or
             # waits at its first start for its disk's key (which no host key on record can tell yet)
@@ -8763,7 +8768,7 @@ def cmd_prune(args):
         raise KiwiError("--ssh goes with exactly one machine")
     flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
              "yearly": getattr(args, "keep_yearly", None)}
-    failed = []
+    failed, failed_by = [], {}
     for h in servers:
         cfg = h.module_settings["backup-server"]
         keep = {k: v if v is not None else int(cfg.get("keep_" + k, backupmod.KEEP[k]) or 0) for k, v in flags.items()}
@@ -8783,12 +8788,13 @@ def cmd_prune(args):
             except KiwiError as e:
                 util.warn("%s: %s: %s" % (h.name, name, e))
                 failed.append(name)
+                failed_by.setdefault(h.name, []).append(name)
                 continue
             freed = ", freed %s" % r["freed"] if r["freed"] else ""
             util.say("%s: %s: %d snapshots kept, %d %s%s" % (h.name, name, r["kept"], r["removed"],
                                                              "would go" if args.dry_run else "removed", freed))
     if not args.dry_run:
-        backupmod.record_prune(fleet, [h.name for h in servers], failed)
+        backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
     if failed:
         raise KiwiError("not pruned: %s" % ", ".join(failed))
 

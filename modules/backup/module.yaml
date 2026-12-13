@@ -39,6 +39,8 @@ outputs:
 derived:
   restore_test_on: "{{ 'yes' if restore_test == 'weekly' else '' }}"
 
+# images its scripts run: pulled with the stack's images and kept by the prune
+helper_images: ["{{ image }}"]
 settings:
   - key: servers
     type: list

@@ -496,7 +496,7 @@ class TestChecks(Base):
             self.assertLessEqual(len(c["line"]), limits["sub"], c["line"])
             self.assertLessEqual(len(c["info"]), limits["info"], c["info"])
         self.assertEqual(by["people"]["state"], "open")         # (one shared password: said as it is)
-        self.assertEqual(by["archive"]["state"], "open")
+        self.assertEqual(by["archive"]["state"], "open")                 # (no yearly snapshots in the made-up network)
         self.assertEqual(by["store"]["state"], "open")          # (this made-up network has no secret store)
         met, of = got["score"]["DSGVO"]
         self.assertTrue(0 < met < of)

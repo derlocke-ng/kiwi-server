@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: backup-server
   title: Backup server (restic)
-  version: 1.2.0
+  version: 1.3.0
   description: "Where the backup app of other machines stores its snapshots: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -107,6 +107,11 @@ settings:
     label: Months to keep
     help: "And of this many months."
     default: 6
+  - key: keep_yearly
+    type: int
+    label: Years to keep
+    help: "And of this many years: 10 for a company's books and records (GoBD, §147 AO). 0: none."
+    default: 0
   - key: offsite_url
     group: Offsite copy
     label: Offsite URL

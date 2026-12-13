@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A company's records kept ten years** (GoBD Rz. 107–111, §147 AO; kiwi-modules 0.167.0): the backup server's
+  `keep_yearly` (default 0) and `kiwi-server prune --keep-yearly`; the documents for audits name the years; Compliance's
+  archive check is met in part with 10 years (a write-once offsite copy and Paperless's archive role still to come).
 - **Incident report** (NIS2 §32 / BSIG 2025, DSGVO Art. 33; proposal 9 of docs/design/compliance.md): Compliance, ⋮,
   *Incident report…*: a period and a language (de, en), and a Markdown file with the deadlines (24 h early warning,
   72 h notifications, final report within a month), the fields the reports ask for, and what the audit log recorded

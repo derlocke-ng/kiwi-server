@@ -130,9 +130,13 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         add("company", "Files kept for GoBD", "partly" if company else "ok",
             "Nextcloud not in company mode" if company else "Versions and deletions kept",
             [("GoBD", "Rz. 110")], "cloud.company: audit log on, versions and trash kept ten years.")
-    add("archive", "Archive that cannot change", "open", "Planned: write-once offsite copy",
+    stores = facts.get("stores") or []
+    years = min((s["kept"].get("yearly") or 0 for s in stores), default=0)
+    add("archive", "Records kept 10 years", "partly" if years >= 10 else "open",
+        "Yearly snapshots: %d years" % years if years else "No yearly snapshots",
         [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.2.2")],
-        "Planned: an archive role in Paperless and an offsite copy on write-once storage (S3 Object Lock).")
+        "backup-server.keep_yearly: 10. Still planned: a write-once offsite copy (S3 Object Lock) and an archive role "
+        "in Paperless.", "/backups")
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
     add("updates", "Updates in a window", "partly" if manual else "ok",

@@ -188,8 +188,11 @@ named() {
     true
 }
 relay_gate() {
+    # the addresses first (the names' lookups take a moment), then the chain anew: never empty while a name resolves
+    # (the review of 13 Dec 2026: a connection in those seconds met the DROP)
+    ips=$( { wg show wg0 endpoints | awk '{print $2}' | sed -n 's/^\([0-9.]*\):.*/\1/p'; named; } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u)
     iptables -F KIWI_RELAY
-    for ip in $( { wg show wg0 endpoints | awk '{print $2}' | sed -n 's/^\([0-9.]*\):.*/\1/p'; named; } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u); do
+    for ip in $ips; do
         iptables -A KIWI_RELAY -s "$ip" -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT
     done
 }

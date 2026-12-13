@@ -10435,6 +10435,7 @@ class Window(Adw.ApplicationWindow):
                 ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
+            "luks": lambda: self.show_luks(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
@@ -12905,6 +12906,28 @@ class Window(Adw.ApplicationWindow):
         self.messages = []
         save_messages(self.messages)
         self.fill_bell()
+
+    def show_luks(self, name):
+        """A machine's LUKS password from the network's secrets here (the store is open), with Copy: for its screen when
+        nothing else opens it. The page and Kiwi ask the control node, which writes each time into its audit log."""
+        from kiwiserver import config as configmod, luks as luksmod
+        try:
+            pw = luksmod.current_key(configmod.Fleet.load(self.doc.path).hosts[name])
+        except (KiwiError, KeyError, OSError) as e:
+            pw, why = "", str(e)
+        else:
+            why = "No LUKS password of %s is kept in the network's secrets." % name
+        if not pw:
+            self.alert("No LUKS password", why)
+            return
+        dlg = Adw.AlertDialog(heading="%s: LUKS password" % name, body=uimod.MACHINE_LUKS_INFO)
+        shown = Gtk.Label(label=pw, selectable=True, css_classes=["monospace", "title-4"], wrap=True)
+        dlg.set_extra_child(shown)
+        dlg.add_response("close", "Close")
+        dlg.add_response("copy", "Copy")
+        dlg.set_close_response("close")
+        dlg.connect("response", lambda _d, r: r == "copy" and (self.get_clipboard().set(pw), self.toast("Copied")))
+        dlg.present(self)
 
     def alert(self, heading, body):
         dlg = Adw.AlertDialog(heading=heading, body=body)

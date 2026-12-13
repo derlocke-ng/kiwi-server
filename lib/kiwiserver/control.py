@@ -2937,7 +2937,9 @@ class Control:
         kit = self._kit(name)
         return {"sum": kit["sum"], "key": name in unlock.controller_keys(config.Fleet.load(self.fleet_path)),
                 "ready": [m["name"] for m in kit["machines"] if m["ready"]],
-                "waits": [m["name"] for m in kit["machines"] if not m["ready"]]}
+                "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
+                # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
+                "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False]}
 
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
@@ -3167,6 +3169,15 @@ class Control:
         from . import clientagent, config, machtable
         fleet = config.Fleet.load(self.fleet_path)
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
+
+    def machine_password(self, name):
+        """A machine's LUKS password, when the network keeps one and its disk is encrypted; None else."""
+        from . import config, luks, unlock
+        fleet = config.Fleet.load(self.fleet_path)
+        h = fleet.hosts.get(name)
+        if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
+            return None
+        return luks.current_key(h) or None
 
     def desk_password(self, name):
         """A desktop's LUKS password, when the network keeps it; None when its person does."""

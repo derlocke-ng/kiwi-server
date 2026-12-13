@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: ROADMAP, TODO, the design index, two design pages and two notes say what is done (backlog 54, 55).
+
 ## 2.355.0 — Kiwi over the LAN, power on and apply over IP for Kiwi
 
 - **kiwi-modules 0.173.0**: the control module's `controller_lans` (control 1.4.0), for Kiwi's way in from the LAN.

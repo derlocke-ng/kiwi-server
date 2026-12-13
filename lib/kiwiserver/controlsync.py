@@ -1128,10 +1128,6 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
     The control page may go away while the job runs: an apply to its own machine restarts it, and
     its jobs live in memory. Then this waits for the page (PATIENCE) and, for an apply, runs the
     job once more (`again`): an apply that has nothing left to do ends at once."""
-    def say(text):
-        sys.stdout.write(text)
-        sys.stdout.flush()
-    write = write or say
     push_api(fleet_dir, fleet_name, key=key)
     api, _key = api_for(fleet_dir, key)
     job = {"action": action, "hosts": list(hosts)}
@@ -1144,8 +1140,34 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         raise KiwiError("the control node is too old to run a job for a controller: %s" % _update_it())
     if status != 200 or not out.get("job"):
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
-    jid, offset, state, away = out["job"], 0, "waiting", None
+    jid = out["job"]
     util.say("on the control node, as job %s" % jid)
+    state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
+    if state is None:                           # the page is back without the job: it ended with the page
+        if action == "apply" and again:
+            util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
+                     "has nothing left to do ends at once" % jid)
+            return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
+                           module=module, at=at)
+        raise KiwiError("the control page restarted while job %s ran, and the job ended with it. Run it again." % jid)
+    try:                                        # host keys it learned, what it wrote: here too
+        pull_api(fleet_dir, fleet_name, key=key)
+    except KiwiError as e:
+        util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
+    return state == "ok"
+
+
+def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
+    """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
+    restart of the control page (waited for, PATIENCE). Its state at its end, "ok" or "failed"; None when the page
+    came back without it (its jobs live in memory)."""
+    def say(text):
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    write = write or say
+    if api is None:
+        api, _key = api_for(fleet_dir, key)
+    offset, state, away = 0, "waiting", None
     while True:
         try:
             status, out = api.call("GET", "/api/jobs/%s/log?offset=%d" % (jid, offset))
@@ -1169,13 +1191,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
                     raise
                 time.sleep(max(wait, 2.0) if wait else 0)
             continue
-        if status == 404 and away is not None:  # the page is back without the job: it ended with the page
-            if action == "apply" and again:
-                util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
-                         "has nothing left to do ends at once" % jid)
-                return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
-                               module=module, at=at)
-            raise KiwiError("the control page restarted while job %s ran, and the job ended with it. Run it again." % jid)
+        if status == 404 and away is not None:
+            return None
         if status != 200:
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
         away = None
@@ -1183,13 +1200,35 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
         if state in ("ok", "failed") and not out.get("text"):
-            break
+            return state
         time.sleep(wait)
-    try:                                        # host keys it learned, what it wrote: here too
+
+
+def on_node(fleet_dir, fleet_name, call, said=None, push=True, key=None):
+    """A change a command on a computer makes on the control node (its data as the truth, step 2): this copy goes there
+    first (`push`; as before a job, so the node works from what this computer has), `call()` makes the change there,
+    `said(what it returned)` tells it (before the pull: what the node made, a join code, is out even when the pull
+    fails), then this copy follows (pull_after: a failed pull is a warning). What `call` returned."""
+    if push:
+        push_api(fleet_dir, fleet_name, key=key)
+    out = call()
+    if said:
+        said(out)
+    sys.stdout.flush()
+    pull_after(fleet_dir, fleet_name, key=key)
+    return out
+
+
+def pull_after(fleet_dir, fleet_name, key=None):
+    """This copy follows a change the control node made for it (an add, a removal, a rule). A pull that fails is
+    said, not an error: the node has the change already, and the next sync brings it. True when it came."""
+    try:
         pull_api(fleet_dir, fleet_name, key=key)
+        return True
     except KiwiError as e:
-        util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
-    return state == "ok"
+        util.warn("the control node has the change; it did not come back here yet: %s (%s)"
+                  % (e, util.do("Sync now", "kiwi-server control pull")))
+        return False
 
 
 def one_sync(fleet_dir):

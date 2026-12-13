@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the
+  control node first**, as a job does, so the node works from what this computer has (a group made here with `--new`
+  is known there then). What the node made is said before the copy here follows; a pull that fails then is a warning.
+  `KIWI_NO_FORWARD` keeps `client add` and `client remove` here too. A join code is printed also with `--quiet`.
+- **`add --take-over` sent to the control node waits for the adoption job** and ends as it did: its log here, its job id
+  said. Kiwi Server's Debian form goes by that. Done here, a failed adoption now fails the command too.
+- **`add` stays here when the control node's form cannot say it**, with a note: no apps (`--modules ""`), `--os coreos`,
+  `--accept-plain-disk` for install media, another router than the network's, a second master.
+- **`remove` sent to the control node still deletes the machine's files on this computer** (its install media, its
+  rendered files). With `--master`, `--ssh` or `--api` it runs here.
+- **Access rules change a group by what was added and taken away**, not by the whole list again: an entry naming a
+  machine no longer on the VPN no longer makes the control node refuse the change.
+- **Kiwi Server shows one join code per new desktop**: the one `client add` made (`--porcelain`: as JSON), not a second
+  one asked for.
 - **The control node makes the network's zone** (backlog 4, engine step 3; docs/design/names.md): every name under
   the network's domain in one file, with its address on each master, its LAN address and site, and whether it
   answers on the mesh only; the moving names, `dns.extra_records` and the linked networks' TXT records too, no

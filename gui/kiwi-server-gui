@@ -6458,7 +6458,7 @@ class DeviceDialog(Area):
         a place on the VPN they can take minutes. Meanwhile the app does not save over the file
         (Window.writing). Afterwards the app has what the file has: it reads it again, or, when settings
         were changed meanwhile and are not saved, makes the same change to them, so that nothing typed
-        is lost and nothing written is overwritten later. then(rc, last line said, stderr, written)."""
+        is lost and nothing written is overwritten later. then(rc, last line said, stderr, written, stdout)."""
         win, path = self.win, self.win.doc.path
         had = name in self.clients()
         mine = win.write_begins("%s %s" % ("adding" if added else "removing", name))
@@ -6488,7 +6488,7 @@ class DeviceDialog(Area):
                             self.fill_people()
                     else:
                         win.open_path(path, sync=False)
-                then(rc, ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], err, written)
+                then(rc, ((err or out).replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], err, written, out)
                 return False
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
@@ -6540,19 +6540,22 @@ class DeviceDialog(Area):
             return failed("%s is a desktop of the network already." % name)
         if name in win.doc.hosts():
             return failed("%s is a machine of the network: a desktop needs another name." % name)
-        args = ["client", "add", path, name] + ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else []))
-                                                if vpn else []) + (["--managed"] if managed else [])
+        args = ["client", "add", path, name, "--porcelain"] + \
+            ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else [])) if vpn else []) + \
+            (["--managed"] if managed else [])
 
-        def then(rc, why, _err, written):
+        def then(rc, why, _err, written, out=""):
             if rc != 0 and not written:
                 return failed(why)
             if rc != 0:
                 win.sync(after_save=True)
                 return win.toast("%s is a desktop of the network, not on the VPN yet" % name, "warn", why)
             win.toast("%s is a desktop of the network" % name)
-            # the control node learns the new computer first: its join code comes from there. Without a
-            # control node the same dialog says where the command comes from, and what to do instead.
-            win.sync(after_save=True, then=lambda: win.doc.path == path and ComputerJoinDialog(win, name).present(win))
+            # a network with a control node: it added the computer and made its one join code, which the dialog shows
+            # (asked for again, a second code would be live). Without a control node the same dialog says where the
+            # code comes from, and what to do instead.
+            code = join_code_of(out)
+            win.sync(after_save=True, then=lambda: win.doc.path == path and ComputerJoinDialog(win, name, code=code).present(win))
         self.client_command(args, name, True, then)
 
     def join_command(self, name):
@@ -6599,7 +6602,7 @@ class DeviceDialog(Area):
         if win.writing():
             return win.toast("Wait a moment: %s." % win.writing())
 
-        def then(rc, why, err, written):
+        def then(rc, why, err, written, _out=""):
             if rc != 0 and not written:
                 return win.toast(why)
             win.sync(after_save=True)
@@ -6917,6 +6920,19 @@ class DeviceDialog(Area):
             os.chmod(dest, 0o600)
             self.win.toast("Saved. Import it in WireGuard on the laptop, then delete the file.")
         dlg.save(self.win, None, chosen)
+
+
+def join_code_of(out):
+    """The join code `client add --porcelain` printed (its line of JSON among what it said), or None: a network
+    without a control node has none yet."""
+    code = None
+    for line in (out or "").splitlines():
+        if line.startswith("{"):
+            try:
+                code = json.loads(line).get("join_code") or code
+            except (ValueError, AttributeError):
+                pass
+    return code
 
 
 class ComputerJoinDialog(Adw.Dialog):

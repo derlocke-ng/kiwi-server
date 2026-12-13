@@ -23,7 +23,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
-         "mtu": "Measured the MTU", "rotate-ring": "Rotated the Tang keys of a Tang server",
+         "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
@@ -52,7 +52,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "start-new": "Backing up without restoring:", "prune": "Removing old snapshots on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "netboot": "Preparing a reinstall over the network of",
-        "netboot-cancel": "Cancelling a reinstall over the network of"}
+        "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
            "self-update": "update",

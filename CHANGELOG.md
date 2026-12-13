@@ -5,6 +5,14 @@
 - **Server snapshot** in a rented machine's ⋮ (the page, Kiwi Server): a copy of its disk at its hosting provider,
   taken while it runs (`vps snapshot`; the research of 13 Dec 2026). Going back to one and the rescue system stay in
   the command line for now.
+- **Write it** on the MTU measurement's page (the job `mtu-write`): the MTU found is set for the node and its master
+  with one button, where the job ended "or run this again with --write"; and **CA certificate, Download** on Devices,
+  for a phone or PC that has only the VPN (it was offered only while a CA rotation ran). The research of 13 Dec 2026.
+- **Kiwi Server names its buttons**: what it says when it syncs with the control node ("Sync now", "Open it first",
+  "Update network on its page") instead of `kiwi-server control push`, `secrets open` or an `apply … --update` line; a
+  terminal keeps the commands (the research of 13 Dec 2026).
+- **Check names** on Services and **Unlock window** on NBDE for a machine whose automated unlocking is off (the
+  research of 13 Dec 2026: both jobs were there, with no button), on the page and in Kiwi Server.
 
 ## 2.350.0 — hung jobs stop, the control node prunes, buttons not commands
 

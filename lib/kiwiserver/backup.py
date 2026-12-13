@@ -634,7 +634,8 @@ def prune_note(fleet, host, now=None):
     if os.environ.get("KIWI_CONTROL_HOST"):         # the control node prunes it by itself (control.prune_tick)
         timer = "the control node prunes it every %s" % every if every in ("week", "day") else "pruning is off here (prune_every)"
     else:
-        timer = "a weekly or daily timer prunes it" if timer_on(fleet.path) else "no timer prunes it: kiwi-server prune --every week"
+        timer = "a weekly or daily timer prunes it" if timer_on(fleet.path) else \
+            "no timer prunes it: %s" % util.do("Prune now on its page", "kiwi-server prune --every week")
     if not when:
         return ("warn", "never pruned from here; %s" % timer)
     days = (now - when) / 86400

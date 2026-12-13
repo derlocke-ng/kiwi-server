@@ -429,6 +429,8 @@ class PlacesTest(unittest.TestCase):
         place = ui.services(net)
         groups = [p for p in place["parts"] if p["kind"] == "group"]
         self.assertTrue(groups)
+        names = [r for p in groups for r in p["rows"] if r["title"] == "Names"]
+        self.assertEqual([b["do"] for b in names[0]["buttons"]], ["run:check:"])      # Check names, the whole network
         self.assertEqual([t["label"] for t in place["parts"][0]["tiles"]], ["on the Internet", "onion services"])
         first = next(r for g in groups for r in g["rows"] if r.get("link"))
         self.assertTrue(first["go"].startswith("https://"))
@@ -550,6 +552,11 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("Tang server lychee-tang on lychee", [r["title"] for r in rows["papaya"]["expand"]])
         self.assertNotIn("expand", rows["lime"])                    # not encrypted: nothing inside
         self.assertEqual(ui.nbde([], None)["parts"][0]["kind"], "status")
+        # automated unlocking off and no Tang server of its own: its unlock window (unlock --window), as a button
+        rows, said = made_up_nbde()
+        rows = [dict(r, can_window=True, switch=None, window=7) if r["name"] == "papaya" else r for r in rows]
+        r = {x["title"]: x for x in [p for p in ui.nbde(rows, said)["parts"] if p["kind"] == "group"][1]["rows"]}["papaya"]
+        self.assertEqual([(b["label"], b["do"]) for b in r["buttons"]], [("Unlock window: 7 min", "run:window:papaya")])
         rows, said = made_up_nbde()             # (a machine that waits now: Unlock disk beside it, as on its page)
         waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][1]["rows"][0]
         self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:%s" % rows[0]["name"]])
@@ -559,6 +566,8 @@ class PlacesTest(unittest.TestCase):
         place = ui.devices(net)
         tables = [p for p in place["parts"] if p["kind"] == "table"]
         self.assertEqual([t["title"] for t in tables], ["On your VPN", "Desktops"])
+        ca = [r for p in ui.for_side(place["parts"], "page") if p["kind"] == "group" for r in p["rows"] if r["title"] == "CA certificate"]
+        self.assertEqual([b["do"] for b in ca[0]["buttons"]], ["/api/client/ca?download=1"])     # the page's: a file to import
         devs, desks = tables
         rows = {r["name"]: r for g in devs["groups"] for r in g["rows"]}
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])

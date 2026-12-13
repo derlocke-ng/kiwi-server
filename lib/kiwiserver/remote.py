@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+from . import util
 from .util import KiwiError, NamedError
 
 # ControlMaster=no: an operator's ~/.ssh/config often multiplexes sessions, and a
@@ -326,7 +327,8 @@ def _fail(where, r):
         host = where.rsplit("@", 1)[-1]
         # CoreOS: the initramfs answers on the system's port, with a key of its own
         if KNOWN_HOSTS and shows_key_from(host, 22, KNOWN_HOSTS + ".initramfs"):
-            raise KiwiError("%s: the machine is waiting for its LUKS password, not reinstalled: kiwi-server unlock" % where)
+            raise KiwiError("%s: the machine is waiting for its LUKS password, not reinstalled: %s"
+                            % (where, "Unlock disk on its page" if util.from_an_app() else "kiwi-server unlock"))
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
     raise KiwiError("%s: %s" % (where, lines[-1]))

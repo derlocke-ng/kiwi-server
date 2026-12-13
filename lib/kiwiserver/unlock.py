@@ -1284,12 +1284,22 @@ def forwarded(host):
     return len(cfg["rings"]) - len(_forwarded_rings(host)) < int(cfg["threshold"])
 
 
-def locked_advice(host, fleet_path):
+def locked_advice(host, fleet_path, app=None):
     """What to do about a machine that waits at boot with its disk locked, in a sentence.
-    A ring this computer can forward: the unlock command. Rings at home that are away: say
-    which machines serve them, since the waiting machine opens by itself when one is back."""
+    A ring this computer can forward: Unlock disk (in a terminal: the unlock command). Rings at home that are away:
+    say which machines serve them, since the waiting machine opens by itself when one is back. `app`: the words of
+    the apps' buttons, not commands (util.from_an_app() unless said)."""
+    app = util.from_an_app() if app is None else app
+    ssh = bool(host.cfg["unlock"].get("ssh")) and debian_like(host)     # its boot system takes the password over SSH
     if _forwarded_rings(host):
-        return "kiwi-server unlock %s %s" % (util.typed_path(fleet_path), host.name)
+        return "Unlock disk opens it" if app else "kiwi-server unlock %s %s" % (util.typed_path(fleet_path), host.name)
+    if app:
+        typed = "Unlock disk sends its LUKS password" if ssh else "type its LUKS password at its screen"
+    else:
+        typed = ("kiwi-server unlock %s %s --manual sends its LUKS password" % (util.typed_path(fleet_path), host.name) if ssh
+                 else "type the LUKS password in secrets/luks/%s.key at its console" % host.name)
+    if not host.cfg["unlock"].get("rings"):
+        return typed[0].upper() + typed[1:]
     who = []
     try:
         servers = ring_servers(host.fleet, lambda x: None)
@@ -1298,8 +1308,7 @@ def locked_advice(host, fleet_path):
     except (KiwiError, KeyError, AttributeError, TypeError):
         pass
     return ("the machines that unlock it are unreachable%s. Power one of them on and it unlocks automatically within a minute; "
-            "or type the LUKS password in secrets/luks/%s.key at its console"
-            % (": " + ", ".join(who) if who else "", host.name))
+            "or %s" % (": " + ", ".join(who) if who else "", typed))
 
 
 def _forwarded_rings(host):

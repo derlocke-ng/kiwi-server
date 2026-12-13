@@ -71,8 +71,11 @@ Drei Kopien, eine davon an einem anderen Ort (3-2-1):
   now“ unter Backups, oder ein Timer, den kiwi-server auf einem Computer einrichtet, der das
   Netzwerk verwaltet. Ausgedünnt halten die Sicherungen, was die Einstellungen jeder
   Sicherungsmaschine sagen (oben).
-- Auf dem Computer, der dies geschrieben hat, ist ein Timer zum Ausdünnen {{ "eingerichtet" if f.prune.timer else "**nicht** eingerichtet" }}. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
+{% if f.prune.control %}- Der Control-Node, der dies geschrieben hat, dünnt von selbst aus. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
+- Wie oft ausgedünnt wird: {{ {"week": "jede Woche", "day": "jeden Tag", "day / week": "jeden Tag / jede Woche"}.get(f.prune.every, f.prune.every) }}
+{% else %}- Auf dem Computer, der dies geschrieben hat, ist ein Timer zum Ausdünnen {{ "eingerichtet" if f.prune.timer else "**nicht** eingerichtet" }}. Das letzte hier vermerkte Ausdünnen: {{ f.prune.last or "keines" }}.
 - Wie oft ausgedünnt wird: {{ w.OPEN }}
+{% endif %}
 - **Die Sicherungen sind kein Archiv.** Sie halten Monate, nicht die 6, 8 oder 10 Jahre nach
   § 147 AO, und sie können ausgedünnt werden. Unterlagen, die so lange aufzubewahren sind:
   {{ w.BLANK }}

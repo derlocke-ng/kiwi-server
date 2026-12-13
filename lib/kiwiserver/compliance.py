@@ -341,12 +341,16 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             "store": store_exists, "computers": len(computers), "control": "control" in computers,
             # a store made before 2.170.0 signs its copies only once it has its copy key (backup.create_copy)
             "signed": store_exists and os.path.isfile(fleet.resolve_path("secrets/" + storemod.COPY_KEY))}
-    # old snapshots go only when someone prunes: Prune now, or a timer on a computer that manages it
+    # old snapshots go when someone prunes (Prune now, a timer on a computer that manages it), and by themselves on the
+    # control node (control.prune_tick), as often as the backup servers' prune_every says
     try:
         last = json.loads(util.read_text(fleet.resolve_path("output/prune.json"))).get("time")
     except (OSError, ValueError, AttributeError):
         last = None
+    servers = [h for h in fleet.hosts.values() if "backup-server" in ((h.cfg.get(h.role) or {}).get("modules") or [])]
+    every = sorted({backupmod.prune_every(h) for h in servers} - {"off"})
     prune = {"timer": backupmod.timer_on(fleet.path),
+             "control": bool(os.environ.get("KIWI_CONTROL_HOST")) and bool(every), "every": " / ".join(every),
              "last": datetime.datetime.fromtimestamp(int(last)).strftime("%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access

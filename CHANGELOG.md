@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The control node prunes the backup servers by itself** (the research of 13 Dec 2026): once a week (kiwi-modules
+  0.169.0, backup-server's `prune_every`: week, day or off), by each server's `keep_*` rules. Before, only a timer on
+  a PC pruned, and the server's note told people to type `kiwi-server prune --every week`. Each server keeps its own
+  last prune, so one run no longer makes another look never pruned; the compliance documents say who prunes.
+- **Buttons, not commands, in the apps** (the research of 13 Dec 2026): a machine that waits for unlock says
+  "Unlock disk opens it", "Unlock disk sends its LUKS password" or "type its LUKS password at its screen" on Home, the
+  page, Kiwi and Kiwi Server, no command and no file path; the apply's lines say "Update on its page", "Apply on its
+  page", "Apply on Home", "kiwi-role's log on its page says why". A terminal keeps the commands.
 - **No reboot unless the Tang servers can really open the disk** (the research of 13 Dec 2026): the guard of a
   machine's own reboots and of Update network asked only whether its Tang servers answer; one that made new keys after
   a power cut answers and opens nothing, and the machine would wait at boot. It now asks for the disk's key itself

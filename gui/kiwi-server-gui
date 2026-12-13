@@ -13027,4 +13027,5 @@ class Application(Adw.Application):
 if __name__ == "__main__":
     import signal
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.environ["KIWI_FROM_APP"] = "1"       # what its commands say names its buttons, not commands (util.from_an_app)
     sys.exit(Application().run(sys.argv))

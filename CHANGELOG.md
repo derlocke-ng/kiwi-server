@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The control node asks for the newest kiwi-server release** (every 6 hours) and Home says "kiwi-server X is out"
+  with Update network; with the new setting "New kiwi-server releases by themselves" (`updates.release`, off unless
+  set) it starts the network's update itself in its own maintenance window, once per release (the owner, 13 Dec 2026).
+- **Update… in a machine's ⋮**: that one machine as Update network does it (OS, apps, a reboot where one waits), on
+  the page and in Kiwi Server; before, only by ticking it in Machines.
+- **A machine with `vps.server` counts as rented at netcup** (`vps.provider` unset): its ⋮ offers Restart at provider
+  and Server snapshots (kiwi2: crumble had neither).
+
 ## 2.353.0 — server snapshots, boot key, recovery key on the page
 
 - **kiwi-stack 0.9.59**: each machine runs the weekly app update at its own fixed time within two hours of the set one,

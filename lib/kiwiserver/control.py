@@ -1556,6 +1556,46 @@ class Control:
         self.audit("control", "the backup servers' prune", hosts=due)
         return jid
 
+    RELEASE_EVERY = 6 * 3600        # how often the control node asks for the newest kiwi-server release
+
+    def release_state(self):
+        """{running, newest, newer, asked}: the release this node runs and the newest one out (asked by release_tick)."""
+        got = getattr(self, "_release", None) or {}
+        newest = got.get("newest") or ""
+        return {"running": VERSION, "newest": newest, "asked": got.get("asked", 0),
+                "newer": selfupdate.newer(VERSION, newest)}
+
+    def release_tick(self, now=None):
+        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
+        updates.release on, the control node starts the network's update itself in its own maintenance window, once
+        per release (the owner, 13 Dec 2026: "a system that checks for updates", "more automated"). The job, or None."""
+        from . import config, pieces
+        now = self.clock() if now is None else now
+        got = getattr(self, "_release", None) or {}
+        if now - got.get("asked", -1e12) >= self.RELEASE_EVERY:
+            newest = self.newest_release()
+            self._release = got = {"newest": newest or got.get("newest") or "", "asked": now}
+        state = self.release_state()
+        if not state["newer"] or self.locked() or getattr(self, "_release_started", "") == state["newest"]:
+            return None
+        fleet = config.Fleet.load(self.fleet_path)
+        me = fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "")
+        updates = me.updates() if me is not None else dict(fleet.defaults.get("updates") or {})
+        if not (updates or {}).get("release"):
+            return None
+        tz = (me.cfg.get("timezone") if me is not None else None) or fleet.defaults.get("timezone") or "UTC"
+        if not pieces.window_open(pieces.window_of(updates), now, tz):
+            return None
+        self._release_started = state["newest"]
+        try:
+            jid = self.start("update", [], user="control", why="kiwi-server %s is out" % state["newest"])
+        except KiwiError as e:          # a job holds the node: the next window
+            self._release_started = ""
+            util.warn("control: kiwi-server %s: %s" % (state["newest"], e))
+            return None
+        self.audit("control", "kiwi-server %s is out: the network's update, by itself" % state["newest"])
+        return jid
+
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
@@ -5769,6 +5809,10 @@ class Control:
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the daily network backup: %s" % e)
+                try:                            # a newer kiwi-server release: said on Home; by itself where set so
+                    self.release_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the newest release: %s" % e)
                 try:                            # old snapshots off the backup servers, once a week
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

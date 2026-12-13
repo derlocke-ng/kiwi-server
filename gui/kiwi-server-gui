@@ -9660,9 +9660,10 @@ class Window(Adw.ApplicationWindow):
         if names and self.ensure_saved():
             self.spawn(["plan", self.doc.path] + names, "Looking at what Apply would change on %s…" % ", ".join(names))
 
-    def update_ticked(self):
-        """Update network for the ticked machines only (OS and apps, one after the other, a reboot where needed)."""
-        names = sorted(self.ticked)
+    def update_ticked(self, names=None):
+        """Update network for the ticked machines only (OS and apps, one after the other, a reboot where needed), or for
+        `names` (a machine's own ⋮, Update…)."""
+        names = sorted(names or self.ticked)
         if not names or not self.ensure_saved():
             return
         dlg = Adw.AlertDialog(heading="Update %s?" % (names[0] if len(names) == 1 else "%d machines" % len(names)),
@@ -12231,6 +12232,7 @@ class Window(Adw.ApplicationWindow):
                 "mtu": (lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name))
                 if self.value_of(name, "role", "bare") == "node" else False,
                 "apply": lambda: self.confirm_apply(name),
+                "update": lambda: self.update_ticked([name]),
                 "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
                 "vps-server": (lambda: ServerDialog(self, name).present(self)) if (self.status.get(name) or {}).get("provider") else False,
                 "luks": (lambda: self.show_luks(name)) if (self.status.get(name) or {}).get("luks_kept") else False,

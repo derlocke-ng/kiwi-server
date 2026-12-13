@@ -52,6 +52,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 # "reboot it in its hosting provider's panel"). Only for a machine with a provider (vps.provider)
                 ("vps-restart", "Restart at provider…", "Off and on at its hosting provider", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
+                # this one machine as Update network does it (the owner, 13 Dec 2026: "all, but not one single one")
+                ("update", "Update…", "Its OS and apps to the newest; a reboot where one waits", 2),
                 ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
                 # a copy of a rented server's disk at its provider, while it runs (the research of 13 Dec 2026, D5)
                 # its server snapshots (take one, go back to one) and its provider's rescue system: a page of their own

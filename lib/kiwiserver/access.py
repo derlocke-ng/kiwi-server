@@ -244,7 +244,8 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             if not reach or "all" in reach + list(x["reach"]) or not all(nameable(e, x["kind"] != "network") for e in less):
                 argvs = [[name] + (reach or ["nothing"])]
             else:
-                argvs = ([[name, "--remove"] + less] if less else []) + ([[name, "--add"] + more] if more else [])
+                # what comes first: a name that is none is refused before anything is taken away
+                argvs = ([[name, "--add"] + more] if more else []) + ([[name, "--remove"] + less] if less else [])
         last = argvs.pop() if argvs else []
         if x["kind"] in ("group", "lan"):
             keys = FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest

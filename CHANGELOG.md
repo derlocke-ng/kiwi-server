@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
+  the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
+  copy here follows. `--show` stays here.
+- **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
+  one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
+  the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
+- **`link --accept` of a link file on a computer links on the control node** when the network has one (backlog 5,
+  step 2): it is Link network there (POST /api/federation/accept); the copy here follows. `--invite`, the certificates
+  a linked network sends back and linking two networks of this computer stay here.
 - **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
   machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
   image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.
@@ -23,10 +32,10 @@
   file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
   moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
   yet says not seen instead of no answer.
-- **`client add`, `client remove`, `add` and `access` send this copy to the control node first**, as a job does, so
-  the node works from what this computer has (a group made here with `--new` is known there then). What the node made
-  is said before the copy here follows; a pull that fails then is a warning. `KIWI_NO_FORWARD` keeps `client add` and
-  `client remove` here too. A join code is printed also with `--quiet`.
+- **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the
+  control node first**, as a job does, so the node works from what this computer has (a group made here with `--new`
+  is known there then). What the node made is said before the copy here follows; a pull that fails then is a warning.
+  `KIWI_NO_FORWARD` keeps `client add` and `client remove` here too. A join code is printed also with `--quiet`.
 - **`add --take-over` sent to the control node waits for the adoption job** and ends as it did: its log here, its job id
   said. Kiwi Server's Debian form goes by that. Done here, a failed adoption now fails the command too.
 - **`add` stays here when the control node's form cannot say it**, with a note: no apps (`--modules ""`), `--os coreos`,

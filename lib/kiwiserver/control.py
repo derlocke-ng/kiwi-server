@@ -2815,7 +2815,7 @@ class Control:
                     raise KiwiError("%s: %s" % (name, (r.stderr.strip().splitlines() or ["not saved"])[-1].replace("error: ", "")))
             if todo:
                 self.save_fleet()
-        names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what goes, then what comes)
+        names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what comes, then what goes)
         if todo:
             self.audit(user, "access rules changed", who=names)
             self.fleet_info(fresh=True)

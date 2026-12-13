@@ -150,6 +150,9 @@ def has_master(fleet, roles):
 
 # the control module's image as its settings name it by default; an apply pins it to this release
 CONTROL_IMAGE_MAJOR = "ghcr.io/derlocke-ng/kiwi-server-control:2"
+# the network's own copy of Docker Hub's core images (kiwi-modules images/mirror, refreshed daily): every machine asks
+# it before Docker Hub, masters too (the owner, 13 Dec 2026, after Docker Hub away for a minute failed an update)
+IMAGE_MIRROR = "ghcr.io/derlocke-ng/mirror"
 
 
 class Outputs:
@@ -648,20 +651,25 @@ class Renderer:
     def use_cache(self, host, role):
         """The cache node on this host's own LAN, when the fleet has one, as the host's registry
         mirrors and package proxy, unless the fleet file sets them (docs/design/local-first.md).
-        Only there: over the mesh every byte would cross the master."""
+        Only there: over the mesh every byte would cross the master. Then, for every machine with a stack, masters
+        too: the network's copy of Docker Hub's core images (IMAGE_MIRROR), before Docker Hub itself."""
         self.scan()
-        own = static_lan(host)
-        if not own or not role.stack or role.node_type == "master":
+        if not role.stack:
             return
-        cache = next((c for c in self._caches if c[0].ip in own.network and c[4] == site_of(host)), None)
-        if not cache:
-            return
-        lan, name, registries, apt, _site = cache
         rs = host.role_settings
-        if not rs.get("registry_mirrors") and registries:
-            rs["registry_mirrors"] = {r: "cache.%s/%s" % (name, r) for r in registries}
-        if not rs.get("apt_proxy") and apt and host.target in ("debian", "armbian"):
-            rs["apt_proxy"] = "http://%s:3142" % lan.ip
+        if rs.get("registry_mirrors"):          # (set in the fleet file: as it says)
+            return
+        mirrors = {}
+        own = static_lan(host)
+        cache = next((c for c in self._caches if own and c[0].ip in own.network and c[4] == site_of(host)), None) \
+            if own and role.node_type != "master" else None
+        if cache:
+            lan, name, registries, apt, _site = cache
+            mirrors = {r: ["cache.%s/%s" % (name, r)] for r in registries or ()}
+            if not rs.get("apt_proxy") and apt and host.target in ("debian", "armbian"):
+                rs["apt_proxy"] = "http://%s:3142" % lan.ip
+        mirrors.setdefault("docker.io", []).append(IMAGE_MIRROR)
+        rs["registry_mirrors"] = {r: " ".join(v) for r, v in mirrors.items()}
 
     def time_servers(self, host, role):
         """The time servers this machine asks first (kiwi-stack puts them before the public pool):

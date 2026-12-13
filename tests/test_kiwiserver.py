@@ -6140,12 +6140,15 @@ class TestLocalCache(Base):
             role = r.prepare(h)
             r.use_cache(h, role)
             got[name] = (h.role_settings.get("registry_mirrors") or {}, h.role_settings.get("apt_proxy") or "")
-        self.assertEqual(got["near"], ({"docker.io": "cache.store.kiwi/docker.io", "ghcr.io": "cache.store.kiwi/ghcr.io"},
-                                       "http://192.168.7.30:3142"))
-        self.assertEqual(got["store"][0]["docker.io"], "cache.store.kiwi/docker.io")      # its own mirrors too
-        self.assertEqual(got["far"], ({}, "http://10.44.0.9:3142"))                       # another LAN; its own setting stays
-        self.assertEqual(got["gate"], ({}, ""))                                           # a master is nowhere near
-        self.assertEqual(got["friend"], ({}, ""))                                         # another site, the same numbers
+        # the LAN's cache first; then, for every machine, masters too, the network's copy of Docker Hub's core images
+        # (the owner, 13 Dec 2026: Docker Hub away for a minute failed crumble-b's update)
+        copy = {"docker.io": cli.IMAGE_MIRROR}
+        self.assertEqual(got["near"], ({"docker.io": "cache.store.kiwi/docker.io " + cli.IMAGE_MIRROR,
+                                        "ghcr.io": "cache.store.kiwi/ghcr.io"}, "http://192.168.7.30:3142"))
+        self.assertEqual(got["store"][0]["docker.io"], "cache.store.kiwi/docker.io " + cli.IMAGE_MIRROR)   # its own too
+        self.assertEqual(got["far"], (copy, "http://10.44.0.9:3142"))                     # another LAN; its own setting stays
+        self.assertEqual(got["gate"], (copy, ""))                                         # a master: the copy only
+        self.assertEqual(got["friend"], (copy, ""))                                       # another site, the same numbers
 
 
 class TestCheck(Base):

@@ -1820,7 +1820,10 @@ Description=Kiwi Server: weekly stack update
 [Timer]
 OnCalendar=$weekly:00
 Persistent=true
-RandomizedDelaySec=10min
+# each machine at its own fixed time within two hours of the set one, not every machine in the same ten minutes (the
+# master and the nodes behind it restarted their VPN at once; the research of 13 Dec 2026, the owner's yes)
+RandomizedDelaySec=2h
+FixedRandomDelay=true
 
 [Install]
 WantedBy=timers.target

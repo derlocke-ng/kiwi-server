@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A machine waits within its window for Tang servers that restart in the same window** (backlog 75, the owner's yes
+  of 13 Dec 2026): its restart in the update window asked its Tang servers once, found them silent while their own
+  machine restarted, and waited a week. Now it asks again every 30 s, for up to 30 minutes, and restarts in the same
+  window once they open its disk again; still never past the window's end.
+
 ## 2.356.0 — every image pinned, no morning VPN restart at home
 
 - Docs: engine.md, clients.md and disks.md say what is built (backlog 54).

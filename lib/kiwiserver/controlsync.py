@@ -331,6 +331,47 @@ def remote_of(fleet_dir):
     return json.loads(util.read_text(p)) if os.path.isfile(p) else None
 
 
+def onion_api(fleet_dir, body, key=None):
+    """An onion service changed on the control node as `onion` changes it (POST /api/onion: {what, client, remove,
+    anyway, new_address}): the node's data, not a copy (authority.md §1b, step 2). {saved, address, clients, old}."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/onion", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page "
+                        "(Access rules, Onion services)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def sources_api(fleet_dir, body, key=None):
+    """A module source added, moved on or removed on the control node as its Module sources area does (POST
+    /api/modules: {op, url, name, ref}): fetched and checked there, the node's data changes, not a copy (authority.md
+    §1b, step 2). What it said."""
+    api, _key = api_for(fleet_dir, key, timeout=600)            # (it fetches the repository)
+    status, out = api.call("POST", "/api/modules", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page "
+                        "(Module sources)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return str(out.get("said") or "")
+
+
+def link_accept_api(fleet_dir, card, key=None):
+    """Another network's link file taken on the control node as its Link network does (POST /api/federation/accept:
+    {card, again}; taken again when it is linked already, as `link --accept` does): the node's data changes, not a
+    copy (authority.md §1b, step 2). Its row with `network`, the name it is linked under there."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/accept", {"card": card, "again": True})
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or link it on its control page "
+                        "(Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def api_for(fleet_dir, key=None, timeout=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60)."""
@@ -469,6 +510,18 @@ def machine_add_api(fleet_dir, body, key=None):
     status, out = api.call("POST", "/api/machines/add", body)
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def access_api(fleet_dir, body, key=None):
+    """Who may reach what, changed on the control node as Access rules does (POST /api/access: {who: {name: {reach,
+    peers, internet, admin, exit}}}): the node's data, not a copy (authority.md §1b, step 2). {saved: [names]}."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/access", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page")
     if status != 200:
         raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
     return out

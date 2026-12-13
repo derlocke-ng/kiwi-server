@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The control node makes the network's zone** (backlog 4, engine step 3; docs/design/names.md): every name under
+  the network's domain in one file, with its address on each master, its LAN address and site, and whether it
+  answers on the mesh only; the moving names, `dns.extra_records` and the linked networks' TXT records too, no
+  public name. It is made with the pieces and offered to the masters and gateways as a signed `names` line, beside
+  their `want` line. No machine uses it yet: the agents pass over that line, and nothing else changes.
+- **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
+  the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
+  copy here follows. `--show` stays here.
+- **`sources add/update/remove` on a computer change the module sources on the control node** when the network has
+  one (backlog 5, step 2): there they are Module sources (POST /api/modules), which fetches and checks the repository;
+  the copy here follows. A folder of this computer (`--path`, `file://`) stays here.
+- **`link --accept` of a link file on a computer links on the control node** when the network has one (backlog 5,
+  step 2): it is Link network there (POST /api/federation/accept); the copy here follows. `--invite`, the certificates
+  a linked network sends back and linking two networks of this computer stay here.
 - **`add` on a computer goes to the control node** when the network has one (backlog 5, step 2): it is the page's Add
   machine there (POST /api/machines/add): a node with `--home` (install media), a board with `--board` (its disk
   image), `--take-over` (adopted as it runs; its password once, from stdin), a master with `--address`, a standby.
@@ -16,11 +30,13 @@
 - **`client add` (desktop add) on a computer goes to the control node** when the network has one (backlog 5, step 2):
   there it is Add on the page (POST /api/add: desktop or managed, its group, its traffic, with or without its VPN), and
   the join code for Kiwi Agent comes back; the copy here follows by a pull.
-- **The control node makes the network's zone** (backlog 4, engine step 3; docs/design/names.md): every name under
-  the network's domain in one file, with its address on each master, its LAN address and site, and whether it
-  answers on the mesh only; the moving names, `dns.extra_records` and the linked networks' TXT records too, no
-  public name. It is made with the pieces and offered to the masters and gateways as a signed `names` line, beside
-  their `want` line. No machine uses it yet: the agents pass over that line, and nothing else changes.
+- **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
+  group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
+  copy here follows. A new group and LAN groups are still made here.
+- Review of the day's changes: `access` sent to the control node a group's Internet and peers as off where the fleet
+  file did not write them (their default is on), which would have cut a group off the Internet at its next change; a
+  moved part's pins never make a plain secrets folder in a closed store; `device seen` on a master that has no stack
+  yet says not seen instead of no answer.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

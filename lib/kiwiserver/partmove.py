@@ -264,8 +264,8 @@ def _pins(fleet):
 
 def _write_pins(fleet, pins):
     path = fleet.resolve_path(PINS)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)      # (refused in a closed store)
+    # (util makes the folder, and refuses one of a closed store: no plain secrets/ on the disk)
+    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
 
 
 def pin_secrets(fleet, part, src, dst, keys):

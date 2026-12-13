@@ -304,6 +304,12 @@ last connected from. kiwi-server sets that up by itself (`vpn-server.unlock_rela
 machine's `unlock.via`); apply the master once after the machine is on the VPN. A Tang
 server at home is no help to it directly: its initramfs has no VPN yet.
 
+When a home gets a new address from its provider in a power cut, its machines wait at boot
+without the VPN, and none of them is an address the master knows yet. Give the master the
+home's dynamic DNS name (the one the router keeps up to date, such as a MyFRITZ address):
+the VPN server's setting `relay_names` lets that name's current address through as well,
+looked up every 30 seconds.
+
 A Tang server on the master itself (`tang` on the master) works too, but then its Tang keys
 lie on a rented server: whoever copies them there and also gets hold of the machine can
 unlock its disk. kiwi-server does not suggest it; the Tang port forward is the way.

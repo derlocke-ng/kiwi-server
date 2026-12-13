@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A ⋮ menu on the page no longer cuts long lines** (backlog 25): a line that did not fit ran out past the menu's
+  edge ("Update…" on a machine: "…a reboot where one waits"). Lines wrap now, and the menu keeps its width.
+
 ## 2.355.0 — Kiwi over the LAN, power on and apply over IP for Kiwi
 
 - **kiwi-modules 0.173.0**: the control module's `controller_lans` (control 1.4.0), for Kiwi's way in from the LAN.

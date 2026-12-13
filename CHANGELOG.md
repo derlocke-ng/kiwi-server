@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.356.0 — every image pinned, no morning VPN restart at home
 
 - Docs: engine.md, clients.md and disks.md say what is built (backlog 54).
 - Docs: ROADMAP, TODO, the design index, two design pages and two notes say what is done (backlog 54, 55).

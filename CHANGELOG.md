@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **kiwi-modules 0.173.0**: the control module's `controller_lans` (control 1.4.0), for Kiwi's way in from the LAN.
 - **Power on, Apply over IP address and Install and reboot now are shared rows** (the research of 13 Dec 2026, D7;
   Kiwi's session): they were the control page's own HTML, so Kiwi had none of them. Now in a machine's Overview on
   the page, in Kiwi and in Kiwi Server; Apply over IP address is a form with its address.

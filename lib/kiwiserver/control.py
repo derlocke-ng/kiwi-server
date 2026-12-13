@@ -2387,8 +2387,10 @@ class Control:
                         self._procs[meta["id"]] = proc
                         try:
                             if secret is not None:
-                                proc.communicate((secret + "\n").encode())
-                            rc = proc.wait()
+                                with contextlib.suppress(OSError):      # (BrokenPipe: it ended before it read it)
+                                    proc.stdin.write((secret + "\n").encode())
+                                    proc.stdin.close()
+                            rc = self._wait(proc, meta, log)
                         finally:
                             self._procs.pop(meta["id"], None)
                         if meta["id"] in self._stopped:
@@ -3666,8 +3668,31 @@ class Control:
                            result="restarted", **({"left": left} if left else {}))
 
     STOP_WAIT = 10          # seconds a stopped job gets to end by itself before it is killed
+    QUIET_LIMIT = 3600      # seconds a job may say nothing before it counts as hung and is stopped
+    QUIET_TICK = 30         # seconds between two looks at a job's log
+    # jobs that copy data or wait on a copy: quiet for hours by right (restic says nothing until it is done); Stop is theirs
+    QUIET_FREE = ("backup", "restore", "save", "move", "switch", "prune")
 
-    def stop(self, jid, user="admin"):
+    def _wait(self, proc, meta, log):
+        """The job's exit code. One that said nothing for QUIET_LIMIT seconds hangs (the research of 13 Dec 2026: a hung
+        job held every other one, the look and the RAM masters' watch, and only a console ended it): it is stopped as
+        Stop stops it, by the control node, and the next job goes on."""
+        if meta["action"] in self.QUIET_FREE:
+            return proc.wait()
+        while True:
+            try:
+                return proc.wait(timeout=self.QUIET_TICK)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                quiet = time.time() - os.stat(log).st_mtime
+            except OSError:
+                quiet = 0
+            if quiet >= self.QUIET_LIMIT and meta["id"] not in self._stopped:
+                m = max(1, round(self.QUIET_LIMIT / 60))
+                self.stop(meta["id"], user="control", why="it said nothing for %d minute%s" % (m, "" if m == 1 else "s"))
+
+    def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
         watch, and only a console ended it): its whole process group, gently, then for good after STOP_WAIT seconds.
         What it changed until then stays; its machines say it at their next look. True when it was running."""
@@ -3680,9 +3705,10 @@ class Control:
             return True
         if proc is None or proc.poll() is not None:
             return False
-        self._stopped[jid] = user
+        self._stopped[jid] = user + (" (%s)" % why if why else "")
         meta = self.job(jid) or {}
-        self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "")
+        extra = {"why": why} if why else {}
+        self.audit(user, "stopped a job", job=jid, hosts=list(meta.get("hosts") or []), part=meta.get("action") or "", **extra)
         import signal
         try:
             os.killpg(proc.pid, signal.SIGTERM)

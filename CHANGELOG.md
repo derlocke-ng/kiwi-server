@@ -13,6 +13,9 @@
   "Unlock disk opens it", "Unlock disk sends its LUKS password" or "type its LUKS password at its screen" on Home, the
   page, Kiwi and Kiwi Server, no command and no file path; the apply's lines say "Update on its page", "Apply on its
   page", "Apply on Home", "kiwi-role's log on its page says why". A terminal keeps the commands.
+- **A job that hangs is stopped by itself** (the research of 13 Dec 2026): one that says nothing for an hour is stopped
+  as Stop stops it, by the control node, with the reason in its log and the audit log, and the next job goes on. Jobs
+  that copy data (backup, restore, move, switch, prune) may be quiet for hours: Stop is theirs.
 - **No reboot unless the Tang servers can really open the disk** (the research of 13 Dec 2026): the guard of a
   machine's own reboots and of Update network asked only whether its Tang servers answer; one that made new keys after
   a power cut answers and opens nothing, and the machine would wait at boot. It now asks for the disk's key itself

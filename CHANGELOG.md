@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.349.0 — unlock from every app, updates that do what they say
 
 - **Restart at provider**: a rented server that hangs is switched off and on at its hosting provider from its ⋮ (and
   the Unreachable banner of one that does not answer), on the page, in Kiwi and in Kiwi Server; before, Help said

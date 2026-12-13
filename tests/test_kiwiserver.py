@@ -23181,6 +23181,63 @@ class TestFirstRunPage(StoreBase):
                                    "result": "restarted"}])[0]
         self.assertEqual(own["state"], "ok")                                    # its own restart at its last step: done
 
+    def test_a_machine_that_follows_and_does_not_report_is_said_to_be_away(self):
+        """The research of 13 Dec 2026 (F11): "it follows within a minute" stood for ever under a machine that was off,
+        asleep or refused. Past ENGINE_AWAY without a report it says since when, and that it follows once back."""
+        from kiwiserver import pieces
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        report = os.path.join(self.c.reports_dir, a + ".txt")
+        util.write_text(report, "x\n", 0o600)
+        follows = {"state": "follows", "held": [], "window": "", "said": "", "tries": 0, "whole": True, "first": False}
+        with mock.patch.object(self.c, "_agent_keys", return_value={a: "key"}), \
+                mock.patch.object(pieces, "said", return_value={"held": [], "runs": ("p", "s")}), \
+                mock.patch.object(pieces, "state", side_effect=lambda sums, told: dict(follows)):
+            self.assertNotIn("away", self.c.engine()[a])                        # it reported just now
+            old = time.time() - 3600
+            os.utime(report, (old, old))
+            self.assertEqual(self.c.engine()[a]["away"], time.strftime("%H:%M", time.localtime(old)))
+            body = self.ask("/hosts/" + a, cookie=cookie)[1]
+            self.assertIn("No report since %s: it follows once it is back." % time.strftime("%H:%M", time.localtime(old)), body)
+            self.assertNotIn("it follows within a minute", body)
+
+    def test_a_job_whose_log_cannot_be_written_ends_and_old_job_files_go(self):
+        """The research of 13 Dec 2026 (F12): a log that could not be opened (the RAM disk full) killed the job's thread
+        and left it "running" for ever; and no job's files ever left the RAM disk."""
+        from kiwiserver import control as controlmod
+        self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.kiwi = [sys.executable, "-c", "print('ran')"]
+        real = os.open
+
+        def full(path, *args, **kw):
+            if str(path).endswith(".log"):
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kw)
+        with mock.patch.object(controlmod.os, "open", full):
+            jid = self.c.start("status", [a], user="anna")
+            for _ in range(200):
+                if self.c.job(jid)["state"] not in ("waiting", "running"):
+                    break
+                time.sleep(0.05)
+        self.assertEqual(self.c.job(jid)["state"], "failed")
+        self.assertIn("No space left on device", self.c.job(jid)["error"])
+        for i in range(12):                                     # older jobs, ended
+            util.write_text(os.path.join(self.c.jobs_dir, "20000101-0000%02d-aaaaaa.json" % i),
+                            json.dumps({"id": "20000101-0000%02d-aaaaaa" % i, "state": "ok"}), 0o600)
+            util.write_text(os.path.join(self.c.jobs_dir, "20000101-0000%02d-aaaaaa.log" % i), "x\n", 0o600)
+        self.c.KEEP_JOBS = 5
+        done = self.c.start("status", [a], user="anna")
+        for _ in range(200):
+            if self.c.job(done)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        left = sorted(f for f in os.listdir(self.c.jobs_dir) if f.endswith(".json"))
+        self.assertEqual(len(left), 5)
+        self.assertIn(done + ".json", left)                     # the newest stay
+        self.assertFalse(os.path.exists(os.path.join(self.c.jobs_dir, "20000101-000000-aaaaaa.log")))
+
     def test_a_running_job_can_be_stopped(self):
         """The research of 13 Dec 2026: a job has no time limit, and one that hung held every other job, the look and the
         RAM masters' watch; only a console ended it. Stop ends its whole process group, and the next job goes on."""

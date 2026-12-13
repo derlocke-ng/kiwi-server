@@ -2711,6 +2711,8 @@ def make_app(control: Control):
                 "the network says for it" if e.get("first") else "changed",
                 " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why",
                 "It is not set up yet." if e.get("first") else "It runs what it ran before.")
+        if e.get("away"):
+            return "No report since %s: it follows once it is back." % e["away"]
         if e.get("first"):
             return "It sets itself up: it is fetching what the network says for it."
         return "It is fetching what changed; it follows within a minute."

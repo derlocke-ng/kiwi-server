@@ -12,35 +12,52 @@ from .util import KiwiError
 ACTIONS = ("off", "restart")
 
 
+def words(action, master=False, control=False, opens="", ssh=False, wol=False, rented=False):
+    """[sentences]: what switching a machine off or restarting it means, for every surface (the terminal, the page,
+    Kiwi Server, Kiwi) and without a command. `opens`: unlock._way. The research of 13 Dec 2026: the page said "back
+    by itself" for every machine, also one whose disk then waits for its LUKS password, and for the control node's own
+    machine, whose page (the only place with Unlock disk) goes with it."""
+    if action not in ACTIONS:
+        raise KiwiError("off or restart")
+    person = str(opens).startswith("by a person")
+    out = ["It shuts down and stays off."] if action == "off" else \
+        ["It is away for a few minutes." if person else "It is away for a few minutes, then back by itself."]
+    if master:
+        out.append("It is the master: the VPN and everything reached through it stop until it is back.")
+    if control:
+        out.append("It runs the control page: the page is away until it is back.")
+    if person:
+        when = "When it starts again, its" if action == "off" else "Its"
+        if control:         # its page is the one that is away: nothing but a computer with the network data, or its screen
+            out.append("%s disk waits for its LUKS password, and no page can send it then: Kiwi Server on a computer at "
+                       "home can, or type it at its screen." % when)
+        elif ssh:
+            out.append("%s disk waits for its LUKS password: Unlock disk on its page sends it." % when)
+        else:
+            out.append("%s disk waits for its LUKS password, typed at its screen." % when)
+    elif opens == "by itself" and action == "restart":
+        out.append("Its disk unlocks by its Tang servers, when enough of them answer.")
+    elif opens == "in RAM" and action == "restart":
+        out.append("It starts empty, and the control node sets it up again by itself.")
+    if action == "off":
+        if wol:
+            out.append("Power on starts it again (Wake-on-LAN).")
+        elif master or rented:
+            out.append("Start it again at its hosting provider.")
+        else:
+            out.append("Only someone at the machine can power it on again.")
+    return out
+
+
 def what(host, roles, action):
     """[sentences]: what switching this machine off or restarting it means."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     role = roles.get(host.role)
-    master = role is not None and role.node_type == "master"
-    control = "control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name
-    out = []
-    if action == "off":
-        out.append("%s shuts down and stays off." % host.name)
-    else:
-        out.append("%s reboots: unreachable for a few minutes, then back automatically." % host.name)
-    if master:
-        out.append("It is the master: the VPN and everything reached through it stop until it is back.")
-    if control:
-        out.append("It runs the control page: the page goes away until it is back.")
-    way = unlock._way(host)
-    if way == "by a person":
-        out.append("Its disk unlocks only with its LUKS password: at boot it waits (kiwi-server unlock … --manual, or Unlock disk on its page).")
-    elif way == "by itself" and action == "restart":
-        out.append("Its disk unlocks automatically at boot if enough of its Tang servers answer.")
-    if action == "off":
-        if (host.cfg.get("network") or {}).get("wol"):
-            out.append("Wake-on-LAN starts it again (Wake it, or kiwi-server wake).")
-        elif master or (host.cfg.get("vps") or {}).get("provider"):
-            out.append("Start it again at its hosting provider.")
-        else:
-            out.append("Only someone at the machine can power it on again.")
-    return out
+    return words(action, master=role is not None and role.node_type == "master",
+                 control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
+                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.debian_like(host),
+                 wol=bool((host.cfg.get("network") or {}).get("wol")), rented=bool((host.cfg.get("vps") or {}).get("provider")))
 
 
 # the reason first, for the machine's last report (machineagent.py): the control node then knows the

@@ -193,7 +193,7 @@ class TestWhatAMachineSays(unittest.TestCase):
         self.assertEqual(firmware.restart("ucore", WINDOW, "key"),
                          ("It does not reboot automatically, because its disk then waits for its LUKS password: they are finished "
                           "at its next reboot.", False))
-        self.assertIn("Its disk then waits for its LUKS password: Unlock disk on its page.", firmware.now_words("node", [], "key"))
+        self.assertIn("Its disk waits for its LUKS password: Unlock disk on its page sends it.", firmware.now_words("node", [], "key"))
         # no window restart there (rings forwarded by hand, updates off): the next restart
         self.assertEqual(firmware.restart("debian", WINDOW, "none"),
                          ("It does not reboot automatically for them: they are finished at its next reboot.", False))

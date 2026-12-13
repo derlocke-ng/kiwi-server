@@ -1029,13 +1029,11 @@ no admins on it. The next Apply profile brings it.</p></form>
 <td class="sm">{{ o.said or "" }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Nothing in the last hours.</p>{% endif %}</div>{% endif %}
 {% endblock %}""",
     "host.html": """{% extends "base.html" %}{% set bar = {"title": m.name, "sub": m.hostname, "back": "/machines", "to": "Machines"} %}
-{% set big = (" It is the master: the VPN and everything reached through it stop until it is back." if m.role == "master" else "")
-   ~ (" It runs the control page: the page goes away until it is back." if "control" in (m.modules or []) else "") %}
 {% block acts %}{% if acts_html %}{{ acts_html }}{% else %}{% from "menus.html" import item %}<details class="pm flat" data-menu="machine"><summary title="More for this machine" aria-label="More for this machine">{{ icon("view-more-symbolic" if adw_look() else "dots") }}</summary>
 <div class="pop" role="menu">
-<form method="post" action="/run" onsubmit="return confirm('Reboot {{ m.name }}? It is gone for a few minutes, then back by itself.{{ big }}')">{{ tok }}
+<form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "restart") }}')">{{ tok }}
 <input type="hidden" name="action" value="reboot"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.reboot) }}</button></form>
-<form method="post" action="/run" onsubmit="return confirm('Power off {{ m.name }}? It stays off.{{ big }}{{ ' Wake-on-LAN starts it again.' if m.wol else ' Only someone at the machine, or its hosting provider, can power it on again.' }}')">{{ tok }}
+<form method="post" action="/run" onsubmit="return confirm('{{ power_ask(m, "off") }}')">{{ tok }}
 <input type="hidden" name="action" value="poweroff"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(machine_menu.poweroff[0], "Power on starts it again (Wake-on-LAN)" if m.wol else machine_menu.poweroff[1]) }}</button></form>
 <hr><form method="post" action="/run" onsubmit="return confirm('Apply {{ m.name }} again? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.apply) }}</button></form>
@@ -2717,6 +2715,16 @@ def make_app(control: Control):
         return "It is fetching what changed; it follows within a minute."
     env.globals.update(engine_words=engine_words)
 
+    def power_ask(m, action):
+        """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
+        for this machine (its disk may wait for its LUKS password after), and without a command."""
+        from . import power as powermod
+        said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
+                              opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wol=bool(m.get("wol")),
+                              rented=bool(m.get("provider")))
+        return "%s %s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it", " ".join(said))
+    env.globals.update(power_ask=power_ask)
+
     def join_card(name, code):
         """How a person's computer joins, as the page shows it: its join code, to copy into Kiwi Agent. Never
         a command (the owner, 7 Dec 2026: "use nice looking tokens, not shell commands")."""
@@ -3016,6 +3024,7 @@ def make_app(control: Control):
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "wol": bool(h.get("wol")),
+                        "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
@@ -7375,10 +7384,7 @@ def make_app(control: Control):
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
                 m = (by.get(host) or {}).get("page") or {}
-                big = ((" It is the master: the VPN and everything reached through it stop until it is back." if m.get("role") == "master" else "")
-                       + (" It runs the control page: the page goes away until it is back." if "control" in (m.get("modules") or []) else ""))
-                ask = {"reboot": "Reboot %s? It is gone for a few minutes, then back by itself.%s" % (host, big),
-                       "poweroff": "Power off %s? It stays off.%s" % (host, big),
+                ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host}.get(key)
                 return dict(run(key), confirm=ask) if ask else run(key)
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone

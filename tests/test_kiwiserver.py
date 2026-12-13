@@ -15084,7 +15084,7 @@ class TestPrivacy(StoreBase):
             f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": bad}), "hosts": {"x": {"role": "bare"}}})
             self.assertEqual(f.errors, ["privacy.logs_days is a number of days, 1 to 3650 (got %r)" % (bad,)])
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"audit_days": 30}}}})
-        self.assertIn("x: privacy.audit_days is for the whole network: set it in the settings for every machine",
+        self.assertIn("x: privacy.audit_days is for the whole network: set it in Defaults",
                       f.validate(self.roles))
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"log_days": 7}}}})
         self.assertIn("x: hosts.x.privacy: unknown key 'log_days' (did you mean logs_days?)", f.validate(self.roles))
@@ -21174,9 +21174,9 @@ class TestFirstRunPage(StoreBase):
         cookie, _csrf = self.made()
         page = "/hosts/%s/settings" % self.node()
         self.assertEqual(self.ask("/settings")[:2], (303, "/login"))
-        self.assertIn('<a href="/settings">Settings for every machine</a>', self.ask("/machines", cookie=cookie)[1])
+        self.assertIn('<a href="/settings">Defaults</a>', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/settings", cookie=cookie)[1]
-        self.assertIn("Settings for every machine", body)
+        self.assertIn("Defaults", body)
         self.assertIn('name="f:domain"', body)                                             # what only the defaults have
         self.assertNotIn('name="f:hostname"', body)                                        # what only a machine has
         self.assertIn("the usual (yes)", body)
@@ -23307,7 +23307,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("data-back", head)                                 # an area of the menu has nothing above it
         for path, title in (("/machines", "Machines"), ("/devices", "Devices"), ("/controllers", "Controllers"),
                             ("/unlock", "NBDE"), ("/access", "Access rules"), ("/federation", "Linked networks"),
-                            ("/recovery", "Recovery"), ("/settings", "Settings for every machine"), ("/help", "Help")):
+                            ("/recovery", "Recovery"), ("/settings", "Defaults"), ("/help", "Help")):
             head, _ = bar(path)
             self.assertIn("<h1>%s</h1>" % title, head)
             self.assertNotIn("data-back", head)

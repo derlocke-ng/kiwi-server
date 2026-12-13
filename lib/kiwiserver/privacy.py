@@ -43,7 +43,7 @@ def problems(block, machine=False):
         if k not in KEYS:
             continue        # an unknown key: config.unknown_keys says so, with a hint
         if machine and k in NETWORK_ONLY and v is not None:
-            out.append("privacy.%s is for the whole network: set it in the settings for every machine" % k)
+            out.append("privacy.%s is for the whole network: set it in Defaults" % k)
         elif v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= LONGEST):
             out.append("privacy.%s is a number of days, 1 to %d (got %r)" % (k, LONGEST, v))
     return out

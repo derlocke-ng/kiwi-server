@@ -793,11 +793,11 @@ document.getElementById('mn').textContent=[m?m+(m==1?' machine':' machines'):'',
 
 {% if running %}<h2>Network update</h2><div class="card"><p>Brings every machine to your network's current settings and the
 newest versions of its apps, one machine after the other. <span class="muted">Apps that changed restart for a
-moment. Do it now and then, and after changing the settings for every machine.</span></p>
+moment. Do it now and then, and after changing Defaults.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form></div>{% endif %}
 
-<p class="muted"><a href="/settings">Settings for every machine</a>: time zone, OS updates and what else they share.</p>
+<p class="muted"><a href="/settings">Defaults</a>: time zone, OS updates and what else they share.</p>
 {% endblock %}""",
     "add.html": """{% extends "base.html" %}{% set bar = {"title": "Add machine", "back": "/machines", "to": "Machines"} %}{% block main %}
 {% macro picker() %}<label>Apps</label><p class="muted small" style="margin:0 0 6px">Preset
@@ -1213,7 +1213,7 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% endif %}{% if tab == "overview" %}{% if not ui_body %}{{ overview_details() }}{% endif %}{% endif %}
 {% if ui_hero %}</div>{% endif %}{% endblock %}""",
     "settings.html": """{% extends "base.html" %}{% set bar = {"title": "Settings of " + host, "back": "/hosts/" + host, "to": host} if host
-else {"title": "Settings for every machine", "sub": "what a machine does not set itself"} %}{% block main %}
+else {"title": "Defaults", "sub": "What every machine takes unless it sets its own"} %}{% block main %}
 {% macro field(f) %}{% set id = "f-" + f.name %}<div class="q{{ ' wide' if f.type in ('modules', 'list', 'lines', 'map', 'text', 'object') }}">
 {% if f.type == "modules" %}<label>{{ f.label }}</label><p class="muted" style="margin:0 0 4px">{{ f.help }}</p>
 <input type="hidden" name="shown:{{ f.name }}" value="1">
@@ -1225,7 +1225,7 @@ else {"title": "Settings for every machine", "sub": "what a machine does not set
 {% if f.help and not long %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
 {% if host and f.name == "mounts" %}<p style="margin:0 0 6px"><a class="btn small" href="/hosts/{{ host }}/disks">Disks</a></p>{% endif %}
 {% if f.secret %}<input id="{{ id }}" type="password" name="f:{{ f.name }}" autocomplete="new-password"
-placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machine; leave empty to keep it" if f.inherited_set else "" }}">
+placeholder="{{ "set; leave empty to keep it" if f.set else "set in Defaults; leave empty to keep it" if f.inherited_set else "" }}">
 {% if f.set %}<label class="check"><input type="checkbox" name="clear:{{ f.name }}" value="1"><span>Remove it</span></label>{% endif %}
 {% elif f.type in ("bool", "enum") %}{% set now = typed[f.name] if f.name in typed else yesno(f.value) if f.type == "bool" else (f.value or "") %}
 {% set usual = yesno(f.inherited) if f.type == "bool" else f.inherited %}
@@ -1238,7 +1238,7 @@ placeholder="{{ "set; leave empty to keep it" if f.set else "set for every machi
 {% else %}<input id="{{ id }}" name="f:{{ f.name }}" value="{{ typed[f.name] if f.name in typed else to_text(f.type, f.value) }}"
 {%- if f.type == "int" %} inputmode="numeric"{% endif %} placeholder="{{ to_text(f.type, f.inherited) or (f.placeholder and "e.g. " + f.placeholder) }}">
 {% endif %}{% endif %}{% if host and f.set and not f.secret and f.type != "modules" %}<label class="check"><input type="checkbox"
-name="reset:{{ f.name }}" value="1"><span>As for every machine{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
+name="reset:{{ f.name }}" value="1"><span>From Defaults{% set as_all = yesno(f.inherited) if f.type == "bool" else to_text(f.type, f.inherited) %}{% if as_all %} ({{ as_all|truncate(60) }}){% endif %}</span></label>{% endif %}
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 {% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1251,7 +1251,7 @@ name="reset:{{ f.name }}" value="1"><span>As for every machine{% set as_all = ye
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form>
 {% elif saved == "1" %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
 {% elif saved %}<p class="banner warn">Nothing was changed.</p>{% endif %}
-{% if groups %}<p class="muted">{% if host %}What you leave empty is as for every machine; the grey text says what that is.
+{% if groups %}<p class="muted">{% if host %}What you leave empty comes from Defaults; the grey text says what that is.
 {% else %}What a machine does not set for itself, it takes from here.{% endif %} Only what you change is saved.</p>
 {% if host %}<p class="small">{% if only %}<a href="/hosts/{{ host }}/settings">Every setting</a> · <b>Only what {{ host }} sets itself</b>
 {% else %}<b>Every setting</b> · <a href="/hosts/{{ host }}/settings?only=set">Only what {{ host }} sets itself</a>{% endif %}</p>{% endif %}
@@ -2024,7 +2024,7 @@ here you see their state, bring one up to date, add a device to your VPN and add
 <dt>…find the password of a service?</dt><dd>Open its machine from <a href="/">Home</a>. Its <em>Logins</em> list the
 user name of each service and show the password when you ask.</dd>
 <dt>…change a setting?</dt><dd>Open the machine from <a href="/">Home</a> and choose <em>Settings</em>. What all machines
-share is under <a href="/settings">Settings for every machine</a>. <em>Save and apply</em> brings it to the machines.</dd>
+share is under <a href="/settings">Defaults</a>. <em>Save and apply</em> brings it to the machines.</dd>
 <dt>…restore something that broke?</dt><dd><a href="/recovery">Recovery</a> says what happens by
 itself and what to press: for an app's data, a lost machine, the master, a lost device or controller. It also says
 now whether you could.</dd>
@@ -2034,7 +2034,7 @@ concepts, for your data protection officer or tax advisor to check and complete.
 <dt>…add a machine?</dt><dd><a href="/machines/add">Add machine</a>, at the top of <a href="/machines">Machines</a>: kind, install method, preset and name.</dd>
 <dt id="gone" style="scroll-margin-top:64px">…get an unreachable machine back?</dt><dd>Check that it is on and has a
 connection. A rented server: reboot it in its hosting provider's panel. The control node can do that by itself, by its runbook: under
-<a href="/settings">Settings for every machine</a>, in the runbook settings, choose <em>restart</em>. It then
+<a href="/settings">Defaults</a>, in the runbook settings, choose <em>restart</em>. It then
 powers a master that has been unreachable for 15 minutes off and on at its hosting provider, at most three times a day, and
 the <a href="/activity">audit log</a> says when.</dd>
 <dt>…get in after a restart?</dt><dd>{% if auto and auto.disk %}Nothing to do: the control node's disk is encrypted, and

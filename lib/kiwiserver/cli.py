@@ -3290,7 +3290,7 @@ def cmd_notify(args):
     if args.test:
         ways = notify.channels(cfg)
         if not ways:
-            raise KiwiError("nowhere to send notifications yet: notify: in the settings for every machine (mail, ntfy or a webhook)")
+            raise KiwiError("nowhere to send notifications yet: notify: in Defaults (mail, ntfy or a webhook)")
         failed = 0
         for name, ok, why in notify.send(cfg, "Kiwi %s: a test" % network, "This is a test notification from your network. "
                                          "Notifications like it come when something is wrong, and when it is fine again.", "info", network):
@@ -3571,7 +3571,7 @@ def secrets_keep(path, st):
     mine = [x for x in found if x[4] is not None]
     shared = sorted({"%s.%s" % (m, k) for _h, m, k, _v, w in found if w is None})
     if shared:
-        util.warn("written in the defaults, for every machine: %s. Not moved: give each machine its own, or leave "
+        util.warn("written in Defaults: %s. Not moved: give each machine its own, or leave "
                   "it out to have one generated (that changes the password)" % ", ".join(shared))
     notes = literal_notify_secrets(fleet)
     if not mine and not notes:
@@ -3611,7 +3611,7 @@ def secrets_forget(path, st, host, setting):
     parts = str(setting or "").split(".")
     if host == "defaults":
         if len(parts) != 3 or parts[0] != "notify" or tuple(parts[1:]) not in NOTIFY_SECRETS:
-            raise KiwiError("for every machine: notify.mail.password or notify.ntfy.token")
+            raise KiwiError("Defaults: notify.mail.password or notify.ntfy.token")
         key = "notify/%s/%s" % (parts[1], parts[2])
     else:
         h = fleet.hosts.get(host or "")
@@ -6872,7 +6872,7 @@ def _rotation_tell(fleet, title, text):
     from . import notify
     network = str(fleet.defaults.get("domain") or "")
     if not notify.channels(notify_config(fleet)):
-        util.note("nowhere to send notifications (notify: in the settings for every machine): only the audit log says it")
+        util.note("nowhere to send notifications (notify: in Defaults): only the audit log says it")
         return
     for name, ok, why in notify.send(notify_config(fleet), "Kiwi %s: %s" % (network, title), text.strip(" ."), "info", network):
         (util.say if ok else util.warn)("%s: %s" % (name, "told" if ok else "not told: " + why))

@@ -60,7 +60,7 @@ for every machine* on Home for what all of them inherit. They are the fields Kiw
 shows, from one shared list. A change is checked before it is saved; *Apply* then
 brings it to the machine. Kiwi Server does the same on a controller and sends its changes
 here by itself.
-Below the settings for every machine, *Documents for audits* gives drafts of the documents an
+Under *Defaults*, *Documents for audits* gives drafts of the documents an
 audit asks for, as one zip file: see [Documents for audits](security.md#documents-for-audits).
 
 ## Set it up
@@ -596,7 +596,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add smartphone or PC* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
 | `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
-| `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Settings for every machine*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
+| `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Defaults*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | the access rules (who may reach what), as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |
 | `POST /api/access` | `{who: {name: {reach, peers, internet, admin}}, new, new_as}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `new` makes a group that starts with `new_as` (nothing, apps, all) |
@@ -995,7 +995,7 @@ defaults:
     node:   { after: 60, do: tell }
 ```
 
-On the page this is *Settings for every machine*, *Runbook* (the rules, set beforehand, for a
+On the page this is *Defaults*, *Runbook* (the rules, set beforehand, for a
 machine that is unreachable).
 
 `restart` powers the machine off and on at its hosting provider, and touches nothing
@@ -1183,7 +1183,7 @@ Kanidm's own pages, which show the kiwi too:
 when it is OK again: an unreachable machine or service, a problem a
 machine reports (a full disk, a backup that is too old), and what the control
 node did by itself (a master restarted, a disk unlocked, an app switched over to its warm
-standby). *Settings for every machine* has the fields, under *Notifications*:
+standby). *Defaults* has the fields, under *Notifications*:
 
 ```yaml
 defaults:
@@ -1199,7 +1199,7 @@ One, two or all three; one that fails says why in the audit log and does not sto
 the others. What the control node did by itself, or could not do and leaves to you (an app a
 person has to switch over, a machine restarted three times today), is notified at once and,
 while it lasts, again after 1, 6 and 24 hours, then once a day. *Send test notification* on
-the settings page tries them (in Kiwi Server: *Settings for every machine*, under
+the settings page tries them (in Kiwi Server: *Defaults*, under
 *Notifications*, beside "Open the status page"), as does:
 
 ```bash

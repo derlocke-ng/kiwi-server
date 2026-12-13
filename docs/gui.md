@@ -198,7 +198,7 @@ same as on the control page:
   role can run, by category (Productivity, Storage, Network, Security, Gaming,
   Core), each with its whole description, what it needs and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
-  takes from *Settings for every machine* ("every machine: UTC");
+  takes from *Defaults* ("from Defaults: UTC");
   *Only what papaya sets itself*, at the foot of the list, hides those. A field's "?" says what it is for.
 - **Backups**: its last backup, *Back up now*, *Restore…* with its snapshots
   (one for each backup that is kept), and its *Warm standby*: its apps kept

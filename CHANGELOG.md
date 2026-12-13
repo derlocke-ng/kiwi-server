@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Defaults, one name** (the owner, 13 Dec 2026: "Settings" in the menu read like the app's own settings): what every
+  machine takes unless it sets its own is *Defaults* everywhere, as the network file calls it (`defaults:`): the menu,
+  its page, Machines' ⋮, the help, the form hints ("from Defaults"), the messages and the docs. A machine's own tab
+  stays *Settings*.
+
 ## 2.346.1 — one judge of what waits
 
 - **One judge of what waits to be applied: the control node** (the owner, 13 Dec 2026: the page said crumble-b

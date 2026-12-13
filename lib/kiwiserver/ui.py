@@ -1353,6 +1353,32 @@ NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its 
              "answer. The switch is for a machine with a Tang server of its own (its settings, NBDE): it runs or stops at once.")
 
 
+
+def server_place(name, server, shown=None):
+    """A rented machine at its hosting provider (its ⋮, Server snapshots…): its server snapshots, Take, Go back… per
+    snapshot (asked first), its provider's rescue system on and off, its root password shown once on asking. `server`:
+    control.vps_server; `shown`: the rescue password, the page's after its Show (Kiwi asks the group's `secret`)."""
+    parts = []
+    if server.get("error"):
+        parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
+    rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
+    for s in server.get("snapshots") or []:
+        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
+                        buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
+    parts.append(group("", rows))
+    on = bool(server.get("rescue_password"))
+    rescue = [row("On" if on else "Off", "It runs its provider's rescue system; its disk is untouched" if on else
+                  "Its provider's system instead of its own, for a machine that no longer starts",
+                  buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
+    parts.append(group("Rescue system", rescue))
+    if on:      # (a group of its own: a group with a secret gives Kiwi only that address)
+        parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0) if shown else
+                                             row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
+                           secret="/api/hosts/%s/rescue-password" % name))
+    return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": parts}
+
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
     each machine, how its disk opens (unlock.line), its switch where it has a Tang server of its own, and the Tang

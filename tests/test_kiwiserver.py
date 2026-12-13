@@ -23375,6 +23375,17 @@ class TestFirstRunPage(StoreBase):
             self.assertNotIn("hunter-rescue", body)                       # its password only on asking
             body = self.ask("/hosts/%s/server?show=rescue" % a, cookie=cookie)[1]
             self.assertIn("hunter-rescue", body)
+            # a place, as Kiwi reads them (Kiwi's session, 13 Dec 2026): its rows' acts, the password behind the group's secret
+            got = json.loads(self.ask("/hosts/%s/server?format=json" % a, cookie=cookie)[1])
+            self.assertEqual(got["place"]["key"], "server")
+            back = got["acts"]["vps-revert:kiwi-20261213-1400:%s" % a]
+            self.assertEqual((back["fields"]["at"], back["fields"]["action"]), ("kiwi-20261213-1400", "vps-revert"))
+            self.assertIn("What it wrote since is gone", back["confirm"])
+            self.assertEqual(got["acts"]["vps-rescue:off:%s" % a]["fields"]["at"], "off")
+            self.assertIn("/api/hosts/%s/rescue-password" % a, json.dumps(got["place"]))
+            self.assertNotIn("hunter-rescue", json.dumps(got))
+            self.assertEqual(json.loads(self.ask("/api/hosts/%s/rescue-password" % a, cookie=cookie)[1])["shown_once"][0]["code"],
+                             "hunter-rescue")
         self.assertEqual([e for e in self.c.audit_tail(5) if e["what"] == "rescue password shown"][-1]["hosts"], [a])
 
     def test_a_running_job_can_be_stopped(self):

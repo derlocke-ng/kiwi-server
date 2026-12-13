@@ -7403,6 +7403,40 @@ def _hidden(fleet, roles, ms):
     return out
 
 
+def onion_on_node(fleet, args, host, service):
+    """An onion service made, limited, taken away or given a new address on the control node (POST /api/onion), when
+    the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
+    node's data as the truth). The change as the options say it; its authorized clients are the node's. False: here."""
+    from . import controlsync
+    if os.environ.get("KIWI_CONTROL_HOST") or os.environ.get("KIWI_NO_FORWARD") or not controlsync.remote_of(fleet.dir) \
+            or (args.new_address and (args.remove or args.client)):        # (said here)
+        return False
+    what = "%s.%s" % (service, host.name)
+    body = dict({"what": what}, **({"client": args.client} if args.client else {}),
+                **{k: True for k in ("remove", "anyway", "new_address") if getattr(args, k)})
+    out = controlsync.onion_api(fleet.dir, body)
+    controlsync.pull_api(fleet.dir, os.path.basename(fleet.path))
+    clients = list(out.get("clients") or [])
+    if args.new_address:
+        said = ("%s has a new onion address: http://%s. The old one (%s) stops answering with the next apply; whoever had "
+                "it needs the new one" % (what, out.get("address"), out.get("old")))
+    elif args.remove and args.client:
+        said = "%s can no longer open %s%s" % (args.client, what, ": no authorized client is left, so anyone with the onion "
+                                               "address gets in. --remove without --client takes the onion service away"
+                                               if not clients else "")
+    elif args.remove:
+        said = "%s is no onion service any more" % what
+    else:
+        said = "%s is an onion service: http://%s" % (what, out.get("address"))
+    util.say(said + " (saved on the control node; Apply there brings it to %s)" % host.name)
+    if args.client and not args.remove:
+        util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
+                 % (", ".join(clients), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+    elif not args.remove and not clients:
+        util.say("anyone with the onion address gets in, and meets the service's own login")
+    return True
+
+
 def cmd_onion(args):
     """Hidden services (docs/design/onion.md): sites of a machine that anyone opens with Tor
     Browser, or only named people. Listed, made, limited to names, taken away."""
@@ -7452,6 +7486,8 @@ def cmd_onion(args):
                   "it uses Tor" % host.name)
     have = onionmod.services(host) if "onion" in host.modules else {}
     rounds = onionmod.rounds(host) if "onion" in host.modules else {}
+    if not args.show and onion_on_node(fleet, args, host, service):
+        return
     if args.new_address:
         if args.remove or args.client:
             raise KiwiError("--new-address changes the address only: without --remove or --client")

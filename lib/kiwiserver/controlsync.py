@@ -331,6 +331,19 @@ def remote_of(fleet_dir):
     return json.loads(util.read_text(p)) if os.path.isfile(p) else None
 
 
+def onion_api(fleet_dir, body, key=None):
+    """An onion service changed on the control node as `onion` changes it (POST /api/onion: {what, client, remove,
+    anyway, new_address}): the node's data, not a copy (authority.md §1b, step 2). {saved, address, clients, old}."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/onion", body)
+    if status in (404, 405):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page "
+                        "(Access rules, Onion services)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def api_for(fleet_dir, key=None, timeout=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60)."""

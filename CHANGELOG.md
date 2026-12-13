@@ -19,6 +19,9 @@
 - **`access` on a computer changes the rules on the control node** when the network has one (backlog 5, step 2): a
   group's or a linked network's new rules, worked out here as before, go to Access rules there (POST /api/access); the
   copy here follows. A new group and LAN groups are still made here.
+- **`onion` on a computer changes the onion service on the control node** when the network has one (backlog 5, step 2):
+  the change as the options say it goes to the new POST /api/onion, which works it out from what the node has; the
+  copy here follows. `--show` stays here.
 
 ## 2.357.1 — the fleet file never on the control node's disk
 

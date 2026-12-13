@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.348.0 — the control node updates itself first
 
 - **Update network brings the control node its newer release first** (the owner, 13 Dec 2026: the update stopped at
   crumble on a check that 2.347.2 fixed, because it ran on the control node's 2.347.0 and moves the control node last):

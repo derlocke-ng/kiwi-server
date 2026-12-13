@@ -80,6 +80,8 @@ ACTIONS = {
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
+    "export": ("accounts", False),      # a person's data as an AES-256 zip in control/exports/ (export.py): at, module as erase's;
+                                        # its password on stdin (export)
     "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
@@ -88,7 +90,8 @@ ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
            "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
-           "netboot", "mtu-write"}
+           "netboot", "mtu-write",
+           "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
@@ -2119,7 +2122,7 @@ class Control:
         return out[::-1]
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why=""):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
@@ -2174,6 +2177,14 @@ class Control:
             if not erasemod.NAME.match(at or "") or not all(erasemod.KEY.match(k) for k in keys):
                 raise KiwiError("which account, and which apps?")
             return list(self.kiwi) + ["accounts", self.fleet_path, "erase", at, "--yes", "--only", ",".join(keys)]
+        if action == "export":              # at: the account's name; module: the parts chosen, none: all; the file: <job>.zip
+            from . import erase as erasemod
+            keys = [k for k in (module or "").split(",") if k]
+            if not erasemod.NAME.match(at or "") or not all(erasemod.KEY.match(k) for k in keys):
+                raise KiwiError("which account, and which apps?")
+            out = os.path.join(self.dir, "exports", "%s.zip" % (job or time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)))
+            return list(self.kiwi) + ["accounts", self.fleet_path, "export", at, "--password-stdin", "--out", out] + (
+                ["--only", ",".join(keys)] if keys else [])
         if action == "service":             # module: the container's name, at: what to do with it
             from .cli import SERVICE_ACTIONS, SERVICE_NAME
             if len(hosts) != 1:
@@ -2392,10 +2403,10 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why)
+        jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
-        jid = time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
                 "state": "waiting", "started": None, "ended": None, "rc": None}
         if action == "netboot":         # reinstall (restart: now) or cancel: what its state and History say
@@ -2411,7 +2422,7 @@ class Control:
                 more = {"part": module.strip()}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
-            if action == "erase":           # the account's name and the parts chosen: nothing more of the person
+            if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
         if meta["action"] in self.SUMMED and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
@@ -2563,6 +2574,7 @@ class Control:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"],
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
+                           **(self._export_said(meta) if meta["action"] == "export" else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}))
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
@@ -2599,6 +2611,32 @@ class Control:
                 return {"name": str(said.get("erase") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
                                                                   for k in ("erased", "kept", "failed", "by_hand")}}
         return {}
+
+    def _export_said(self, meta):
+        """What an export took, from its last words (`accounts export` prints them as JSON): the account's name and
+        the parts by name, taken, empty, failed and left out. Never the file's name, never the password. {} without."""
+        try:
+            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+                lines = fh.read()[-20000:].splitlines()
+        except OSError:
+            return {}
+        for line in reversed(lines):
+            if line.startswith('{"export"'):
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    return {}
+                return {"name": str(said.get("export") or ""), **{k: [str(x) for x in said.get(k) or []][:50]
+                                                                   for k in ("exported", "empty", "failed", "left")}}
+        return {}
+
+    def export_person(self, name, parts=(), user="admin"):
+        """A person's data as one AES-256 zip, a job (export.py): {job, password}. The password is made here, goes to
+        the job on its input and to the caller in this answer, once; it is kept nowhere. The file waits in
+        control/exports/<job>.zip."""
+        from . import export as exportmod
+        pw = exportmod.password()
+        return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw), "password": pw}
 
     def _failed_hosts(self, meta):
         """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
@@ -4215,6 +4253,20 @@ class Control:
         return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
 
+    def names_line(self, name):
+        """The line that tells a machine that answers for names (a master, a site's gateway) which zone to take,
+        `names SUM AT SIGNATURE`, signed with its key as the want line is (zone.py, docs/design/names.md). None
+        for every other machine and while there is no zone. No agent takes it yet: it skips a line it does not know."""
+        from . import pieces
+        zone = pieces.read_names(self.pieces_dir)
+        if not zone or name not in zone["takers"]:
+            return None
+        key = self._agent_keys().get(name)
+        if not key:
+            return None
+        at = int(self.clock())
+        return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
+
     def piece(self, name, when, sign, kind):
         """(the piece as it travels, its signature) for the machine that asks, or (None, why not). The
         secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is (atrest.py):
@@ -4230,6 +4282,14 @@ class Control:
         why = pieces.check_request(key, name, when, sign, kind, self.clock())
         if why:
             return None, why
+        if kind == pieces.NAMES:            # the network's zone: to the machines that answer for names only
+            zone = pieces.read_names(self.pieces_dir)
+            if not zone or name not in zone["takers"]:
+                return None, "this machine answers for no names"
+            blob = pieces.read_zone(self.pieces_dir)
+            if blob is None:
+                return None, "no zone yet"
+            return (blob, pieces.signature(key, blob)), None
         if kind == "secret":
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)

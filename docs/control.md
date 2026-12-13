@@ -848,8 +848,36 @@ run on a real machine yet. Known gaps:
   for good.
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
-- *Download their data* (GDPR Art. 15 and 20) is not built. Each app's own
-  download (Nextcloud, Immich, Paperless) is the way for now.
+- *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
+  a terminal (see below). Each app's own download (Nextcloud, Immich, Paperless)
+  is the way for the apps' data for now.
+
+## Download a person's data
+
+A person may ask for the data the network keeps about them. From a terminal:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml export alice --out export.zip
+```
+
+This writes one zip file, encrypted with AES-256, and prints its password once.
+The password is not kept anywhere, so hand it to the person apart from the file.
+It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
+into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
+for each app (`accounts`, `signup`, `audit`) and a `README.txt`. The README says
+whose data it is, which machine each folder came from, and what is not in the file
+and why. A zip encrypts the content of its files, not their names. So the names
+contain neither the account's name nor a machine's name: anyone without the
+password sees only the app folders and the date.
+
+So far it takes their account and its groups, their request at the sign-up page,
+and, when it runs on the control node, the lines of the audit log that name them.
+On the control node the file goes into `control/exports/`. The apps' own data
+(Nextcloud, Immich, Paperless and the others) is not in it yet. The audit log
+notes who made the file and for which account, never its content.
+
+Status: to try out. The tests run it against stand-ins of the apps. The control
+node's image has the zip tool (pyzipper) from the next release on.
 
 ## What the control node did
 

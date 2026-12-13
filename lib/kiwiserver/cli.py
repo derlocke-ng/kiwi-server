@@ -2965,11 +2965,13 @@ def ring_tree_files(fleet, roles, ms, h):
 
 def cmd_pieces(args):
     """What each machine should run, written as the two pieces it fetches itself (pieces.py), where the
-    control node serves them from. One line per machine: its name and the two checksums."""
-    from . import machineagent
+    control node serves them from. One line per machine: its name and the two checksums. Beside them the
+    network's zone, which the machines that answer for names fetch (zone.py)."""
+    from . import machineagent, zone as zonemod
     fleet, roles, ms = load(args)
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
+    zonemod.keep(fleet, roles, ms, args.out, r)
     failed = []
     for h in hosts:
         try:
@@ -5453,6 +5455,8 @@ def cmd_accounts(args):
     what, rest = args.what, [a for a in (args.arg or [])]
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
+    if what == "export" and not args.jabber:
+        return accounts_export(args, fleet, roles, h, rest)
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -5518,7 +5522,7 @@ def cmd_accounts(args):
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
                "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:3]))
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
 
@@ -5545,6 +5549,56 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
+
+
+def accounts_export(args, fleet, roles, acc, rest):
+    """accounts export NAME --out FILE: what the parts keep of the person, as one AES-256 zip (export.py): their
+    account, their sign-up request and, on the control node, the audit lines that name them. The password is made
+    here and printed once; with --password-stdin the control node made it and gave it to who asked, and it is not
+    printed. On the control node the file goes into control/exports/. Prints what was taken as JSON, by the parts'
+    names only."""
+    from . import erase as erasemod, export as exportmod
+    if len(rest) != 1:
+        raise KiwiError("accounts export NAME --out FILE: one account's name")
+    name = rest[0].strip().lower()
+    if not erasemod.NAME.match(name):
+        raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
+    exportmod.pyzipper_module()             # before anything is asked
+    here = os.environ.get("KIWI_CONTROL_HOST") or ""
+    if here:                                # the control node keeps it in its own folder, until it is downloaded
+        exports = os.path.join(os.path.abspath(fleet.dir), "control", "exports")
+        os.makedirs(exports, mode=0o700, exist_ok=True)
+        out = os.path.abspath(args.out or os.path.join(exports, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex() + ".zip"))
+        if os.path.dirname(os.path.realpath(out)) != os.path.realpath(exports):
+            raise KiwiError("on the control node the file goes into %s" % exports)
+    elif not args.out:
+        raise KiwiError("accounts export NAME --out FILE: where the file goes")
+    else:
+        out = os.path.abspath(args.out)
+        if not os.path.isdir(os.path.dirname(out)):
+            raise KiwiError("there is no folder %s" % os.path.dirname(out))
+    if os.path.lexists(out):
+        raise KiwiError("%s is there already: name another file" % out)
+    if args.password_stdin:
+        pw = sys.stdin.readline().strip()
+        if not exportmod.PASSWORD.match(pw):
+            raise KiwiError("--password-stdin: what came on stdin is not a password that kiwi-server makes")
+    else:
+        pw = exportmod.password()
+    hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+    machines = [erasemod.machine(x, modmod.PREFIX[roles[x.role].node_type], acc) for x in sorted(hosts, key=lambda x: x.name)]
+    accounts = next(m for m in machines if m["name"] == acc.name)
+    control = sorted(control_hosts(fleet))
+    audit = ((here, os.path.join(fleet.dir, "control", "audit.jsonl")) if here
+             else (control[0], None) if control else None)
+    only = None if args.only is None else [k.strip() for k in args.only.split(",") if k.strip()]
+    done = exportmod.export(machines, accounts, name, out, pw, only=only, audit=audit, ssh=args.ssh)
+    if not args.password_stdin:             # the one time it is shown
+        util.say("%s: the password below opens it. It is shown this once and kept nowhere: hand it over apart from the file" % out)
+        done["password"] = pw
+    print(json.dumps(done))
+    if done["failed"]:
+        raise KiwiError("not taken from every part: %s" % ", ".join(done["failed"]))
 
 
 def cmd_signup(args):
@@ -9758,8 +9812,12 @@ def build_parser():
     s.add_argument("--days", type=int, default=14, help="invite: how long the invite code is valid (days)")
     s.add_argument("--note", default="", help="invite: a note, for whom")
     s.add_argument("--only", metavar="APP@MACHINE,…",
-                   help="erase: only these apps (as where lists them), else the ones it ticks by itself; the account always")
+                   help="erase: only these apps (as where lists them), else the ones it ticks by itself; the account always. "
+                        "export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
+    s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
+    s.add_argument("--password-stdin", action="store_true",
+                   help="export: the file's password on stdin (the control node made it); without it one is made and printed once")
     s = sub("signup", cmd_signup); s.add_argument("what"); s.add_argument("arg", nargs="?")
     s.add_argument("--state", default="/state", metavar="DIR", help="where the invite codes and sign-up requests are kept")
     s.add_argument("--kanidm", default="", metavar="URL", help="Kanidm's address on the Compose project's network")

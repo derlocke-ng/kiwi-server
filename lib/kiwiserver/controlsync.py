@@ -527,6 +527,39 @@ def access_api(fleet_dir, body, key=None):
     return out
 
 
+def settings_api(fleet_dir, bodies, key=None, on_saved=None):
+    """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
+    clear}, one after the other, as form.doc_changes made them): the node's data, checked field by field, not a copy
+    (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong: {field: why},
+    host}: at a refusal the rest is not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the
+    node cannot be asked before it took any; after that, a failure is said as `error` (part of it is saved there).
+    `on_saved(done, saved)` after each body the node took."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    saved = []
+    for done, body in enumerate(bodies):
+        host = str(body.get("host") or "")
+        try:
+            status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
+                                                             "clear": list(body.get("clear") or [])})
+            if status in (404, 405) and not (out or {}).get("error"):
+                raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
+                                "control page")
+            if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
+                return {"saved": saved, "done": done, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}),
+                        "host": host}
+            if status != 200:
+                raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+        except Exception as e:  # noqa: BLE001     (after a body it took, whatever broke: part of it is there)
+            if not done:
+                raise
+            return {"saved": saved, "done": done, "error": str(e) if isinstance(e, KiwiError) else "%s: %s" % (type(e).__name__, e),
+                    "wrong": {}, "host": host}
+        saved += ["%s: %s" % (host, k) if host else k for k in out.get("saved") or []]
+        if on_saved:
+            on_saved(done + 1, list(saved))
+    return {"saved": saved, "done": len(bodies), "error": "", "wrong": {}, "host": ""}
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()
@@ -1259,16 +1292,21 @@ def on_node(fleet_dir, fleet_name, call, said=None, push=True, key=None):
     return out
 
 
-def pull_after(fleet_dir, fleet_name, key=None):
+def pull_after(fleet_dir, fleet_name, key=None, tries=1, pause=2.0):
     """This copy follows a change the control node made for it (an add, a removal, a rule). A pull that fails is
-    said, not an error: the node has the change already, and the next sync brings it. True when it came."""
-    try:
-        pull_api(fleet_dir, fleet_name, key=key)
-        return True
-    except KiwiError as e:
-        util.warn("the control node has the change; it did not come back here yet: %s (%s)"
-                  % (e, util.do("Sync now", "kiwi-server control pull")))
-        return False
+    said, not an error: the node has the change already, and the next sync brings it. `tries`: so many, `pause` seconds
+    more before each next one. True when it came."""
+    for n in range(1, max(1, tries) + 1):
+        try:
+            pull_api(fleet_dir, fleet_name, key=key)
+            return True
+        except KiwiError as e:
+            if n < tries:
+                time.sleep(pause * n)
+                continue
+            util.warn("the control node has the change; it did not come back here yet: %s (%s)"
+                      % (e, util.do("Sync now", "kiwi-server control pull")))
+    return False
 
 
 def one_sync(fleet_dir):

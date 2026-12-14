@@ -136,7 +136,7 @@ The designs and the order to build in are in
      2.344.0; using one for data is not built.
 3. **The control page and Kiwi Server lack what the command line has.** Kiwi
    Server's settings do not go through the control node's API. The control
-   page does not take a `.tar.enc` network backup or a synced folder.
+   page does not take a synced folder.
 4. **Asked for, not started.** A backup repository per app; site controllers;
    high availability at one site (the order is in design/scale.md). The join
    token for machines (generic install media that fetch their role), and the

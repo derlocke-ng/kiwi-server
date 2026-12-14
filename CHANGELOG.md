@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.359.0 — a gateway with two masters, the names zone on the machines
 
 - **A control node's link file names the network after its domain, not "fleet"** (its folder, /fleet): `kiwi2.home`
   gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once

@@ -175,7 +175,8 @@ def restore(data, passphrase, into, most=None):
                                 "%d KB: no network backup does" % (NAME_MOST, HEADERS_MOST >> 10))
     except (tarfile.TarError, OSError, EOFError, zlib.error):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
-                              "or it is not a kiwi-server network backup")
+                              "or it is not a kiwi-server network backup",
+                              page="the backup passphrase does not open this network backup, or it is not a network backup")
     os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}

@@ -27,12 +27,30 @@ NAME_LINES = ("kiwi-error: ", "kiwi-note: ")
 
 class NamedError(KiwiError):
     """A KiwiError with a name: `raise NamedError("store-locked", "the secret store is locked: …")`.
-    It is a KiwiError like any other (printed as `error: …`, caught by `except KiwiError`)."""
+    It is a KiwiError like any other (printed as `error: …`, caught by `except KiwiError`).
+    `page`: the same in the apps' words, where the message names a command to type (the owner, 7 Dec 2026: the control
+    page, Kiwi and Kiwi Server give words, codes or buttons, never a command). Read in an app (from_an_app: the control
+    node runs its commands so, Kiwi Server too) it is what the error says; `.cli` and `.page` keep both."""
 
-    def __init__(self, name, message):
-        super().__init__(message)
+    def __init__(self, name, message, page=None):
+        self.cli, self.page = message, page or None
+        super().__init__(page if page and from_an_app() else message)
         self.name = name
 
+
+class Worded(NamedError):
+    """A KiwiError said two ways, with or without a name: the command line's `message`, which names a command, and the
+    apps' `page`, which says the same in words, or names the app's button (NamedError's page). tests/test_page_words.py
+    finds every error that names a command: it is a Worded one, or the command line's alone with its reason there."""
+
+    def __init__(self, message, page, name=None):
+        super().__init__(name, message, page)
+
+
+
+# the secret store, as the apps say it where the command line names `secrets open` or `secrets init` (Worded)
+STORE_CLOSED = "the secret store is closed: open it first"
+NO_STORE = "this network has no secret store yet"
 
 
 def from_an_app():
@@ -197,7 +215,7 @@ def guard_store_dir(d):
     while d and not os.path.lexists(d):
         if os.path.exists(d + ".age"):
             raise NamedError("store-locked", "the secret store is closed: kiwi-server secrets open <network> "
-                             "(nothing was written to %s)" % d)
+                             "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
         parent = os.path.dirname(d)
         if parent == d:
             break
@@ -437,8 +455,9 @@ def typed_path(path):
     return shlex.quote(shown)
 
 
-# a command a message of the command line names, from where it begins to the end (`kiwi-server link X --invite`)
-COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo|kiwi-server|kiwi-stack|journalctl|systemctl)\s.*$", re.S)
+# a command a message of the command line names, from where it begins to the end (`kiwi-server link X --invite`); not the
+# program's name with its version ("kiwi-server 2.362.0"), not "sudo on every target"
+COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo (?!on\b)|kiwi-server (?=[a-z])|kiwi-stack (?=[a-z])|journalctl\s|systemctl\s).*$", re.S)
 
 
 def without_command(text):
@@ -446,6 +465,25 @@ def without_command(text):
     7 Dec 2026: people get words, codes or buttons, never a command to type), a bracket it opened closed again."""
     out = COMMAND.sub("", str(text or "")).rstrip()
     return out + ")" * max(0, out.count("(") - out.count(")"))
+
+
+def in_words(e):
+    """An error as the control page and Kiwi say it: its page text where it has one (Worded, NamedError's page), else its
+    message with the command it names left out (without_command: the last way, for one that has no words yet)."""
+    return getattr(e, "page", None) or without_command(str(e))
+
+
+def failed(text, what, most=300):
+    """What a command that failed said, as the control page and Kiwi say it, a NamedError with its name when it gave one
+    (KIWI_NAMES=1 asked): the last line of `text` (its stderr, or its output), without `error: `, else `what`. The
+    control node runs its commands as an app does, so a message that names a command comes in words (NamedError's
+    page); one that still names a command (an older kiwi-server, a warning) loses it (without_command)."""
+    told = said(text or "")
+    lines = [x.strip() for x in told.splitlines() if x.strip()]
+    line = lines[-1] if lines else what
+    if line.startswith("error: "):
+        line = line[len("error: "):]
+    return NamedError(told.names[-1] if told.names else None, (without_command(line) or what)[:most])
 
 
 def count(n, word, many=None):

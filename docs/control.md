@@ -256,8 +256,9 @@ some letters of a name, or the start of an address (`10.9.8`). Each row has a �
 code* (the device's QR code and WireGuard config again), *Change to split tunnel…* or *Change
 to full tunnel…* and *Remove…*. A change of tunnel makes the device's WireGuard config again
 at the masters, and the page shows its new QR code. The device sends as before until it has
-the new config. A desktop's row has a ⋮ too: *Update OS*, *Apply profile*, *Enrolment code…*
-and *Remove…*.
+the new config. With two masters, a master that does not answer keeps the device: the page names
+it, with *Remove again* beside it. A desktop's row has a ⋮ too: *Update OS*, *Apply profile*,
+*Enrolment code…* and *Remove…*.
 
 **Add machine**, at the top of Machines, has three steps: *Kind* (a node, a rented server
 for a master, a board, a desktop, a router), *Install method* (how it gets its operating
@@ -349,6 +350,11 @@ without which the machine gets none of its secrets ([Encrypted disks](security.m
 It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`,
 `data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy` and `not-applied`.
 Something broken can never be muted.
+
+What the page and Kiwi say when something fails is in words, never a command to type: where
+Kiwi Server's command line names one, they name the button that does it (*Make its install
+media…*, *Apply over IP address*, *Remove again*) or say what is missing. The full log of a job
+keeps what the command said.
 
 ### The role script
 

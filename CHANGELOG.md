@@ -9,6 +9,14 @@
   with the master's *Apply* beside it on the page. The control node does not apply by itself after a link. Every
   line that names a file, a folder or a command stays the command line's. POST /api/federation/accept gives the
   master as `apply` (start it with POST /api/jobs). The command line's own output is as it was.
+- **A LAN group keeps out of every range the network uses** (backlog 98): a LAN group's subnet was checked against
+  the VPN subnet and the other LAN groups only. Now also against the VPN groups (one beside the VPN subnet too), each
+  master's VPN subnet, range of devices in no group and isolated subnet, the linked networks' VPN subnets and groups
+  as they are seen here, each machine's Docker subnet and Docker's default bridge (172.17.0.0/16), one list
+  (`config.Fleet.ranges_in_use`) with a name for each, so the refusal says what it collides with ("172.17.5.0/24
+  overlaps Docker's default bridge (172.17.0.0/16)"). `kiwi-server access` refuses a new or changed one, and with it
+  the control page's New group and Kiwi (POST /api/access runs that command); a LAN group that is a site's own LAN is
+  taken, as before. One in the fleet file from before is a warning at `validate`, and the network goes on applying.
 
 ## 2.360.0 — saves as changes, a short command line, Inspect on the page
 

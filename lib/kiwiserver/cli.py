@@ -7622,9 +7622,11 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
                                add=what if args.add else (), remove=what if args.remove else (), flags={"admin": flags.get("admin")},
                                partners=list(partners))
     g = changed[args.who]
-    bad = accessmod.lan_problems(changed, mesh, list(groups))
-    if bad:
-        raise KiwiError(bad[0])
+    # every range the network uses besides its sites' LANs (backlog 98): the VPN groups, the masters' ranges, the linked
+    # networks', the Docker subnets; the same check for the control page and Kiwi (POST /api/access runs this command)
+    bad = accessmod.lan_problems(changed, mesh, list(groups), fleet.ranges_in_use())
+    if bad:                 # (of the group named here: said without its place in the fleet file)
+        raise KiwiError(re.sub(r"^lan\.groups\.%s: " % re.escape(args.who), "", bad[0]))
     path = os.path.realpath(fleet.path)
     before = util.read_text(path)
     doc = formmod.Doc.parse(before)

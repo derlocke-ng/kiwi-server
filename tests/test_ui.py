@@ -364,10 +364,11 @@ class PlacesTest(unittest.TestCase):
 
     def test_home_says_what_kiwi_server_says(self):
         place = ui.home(made_up_net(checked=1))
-        self.assertEqual(place["parts"][0]["rows"][0]["title"], "1 of 9 machines critical or unreachable")    # the banner
+        # (quince is critical: Vaultwarden not well on its new image, the made-up network's kept note; backlog 109)
+        self.assertEqual(place["parts"][0]["rows"][0]["title"], "2 of 9 machines critical or unreachable")    # the banner
         tiles = place["parts"][1]["tiles"]
         self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
-                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("2", "with warnings")])
+                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("3", "1 critical · 2 with warnings")])
         # one count of the machines by state for every summary (the UX review of 8 Dec 2026): the banner, the tiles, the
         # sidebar's foot and the Machines table say the same numbers
         net = made_up_net(checked=1)
@@ -386,10 +387,12 @@ class PlacesTest(unittest.TestCase):
         self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
         down = next(p for p in more["parts"] if p.get("title") == "Services down")
         self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
-        self.assertEqual(more["parts"][0]["rows"][0]["title"], "1 of 9 machines critical or unreachable")
+        self.assertEqual(more["parts"][0]["rows"][0]["title"], "2 of 9 machines critical or unreachable")
         self.assertEqual(ui.home(made_up_net())["parts"][0]["rows"][0]["title"], "Checking your machines…")
         problems = next(p for p in ui.for_side(place["parts"], "app") if p.get("title") == "Problems")
-        self.assertEqual([r["title"] for r in problems["rows"]], ["quince", "medlar", "lime"])
+        # (each machine a row per problem: quince its backup and its Vaultwarden kept on a new image, lychee and lime
+        # a note of their update each, backlog 109)
+        self.assertEqual([r["title"] for r in problems["rows"]], ["lychee", "quince", "quince", "medlar", "lime", "lime"])
         # (the UX review of 8 Dec 2026: "Unreachable." said once; the VPN question only on a controller, never on the
         # control page; a button for what helps, apart from the chevron that opens the machine)
         medlar = {side: next(r for g in ui.for_side(place["parts"], side) if g.get("title") == "Problems" for r in g["rows"]
@@ -438,7 +441,7 @@ class PlacesTest(unittest.TestCase):
         place = ui.machine_place(made_up_net(), "quince")
         kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
         self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "OS, addresses, software, runbook"])
-        self.assertEqual(place["hero"]["pill"], ("Warning", "warn"))
+        self.assertEqual(place["hero"]["pill"], ("Critical", "bad"))         # (its kept note: backlog 109)
         self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
 
     def test_machines_is_kiwi_servers_table(self):
@@ -450,7 +453,8 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(t["counts"][0]["label"], "%d machines" % len(net["machines"]))
         self.assertEqual(t["groups"][0]["title"], "Masters")          # the masters a group of their own, on top
         rows = {r["name"]: r for g in t["groups"] for r in g["rows"]}
-        self.assertEqual(rows["quince"]["state"][:2], ("warning", "warn"))
+        self.assertEqual(rows["quince"]["state"][:2], ("critical", "bad"))
+        self.assertEqual(rows["lime"]["state"][:2], ("warning", "warn"))
         self.assertTrue(rows["anna-pc"]["desk"])
         self.assertEqual([b["label"] for b in t["buttons"]], ["Update network…", "Add machine"])
         self.assertIn("Defaults", [e["label"] for e in t["menu"]])
@@ -491,7 +495,8 @@ class PlacesTest(unittest.TestCase):
         json.dumps(out)
         self.assertEqual(out["banner"], {"text": place["parts"][0]["rows"][0]["title"], "level": "bad"})
         self.assertEqual([(t["value"], t["words"], t["level"]) for t in out["tiles"]][:3],
-                         [("7/9", "machines reachable", "bad"), ("49/49", "containers running", "plain"), ("2", "with warnings", "warn")])
+                         [("7/9", "machines reachable", "bad"), ("49/49", "containers running", "plain"),
+                          ("3", "1 critical · 2 with warnings", "bad")])
         self.assertTrue(out["tiles"][0]["to"].startswith("/machines?q=state:"))     # a tile's way: a page path, a filter in it
         self.assertIn(("3", "devices on your VPN", "/devices"), [(t["value"], t["words"], t["to"]) for t in out["tiles"]])
         self.assertIsNone(out["tiles"][-1]["to"])                                    # the secret store's: nowhere

@@ -5908,7 +5908,14 @@ def name_under_parts(host, roles, ms, problems):
     except (KiwiError, KeyError, AttributeError, TypeError, ValueError):
         return
     for p in problems:
-        if p.get("key") not in ("service", "unhealthy"):
+        if p.get("key") not in facts.CONTAINER_KEYS:
+            continue
+        if p.get("container"):          # what its update found: said by the part's short name already (facts.part_word)
+            module = owner.get(p["container"])
+            if module and module in ms.modules:
+                p["part"] = module
+                if module != p.get("who"):      # (a part of several containers: immich: immich-ml went back …)
+                    p["text"] = "%s: %s" % (module, p["text"])
             continue
         module = owner.get(str(p.get("text") or "").split(" ", 1)[0])
         mod = ms.modules.get(module) if module else None
@@ -6049,7 +6056,7 @@ def cmd_status(args):
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
                 record_backed_up(fleet, o)
-                if any(p.get("key") in ("service", "unhealthy") for p in o["problems"]):
+                if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
         return
@@ -6058,7 +6065,7 @@ def cmd_status(args):
     record_applied(fleet, *[o["host"] for o in out if o["ok"] and o["facts"].get("applied")], only_new=True)
     record_backed_up(fleet, *out)
     for o in out:                       # one after the other: the renderer is not shared between threads
-        if any(p.get("key") in ("service", "unhealthy") for p in o["problems"]):
+        if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
     if args.porcelain:
         print(json.dumps({"hosts": out}, indent=2))
@@ -8022,18 +8029,36 @@ def cmd_onion(args):
 # kiwi-runbook, kiwi-role, …): the owner, 23 Nov 2026, "services like the update thingy we don't see and
 # can't restart"
 SERVICE_NAME = re.compile(r"^(k[nm]-[a-z0-9][a-z0-9-]{0,40}|kiwi-[a-z0-9][a-z0-9-]{0,40})$")
-SERVICE_ACTIONS = ("restart", "stop", "start", "logs")
+SERVICE_ACTIONS = ("restart", "stop", "start", "logs", "go-back", "forget")
+# what an update found for a container (kiwi-stack 0.9.63, facts.went_back_of): back to the image it had before its
+# update (go-back), or the note let go (forget: kept on its new image, or a new image tried again at the next update)
+UPDATE_NOTE_ACTIONS = ("go-back", "forget")
+KIWI_STACK = "/usr/local/bin/kiwi-stack"
 
 
 def service_script(name, action, lines=200):
     """What runs on the machine for one service of its stack: restart, stop, start, or its last
     lines of log. A container of the stack (kn-…, km-…: a podman machine runs each as its own
     systemd unit, kiwi-stack's quadlets; a docker one as a container), or one of kiwi's own units
-    (kiwi-…: the update, the runbook, the role); start runs a oneshot unit once more."""
+    (kiwi-…: the update, the runbook, the role); start runs a oneshot unit once more. go-back and
+    forget: a container's note of its update (kiwi-stack update --go-back NAME, --forget NAME)."""
     if not SERVICE_NAME.match(name or ""):
         raise KiwiError("%r is not a container or a kiwi-server unit (a container's name, like kn-nginx, or a unit, like kiwi-stack-update)" % name)
     if action not in SERVICE_ACTIONS:
-        raise KiwiError("restart, stop, start or logs")
+        raise KiwiError("restart, stop, start, logs, go-back or forget")
+    if action in UPDATE_NOTE_ACTIONS:
+        if not facts.CONTAINER.match(name):
+            raise KiwiError("%s is no container: only a container goes back to an earlier image" % name)
+        # 75: an apply holds the machine (kiwi-stack waited 15 minutes for it, and said so)
+        # an older kiwi-stack (0.9.62 and before) knows no --go-back or --forget, and runs a whole update with them
+        # (a backup, pulls, restarts, outside the window): asked by its text, never by running it (its --help too)
+        return ("n=%s\nks=%s\n"
+                '[ -x "$ks" ] || { echo "this machine has no kiwi-stack" >&2; exit 3; }\n'
+                'grep -q -- "--go-back" "$ks" || { echo "kiwi-stack on this machine is older than 0.9.63: Update network '
+                'first, then try again" >&2; exit 3; }\n'
+                '"$ks" update --%s "$n"; rc=$?\n'
+                '[ "$rc" != 75 ] || echo "$n: nothing changed; try again when the apply on this machine is done" >&2\n'
+                'exit "$rc"\n' % (shlex.quote(name), KIWI_STACK, action))
     lines = max(1, min(int(lines), 2000))
     done = {"restart": "restarted", "stop": "stopped", "start": "started"}.get(action)
     unit = ('journalctl -u "$n.service" -n %d --no-pager -o short-iso' % lines if action == "logs"
@@ -9890,7 +9915,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 send the role to a RAM master that booted (--timer on: every minute)
                                                 (old name: watch)
   kiwi-server status <network> [machine...]     what the machines report: role applied, Compose project status
-  kiwi-server container <network> <machine> <name> restart|stop|start|logs
+  kiwi-server container <network> <machine> <name> restart|stop|start|logs|go-back|forget
                                                 one container of a machine by hand, e.g. kn-nginx (old name: service)
   kiwi-server history <network> <machine> [--days N]
                                                 what the machine itself remembers: applies, updates, its runbook, backups, starts
@@ -10237,7 +10262,7 @@ def build_parser():
                                                     "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
-                   help="run: what to do with it (container: restart, stop, start) or a snapshot's time (restore); "
+                   help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "
                         "--at is its old name")
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
@@ -10465,7 +10490,8 @@ def build_parser():
     s.add_argument("--book", metavar="DIR", help=argparse.SUPPRESS)        # ...and what waits where, on its disk
     s = sub("container", cmd_service, aliases=["service"]); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("name", help="the container, e.g. kn-nginx")
-    s.add_argument("action", choices=["restart", "stop", "start", "logs"])
+    s.add_argument("action", choices=list(SERVICE_ACTIONS), help="go-back: a container its update kept on a new image "
+                   "that is not well, back to the image it had; forget: that note let go, the next update takes the newest image")
     s.add_argument("--lines", type=int, default=200, help="logs: how many of the last lines")
     s.add_argument("--raw", action="store_true", help="logs: every line as the machine has it, podman's too")
     s.add_argument("--save", metavar="FILE", help="logs: the full log into this file as well")

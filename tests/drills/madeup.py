@@ -20,7 +20,7 @@ GB = 1048576
 
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
     f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "clock_synced": True,
-         "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
+         "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
          "os": "Fedora CoreOS 43", "uptime": up, "load": [load, load, load], "cpus": cpus,
          "memory": {"total": mem[0] * GB, "available": int((mem[0] - mem[1]) * GB)},
          "disks": [{"mount": m, "size": s * GB, "used": int(u * GB)} for m, s, u in disks],
@@ -236,6 +236,15 @@ def move_plan(part, src, dst):
                       % (part, src, dst)]}
 
 
+def _facts():
+    """This checkout's kiwiserver.facts: the made-up machines' problems in the real look's words."""
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    if lib not in [os.path.normpath(p) for p in sys.path]:
+        sys.path.append(lib)
+    from kiwiserver import facts
+    return facts
+
+
 def answers():
     hosts, said = [], []
     for name, role, modules, sites, state, problems, f in MACHINES:
@@ -269,6 +278,23 @@ def answers():
                 {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
                  "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
             w["notes"] = w["notes"] + ["fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
+    # what their updates found (kiwi-stack's notes, facts.went_back_of), one of each kind: lychee's Portainer went back to
+    # its earlier image; quince's Vaultwarden is not well on its new one and reports unhealthy (one row: backlog 109);
+    # lime's Tang server starts its earlier image at its next start. Their problems as the real look says them
+    from_update = {"lychee": ("kn-portainer", "docker.io/portainer/portainer-ce:2.33", "back", "unhealthy"),
+                   "quince": ("kn-vault", "docker.io/vaultwarden/server:1.35", "kept", "unhealthy"),
+                   "lime": ("kn-tang", "docker.io/padhihomelab/tang:15", "moved", "podman put the name back for kn-tang-work")}
+    for w in said:
+        if w["host"] in from_update:
+            name, ref, kind, why = from_update[w["host"]]
+            f = w["facts"] = dict(w["facts"], went_back=[{"name": name, "ref": ref, "new": "7c1e0a9b54d2" + "e" * 52,
+                                                          "old": "3f86d21c0b7a" + "d" * 52, "when": "2026-11-29T03:41:12Z",
+                                                          "kind": kind, "why": why}])
+            if kind == "kept":
+                f["services"] = [dict(x, health="unhealthy", status="Up 2 hours (unhealthy)") if x["name"] == name else x
+                                 for x in f["services"]]
+            w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p.get("target") == name]
+            w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
     # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"

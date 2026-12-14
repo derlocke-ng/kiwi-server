@@ -70,7 +70,7 @@ ACTIONS = {
     "adopt": ("adopt", True),           # a waiting starter, taken in (take_in)
     "adopt-debian": ("adopt", True),    # a machine that runs Debian already, with its login's password once (adopt_debian)
     "router": ("openwrt", True),        # an OpenWrt router: its script run on it, its password once (router_apply)
-    "service": ("service", True),       # one container of a machine's stack: restart, stop, start, logs
+    "service": ("service", True),       # one container of a machine's stack: restart, stop, start, logs; go-back, forget
     "reboot": ("power", True),          # a machine restarted, or switched off (power.py)
     "poweroff": ("power", True),
     "firmware": ("firmware", True),     # the firmware updates fwupd offers, installed; its update window restarts it
@@ -2438,11 +2438,14 @@ class Control:
             return list(self.kiwi) + ["accounts", self.fleet_path, "export", at, "--password-stdin", "--out", out] + (
                 ["--only", ",".join(keys)] if keys else [])
         if action == "service":             # module: the container's name, at: what to do with it
-            from .cli import SERVICE_ACTIONS, SERVICE_NAME
+            from .cli import SERVICE_ACTIONS, SERVICE_NAME, UPDATE_NOTE_ACTIONS
+            from .facts import CONTAINER
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             if not SERVICE_NAME.match(module or "") or at not in SERVICE_ACTIONS:
-                raise KiwiError("which container, and restart, stop, start or its log?")
+                raise KiwiError("which container, and restart, stop, start, its log, go back or keep its new image?")
+            if at in UPDATE_NOTE_ACTIONS and not CONTAINER.match(module):     # (what its update found: containers only)
+                raise KiwiError("only a container goes back to an earlier image")
             return list(self.kiwi) + ["service", self.fleet_path, hosts[0], module, at]
         if action == "doctor":              # about this node, not the fleet
             return list(self.kiwi) + ["doctor"]

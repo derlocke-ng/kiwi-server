@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a
+  container that went back to its earlier version, one not well on its new version whose earlier version it keeps,
+  and one that starts its earlier version at its next start; `status`, the control page and Kiwi Server now read
+  those notes (at most 20, names and image names of plain characters only, the reason cut short) and show each as a
+  problem of the machine, named by its part ("vault", not kn-vault), the image IDs only in its ⓘ. Each row has its
+  main way on as a button (*Go back…*, *Try again…*, *Restart*), the others under its ⋮ (*Keep the new version…*,
+  offered only while the container runs, *Restart*, *Log*); each asks first. They run `kiwi-server container NETWORK
+  MACHINE NAME go-back` or `forget` (new), which calls `kiwi-stack update --go-back` or `--forget` on the machine,
+  but only where that kiwi-stack knows them: an older one ran a whole update with those words, so it is not started
+  and the machine is said to need *Update network* first. From the control page as a job in its audit log. A
+  container that also reports unhealthy or is stopped has one row, not two (backlog 109): the note's words with how
+  it is now, the worse level. The made-up network of the previews has one note of each kind (lychee, quince, lime).
+- **podman's default network (10.88.0.0/16) is a range a LAN group keeps out of**, beside Docker's default bridge:
+  `access`, the control page and Kiwi refuse a LAN group in it, and `validate` warns about one there from before.
 - **The page and Kiwi say what failed in words, never with a command** (backlog 105): what a command the control
   node ran said when it failed reached the page as it was, the command it named too: `kiwi-server build …` under a
   machine's install media, `kiwi-server apply … --changed` after a move, `kiwi-server device remove … again` beside a

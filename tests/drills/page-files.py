@@ -9,6 +9,8 @@ order given, for pictures taken without a network (tests/drills/add-shots.sh). N
 
 OUT gets 01-status.html, 02-federation.html, … Nothing real is asked or changed: the stand-in for
 kiwi-server answers `list`, `status` and `access` from madeup.py, and the page listens on 127.0.0.1.
+The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
+former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 """
 import json
 import os
@@ -42,6 +44,7 @@ else:
 
 
 def main():
+    os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
     os.makedirs(out, exist_ok=True)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")

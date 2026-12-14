@@ -894,8 +894,9 @@ class Fleet:
         says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
         (access.lan_problems): the VPN groups, each master's range of the VPN devices in no group and its isolated
         subnet, each linked network's groups, each master's VPN subnet, each linked network's VPN subnet as it is seen
-        here, each machine's Docker subnet and Docker's default bridge. A site's LAN and a machine's VLANs are none of
-        them: a LAN group is a piece of a site's network (a guest Wi-Fi, a VLAN), and may be the whole of it."""
+        here, each machine's Docker subnet, Docker's default bridge and podman's default network (a container a machine
+        runs by itself, outside its stack). A site's LAN and a machine's VLANs are none of them: a LAN group is a piece of
+        a site's network (a guest Wi-Fi, a VLAN), and may be the whole of it."""
         out = []
 
         def add(what, net):
@@ -946,6 +947,7 @@ class Fleet:
         for sub, names in stacks.items():
             add("the Docker subnet of %s" % (", ".join(names) if len(names) <= 3 else "%s and %d more" % (", ".join(names[:3]), len(names) - 3)), sub)
         add("Docker's default bridge", "172.17.0.0/16")
+        add("podman's default network", "10.88.0.0/16")
         return out
 
     def exit_of(self, address):

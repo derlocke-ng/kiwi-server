@@ -416,7 +416,8 @@ def to_control_node(fleet_dir):
 
 def send_changes(cli, doc, schema, targets, wait=None):
     """A save, when the network has a control node: what the person changed (doc.base -> doc.data, form.doc_changes)
-    goes there as its Settings' changes (`control settings`, POST /api/settings), and this copy follows. ("file", why):
+    goes there as its Settings' changes (`control settings`, POST /api/settings; a desktop's settings as its page saves
+    them, PUT /api/desktops/NAME/settings and /install), and this copy follows. ("file", why):
     into the file here, as without a control node (none, a change its settings cannot say, or it could not be asked;
     the next sync takes it there). ("node", answer): {saved, done, error, wrong, host, pulled, bodies}; an error there
     is a refusal, or a failure after `done` of the `bodies` were saved. `wait(ask)`: how the window waits for the
@@ -432,7 +433,8 @@ def send_changes(cli, doc, schema, targets, wait=None):
 
     def ask():          # (only what the API takes: the rest of a body is for advance() and for the person)
         return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps(
-            {"changes": [{k: b[k] for k in ("host", "values", "clear") if k in b} for b in bodies]}))
+            {"changes": [{k: b[k] for k in ("host", "values", "clear", "desktop", "settings", "install") if k in b}
+                         for b in bodies]}))
     rc, out, err = wait(ask) if wait else ask()
     said = []
     for line in out.splitlines():
@@ -455,7 +457,31 @@ def send_changes(cli, doc, schema, targets, wait=None):
         return "file", last
     if got["error"] and not got.get("reached", True):
         return "file", got["error"]
+    left = bodies[got.get("done") or 0:]
+    if got["error"] and got.get("older") and left and all(b.get("desktop") for b in left):
+        # a control node older than the desktops' API (review of #750): their settings into the file here at once, as
+        # what its settings cannot say; the next sync takes them there. The machines' went there before them
+        if not got.get("done"):
+            return "file", OLDER_HERE
+        keep_desktops(doc, {b["desktop"] for b in left})
+        return "node", dict(got, error="", kept_here=sorted({b["desktop"] for b in left}), bodies=bodies)
     return "node", dict(got, bodies=bodies)
+
+
+OLDER_HERE = "the control node is older: the desktop's settings were saved here and go with the next sync"
+
+
+def keep_desktops(doc, names):
+    """These desktops' blocks as the window has them, into the network's file as it is now (the control node's copy,
+    pulled after the machines' settings were saved there); nothing else of the file changes."""
+    here = FleetDoc(doc.path)
+    have = doc.data.get("clients") if isinstance(doc.data.get("clients"), dict) else {}
+    now = dict(here.data.get("clients") or {}) if isinstance(here.data.get("clients"), dict) else {}
+    for n in names:
+        if n in have:
+            now[n] = copy.deepcopy(have[n])
+    here.data["clients"] = now
+    here.save()
 
 
 class SavedThere:
@@ -8226,7 +8252,9 @@ class Window(Adw.ApplicationWindow):
         self.note_saved(was)
         self.mark_dirty()
         self.poll()
-        if done:            # (the control node could not be asked: the next sync takes it there, as before)
+        if done == OLDER_HERE:      # (the control node takes no desktop's settings yet: here, and the sync takes them)
+            self.toast("Saved here: the control node is older", "warn", "%s." % (done[0].upper() + done[1:]))
+        elif done:          # (the control node could not be asked: the next sync takes it there, as before)
             self.toast("Saved here: the control node did not answer", "warn", "%s. The next sync takes it there." % done.rstrip("."))
         else:
             self.toast("Saved %s" % os.path.basename(self.doc.path))
@@ -8302,11 +8330,13 @@ class Window(Adw.ApplicationWindow):
             if got.get("wrong"):
                 self.show_wrong(got.get("host") or "defaults", got["wrong"])
             return "node", False
+        kept = (" The control node is older: the desktop's settings were saved here and go with the next sync."
+                if got.get("kept_here") else "")
         if done and not pulled:
             # the control node has it, and this copy did not follow (three pulls): the file here stays as it was (none
             # of this window's values, and no password, is written into it); the changes stay to be saved, and the next
             # Save brings the control node's copy (it changes nothing there). What reads the file waits.
-            self.toast("Saved on the control node; this copy follows at the next sync." + gone, "warn",
+            self.toast("Saved on the control node; this copy follows at the next sync." + gone + kept, "warn",
                        "Save again, or Sync now, when the control node answers.")
             return "node", SAVED_THERE
         doc.saved(sent if doc.data != sent else None)       # (what was typed meanwhile stays to be saved)
@@ -8316,7 +8346,10 @@ class Window(Adw.ApplicationWindow):
         else:
             self.mark_dirty()
             self.poll()
-        self.toast((said or ("Saved on the control node." if got.get("saved") else "Nothing changed.")) + gone, "ok")
+        self.toast((said or ("Saved on the control node." if got.get("saved") else "Nothing changed.")) + gone + kept,
+                   "warn" if kept else "ok")
+        if kept:
+            self.sync(after_save=True)              # (the desktops' settings saved here go there, as after a save here)
         return "node", True
 
     def show_wrong(self, scope, wrong):

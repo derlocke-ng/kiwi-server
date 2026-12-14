@@ -19,7 +19,7 @@ os.environ["KIWI_SERVER_HOME"] = ROOT           # (this checkout's roles and mod
 
 import yaml  # noqa: E402
 
-from kiwiserver import cli, config, controlsync, form, modules as modmod, roles as rolesmod, util  # noqa: E402
+from kiwiserver import cli, config, controlsync, form, machtable, modules as modmod, roles as rolesmod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 TARGETS = list(config.TARGETS)
@@ -50,6 +50,23 @@ def on_node(data, bodies):
             raise AssertionError("refused: %s" % wrong)
         doc.apply(host, changes)
     return doc.data
+
+
+def desktops_on_node(data, bodies):
+    """What the control node makes of a desktop's bodies: its Settings' checks and changes (control.set_computer and
+    set_desk_install: machtable.desk_settings with the network's Tang servers, machtable.desk_install), the API's keys as
+    web.py reads them (killswitch_mode is the mode; a Wi-Fi null is none). The real node: test_api_node_writes.py."""
+    data = copy.deepcopy(data)
+    for b in bodies:
+        block = data["clients"][b["desktop"]] or {}
+        if "settings" in b:
+            s = b["settings"]
+            block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=s.get("managed"),
+                                            mode=s.get("killswitch_mode"), rings=s.get("rings"))
+        else:
+            block = machtable.desk_install(block, **{k: ({} if k == "wifi" and v is None else v) for k, v in b["install"].items()})
+        data["clients"][b["desktop"]] = block
+    return data
 
 
 def pruned(x):
@@ -344,8 +361,103 @@ class TestDocChanges(unittest.TestCase):
             d["hosts"]["papaya"]["vps"] = {"provider": "netcup", "server": "1"}
             d["hosts"]["papaya"]["timezone"] = "UTC"
         _old, _new, bodies, rest = self.changed(change)
-        self.assertEqual(rest, ["clients", "lime: added", "gate: removed", "papaya: vps"])
+        self.assertEqual(rest, ["lime: added", "gate: removed", "papaya: vps", "desktop desk: added"])
         self.assertEqual(bodies, [{"host": "papaya", "values": {"timezone": "UTC"}}])
+
+
+# a network with desktops and a Tang server for them (papaya's tang: the ring infra)
+DESKS = copy.deepcopy(NET)
+DESKS["hosts"]["papaya"]["node"]["modules"].append("tang")
+DESKS["clients"] = {"desk": {}, "office": {"kind": "managed", "killswitch_modes": ["full", "off"],
+                                           "apps": ["org.mozilla.firefox"]}}
+
+
+class TestDesktopChanges(unittest.TestCase):
+    """form.doc_changes for a desktop's settings (backlog 5, step 2: #743 left them in `rest`): as its Settings on the
+    control page save them, PUT /api/desktops/NAME/settings ({managed, killswitch_mode, rings}) and /install, after the
+    machines' bodies. Kiwi Server changes the block with the page's own functions (machtable.desk_settings, desk_install)."""
+
+    def changed(self, change, old=None):
+        old = copy.deepcopy(old or DESKS)
+        new = copy.deepcopy(old)
+        change(new)
+        self.raw, rest = form.doc_changes(schema(), TARGETS, old, new)
+        return old, new, [{k: b[k] for k in ("host", "values", "clear", "desktop", "settings", "install") if k in b}
+                          for b in self.raw], rest
+
+    def sends(self, change, old=None):
+        old, new, bodies, rest = self.changed(change, old)
+        self.assertEqual(rest, [])
+        self.assertEqual(desktops_on_node(old, bodies), new)
+        return bodies
+
+    @staticmethod
+    def settings(d, name, **what):         # (Kiwi Server's change(): its switch, its mode, its Tang servers)
+        d["clients"][name] = machtable.desk_settings(d["clients"][name], network_rings=machtable.rings_of(d), **what)
+
+    @staticmethod
+    def install(d, name, **what):          # (Kiwi Server's set_install())
+        d["clients"][name] = machtable.desk_install(d["clients"][name], **what)
+
+    def test_its_settings_and_how_it_is_installed(self):
+        self.assertEqual(machtable.rings_of(DESKS), ["infra"])
+
+        def change(d):
+            self.settings(d, "desk", managed=True)
+            self.settings(d, "desk", mode="network", rings=["infra"])
+            self.install(d, "desk", keymap="de", network={"address": "192.168.1.40/24", "gateway": "192.168.1.1", "dns": "192.168.1.1"},
+                         wifi={"ssid": "Home", "password": "a wifi password"})
+        self.assertEqual(self.sends(change), [
+            {"desktop": "desk", "settings": {"managed": True, "killswitch_mode": "network", "rings": ["infra"]}},
+            {"desktop": "desk", "install": {"keymap": "de", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
+                                                                       "dns": ["192.168.1.1"]},
+                                            "wifi": {"ssid": "Home", "password": "a wifi password"}}}])
+
+    def test_managed_off_and_back_to_the_defaults(self):
+        """Managed off takes its kill switch's mode with it, and the old killswitch_modes, there as here; a setting of the
+        install taken away is "" (its default), the Wi-Fi null (none)."""
+        old = copy.deepcopy(DESKS)
+        old["clients"]["office"].update(killswitch_mode="off", install={"keymap": "de", "wifi": {"ssid": "Home"}},
+                                        unlock={"rings": ["infra"]})
+
+        def change(d):
+            self.settings(d, "office", managed=False, rings=[])
+            self.install(d, "office", keymap="", wifi={})
+        self.assertEqual(self.sends(change, old), [{"desktop": "office", "settings": {"managed": False, "rings": []}},
+                                                   {"desktop": "office", "install": {"keymap": "", "wifi": None}}])
+        # only the old key going (any change of its settings drops it): an empty body, which the node takes the same way
+        self.assertEqual(self.sends(lambda d: self.settings(d, "office")), [{"desktop": "office", "settings": {}}])
+
+    def test_what_its_settings_cannot_say(self):
+        """A desktop added or removed (its own commands), and what its Settings have no field for: the copy is written as a
+        whole, as before."""
+        def change(d):
+            d["clients"]["office"]["apps"].append("org.libreoffice.LibreOffice")
+            d["clients"]["office"]["install"] = {"colour": "red"}
+            d["clients"]["new-pc"] = {}
+            del d["clients"]["desk"]
+        _old, _new, bodies, rest = self.changed(change)
+        self.assertEqual((bodies, rest), ([], ["desktop new-pc: added", "desktop desk: removed", "desktop office: apps",
+                                               "desktop office: install.colour"]))
+        _old, _new, _bodies, rest = self.changed(lambda d: d["clients"]["office"].update(kind="kiosk"))
+        self.assertEqual(rest, ["desktop office: kind"])
+        _old, _new, _bodies, rest = self.changed(lambda d: d.update(clients=["desk"]))
+        self.assertEqual(rest, ["clients"])
+
+    def test_after_the_machines_and_part_of_the_way(self):
+        """The machines' settings first (a desktop's Tang server can be one they make); a save that stopped after the
+        settings sends only how it is installed next time."""
+        def change(d):
+            self.settings(d, "desk", managed=True)
+            self.install(d, "desk", system="phoenix")
+            d["hosts"]["papaya"]["timezone"] = "Europe/Berlin"
+        old, new, bodies, rest = self.changed(change)
+        self.assertEqual(([b.get("host", b.get("desktop")) for b in bodies], rest), (["papaya", "desk", "desk"], []))
+        base = form.advance(old, new, self.raw[:2])
+        again, rest = form.doc_changes(schema(), TARGETS, base, new)
+        self.assertEqual(([{k: v for k, v in b.items() if k != "paths"} for b in again], rest),
+                         ([{"desktop": "desk", "install": {"system": "phoenix"}}], []))
+        self.assertEqual(form.doc_changes(schema(), TARGETS, form.advance(old, new, self.raw), new), ([], []))
 
 
 def gui_part(*names, ns=None):
@@ -373,7 +485,8 @@ class TestAppSave(unittest.TestCase):
         def run_cli(cli, args, timeout=120, input=None):
             self.ran.append((list(args), json.loads(input) if input else None))
             return self.answer
-        self.ns = gui_part("TIMED_OUT", "FleetDoc", "to_control_node", "send_changes", ns={"run_cli": run_cli})
+        self.ns = gui_part("TIMED_OUT", "FleetDoc", "to_control_node", "send_changes", "OLDER_HERE", "keep_desktops",
+                           ns={"run_cli": run_cli, "copy": copy})
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -417,6 +530,48 @@ class TestAppSave(unittest.TestCase):
         doc.saved()
         self.assertEqual((self.send(doc)[0], self.ran, doc.dirty), ("node", [], False))     # nothing more to send
 
+    def test_a_desktops_settings_go_there_too(self):
+        """Backlog 5, step 2: a desktop's settings go to its own API there through `control settings`, not into the file."""
+        util.write_text(self.path, yaml.safe_dump(dict(NET, clients={"desk": {}}), sort_keys=False))
+        self.joined()
+        doc = self.ns["FleetDoc"](self.path)
+        doc.data["clients"]["desk"] = {"kind": "managed", "install": {"wifi": {"ssid": "Home", "password": "a wifi password"}}}
+        before = util.read_text(self.path)
+        self.assertEqual(self.send(doc)[0], "node")
+        self.assertEqual(self.ran, [(["control", "settings", self.path, "--porcelain"], {"changes": [
+            {"desktop": "desk", "settings": {"managed": True}},
+            {"desktop": "desk", "install": {"wifi": {"ssid": "Home", "password": "a wifi password"}}}]})])
+        self.assertEqual(util.read_text(self.path), before)
+
+    def test_an_older_control_node_and_a_desktops_settings(self):
+        """Review of #750: a control node older than the desktops' API took the machines' settings and answers 404 for the
+        desktop's: those go into the file here at once, onto the copy it pulled, and the sync takes them there. With only
+        a desktop's settings to send: the file here, as what its settings cannot say, with why."""
+        util.write_text(self.path, yaml.safe_dump(dict(NET, clients={"desk": {}}), sort_keys=False))
+        self.joined()
+        older = "the control node is older than this kiwi-server: it takes no desktop's settings yet (Update network)"
+        self.answer = (1, json.dumps({"saved": [], "done": 0, "error": older, "wrong": {}, "host": "desk", "older": True,
+                                      "reached": True, "pulled": False}), "")
+        doc = self.ns["FleetDoc"](self.path)
+        doc.data["clients"]["desk"] = {"kind": "managed"}
+        self.assertEqual(self.send(doc), ("file", self.ns["OLDER_HERE"]))
+
+        def pulled(cli, args, timeout=120, input=None):         # the node took the machine's, then said 404; the pull
+            self.ran.append(args)
+            there = dict(copy.deepcopy(NET), clients={"desk": {}, "other": {"kind": "managed"}})
+            there["hosts"]["gate"]["timezone"] = "Asia/Tokyo"                   # (another controller's, meanwhile)
+            there["defaults"]["timezone"] = "Europe/Berlin"
+            util.write_text(self.path, yaml.safe_dump(there, sort_keys=False))
+            return 1, json.dumps({"saved": ["timezone"], "done": 1, "error": older, "wrong": {}, "host": "desk",
+                                  "older": True, "reached": True, "pulled": True}), ""
+        self.ns["run_cli"] = pulled
+        doc = self.doc(lambda d: d.data["clients"].update(desk={"kind": "managed", "install": {"keymap": "de"}}))
+        where, got = self.send(doc)
+        self.assertEqual((where, got["error"], got["kept_here"]), ("node", "", ["desk"]))
+        now = yaml.safe_load(util.read_text(self.path))
+        self.assertEqual(now["clients"], {"desk": {"kind": "managed", "install": {"keymap": "de"}}, "other": {"kind": "managed"}})
+        self.assertEqual((now["defaults"]["timezone"], now["hosts"]["gate"]["timezone"]), ("Europe/Berlin", "Asia/Tokyo"))
+
     def test_a_refusal_comes_back_with_its_field(self):
         self.joined()
         self.answer = (1, json.dumps({"saved": [], "error": "Not saved: SSH port: a whole number is needed, like 22",
@@ -429,7 +584,7 @@ class TestAppSave(unittest.TestCase):
         self.joined()
         where, why = self.send(self.doc(lambda d: d.data.update(clients={"desk": {}})))
         self.assertEqual((where, self.ran), ("file", []))
-        self.assertIn("clients", why)
+        self.assertIn("desktop desk: added", why)
         self.answer = (1, json.dumps({"saved": [], "error": "the control node at control.x does not answer: timed out",
                                       "wrong": {}, "host": "", "reached": False, "pulled": False}), "")
         self.assertEqual(self.send(self.doc()), ("file", "the control node at control.x does not answer: timed out"))
@@ -517,6 +672,19 @@ class TestAppSaveOnNode(SaveOnNodeBase):
         self.assertIn(("open", self.path), self.did)                        # the pulled copy, read again
         self.assertEqual(util.read_text(self.path), before)                 # (the stand-in pulled nothing)
         self.assertFalse(win.doc.dirty)
+
+    def test_desktops_kept_here_for_an_older_control_node(self):
+        """Review of #750: the machines' settings saved there, the desktops' kept in the file here (send_changes): said,
+        and the sync takes them there."""
+        change = lambda d: d["defaults"].update(timezone="Europe/Berlin")     # noqa: E731
+        win = self.window(change)
+        win.sync = lambda after_save=False: self.did.append(("sync", after_save))
+        self.answer = ("node", {"saved": ["timezone"], "done": 1, "error": "", "wrong": {}, "host": "desk", "pulled": True,
+                                "kept_here": ["desk"], "bodies": self.bodies(change)})
+        self.assertEqual(self.save_on_node(win), ("node", True))
+        self.assertIn(("toast", "Saved on the control node. The control node is older: the desktop's settings were saved "
+                                "here and go with the next sync."), self.did)
+        self.assertEqual(self.did[-1], ("sync", True))
 
     def test_saved_there_and_the_pull_did_not_come(self):
         """Second review of #743: the control node has it, and this copy did not follow (the command line tried three

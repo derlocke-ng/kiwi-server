@@ -372,6 +372,22 @@ def link_accept_api(fleet_dir, card, key=None):
     return out
 
 
+def link_invite_api(fleet_dir, key=None):
+    """This network's link file, made by the control node as its *Download link file* does (POST
+    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). Its text; nothing changes."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/invite", {})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or download the link file on "
+                        "its control page (Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    card = (out or {}).get("card")
+    if not isinstance(card, str) or not card.strip():
+        raise KiwiError("the control node gave no link file")
+    return card
+
+
 def api_for(fleet_dir, key=None, timeout=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60)."""
@@ -527,21 +543,35 @@ def access_api(fleet_dir, body, key=None):
     return out
 
 
+OLDER_DESKTOPS = "the control node is older than this kiwi-server: it takes no desktop's settings yet (Update network)"
+
+
 def settings_api(fleet_dir, bodies, key=None, on_saved=None):
     """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
-    clear}, one after the other, as form.doc_changes made them): the node's data, checked field by field, not a copy
-    (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong: {field: why},
-    host}: at a refusal the rest is not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the
-    node cannot be asked before it took any; after that, a failure is said as `error` (part of it is saved there).
-    `on_saved(done, saved)` after each body the node took."""
+    clear}, one after the other, as form.doc_changes made them; a desktop's {desktop, settings} or {desktop, install}:
+    PUT /api/desktops/NAME/settings or /install, as its Settings save them): the node's data, checked field by field,
+    not a copy (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong:
+    {field: why}, host}: at a refusal the rest is not sent, and `host` ("" for the defaults; a desktop's name) is whose
+    field it is. KiwiError when the node cannot be asked before it took any; after that, a failure is said as `error`
+    (part of it is saved there). A node older than the desktops' API: `older` true, the rest not sent (Kiwi Server keeps
+    those desktops' settings in its file then: review of #750). `on_saved(done, saved)` after each body the node took."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     saved = []
     for done, body in enumerate(bodies):
-        host = str(body.get("host") or "")
+        desk = str(body.get("desktop") or "")
+        host = desk or str(body.get("host") or "")
+        what = ("settings" if "settings" in body else "install") if desk else ""
         try:
-            status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
-                                                             "clear": list(body.get("clear") or [])})
+            if desk:
+                status, out = api.call("PUT", "/api/desktops/%s/%s" % (urllib.parse.quote(desk, safe=""), what),
+                                       dict(body.get(what) or {}))
+                out = dict(out or {}, saved=list(body.get(what) or {})) if status == 200 and isinstance(out, dict) else out
+            else:
+                status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
+                                                                 "clear": list(body.get("clear") or [])})
             if status in (404, 405) and not (out or {}).get("error"):
+                if desk:            # (said, not raised: what came before is saved there, and the desktops can wait here)
+                    return {"saved": saved, "done": done, "error": OLDER_DESKTOPS, "wrong": {}, "host": desk, "older": True}
                 raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
                                 "control page")
             if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)

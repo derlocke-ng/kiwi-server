@@ -63,6 +63,13 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))
+# what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
+# page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
+# entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download
+MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
+                     (("build", "Make its install media…"), ("folder", "Open the output folder"))),
+                    ("inspect", "Inspect", "What kiwi-server makes of its settings", 3,
+                     (("script", "Role script"), ("stack", "Compose file"), ("status", "Full status"), ("render", "Render"))))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",

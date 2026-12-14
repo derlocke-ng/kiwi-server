@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A machine's ⋮ on the control page has Install media and Inspect, as Kiwi Server's has** (page parity): *Install
+  media* makes the machine's install media on the control node (the `build` job, asked first), then *Fetch* and
+  *Remove* them there; *Inspect* has *Full status* (its last answer as the control node knows it, and its facts), its
+  *Compose file* and its *Role script*, rendered now with every secret as `••••` and its setting's name. Masked are
+  the values of its secret settings (generated ones too), the files its settings name, what the fleet file and the
+  secret store keep, every value of role variables, of an app's extra environment and of a game server's env, its
+  data disks' and its agent's keys (a value a setting says is a password from 3 characters, as a word of its own),
+  in every form a file writes them (YAML's, a shell's, JSON's, an address's); every value given to a name that sounds
+  secret, also inside a line; and any key material left. The Compose file is masked as data before it is
+  written; a file the role script carries and its post script show only their size. The render works on a copy of
+  the secrets that is thrown away: Inspect makes nothing (no seed, CA or certificate) and says what is not made yet.
+  With the secret store closed it shows nothing. Each file shown is in the audit log; install media are fetched
+  `no-store`. In a terminal: `kiwi-server script NETWORK MACHINE --masked [--compose]`. Kiwi Server's two submenus
+  read the same list (`areas.MACHINE_SUBMENUS`).
 - **A short front for the command line** (backlog 13, review item 8): `kiwi-server` alone lists the eleven everyday
   commands, `kiwi-server help all` every one. The network may be left out: a command takes `KIWI_FLEET`, else the one
   set with `kiwi-server network use`, else the one network this computer knows (`~/kiwi*/fleet.yaml` and the ones Kiwi

@@ -315,10 +315,10 @@ def window_lines():
     restart is written where the unit that runs it is (KS_WINDOW_HOW's BESIDE), before that unit: a machine installed
     before 2.338.0 restarted at once, in one line of its unit, with no script (targets.window_files). A file that
     could not be written stops the step (the next run tries again). Nothing is started: the restart's own unit is
-    never restarted, a timer only when it changed. Its own small step: it
-    runs after every apply, the stack's steps alone too (the end of the script), and the machine agent runs it with
-    `--window` after a stack of its pieces. Its reboot timer is switched off while its updates are, and on again
-    (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT: another root, for the tests."""
+    never restarted, a timer only when it changed. Its own small step: it runs after every apply, the stack's steps
+    alone too (the end of the script), and the machine agent runs it with `--window` after a stack of its pieces. Its
+    reboot timer is switched off while its updates are, and on again (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT:
+    another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
             "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() u",

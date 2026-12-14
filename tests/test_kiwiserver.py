@@ -7846,6 +7846,59 @@ class TestFederation(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("not a link file", err)
 
+    def test_a_network_is_named_by_its_links_not_by_the_control_nodes_folder(self):
+        """Backlog 90: a control node keeps the network at /fleet/fleet.yaml, and its link file said `name: fleet`.
+        Not linked yet, a network is named after its folder, or with a control node after its domain's first label,
+        on the node and on its computers alike. Once linked the name stays (each link keeps it: our_name): a linked
+        network of its domain sees it as <name>.<domain> and signs its machines' names under it."""
+        a, b, other = self.two_fleets()
+        node = os.path.join(self.tmp, "fleet")                         # a control node's folder
+        shutil.copytree(self.tmp, node, ignore=lambda d, names: [n for n in names if n not in (os.path.basename(a), "secrets")]
+                        if d == self.tmp else [])
+        path = os.path.join(node, os.path.basename(a))
+        data = yaml.safe_load(util.read_text(path))
+        data["defaults"]["domain"] = "kiwi2.home"
+        write(path, yaml.safe_dump(data))
+        self.assertEqual(fedmod.network_name(node, "kiwi2.home"), "fleet")      # its folder, on a computer without one
+        card, theirs = os.path.join(self.tmp, "mine.card.yaml"), os.path.join(self.tmp, "theirs.card.yaml")
+        self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", theirs)[0], 0)
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
+            rc, out, err = TestManage.run_cli(self, "federate", path, "--invite", card)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")         # its domain's, not "fleet"
+            rc, out, err = TestManage.run_cli(self, "federate", path, "--accept", theirs)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("other is a linked network of kiwi2 now", out + err)
+            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other"]["our_name"], "kiwi2")
+            # the domain changes: the name the link was made with stays
+            data["defaults"]["domain"] = "lab.home"
+            write(path, yaml.safe_dump(data))
+            self.assertEqual(TestManage.run_cli(self, "federate", path, "--invite", card)[0], 0)
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")
+        # a computer of that network (control/remote) names it as its control node does
+        mine = os.path.join(self.tmp, "computer")
+        os.makedirs(os.path.join(mine, "control"))
+        write(os.path.join(mine, "control", "remote"), "{}")
+        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), "kiwi2")
+        # a partner of its domain sees it under that name: its nodes answer it
+        links = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
+        links["other"]["domain"] = "lab.home"
+        write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
+        raw = {"defaults": {"domain": "lab.home"}, "hosts": {"papaya": {"role": "node"}}}
+        fedmod.inject(node, raw)
+        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": "kiwi2.lab.home"})
+        # linked before names were kept: the folder's, as then; the next link keeps it in every one
+        del links["other"]["our_name"]
+        write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
+            self.assertEqual(fedmod.network_name(node, "lab.home"), "fleet")
+            third = dict(links["other"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
+            self.assertEqual(fedmod.write(node, "third", third, our_name=fedmod.network_name(node, "lab.home")), "third")
+        kept = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
+        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other": "fleet", "third": "fleet"})
+        fedmod.write(node, "third", dict(third, endpoint="192.0.2.5"), our_name="kiwi2")         # a link's own stays
+        self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["third"]["our_name"], "fleet")
+
 
     def test_a_card_is_taken_only_when_each_field_is_what_its_name_says(self):
         """2 Dec 2026: a card comes from someone else, and what it says goes into the master's VPN
@@ -13923,6 +13976,34 @@ peers=4 3
     def test_a_healthcheck_that_is_starting_is_not_a_failed_unit(self):
         self.assertEqual(facts.parse(self.SAMPLE)["failed_units"], ["kiwi-backup.service"])
 
+    def test_a_health_check_left_failed_by_a_restart_is_not_a_failed_unit(self):
+        """Backlog 93: after an apply that restarts a container, podman's transient unit of its health check was left
+        failed for a while (damson, crumble-b, at every rollout 13-14 Dec). Every podman's name for it, and its
+        description in `systemctl --failed`, leave it out: the container is judged by its own health."""
+        cid = "5afe4af56406fe2dff72f4a4353b408a9a430b6a0c92be98c3b6fd88bf6c1c1d"
+        listed = [("%s-7ee2adc215a743d0.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),     # podman 5
+                  ("%s.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),                     # before 4.6
+                  ("%s-startup-1a2b3c4d5e6f7a8b.service" % cid, "[systemd-run] /usr/bin/podman healthcheck run %s" % cid),
+                  ("libpod-healthcheck-%s-442174c65566b9b1.service" % cid,                                            # podman 6
+                   "[systemd-run] /usr/bin/podman --root /var/lib/containers/storage --log-level warning healthcheck run "
+                   "--ignore-result %s" % cid),
+                  ("kiwi-backup.service", "Kiwi backup"), ("kn-cloud.service", "kn-cloud")]
+        out = "".join("%s loaded failed failed %s\n" % x for x in listed)        # systemctl --failed --no-legend --plain
+        bin_dir = os.path.join(self.tmp, "bin")
+        write(os.path.join(bin_dir, "systemctl"), "#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % out)
+        os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+        line = next(x for x in facts.SCRIPT.splitlines() if x.startswith("kv failed "))
+        r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + line], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "failed=kiwi-backup.service kn-cloud.service \n", r.stderr)
+        # by their names too: an agent's script from before sends them all
+        f = facts.parse("now=1000\nfailed=%s\n" % " ".join(n for n, _d in listed), local_now=1000)
+        self.assertEqual(f["failed_units"], ["kiwi-backup.service", "kn-cloud.service"])
+        _state, problems, _notes = facts.assess(f)
+        self.assertEqual([p["text"] for p in problems if p["key"] == "failed-units"],
+                         ["failed units: kiwi-backup.service, kn-cloud.service"])
+        self.assertEqual(facts.parse("now=1000\nfailed=libpod-%s.scope\n" % cid)["failed_units"], ["libpod-%s.scope" % cid])   # the container itself
+
     def test_kiwis_own_units_are_listed_and_can_be_run_again(self):
         """The owner, 23 Nov 2026: the update unit failed, and nothing showed it as a service to
         restart or its log."""
@@ -19015,8 +19096,8 @@ class TestWeb(WebBase):
         """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
         file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
         again when linked already, as here); this copy is not edited. What changes nothing stays here: --invite (this
-        network's link file, under the name it has here), and the certificates a linked network sends back are taken
-        here, for the names it was given here."""
+        network's link file), and the certificates a linked network sends back are taken here, for the names it was
+        given. Its name is the one the control node gives it too (backlog 90: its domain's, not the folder's)."""
         f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
                                            "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         before, sent = util.read_text(f.path), []
@@ -19030,14 +19111,14 @@ class TestWeb(WebBase):
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: synced.append("pull") or 0):
             rc, out, err = self.run_cli("link", f.path, "--accept", card)
             self.assertEqual(rc, 0, err)
-            self.assertIn("kiwi2 is a linked network of copy now, on the control node", out + err)
-            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "copy.card.yaml")))           # this network's, for them
+            self.assertIn("kiwi2 is a linked network of kiwi now, on the control node", out + err)
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "kiwi.card.yaml")))           # this network's, for them
             mine = os.path.join(self.tmp, "mine.card.yaml")
             self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "copy")
-            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "copy", "certs": {}}))
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi")              # the domain's, as on the node
+            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi", "certs": {}}))
             rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
-            self.assertIn("not a linked network of copy", err)                                 # (the copy here has none)
+            self.assertIn("not a linked network of kiwi", err)                                 # (the copy here has none)
         self.assertEqual((sent, synced), ([util.read_text(card)], ["push", "pull"]))
         self.assertEqual(util.read_text(f.path), before)
         self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))
@@ -23955,11 +24036,10 @@ class TestFirstRunPage(StoreBase):
         from kiwiserver import VERSION, selfupdate
         self.made()
         a = sorted(self.data()["hosts"])[0]
-        seen, go = os.path.join(self.tmp, "argv"), os.path.join(self.tmp, "go")
+        seen = os.path.join(self.tmp, "argv")
         write(seen, "")
-        # the network's update (--careful) ends once `go` is there: the hand-over names its job a moment after it starts
-        self.c.kiwi = [sys.executable, "-c", "import os, sys, time; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-                       "while '--careful' in sys.argv and not os.path.exists(%r): time.sleep(0.05)" % (seen, go)]
+        # every job ends at once: the hand-over names the network's update before it starts (backlog 92)
+        self.c.kiwi = [sys.executable, "-c", "import sys; open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')" % seen]
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [{"name": a, "phase": "applied"}]}))   # set up
         major, minor, patch = selfupdate.version(VERSION)
         later = "%d.%d.%d" % (major, minor, patch + 1)
@@ -23974,14 +24054,21 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual((handed["user"], handed["from"], handed["to"]), ("anna", VERSION, later))
             self.assertTrue(handed["ended"])
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # it waits for the restart
-            with mock.patch.object(controlmod, "VERSION", later):            # back on the newer release
+            # back on the newer release. Its update ends before start() returns (backlog 92: it ended unnamed, and the
+            # hand-over stayed), and the hand-over is taken before the job's end is written (seen as it was a moment)
+            start, write_meta, at_end = self.c.start, self.c._write, []
+
+            def ending(meta):
+                if meta.get("action") == "update" and meta.get("ended"):
+                    at_end.append(selfupdate.read(self.c.dir))
+                return write_meta(meta)
+            with mock.patch.object(controlmod, "VERSION", later), mock.patch.object(self.c, "_write", ending), \
+                    mock.patch.object(self.c, "start", lambda *a, **k: start(*a, **dict(k, wait=True))):
                 nxt = self.c.handed_tick(now=time.time())
-            write(go, "")
-            eventually(lambda: self.c.job(nxt)["state"] in ("ok", "failed"))
-            self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"]), ("update", "anna"))
+            self.assertEqual(at_end, [None])                                  # its update ended: taken
+            self.assertIsNone(selfupdate.read(self.c.dir))
+            self.assertEqual((self.c.job(nxt)["action"], self.c.job(nxt)["user"], self.c.job(nxt)["state"]), ("update", "anna", "ok"))
             self.assertIn("--careful", util.read_text(seen))
-            eventually(lambda: selfupdate.read(self.c.dir), lambda x: x is None)     # (taken just after its end is written)
-            self.assertIsNone(selfupdate.read(self.c.dir))                    # its update ended: taken
             self.assertIsNone(self.c.handed_tick(now=time.time()))            # once
             self.c.newest_release = lambda: VERSION                          # nothing newer: the update itself
             self.assertEqual(self.c.job(self.c.start("update", user="anna", wait=True))["action"], "update")
@@ -23991,6 +24078,16 @@ class TestFirstRunPage(StoreBase):
             last = self.c.handed_tick(now=time.time())
             self.assertEqual(self.c.job(last)["action"], "update")
             eventually(lambda: self.c.job(last)["state"] in ("ok", "failed"))
+            self.assertIsNone(selfupdate.read(self.c.dir))
+            # a start that fails: the hand-over names no job, and the next tick starts it
+            selfupdate.hand_over(self.c.dir, "anna", VERSION, later, time.time())
+            selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)
+            with mock.patch.object(self.c, "locked", lambda: True), self.assertRaises(KiwiError):
+                self.c.handed_tick(now=time.time())
+            self.assertIsNone(selfupdate.read(self.c.dir)["job"])
+            again = self.c.handed_tick(now=time.time())
+            eventually(lambda: self.c.job(again)["state"] in ("ok", "failed"))
+            self.assertIsNone(selfupdate.read(self.c.dir))
         from kiwiserver import timeline
         self.assertEqual(timeline.VERBS["self-update"], "Updated the control node")
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A control node's link file names the network after its domain, not "fleet"** (its folder, /fleet): `kiwi2.home`
+  gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once
+  linked, the name stays: `federation.yaml` keeps it with each link (`our_name`); links made before keep the name they
+  were made with.
+- **The update a control node's self-update hands over is taken also when it ends at once**: the hand-over names
+  its job before the job starts (a start that fails names none, for the next try), and is taken before the job's end
+  is written.
+- **A podman health check left failed by a container's restart is no failed unit of the machine** under any podman's
+  name for it (`<id>.service`, `<id>-startup-…`, `libpod-healthcheck-<id>-…` of podman 6 besides `<id>-<random>`), and
+  the machine's report leaves out every unit whose description is podman's health check run. The container is judged
+  by its own health.
 - **The agents of the masters and of each site's gateway take the network's zone** (backlog 4, engine step 3): they
   check the signed `names` line, fetch the zone, check its checksum and keep it beside the one before
   (`/var/lib/kiwi-server/engine/names`, root's alone; no secret in it). Their reports say which zone they hold (agent

@@ -2339,7 +2339,9 @@ class FederationDialog(Area):
 
     def write_card(self):
         """This network's card for another operator (federate --invite): its name, mesh, DNS and key."""
-        name = os.path.basename(os.path.dirname(os.path.abspath(self.win.doc.path)))
+        from kiwiserver import federation as fedmod
+        data = self.win.doc.data if isinstance(self.win.doc.data, dict) else {}
+        name = fedmod.network_name(os.path.dirname(os.path.abspath(self.win.doc.path)), (data.get("defaults") or {}).get("domain") or "home")
         dlg = Gtk.FileDialog(title="Save this network's link file", initial_name="%s.card.yaml" % name)
 
         def done(d, res):

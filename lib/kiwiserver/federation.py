@@ -19,6 +19,7 @@
       ca: |                          # its CA's certificate, from its card: offered to this
         -----BEGIN CERTIFICATE-----  #   network's devices when it can sign only its own names
         ...
+      our_name: kiwi                 # the name this network gave itself in this link (network_name)
 
 The exit rides the link: the master is not a client of the partner's VPN server.
 
@@ -32,7 +33,7 @@ import re
 
 import yaml
 
-from . import util
+from . import fleetstate, util
 from .util import KiwiError
 
 FILE = "federation.yaml"
@@ -164,6 +165,36 @@ def our_alias(name, domain, found):
     if any(str(p.get("domain") or "").lower() == str(domain).lower() for p in found.values()):
         return "%s.%s" % (name, domain)
     return None
+
+
+def _links(fleet_dir):
+    """federation.yaml as written ({partner: entry}), {} without one; partners() reads it for the master."""
+    try:
+        data = yaml.safe_load(util.read_text(os.path.join(fleet_dir, FILE))) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def network_name(fleet_dir, domain=""):
+    """This network's name in its link files. A linked network knows it by it (as <name>.<domain> when it has
+    this network's domain, and signs its machines' names under it), so once linked it stays: each link keeps
+    the name it was made with (our_name); links made before that kept none: its folder's, as then. Not linked
+    yet: its folder's (~/kiwi2: kiwi2), unless the network has a control node, whose folder (/fleet) says
+    nothing of it: its domain's first label then, on the node and on its computers alike."""
+    folder = os.path.basename(os.path.abspath(fleet_dir).rstrip("/"))
+    links = _links(fleet_dir)
+    kept = [str(x["our_name"]) for x in links.values() if isinstance(x, dict) and x.get("our_name")
+            and _NAME.fullmatch(str(x["our_name"]))]
+    if kept:
+        return max(kept, key=kept.count)        # one name in every link; else the most common, the first of those
+    if links:
+        return folder
+    if os.environ.get("KIWI_CONTROL_HOST") or fleetstate.kept_elsewhere(fleet_dir):
+        label = str(domain or "").strip(".").split(".")[0].lower()
+        if LABEL.fullmatch(label):
+            return label
+    return folder
 
 
 def _source(p, name, spec, x):
@@ -403,7 +434,7 @@ def inject(fleet_dir, data):
             # this master's own address on the link: one the partner does not have itself
             sa["link"] = str(ipaddress.ip_address(int(ipaddress.ip_network(mesh, strict=False).broadcast_address) - 1))
             p["seen_as"] = sa
-    alias = our_alias(os.path.basename(os.path.abspath(fleet_dir).rstrip("/")), domain, found)
+    alias = our_alias(network_name(fleet_dir, domain), domain, found)
     for name, cfg in (data.get("hosts") or {}).items():
         if not isinstance(cfg, dict):
             continue
@@ -461,9 +492,11 @@ def dump(data):
     return HEAD + yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True)
 
 
-def write(fleet_dir, partner, entry):
+def write(fleet_dir, partner, entry, our_name=None):
     """One partner's entry, its share and from kept when it is there already (by its name, or by
-    its mesh when its folder was renamed). The name it is written under."""
+    its mesh when its folder was renamed). `our_name`: the name this network's link file gave it
+    (network_name), kept in this link and in each one that kept none yet; the one a link has stays.
+    The name it is written under."""
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     if partner not in data:     # the same network under the name it had (its folder renamed): that entry
@@ -479,7 +512,13 @@ def write(fleet_dir, partner, entry):
     for k in ("exit", "internet"):          # the owner's, like share and from (exit: the groups that leave that way)
         if old.get(k):
             entry[k] = old[k]
+    if old.get("our_name") or our_name:
+        entry["our_name"] = str(old.get("our_name") or our_name)
     data[partner] = entry
+    if our_name:
+        for x in data.values():             # links from before names were kept: made with the name it has now
+            if isinstance(x, dict) and not x.get("our_name"):
+                x["our_name"] = str(our_name)
     util.write_text(p, dump(data), 0o644)
     return partner
 

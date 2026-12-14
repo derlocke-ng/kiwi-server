@@ -103,7 +103,8 @@ fi
 [ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
 # its update window's restart was held back to the window's end by fwupd's lock: when, and whose (targets.HELD_FILE)
 if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
-kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
+kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
@@ -267,9 +268,11 @@ fi
 SCRIPT = HUMAN + "\necho '" + MARK + "'\n" + PROBE
 
 _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
-# podman's healthchecks are transient units named <64 hex>-<16 hex>; one that fails
-# while its container starts is not a broken machine, and the container says so itself
-_HEALTHCHECK_UNIT = re.compile(r"^[0-9a-f]{64}-[0-9a-f]+\.(service|timer)$")
+# podman's healthchecks are transient units named after their container: <64 hex>-<16 hex> (podman 4.6 to 5),
+# <64 hex> before, libpod-healthcheck-<64 hex>-<16 hex> since 6, with -startup for a startup check. One that fails
+# while its container starts or restarts is not a broken machine, and the container says so itself (backlog 93;
+# the facts script leaves them out by their description, "[systemd-run] /usr/bin/podman healthcheck run", too)
+_HEALTHCHECK_UNIT = re.compile(r"^(libpod-healthcheck-)?[0-9a-f]{64}(-startup)?(-[0-9a-f]+)?\.(service|timer)$")
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night

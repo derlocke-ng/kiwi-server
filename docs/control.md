@@ -360,9 +360,12 @@ it was shown. In Kiwi Server: *Role script* in the machine's menu; in a terminal
 `kiwi-server script FLEET HOST`.
 
 To read it without its secrets, take *Inspect*, *Role script* in the machine's ⋮: every secret is
-`••••` with the name of its setting, and a file the script carries shows only its size. *Compose
-file* there does the same for its Compose file. The audit log records each as shown with its secrets
-masked. In a terminal:
+`••••` with the name of its setting, and a file the script carries, and its post script, show only
+their size. *Compose file* there does the same for its Compose file. Every value of role variables
+and of an app's extra environment counts as a secret. Inspect makes nothing: what a render would make
+(the seed, the CA, a machine's certificate) is made in a copy that is thrown away, and its first line
+names what is not made yet. With the secret store closed it shows nothing. The audit log records each
+as shown with its secrets masked. In a terminal:
 
 ```bash
 kiwi-server script ~/kiwi/fleet.yaml papaya --masked

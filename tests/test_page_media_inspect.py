@@ -30,6 +30,12 @@ PW = "a long enough password"
 WRITTEN = {"admin": "Adm1nPassw0rd-Never-Shown", "cloud": "Cl0udAdminSecret-Never-Shown",
            "wg": "WgPr1vateKeyAAAA1111bbbbCCCC2222dddd3333eE=", "master_wg": "Mstr+WgKey/AbCdEf0123456789xyzXYZ0123456789=",
            "easy": "WgEasyPassw0rd!Never", "pihole": "P1holePassw0rd-Never"}
+# what the review of #748 made come out (14 Dec 2026): a value YAML writes escaped, role variables and an app's extra
+# environment under any name, short ones, a game's password in its command line, a post script
+PLANTED = {"umlaut": "Schlüssel-Bund-2026", "var_smtp": "Sm7pPassValue", "var_db7": "hunt3r7",
+           "var_api": "abcdefghijklmnopqrstuvwxyz", "env_mysql": "Hunter2Hunter2", "env_admin": "Adm1nPw99",
+           "env_smtp7": "hunt3r8", "env_b32": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "game7": "zan7pw!",
+           "bearer": "abcdefghijklmnopqrstuvwxyzab", "mysql": "Hunter2Secret"}
 
 
 def network(test):
@@ -40,7 +46,9 @@ def network(test):
         "defaults": test.base_defaults(admin={"user": "core", "password": WRITTEN["admin"], "ssh_keys": [KEY]}),
         "hosts": {
             "n": {"role": "node-cloud", "mounts": ["LABEL=data /mnt/data xfs"],
-                  "node-cloud": test.node_cloud(cloud={"admin_password": WRITTEN["cloud"]})},
+                  "post_script": "curl -fsS -H 'Authorization: Bearer %s' https://x.example/ping\nmysql -p%s -e 'select 1'\n"
+                                 % (PLANTED["bearer"], PLANTED["mysql"]),
+                  "node-cloud": test.node_cloud(**node_more(PLANTED["umlaut"]))},
             "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True},
                      "master": test.master(**{"vpn-client": {"wireguard_private_key": WRITTEN["master_wg"],
                                                              "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
@@ -49,11 +57,24 @@ def network(test):
             "b": {"role": "bare", "disk": None}}})
 
 
+def node_more(db_password):
+    """The node's apps beyond Nextcloud (games, Firefox Sync, a moving address), with the planted values."""
+    return {"modules": ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "games", "firefox-sync", "vip"],
+            "cloud": {"admin_password": WRITTEN["cloud"]}, "firefox-sync": {"db_password": db_password},
+            "vip": {"address": "192.168.1.250/24"},
+            "variables": {"smtp_pass": PLANTED["var_smtp"], "DB_PASSWORD": PLANTED["var_db7"], "api_key_2": PLANTED["var_api"]},
+            "vault": {"extra_env": {"MYSQL_PWD": PLANTED["env_mysql"], "ADMIN_PW": PLANTED["env_admin"],
+                                    "SMTP_PASSWORD": PLANTED["env_smtp7"], "TOTP_SEED_B32": PLANTED["env_b32"]}},
+            "games": {"servers": {"doom": {"game": "zandronum", "password": PLANTED["game7"],
+                                           "args": "zandronum-server -port 10666 -iwad /data/freedoom2.wad "
+                                                   "+sv_password {password} +map MAP01"}}}}
+
+
 def every_secret(path, names=("n", "gate")):
     """Every secret value the network renders its machines with, found without masking.py: what it writes, its secret
     settings after a render (generated ones too) and the files they name, each value of its stack's env files, the
     keys in its files, its data disk's key, its agents' keys and its seed."""
-    out = set(WRITTEN.values())
+    out = set(WRITTEN.values()) | set(PLANTED.values())
     args = cli.build_parser().parse_args(["script", path, names[0]])
     fleet, roles, ms = cli.load(args)
     for name in names:
@@ -73,6 +94,8 @@ def every_secret(path, names=("n", "gate")):
         for _d, at, _f, _e in __import__("kiwiserver.config", fromlist=["mounts_of"]).mounts_of(h.cfg):
             out.add(util.b64(h.secrets.derive_secret(h.hostname, "disk", at)))
         out.add(machineagent.key(fleet, h))
+        out |= {fleet.derive_secret(str(v["address"]).split("/")[0], "vip", "password", length=8)
+                for v in [h.module_settings.get("vip")] if v}          # (8 characters: no net would see it)
     out.add(util.read_bytes(os.path.join(os.path.dirname(path), "secrets", "seed")).hex())
     return {v for v in out if isinstance(v, str) and len(v.strip()) >= 6}
 
@@ -147,18 +170,21 @@ class TestMasking(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
+    def masked(self, path, name, *more):
+        rc, out, err = self.run_cli("script", path, name, "--masked", *more)
+        self.assertEqual(rc, 0, err)
+        return out
+
     def test_no_secret_of_the_network_comes_out(self):
         f = network(self)
-        shown = {}
-        for name in ("n", "gate"):
-            for more in ([], ["--compose"]):
-                rc, out, err = self.run_cli("script", f.path, name, "--masked", *more)
-                self.assertEqual(rc, 0, err)
-                shown[(name, tuple(more))] = out
-        secrets = every_secret(f.path)
+        secrets = every_secret(f.path)      # (first: the seed, the CA and the certificates made, as an apply makes them)
         self.assertGreater(len(secrets), 40)            # (generated ones: Nextcloud's database, Redis, Talk …)
+        shown = {(name, tuple(more)): self.masked(f.path, name, *more) for name in ("n", "gate") for more in ([], ["--compose"])}
         for where, text in shown.items():
             self.assertEqual([s for s in sorted(secrets) if s in text], [], where)
+            # ...nor as a file writes it: YAML's \xFC, JSON's \u00fc, a shell's or YAML's quotes, an address
+            forms = {f for s in secrets for f in masking._forms(s) if len(s) >= 6}
+            self.assertEqual([f for f in sorted(forms) if f in text], [], where)
         script, compose = shown[("n", ())], shown[("n", ("--compose",))]
         self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))
         self.assertIn("KS_ROLE_DOCKER_DIR=", script)                     # (what is no secret stays)
@@ -182,11 +208,55 @@ class TestMasking(Base):
                      "FTLCONF_webserver_api_password=••••(dns.pihole_password)"):
             self.assertIn(line, gate)
 
+    def test_a_secret_yaml_writes_escaped_or_reads_as_a_mapping(self):
+        """Review of #748, 1: the Compose file is written by YAML, ASCII only (ü as \\xFC, ' as ''), and a value with
+        ": " in it turns an environment item into a mapping whose " #…" is read as a comment: masked as data now."""
+        for db in ("Schlüssel-Bund-2026", "it's: geheim #1 ok"):
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {"n": {"role": "node-cloud",
+                                                                              "node-cloud": self.node_cloud(**node_more(db))}}})
+            compose = self.masked(f.path, "n", "--compose")
+            for piece in ("Schlüssel", "Schl\\xFC", "Schl\\u00fc", "geheim", "it''s"):
+                self.assertNotIn(piece, compose, db)
+            self.assertRegex(compose, r"- SYNC_SYNCSTORAGE__DATABASE_URL=(postgres://sync:••••\(firefox-sync\.db_password\)@|••••)")
+            self.assertIn("- POSTGRES_USER=sync", compose)                  # (the rest as it is)
+
+    def test_what_a_person_writes_free_form(self):
+        """Review of #748, 2 to 5: role variables (one line of the role script), an app's extra environment under any
+        name, short values, a game's password in its command line, a post script: none of them shows."""
+        f = network(self)
+        every_secret(f.path)
+        script, compose = self.masked(f.path, "n"), self.masked(f.path, "n", "--compose")
+        for key, value in sorted(PLANTED.items()):
+            self.assertNotIn(value, script + compose, key)
+        self.assertRegex(script, r"declare -A KS_ROLE_VARIABLES=\(\['smtp_pass'\]='••••[^']*' \['DB_PASSWORD'\]='••••")
+        for name in ("MYSQL_PWD", "ADMIN_PW", "SMTP_PASSWORD", "TOTP_SEED_B32"):
+            self.assertRegex(compose, r"- %s=••••" % name)
+        self.assertIn("+sv_password ••••(", compose)
+        # the post script: by its size, as a file it carries
+        head = script.index("ks_post_script() {\n")
+        self.assertRegex(script[head:], r"^ks_post_script\(\) \{\n    ••••  # \d+ bytes, with secrets\n\}\n")
+
+    def test_a_look_changes_nothing(self):
+        """Review of #748, 7: Inspect renders in a copy of secrets/ that is thrown away; what is missing is said."""
+        f = network(self)
+        top = os.path.join(self.tmp, "secrets")
+        had = sorted(os.path.relpath(os.path.join(d, x), top) for d, _s, files in os.walk(top) for x in files)
+        self.assertNotIn("seed", had)
+        script = self.masked(f.path, "n")
+        compose = self.masked(f.path, "gate", "--compose")
+        self.assertEqual(sorted(os.path.relpath(os.path.join(d, x), top) for d, _s, files in os.walk(top) for x in files), had)
+        self.assertFalse([x for x in os.listdir(self.tmp) if x.startswith("inspect-")])
+        for text, host in ((script, "n"), (compose, "gate")):
+            self.assertTrue(text.startswith("# Not made yet, shown as Apply would make it: secrets/ca/hosts/%s.kiwi, "
+                                            "secrets/ca/kiwiCA.key" % host), text[:200])
+            self.assertIn("secrets/seed\n", text.split("\n", 1)[0] + "\n")
+
     def test_the_whole_file_only_masked_and_a_machine_without_apps(self):
         f = network(self)
-        rc, _out, err = self.run_cli("script", f.path, "n", "--compose")
-        self.assertNotEqual(rc, 0)
-        self.assertIn("--compose goes with --masked", err)
+        for more in ("--compose", "--stdin"):
+            rc, _out, err = self.run_cli("script", f.path, "n", more)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("--compose and --stdin go with --masked", err)
         rc, _out, err = self.run_cli("script", f.path, "b", "--masked", "--compose")
         self.assertNotEqual(rc, 0)
         self.assertIn("b runs no apps: it has no Compose file", err)
@@ -211,6 +281,45 @@ class TestMasking(Base):
                  "password: ''\n    local token=$1\n")
         self.assertEqual(masking.mask(plain, {}), plain)
         self.assertEqual(masking.mask("short ab", {"ab": "x"}), "short ab")         # (too short to look for)
+        # [NAME]=value anywhere in a line, and names that sound secret (review of #748, 2 and 3)
+        said = masking.nets("declare -A V=(['smtp_pass']='Sm7pPassValue' [port]=587 ['seed_b32']=\"x y\" [api_key_2]=k1)\n"
+                            "MYSQL_PWD=Hunter2\nADMIN_PW=Adm1nPw\nTOTP_SEED=JBSW\nGH_CRED=c")
+        self.assertEqual(said, "declare -A V=(['smtp_pass']='••••' [port]=587 ['seed_b32']=\"••••\" [api_key_2]=••••)\n"
+                               "MYSQL_PWD=••••\nADMIN_PW=••••\nTOTP_SEED=••••\nGH_CRED=••••")
+
+    def test_key_material_of_one_case(self):
+        """Review of #748, 6: one run of letters and digits in one case (base32, a lower case token) is key material
+        too; letters alone count when they have fewer vowels than words. (A seeded draw: the same every run.)"""
+        import base64
+        import random
+        import string
+        r = random.Random(748)
+
+        def shown(make, n=500):
+            return sum(1 for _ in range(n) if (lambda t: t in masking.nets("v %s w" % t))(make())) / n
+        self.assertEqual(shown(lambda: "".join(r.choice(string.ascii_lowercase + string.digits) for _ in range(32))), 0)
+        self.assertEqual(shown(lambda: base64.b32encode(bytes(r.getrandbits(8) for _ in range(20))).decode()), 0)
+        self.assertEqual(shown(lambda: base64.b64encode(bytes(r.getrandbits(8) for _ in range(32))).decode()), 0)
+        self.assertLess(shown(lambda: "".join(r.choice(string.ascii_lowercase) for _ in range(32))), 0.03)
+
+    def test_nothing_ordinary_is_taken_for_key_material(self):
+        """...and nothing a real render holds besides its secrets: image digests, volume, unit and container names,
+        paths, the role's code, nginx's and the quadlets' files."""
+        f = network(self)
+        secrets = every_secret(f.path)
+        args = cli.build_parser().parse_args(["script", f.path, "n"])
+        fleet, roles, ms = cli.load(args)
+        for name in ("n", "gate"):
+            script, bundle = cli.Renderer(fleet, roles, os.path.join(self.tmp, "o"), Toolchain(mode="native"),
+                                          ms).script(fleet.hosts[name])
+            texts = {"script": "\n".join(x for x in script.split("\n") if not x.startswith("KS_FILES["))}
+            for rel, (content, _m) in bundle.files.items():
+                if not re.search(r"\.env$|password|privkey|fullchain|\.crt$|\.pem$|wg0\.conf", rel):
+                    texts[rel] = content.decode() if isinstance(content, bytes) else str(content)
+            for rel, text in texts.items():
+                for value in sorted(secrets, key=len, reverse=True):
+                    text = text.replace(value, "SECRET")
+                self.assertEqual(masking.key_material(text), [], "%s: %s" % (name, rel))
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -223,6 +332,7 @@ class TestThePage(StoreBase):
         self.fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
         self.real = [sys.executable, "-m", "kiwiserver"]
         self.c = controlmod.Control(self.f.path, kiwi_cmd=self.fake, run_dir=os.path.join(self.tmp, "ram"))
+        self.enterContext(mock.patch.object(self.c, "arm_auto", lambda *a, **kw: None))     # (no Clevis binding here)
         self.c.set_password(PW)
         store.Store.for_fleet(self.f.path).lock()
         self.assertTrue(self.c.login(PW))
@@ -307,6 +417,7 @@ class TestThePage(StoreBase):
             self.assertIn("••••", body)
             self.assertNotIn("Not rendered", body)
             self.assertEqual([s for s in sorted(secrets) if s in body or str(markup(s)) in body], [], show)
+            self.assertNotIn("Not made yet", body)
             self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")
         self.assertIn("ADMIN_PASSWORD=••••(cloud.admin_password)", body)
         # in the audit log, under who asked; Kiwi gets the same place as data (a code part)
@@ -325,12 +436,44 @@ class TestThePage(StoreBase):
         self.assertIn("Not rendered", body)
         self.assertIn("b runs no apps", body)
 
+    def test_inspect_changes_nothing_and_says_what_is_missing(self):
+        """Review of #748, 7: a GET that renders makes nothing: no seed, no CA, no certificate in the store."""
+        self.c.kiwi = self.real
+        top = os.path.realpath(os.path.join(self.tmp, "secrets"))
+
+        def files():
+            return sorted(os.path.relpath(os.path.join(d, x), top) for d, _s, fs in os.walk(top) for x in fs)
+        had = files()
+        self.assertNotIn("ca/kiwiCA.key", had)
+        st, body, _h = self.get("/hosts/n/inspect?show=script")
+        self.assertEqual(st, 200)
+        self.assertIn("# Not made yet, shown as Apply would make it: secrets/ca/hosts/n.kiwi", body)
+        self.assertEqual(files(), had)
+
+    def test_nothing_while_the_secret_store_is_closed(self):
+        """Review of #748, 6: with the store closed no secret is known, so nothing is shown by patterns alone; for a
+        controller's key as for the page's login."""
+        self.c.kiwi = self.real
+        write(os.path.join(self.c.run, "status.json"), json.dumps({"hosts": [
+            {"host": "n", "target": "x", "ok": True, "output": "uptime: up", "problems": [], "notes": [], "facts": {}}]}))
+        self.c.lock_store()
+        for show in ui.INSPECT_VIEWS:
+            st, got, _h = self.get("/hosts/n/inspect?show=%s" % show, token="tok", json_too=True)
+            self.assertEqual(st, 200, got)
+            parts = got["place"]["parts"]
+            self.assertEqual([p.get("title") for p in parts if p["kind"] == "status"], ["Unlock the page first"], show)
+            self.assertEqual([p for p in parts if p["kind"] == "code"], [], show)
+
     def test_full_status_as_the_node_knows_it(self):
+        self.c.kiwi = self.real             # (masked by the machine's own secrets: `script --masked --stdin`)
+        secrets = every_secret(self.f.path)
+        vip = self.f.derive_secret("192.168.1.250", "vip", "password", length=8)
+        self.assertIn(vip, secrets)
         st, body, _h = self.get("/hosts/n/inspect")
         self.assertIn("Nothing heard yet", body)
         row = {"host": "n", "target": "10.8.0.25", "ok": True, "state": "warn", "seen": time.time() - 120,
                "output": "applied: 2026-12-14 08:00 with kiwi-server 2.358.0\nuptime: up 3 days\nAPI_TOKEN=Tok3nNeverShownXYZ123abc"
-                         "\nlast word: %s" % WRITTEN["admin"],
+                         "\nlast word: %s\nkeepalived: auth %s, %s" % (WRITTEN["admin"], vip, PLANTED["game7"]),
                "problems": [{"level": "warn", "text": "disk 91% full", "key": "disk"}], "notes": ["backups kept 7 days"],
                "facts": {"os": "Fedora CoreOS 43", "cpu": {"load": 0.5}, "token": "Tok3nNeverShownXYZ123abc"}}
         write(os.path.join(self.c.run, "status.json"), json.dumps({"hosts": [row], "time": time.time()}))
@@ -341,7 +484,10 @@ class TestThePage(StoreBase):
             self.assertIn(said, body)
         self.assertNotIn("Tok3nNeverShownXYZ123abc", body)
         self.assertNotIn(WRITTEN["admin"], body)            # (the fleet's own, said by the machine: masked too)
+        self.assertNotIn(vip, body)                         # (generated from the seed, 8 characters: known, not guessed)
+        self.assertNotIn(PLANTED["game7"], body)
         self.assertIn("API_TOKEN=••••", body)
+        self.assertIn("keepalived: auth ••••(vip.password)", body)
 
     def test_install_media_made_here_and_fetched_from_here(self):
         st, body, _h = self.get("/hosts/n/install-media")
@@ -375,8 +521,9 @@ class TestThePage(StoreBase):
         self.assertIn("n.iso", body)
         self.assertIn('href="/hosts/n/media"', body)
         self.assertIn("Make again", body)
-        st, body, _h = self.get("/hosts/n/media")
+        st, body, headers = self.get("/hosts/n/media")
         self.assertEqual((st, body), (200, "ISO" * 1000))
+        self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")      # (review, 8)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media fetched")
         st, to, _c = self.form("/hosts/n/media/drop", {"csrf": self.csrf, "back": "media"}, self.cookie)
         self.assertEqual((st, to), (303, "/hosts/n/install-media"))

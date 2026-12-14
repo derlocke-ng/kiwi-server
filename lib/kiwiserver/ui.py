@@ -1476,13 +1476,17 @@ def status_text(o):
 def inspect_place(name, show, said, now=None):
     """What kiwi-server makes of a machine's settings (its ⋮, Inspect), as Kiwi Server's submenu has it: Full status
     (its last answer as this node knows it, control.full_status), its Compose file and its role script (rendered now,
-    every secret as •••• and its setting's name: masking.py). `said`: {status (the row), code (the file), error}."""
+    every secret as •••• and its setting's name: masking.py). `said`: {status (the row), code (the file), error,
+    locked (the secret store is closed: nothing is shown)}."""
     title, _line, words = submenu("inspect")
     show = show if show in INSPECT_VIEWS else "status"
     now = now or time.time()
     parts = [{"kind": "filters", "items": [{"label": words[k], "do": "/hosts/%s/inspect?show=%s" % (name, k), "on": k == show}
                                            for k in INSPECT_VIEWS]}]
-    if said.get("error"):
+    if said.get("locked"):          # (never shown by patterns alone: without the store no secret is known)
+        parts.append({"kind": "status", "icon": "changes-prevent-symbolic", "title": "Unlock the page first",
+                      "desc": "Its secret store is closed: log in to open it."})
+    elif said.get("error"):
         shown, rest = fit(said["error"], TEXT_LIMITS["desc"])
         parts.append({"kind": "status", "icon": "dialog-warning-symbolic", "title": "Not rendered", "desc": shown})
         if rest:

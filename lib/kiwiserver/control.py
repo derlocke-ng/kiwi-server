@@ -3434,44 +3434,51 @@ class Control:
     def full_status(self, name):
         """A machine's last answer as this node knows it (its agent's report, or the last look), for Inspect, Full
         status: the row of `status --porcelain` ({host, target, ok, output, problems, notes, facts, seen}), its words and
-        facts through the masks (masking.py), or None when nothing was heard of it yet."""
-        from . import config, masking
+        facts (as lines) masked with this machine's secrets (`script --masked --stdin`, masking.py); None when nothing
+        was heard of it yet, {locked} while the secret store is closed, {error} when it cannot be masked."""
         o = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
         if o is None:
             return None
-        known = {}
-        if not self.locked():
-            with contextlib.suppress(KiwiError, OSError, ValueError):
-                known = masking.stored(config.Fleet.load(self.fleet_path))
-        o = dict(o)
-        for k in ("output", "story"):
-            if isinstance(o.get(k), str):
-                o[k] = masking.mask(o[k], known)
-        o["problems"] = [dict(p, text=masking.mask(str(p.get("text") or ""), known)) for p in o.get("problems") or []
-                         if isinstance(p, dict)]
-        o["notes"] = [masking.mask(str(n), known) for n in o.get("notes") or []]
-        seen = o.pop("facts", None)         # (as lines, masked: what it measured, one per line)
-        o["facts"] = masking.mask("\n".join("%s: %s" % (k, json.dumps(v, ensure_ascii=False, sort_keys=True)
-                                                        if isinstance(v, (dict, list)) else v)
-                                            for k, v in sorted(seen.items())), known) if isinstance(seen, dict) else ""
-        return o
+        if self.locked():
+            return {"locked": True}
+        facts = o.get("facts") if isinstance(o.get("facts"), dict) else {}
+        said = {"output": str(o.get("output") or ""), "story": str(o.get("story") or ""),
+                "problems": [str(p.get("text") or "") for p in o.get("problems") or [] if isinstance(p, dict)],
+                "notes": [str(n) for n in o.get("notes") or []],
+                "facts": "\n".join("%s: %s" % (k, json.dumps(v, ensure_ascii=False, sort_keys=True) if isinstance(v, (dict, list))
+                                                else v) for k, v in sorted(facts.items()))}
+        got = self._masked(name, ["--stdin"], json.dumps(said))
+        if "error" in got or "locked" in got:
+            return got
+        try:
+            said = json.loads(got["text"])
+        except ValueError:
+            return {"error": "it could not be masked"}
+        return dict(o, output=said["output"], story=said["story"], notes=said["notes"], facts=said["facts"],
+                    problems=[{"text": t} for t in said["problems"]])
 
     def inspect(self, name, compose=False):
-        """A machine's role script, or its Compose file, as its ⋮ Inspect shows them: rendered now from its settings,
-        every secret as •••• and its setting's name (`script --masked`, masking.py). {text} or {error}."""
+        """A machine's role script, or its Compose file, as its ⋮ Inspect shows them: rendered now from its settings in a
+        copy of the secrets that is thrown away (nothing is made or changed), every secret as •••• and its setting's
+        name (`script --masked`, masking.py). {text}, {locked} while the secret store is closed, or {error}."""
+        return self._masked(name, ["--compose"] if compose else [])
+
+    def _masked(self, name, more, given=None):
         from . import masking
         if self.locked():
-            return {"error": "the secret store is closed: log in"}
+            return {"locked": True}
         if not HOST.match(name or ""):
             return {"error": "which machine?"}
         try:
-            r = subprocess.run(list(self.kiwi) + ["script", self.fleet_path, name, "--masked"] + (["--compose"] if compose else []),
-                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+            r = subprocess.run(list(self.kiwi) + ["script", self.fleet_path, name, "--masked"] + more, capture_output=True,
+                               text=True, input=given if given is not None else "", cwd=self.fleet_dir, env=self._env(),
                                timeout=180)
         except subprocess.TimeoutExpired:
             return {"error": "Rendering it took too long."}
         if r.returncode != 0:
             said = [x for x in (r.stderr or r.stdout).strip().splitlines() if x.strip() and not x.startswith(":: ")]
+            if said and "store-locked" in said[-1] or "secret store is closed" in (said or [""])[-1]:
+                return {"locked": True}
             # (said as it was, through the nets: an error never shows a value the page would mask)
             return {"error": masking.nets((said or ["it could not be rendered"])[-1].replace("error: ", ""))[:300]}
         return {"text": r.stdout}

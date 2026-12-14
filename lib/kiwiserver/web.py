@@ -4369,7 +4369,8 @@ def make_app(control: Control):
             return RedirectResponse("/hosts/" + name, status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
         kind = "application/x-iso9660-image" if m[0].endswith(".iso") else "application/octet-stream"     # or a board's image
-        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]))
+        # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
+        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
 
     @app.post("/hosts/{name}/media/{what}")
     def media_do(request: Request, name: str, what: str, csrf: str = Form(""), back: str = Form("")):
@@ -4394,7 +4395,8 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
+        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]),
+                            headers={"Cache-Control": "no-store"})
 
     # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
     # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
@@ -7004,7 +7006,8 @@ def make_app(control: Control):
             return RedirectResponse("/machines", status_code=303)
         show = show if show in uimod.INSPECT_VIEWS else "status"
         if show == "status":
-            said = {"status": control.full_status(name)}
+            got = control.full_status(name)
+            said = got if isinstance(got, dict) and "host" not in got else {"status": got}       # ({locked}, {error})
         else:
             said = control.inspect(name, compose=show == "stack")
             if "text" in said:

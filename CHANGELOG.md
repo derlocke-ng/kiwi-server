@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Kiwi Server's Save sends changes to the control node, not its file** (backlog 5, step 2), when the network has one:
+  what was changed since the network was read goes there field by field, as the control page's Settings saves it
+  (form.doc_changes, the new `kiwi-server control settings`, POST /api/settings), and this copy follows. Muting a
+  warning goes there too. A refused setting is opened and marked with why; what the node took before it is said and not
+  sent again, and a setting another role does not keep is named. What those settings cannot say (a desktop's settings,
+  a machine removed before saving, a list emptied where the machine would otherwise take the defaults') and a save
+  while the control node does not answer at all are saved here, as before. When the node took it and its copy did not
+  come back (three tries), or no answer came in time, the file here is left alone and the save says so (Save and apply
+  then waits for this copy; closing the window goes on). Without a control node nothing changes.
+- **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
+- **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
+  with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
+  unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
+  wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
+  kept by no browser (`Cache-Control: no-store`), after a first run too.
+
+## 2.359.0 — a gateway with two masters, the names zone on the machines
+
 - **A control node's link file names the network after its domain, not "fleet"** (its folder, /fleet): `kiwi2.home`
   gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once
   linked, the name stays: `federation.yaml` keeps it with each link (`our_name`); links made before keep the name they
@@ -26,11 +44,8 @@
 - **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
   masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
   one, the first master's, as before.
-- **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
-  with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
-  unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
-  wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
-  kept by no browser (`Cache-Control: no-store`), after a first run too.
+- **kiwi-modules 0.177.0 and kiwi-stack 0.9.62**: the moving address holds while any master answers; mesh uses the
+  network's MTU; `kiwi-stack names` writes the names view when asked (nothing asks yet).
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

@@ -43,10 +43,12 @@ field() {   # SECTION KEY FILE: a value of the config
     awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
 }
 one() {     # LETTER RANGE
-    local c=$dir/$1.conf range=$2 ifc=kiwi-mesh-$1 key psk pub ep addr
+    local c=$dir/$1.conf range=$2 ifc=kiwi-mesh-$1 key psk pub ep addr mtu
     [ -s "$c" ] && [ -n "$range" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
     key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
     pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
+    # the tunnel's MTU: the config's, else the network's (wg_mtu)
+    mtu=$(field Interface MTU "$c"); case $mtu in ''|*[!0-9]*) mtu={{ wg_mtu }} ;; esac
     [ -n "$key" ] && [ -n "$addr" ] && [ -n "$pub" ] && [ -n "$ep" ] || { echo "mesh: $c is not a WireGuard client config" >&2; return 1; }
 {% if gateway %}
     # the LAN's routes in the gateway's table: the master's range, and on the exit (the first master) the Internet
@@ -75,6 +77,8 @@ N
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc
+[Link]
+MTUBytes=$mtu
 [Network]
 Address=$addr/32
 [Route]

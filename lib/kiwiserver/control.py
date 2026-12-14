@@ -3908,8 +3908,10 @@ class Control:
                     if wrong:
                         schema = self.schema()
                         found = form.groups(schema, schema.get("targets") or {}, form.Doc.parse(before), host)
-                        raise KiwiError(form.plain(wrong[0], found, host) + (
+                        refused = KiwiError(form.plain(wrong[0], found, host) + (
                             "" if len(wrong) == 1 else " (and %d more)" % (len(wrong) - 1)))
+                        refused.field = form.named(wrong[0], found, host)      # (a controller shows it on that field)
+                        raise refused
                     util.write_text(path, text, 0o600)
                 kept = True
             finally:

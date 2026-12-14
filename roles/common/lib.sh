@@ -1483,7 +1483,17 @@ ks_stack_unpack() {
         echo "STACK_MODULES=\"${KS_STACK_MODULES[*]}\""
         echo "STACK_SEED_ID=${KS_SEED_ID:-}"
         echo "STACK_AUTO_UPDATE=${KS_STACK_AUTO_UPDATE:-registry}"
+        echo "STACK_NAMES_VIEW=\"$(ks_stack_names_view)\""
     } | ks_write "$KS_STACK_ENV" 0644
+}
+
+# How this machine answers the network's names from its zone (`kiwi-stack names`; kiwi-server sets it for a master and
+# a site's gateway, and nothing does yet): "master NAME" or "gateway SITE LAN", for stack.env, where the command reads
+# it. One with other characters is left out: stack.env is read by bash.
+ks_stack_names_view() {
+    local v=${KS_STACK_NAMES_VIEW:-}
+    if [[ $v =~ ^[A-Za-z0-9./\ -]*$ ]]; then printf '%s' "$v"
+    else ks_warn "KS_STACK_NAMES_VIEW is not one kiwi-stack takes: left out (the names answer as before)"; fi
 }
 
 ks_stack_leased() {  # the parts of this machine that have a standby: they run by their permission

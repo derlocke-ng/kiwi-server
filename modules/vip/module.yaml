@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vip
   title: Virtual IP (VRRP)
-  version: 1.0.1
+  version: 1.1.0
   description: "A virtual IP on the LAN that two machines of a site share (keepalived): one holds it while it is OK, the other takes it within seconds when it is not. Devices on the LAN get it as their DNS server and default gateway and keep it (kiwi-server docs/design/basics-twice.md)."
   category: network
   node_types: [node]
@@ -62,10 +62,11 @@ settings:
     help: "This machine gives up the virtual IP when its Pi-hole does not answer a name (with the dns app)."
     default: true
   - key: check_ping
+    type: list
     group: Advanced
-    help: "An address that must answer through this machine for it to hold the address (the master on the VPN, for a gateway). Empty: kiwi-server sets the master's VPN address on a machine with the gateway app."
-    default: ""
+    help: "Addresses that must answer through this machine for it to hold the address; one answering is enough. Empty: kiwi-server sets the master's VPN address on a machine with the gateway app (with the mesh app and two masters in use, both masters', the first one first)."
+    default: []
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. The default is this repository's build (images/keepalived)."
-    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi3
+    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi4

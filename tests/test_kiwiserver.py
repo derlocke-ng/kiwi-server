@@ -11404,21 +11404,13 @@ class TestManage(Base):
     def test_two_masters_a_gateways_moving_address_holds_while_any_master_answers(self):
         """The moving address of a gateway pair checks that the master answers through it (vip.check_ping). With the
         mesh app and two masters, the first one's alone failed on both gateways while it was down: each master's own
-        address, where the vip app takes a list. The vip app of kiwi-modules 0.176.0 takes one: the first master's."""
+        address, where the vip app takes a list (kiwi-modules 0.177.0: vip 1.1.0, any address that answers holds it)."""
         f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         h = f.hosts["sh3"]
         b = r.bundle(h, r.prepare(h))
-        self.assertEqual(h.module_settings["vip"]["check_ping"], "10.8.0.1")
-        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
-        # a vip app whose check_ping is a list: both masters, the first one first
-        setting = next(s for s in self.ms.get("vip").settings if s.key == "check_ping")
-        setting.type, setting.default = "list", []
-        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
-        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
-        h = f.hosts["sh3"]
-        r.bundle(h, r.prepare(h))
         self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1", "10.9.0.1"])
+        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1 10.9.0.1")
         # with vpn-client the gateway reaches the first master only: its address alone
         f = self.two_masters_gateway(["vpn-client", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
@@ -19672,6 +19664,11 @@ if args[0] == "enroll":
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.length_minutes": "ninety"}})
             self.assertEqual(code, 400)
             self.assertIn("updates.length_minutes", out["wrong"])
+            # a refusal of `validate` names its field too, so that Kiwi Server shows it there (form.named)
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"admin.user": "Not Valid"}})
+            self.assertEqual((code, list(out["wrong"])), (400, ["admin.user"]), out)
+            self.assertIn("not a valid unix user name", out["wrong"]["admin.user"])
+            self.assertNotIn("Not Valid", yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"].get("admin", {}).get("user", ""))
             self.assertEqual(api("POST", "/api/settings", "tok", ["a"])[0], 400)
             # a JSON list for a list, a JSON object for a map: their items (kiwi2, 13 Dec 2026: ["away"] was kept as
             # one ring called "['away']"); the wrong kind is refused

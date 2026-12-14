@@ -9408,6 +9408,12 @@ def cmd_update(args):
     fleet.select(args.hosts)                    # a name that is no machine of it: said here, with a guess
     if forward_to_control(fleet, "update", args.hosts, ""):
         return
+    nodes = control_hosts(fleet)
+    if nodes and not (os.environ.get("KIWI_NO_FORWARD") or os.environ.get("KIWI_CONTROL_HOST")):
+        # (review of #746: it updated from here while the node keeps the network's data and runs its own update)
+        raise KiwiError("this network has a control node (%s): join it as a controller (kiwi-server control join %s "
+                        "<controller invite from its control page>), or set KIWI_NO_FORWARD=1 to update from here"
+                        % (", ".join(sorted(nodes)), typed_path(args.fleet)))
     a = build_parser().parse_args(update_argv(args.fleet, fleet, args.hosts))
     for k in ("output_dir", "cache", "toolchain", "image", "porcelain", "quiet", "verbose"):
         setattr(a, k, getattr(args, k))

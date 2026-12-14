@@ -175,7 +175,7 @@ kiwi-server help all            # every command
 Most commands act on a network, and the network is its fleet file. You can
 leave it out. A command then takes, in this order:
 
-1. the fleet file in the variable `KIWI_FLEET`, for one shell;
+1. the fleet file (or its folder) in the variable `KIWI_FLEET`, for one shell;
 2. the one you set with `kiwi-server network use ~/kiwi-2/fleet.yaml`;
 3. the one network this computer knows: `~/kiwi/fleet.yaml` or a folder
    beside it such as `~/kiwi-2`, and the networks Kiwi Server opened lately.
@@ -184,7 +184,15 @@ When this computer knows two networks and you set none, the command does not
 pick one. It stops, lists them and asks you to name one.
 `kiwi-server network list` shows the networks it knows and which one it takes.
 A fleet file named in the command always wins, so every command on these pages
-also works with it: `kiwi-server status ~/kiwi/fleet.yaml papaya`.
+also works with it: `kiwi-server status ~/kiwi/fleet.yaml papaya`. The folder
+that holds it works too: `kiwi-server status ~/kiwi-2`.
+
+A command that takes the default network says so first, on a line of its own:
+`network: ~/kiwi/fleet.yaml (the only one here)`. A command that changes
+things for good, such as `remove`, a restore, `rotate`, `update` or a
+reinstall, asks first and names the network's path. It also refuses `--yes`,
+so a script has to name its network. When the folder you are in holds the
+`fleet.yaml` of another network, the command stops and asks you to name one.
 
 The commands also have names by what they act on. `kiwi-server machine`
 lists what can be done to a machine, and the same works for `data` (a

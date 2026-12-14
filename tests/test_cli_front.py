@@ -185,8 +185,8 @@ class TestNewSpellings(Home):
             ("machine add /srv/b/fleet.yaml master fig --address 1.2.3.4",
              ["add", "/srv/b/fleet.yaml", "master", "fig", "--address", "1.2.3.4"]),
             ("machine adopt fig --as odroid@192.168.2.40", ["adopt", net, "fig", "--as", "odroid@192.168.2.40"]),
-            ("machine remove papaya --yes", ["remove", net, "papaya", "--yes"]),
-            ("machine restart papaya --yes", ["power", net, "papaya", "restart", "--yes"]),
+            ("machine remove %s papaya --yes" % net, ["remove", net, "papaya", "--yes"]),     # --yes: named
+            ("machine restart %s papaya --yes" % net, ["power", net, "papaya", "restart", "--yes"]),
             ("machine restart /srv/b/fleet.yaml papaya", ["power", "/srv/b/fleet.yaml", "papaya", "restart"]),
             ("machine off papaya", ["power", net, "papaya", "off"]),
             ("machine wake papaya", ["wake", net, "papaya"]),
@@ -202,8 +202,9 @@ class TestNewSpellings(Home):
             ("network recovery", ["recovery", net]),
             ("network renumber --vpn-subnet 10.42.0.0/16 --domain internal",
              ["renumber", net, "--vpn-subnet", "10.42.0.0/16", "--domain", "internal"]),
-            ("app move nextcloud papaya fig --yes", ["move", net, "nextcloud", "papaya", "fig", "--yes"]),
-            ("app switchover vault --yes", ["switchover", net, "vault", "--yes"]),
+            ("app move %s nextcloud papaya fig --yes" % net, ["move", net, "nextcloud", "papaya", "fig", "--yes"]),
+            ("app move nextcloud papaya fig", ["move", net, "nextcloud", "papaya", "fig"]),     # (the preview)
+            ("app switchover %s vault --yes" % net, ["switchover", net, "vault", "--yes"]),
             ("app warm-standby", ["warm-standby", net]),
             ("app list papaya", ["parts", net, "papaya"]),
             ("disk list papaya", ["disks", net, "papaya"]),
@@ -216,6 +217,9 @@ class TestNewSpellings(Home):
 
     def test_each_new_name_is_the_old_command_with_the_same_argv(self):
         net = self.network()
+        yes = mock.patch.object(front, "ask", lambda question: True)        # (a person says yes where it asks)
+        yes.start()
+        self.addCleanup(yes.stop)
         for new, old in self.pairs(net):
             with self.subTest(new):
                 got = self.rewrite(*shlex.split(new))
@@ -277,6 +281,9 @@ class TestShortHelp(Home):
 
     def test_every_everyday_command_is_one_that_runs(self):
         net = self.network()
+        yes = mock.patch.object(front, "ask", lambda question: True)        # (update asks: a person says yes)
+        yes.start()
+        self.addCleanup(yes.stop)
         for usage, _what in front.EVERYDAY:
             words = [w.split("|")[0] for w in usage.split() if not w.startswith(("[", "<")) and w != "..."]
             with self.subTest(usage):
@@ -371,7 +378,7 @@ class TestDefaultNetwork(Home):
         del os.environ["KIWI_FLEET"]
         rc, out, _err = self.main("network", "list", "--porcelain")
         got = json.loads(out)
-        self.assertEqual((got["default"], got["why"]), (two, "set with kiwi-server network use"))
+        self.assertEqual((got["default"], got["why"]), (two, "network use"))
         self.assertEqual(sorted(got["networks"]), sorted([one, two, three]))
         os.remove(two)
         with self.assertRaisesRegex(KiwiError, "The default, .*kiwi-2/fleet.yaml .* is not there"):
@@ -382,6 +389,153 @@ class TestDefaultNetwork(Home):
         self.assertEqual(rc, 1)
         self.assertIn("no fleet file at", err)
         self.assertFalse(os.path.exists(os.path.join(self.conf, "kiwi-server", "cli.json")))
+
+
+class TestTheDefaultIsNeverSilent(Home):
+    """The review of #746: a default network put in is said; what changes things for good asks with its path and takes
+    no --yes; the working folder's own network is never passed by; a network named changes nothing of the old way."""
+
+    def said(self, *words, answer=None):
+        """(the argv, what stderr got); `answer`: what a person at a terminal types (None: nobody is at one)."""
+        err = io.StringIO()
+        tty = mock.MagicMock()
+        tty.isatty.return_value = answer is not None
+        tty.readline.return_value = (answer or "") + "\n"
+        with contextlib.redirect_stderr(err), mock.patch.object(front.sys, "stdin", tty):
+            try:
+                got = self.rewrite(*words)
+            except KiwiError as e:
+                got = e
+        return got, err.getvalue()
+
+    def test_the_network_put_in_is_said_first(self):
+        net = self.network()
+        got, err = self.said("status", "papaya")
+        self.assertEqual(got, ["status", net, "papaya"])
+        self.assertEqual(err, "network: ~/kiwi/fleet.yaml (the only one here)\n")
+        self.assertEqual(self.said("status", net, "papaya")[1], "")                 # named: nothing said
+        os.environ["KIWI_FLEET"] = net
+        self.assertEqual(self.said("status")[1], "network: ~/kiwi/fleet.yaml (KIWI_FLEET)\n")
+
+    def test_yes_with_a_default_network_is_refused(self):
+        net = self.network()
+        for words in (["remove", "papaya", "--yes"], ["machine", "remove", "papaya", "--yes"],
+                      ["machine", "restart", "papaya", "--yes"], ["power", "papaya", "off", "--yes"],
+                      ["vps", "install", "sorbet", "--yes"], ["app", "move", "vault", "papaya", "fig", "--yes"],
+                      ["switchover", "vault", "--yes"], ["netboot", "papaya", "--yes"], ["firmware", "papaya", "--yes"],
+                      ["accounts", "erase", "anna", "--yes"], ["next", "papaya", "--yes"]):
+            with self.subTest(words):
+                got, err = self.said(*words, answer="y")
+                self.assertIsInstance(got, KiwiError)
+                self.assertTrue(str(got).startswith("name the network to use --yes"), got)
+                self.assertTrue(err.startswith("network: ~/kiwi/fleet.yaml"), err)
+        for words in (["remove", net, "papaya", "--yes"], ["power", net, "papaya", "off", "--yes"],
+                      ["vps", "install", net, "sorbet", "--yes"]):
+            self.assertEqual(self.said(*words), (words, ""))                     # named: as before, byte for byte
+
+    def test_what_acts_without_yes_asks_with_the_networks_path(self):
+        net = self.network()
+        for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],
+                      ["secrets", "forget", "papaya", "wg_password"], ["prune"], ["wake", "papaya"],
+                      ["vps", "revert", "sorbet", "--name", "x"]):
+            with self.subTest(words):
+                got, err = self.said(*words)                                    # nobody at a terminal
+                self.assertIsInstance(got, KiwiError)
+                self.assertIn("wants a yes at a terminal, or the network named", str(got))
+                got, err = self.said(*words, answer="n")
+                self.assertIn("not done", str(got))
+                self.assertIn("acts on the network ~/kiwi/fleet.yaml (the only one here). Go on? [y/N]", err)
+                got, err = self.said(*words, answer="y")
+                self.assertIn(net, got)
+        for words in (["status"], ["prune", "--dry-run"], ["rotate"], ["move", "vault", "papaya", "fig"],
+                      ["power", "papaya", "off"], ["data", "backup", "papaya"]):           # nothing for good: not asked
+            self.assertIn(net, self.said(*words)[0])
+
+    def test_the_working_folders_network_is_never_passed_by(self):
+        default = self.network("kiwi")
+        other = self.network("kiwi2")
+        front.use(default)
+        os.chdir(os.path.dirname(other))
+        got, _err = self.said("machine", "off", "m1")
+        self.assertIsInstance(got, KiwiError)
+        self.assertIn("this folder is the network ~/kiwi2/fleet.yaml; name it", str(got))
+        self.assertEqual(self.said("status", "fleet.yaml", "m1")[0], ["status", "fleet.yaml", "m1"])
+        os.chdir(os.path.dirname(default))                                      # the default's own folder: fine
+        self.assertEqual(self.said("status")[0], ["status", default])
+
+    def test_an_unset_variable_in_a_script_reaches_no_machine(self):
+        self.network()
+        got, err = self.said("remove", "m1")                                    # kiwi-server remove $NET m1, NET unset
+        self.assertIsInstance(got, KiwiError)
+        self.assertTrue(err.startswith("network: "), err)
+
+    def test_a_machines_folder_in_output_is_no_network(self):
+        net = self.network()
+        os.makedirs("papaya")                                                   # ~/kiwi/output/papaya and the like
+        self.assertEqual(self.said("apply", "papaya")[0], ["apply", net, "papaya"])
+        os.makedirs("other")
+        open(os.path.join("other", "fleet.yaml"), "w").close()                  # a folder that holds a network: it
+        self.assertEqual(self.said("status", "other")[0], ["status", os.path.join("other", "fleet.yaml")])
+
+    def test_kiwi_fleet_may_name_a_folder(self):
+        net = self.network()
+        os.environ["KIWI_FLEET"] = os.path.dirname(net)
+        self.assertEqual(self.said("status")[0], ["status", net])
+
+
+class TestCompletionKeepsToItsNetwork(unittest.TestCase):
+    """The review of #746: completion asks the network the line names (~ and a folder too), offers nothing for a path
+    that is no network, asks at most two seconds with KIWI_COMPLETING, runs under set -u."""
+    PATH = os.path.join(ROOT, "data", "bash-completion", "kiwi-server")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        os.makedirs(os.path.join(self.tmp, "kiwi2"))
+        open(os.path.join(self.tmp, "kiwi2", "fleet.yaml"), "w").close()
+        stub = os.path.join(self.tmp, "bin", "kiwi-server")         # names its machines after the network asked
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\n[ "$2" = --porcelain ] && n=default || n=$(basename "$(dirname "$2")")\n'
+                    'echo "  \\"name\\": \\"$n-${KIWI_COMPLETING:-no}\\","\n')
+        os.chmod(stub, 0o755)
+
+    def complete(self, *words, strict=False):
+        script = ('%ssource %s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
+                  % ("set -u; " if strict else "", shlex.quote(self.PATH), " ".join(shlex.quote(w) for w in words),
+                     len(words) - 1))
+        env = dict(os.environ, HOME=self.tmp, PATH=os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"])
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env=env,
+                              cwd=self.tmp).stdout.split()
+
+    def test_the_network_on_the_line(self):
+        self.assertEqual(self.complete("kiwi-server", "status", "~/kiwi2/fleet.yaml", ""), ["kiwi2-1"])
+        self.assertEqual(self.complete("kiwi-server", "status", "~/kiwi2", ""), ["kiwi2-1"])
+        self.assertEqual(self.complete("kiwi-server", "status", os.path.join(self.tmp, "kiwi2", "fleet.yaml"), ""),
+                         ["kiwi2-1"])
+        self.assertEqual(self.complete("kiwi-server", "status", "~/nothing/fleet.yaml", ""), [])
+        self.assertEqual(self.complete("kiwi-server", "status", "bin/kiwi-server2", ""), [])
+        self.assertEqual(self.complete("kiwi-server", "status", "papaya", ""), ["default-1"])
+        self.assertEqual(self.complete("kiwi-server", "status", ""), ["default-1"])
+        self.assertEqual(self.complete("kiwi-server", "status", "./"), [])      # a path typed: no machines asked
+
+    def test_under_set_u(self):
+        self.assertIn("update", self.complete("kiwi-server", "", strict=True))
+        self.assertEqual(self.complete("kiwi-server", "status", "~/kiwi2", "", strict=True), ["kiwi2-1"])
+
+    def test_completing_fetches_nothing_and_makes_no_seed(self):
+        from kiwiserver import config, sources
+        with mock.patch.dict(os.environ, {"KIWI_COMPLETING": "1"}), \
+                mock.patch.object(sources, "fetch", mock.Mock(side_effect=AssertionError("fetched"))):
+            fleet = mock.Mock(module_sources=[{"name": "games", "url": "https://example.org/g.git", "commit": "a" * 40}])
+            self.assertEqual(sources.folders(fleet, cache=self.tmp), [])
+            path = os.path.join(self.tmp, "kiwi2", "fleet.yaml")
+            with open(path, "w") as f:
+                f.write("hosts:\n  papaya: {role: node}\n")
+            f = config.Fleet.load(path)
+            with self.assertRaisesRegex(KiwiError, "no seed yet"):
+                f.seed()
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "kiwi2", "secrets", "seed")))
 
 
 class Page:
@@ -437,6 +591,9 @@ class TestUpdateIsUpdateNetwork(Home):
             self.addCleanup(p.stop)
         os.environ.pop("KIWI_NO_FORWARD", None)
         os.environ.pop("KIWI_CONTROL_HOST", None)
+        yes = mock.patch.object(front, "ask", lambda question: True)        # (a person says yes to the default network)
+        yes.start()
+        self.addCleanup(yes.stop)
 
     def applied(self, *words):
         """The apply's arguments, as the parser gives them (without its handler, which is the stand-in here)."""
@@ -451,16 +608,24 @@ class TestUpdateIsUpdateNetwork(Home):
         return {k: v for k, v in parse(argv).items() if k != "fn"}
 
     def test_without_a_control_node_the_apply_the_job_runs_here(self):
+        self.fleet = Fleet(self.net, [h["name"] for h in self.LISTED])     # no machine runs the control node
         self.assertEqual(cli.update_argv(self.net, self.fleet),
-                         ["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "papaya", "damson"])
-        got = self.applied("update")                    # the set-up ones; the control node's own machine last
-        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "papaya", "damson"])])
+                         ["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])
+        got = self.applied("update")                    # the machines set up, in the network's order
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])])
         got = self.applied("update", "papaya", "damson")
-        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "papaya", "damson"])])
-        os.environ["KIWI_NO_FORWARD"] = "1"             # a control node, kept here: the same apply
-        self.on_node_file()
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "damson", "papaya"])])
+
+    def test_a_control_node_this_copy_has_not_joined_is_not_passed_by(self):
+        rc, out, err = self.main("update")              # damson runs it, and there is no control/remote here
+        self.assertEqual(rc, 1)
+        self.assertIn("this network has a control node (damson): join it as a controller", err)
+        self.assertIn("KIWI_NO_FORWARD=1", err)
+        os.environ["KIWI_NO_FORWARD"] = "1"             # updated from here on purpose: the job's apply, its node last
         self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--update", "--careful", "--reboot",
                                                                "sorbet", "papaya", "damson"])])
+        self.on_node_file()                             # joined, and still kept here
+        self.assertEqual(len(self.applied("update")), 1)
 
     def test_the_selection_is_the_control_nodes(self):
         from kiwiserver import control

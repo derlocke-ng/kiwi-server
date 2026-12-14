@@ -10,6 +10,7 @@ import argparse
 import glob
 import json
 import os
+import sys
 
 from . import util
 from .util import KiwiError, NamedError
@@ -123,8 +124,8 @@ def noun_help(noun):
 
 
 NETWORK_RULE = ("<network> is a fleet file. Left out, it is KIWI_FLEET, else the one set with kiwi-server network use,\n"
-                "else the one network this computer knows (~/kiwi*/fleet.yaml, and the ones Kiwi Server opened).\n"
-                "A network named on the command line wins.")
+                "else the one network this computer knows (~/kiwi*/fleet.yaml, and the ones Kiwi Server opened); it is\n"
+                "said on stderr, and what changes things for good asks first and takes no --yes. A network named wins.")
 
 
 class Answered(Exception):
@@ -170,28 +171,45 @@ def known_networks():
     return out
 
 
+def where(path):
+    """A network's fleet file as a person reads it wherever they stand: from ~, else in full."""
+    p, home = os.path.abspath(path), os.path.expanduser("~")
+    return "~" + p[len(home):] if p.startswith(home + os.sep) else p
+
+
+def _fleet_file(path):
+    """A fleet file, or the folder that holds one (fleet.yaml), as the fleet file's path."""
+    p = os.path.abspath(os.path.expanduser(path))
+    return os.path.join(p, "fleet.yaml") if os.path.isdir(p) and os.path.isfile(os.path.join(p, "fleet.yaml")) else p
+
+
 def default_network():
     """(fleet file, why) of the network a command takes when none is named, or (None, why not)."""
     env = os.environ.get("KIWI_FLEET")
     if env:
-        return os.path.abspath(os.path.expanduser(env)), "KIWI_FLEET"
+        return _fleet_file(env), "KIWI_FLEET"
     set_ = _setting()
     if set_:
-        return set_, "set with kiwi-server network use"
+        return set_, "network use"
     known = known_networks()
     if len(known) == 1:
-        return known[0], "the one network this computer knows"
+        return known[0], "the only one here"
     return None, known
 
 
 def resolve(cmd):
-    """The default network for `cmd`, or an error that says how to name one. Never a guess between two."""
+    """(the default network for `cmd`, why it is that one), or an error that says how to name one. Never a guess
+    between two, and never past the network of the working folder (its fleet.yaml) when that is another one."""
     path, why = default_network()
+    here = os.path.abspath("fleet.yaml")
+    if os.path.isfile(here) and not (path and os.path.isfile(path) and os.path.samefile(path, here)):
+        raise NamedError("network-unknown", "this folder is the network %s; name it (kiwi-server %s fleet.yaml …), or "
+                         "cd elsewhere" % (where(here), cmd))
     if path:
         if not os.path.isfile(path):
             raise NamedError("network-unknown", "which network? The default, %s (%s), is not there; name one, or "
-                             "set another: kiwi-server network use <fleet file>" % (util.shown_path(path), why))
-        return path
+                             "set another: kiwi-server network use <fleet file>" % (where(path), why))
+        return path, why
     if not why:
         raise NamedError("network-unknown", "which network? Name its fleet file (kiwi-server %s <fleet file>), "
                          "or make one: kiwi-server init" % cmd)
@@ -200,19 +218,54 @@ def resolve(cmd):
 
 
 def is_network(word):
-    """A word in the network's place is the network when it is a path: it exists here, it has a slash or a ~,
-    or it ends in .yaml/.yml; or it is -. Anything else (a machine's name, an app's) means it was left out."""
+    """A word in the network's place is the network when it is a path: it has a slash or a ~, it ends in .yaml/.yml,
+    it is a file here or a folder that holds a fleet.yaml; or it is -. Anything else (a machine's name, an app's, a
+    machine's folder in output/) means it was left out."""
     return (word == "-" or word.startswith("~") or "/" in word or word.endswith((".yaml", ".yml"))
-            or os.path.lexists(word))         # -: no network on purpose (secrets autolock -)
+            or os.path.isfile(word) or os.path.isfile(os.path.join(word, "fleet.yaml")))   # -: secrets autolock -
+
+
+# what changes machines or data for good (the review of #746). With a default network put in, --yes is refused (a
+# script names its network) and a person is asked, with the network's path; a network named changes nothing.
+# "yes": it acts only with --yes (without, it says what it would do); "ask": it acts without --yes too.
+def danger(cmd, given, dests):
+    """How `cmd` acts for good with these positionals (the network left out) and options: "yes", "ask" or None."""
+    first = given[0] if given else ""
+    if cmd in ("remove", "update", "wake"):
+        return "ask"
+    if cmd in ("power", "move", "switchover", "switch", "firmware", "next"):
+        return "yes"
+    if cmd == "backups" and dests & {"restore", "from_offsite"}:
+        return "ask"                    # data restore
+    if cmd == "vps" and first in ("install", "revert", "rescue", "restart"):
+        return "ask"
+    if cmd == "rotate" and first:
+        return "ask"
+    if cmd == "secrets" and first in ("remove", "forget", "rekey", "move-pq"):
+        return "ask"
+    if cmd == "netboot":
+        return "ask" if dests & {"restart", "cancel"} else "yes"
+    if cmd == "accounts" and first in ("erase", "delete"):
+        return "yes" if first == "erase" else "ask"
+    if cmd == "prune" and not dests & {"dry_run", "every"}:
+        return "ask"
+    return None
+
+
+def ask(question):
+    """y from a person at a terminal, or False. The question on stderr: stdout stays the command's."""
+    if not sys.stdin.isatty():
+        return False
+    sys.stderr.write(question)
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
 def use(path):
     """`network use PATH`: the default network from now on (a fleet file, or the folder that holds one)."""
     if not path:
         raise KiwiError("which network? kiwi-server network use <fleet file>")
-    p = os.path.abspath(os.path.expanduser(path))
-    if os.path.isdir(p) and os.path.isfile(os.path.join(p, "fleet.yaml")):
-        p = os.path.join(p, "fleet.yaml")
+    p = _fleet_file(path)
     if not os.path.isfile(p):
         raise KiwiError("no fleet file at %s" % util.shown_path(p))
     conf = _config_file()
@@ -303,8 +356,9 @@ def network_slot(sub):
     return None, False
 
 
-def with_network(words, parser):
-    """`words` with the default network put in where the network was left out; unchanged when one is named."""
+def with_network(words, parser, said=None):
+    """`words` with the default network put in where the network was left out; unchanged when one is named. `said`:
+    the command as it was typed (machine restart), for what is said of it."""
     cmd = words[0]
     sub = _subs(parser).get(cmd)
     slot, optional = network_slot(sub) if sub is not None else (None, False)
@@ -319,11 +373,25 @@ def with_network(words, parser):
     if len(pos) < slot:                 # its action word is missing: the parser says so
         return words
     if len(pos) > slot and is_network(words[pos[slot]]):
-        return words                    # named: it wins
-    if optional and default_network() == (None, []):
+        named = os.path.expanduser(words[pos[slot]])    # named: it wins (a folder that holds a fleet.yaml: that file)
+        if os.path.isdir(named) and os.path.isfile(os.path.join(named, "fleet.yaml")):
+            return words[:pos[slot]] + [os.path.join(named, "fleet.yaml")] + words[pos[slot] + 1:]
+        return words
+    if optional and default_network() == (None, []) and not os.path.isfile("fleet.yaml"):
         return words                    # build, sources: their own word on what they need
+    path, why = resolve(cmd)
+    print("network: %s (%s)" % (where(path), why), file=sys.stderr, flush=True)
+    said = said or " ".join([cmd] + [words[i] for i in pos[:slot]])     # (secrets forget, vps install)
+    kind = danger(cmd, [words[i] for i in pos], dests)
+    if kind and "yes" in dests:
+        raise KiwiError("name the network to use --yes: kiwi-server %s <fleet file> … --yes (the default would be %s)"
+                        % (said, where(path)))
+    if kind == "ask" and not ask("kiwi-server %s acts on the network %s (%s). Go on? [y/N] "
+                                 % (said, where(path), why)):
+        raise KiwiError("not done: kiwi-server %s on the default network %s wants a yes at a terminal, or the "
+                        "network named" % (said, where(path)))
     at = pos[slot - 1] + 1 if slot else 1
-    return words[:at] + [resolve(cmd)] + words[at:]
+    return words[:at] + [path] + words[at:]
 
 
 # ---- the new spellings
@@ -377,7 +445,7 @@ def rewrite(words, parser):
         return with_network(list(words), parser)
     if helping:
         return [cmd] + [w for w in old[1:] if w in ("-h", "--help")]
-    old = with_network(_flags_in(old, flags), parser)
+    old = with_network(_flags_in(old, flags), parser, said="%s %s" % (head, rest[0]))
     if put:
         index, word = put
         pos, _d = scan(old, _subs(parser)[cmd])
@@ -396,7 +464,7 @@ def _this_computer(rest, parser):
     old = ["connect"] + words
     if "-h" in words or "--help" in words:
         return ["connect", "--help"]
-    old = with_network(old, parser)
+    old = with_network(old, parser, said="device %s --this-computer" % verb)
     pos, _d = scan(old, _subs(parser)["connect"])
     if len(pos) > 1:                    # its name, as device add takes it: connect's --name
         name = old[pos[1]]

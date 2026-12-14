@@ -243,8 +243,10 @@ def places():
     yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
     yield ui.linked_networks(made_up_partners()), ("app", "page")
     yield ui.linked_networks({}), ("app", "page")
-    yield ui.linked_networks(made_up_partners(), said=["kiwi2 is a linked network of papaya now"],   # (Link network's answer)
-                             signed={"file": "papaya.signed-for-kiwi2.yaml", "for": "kiwi2", "text": "federation-signed: 1\n"}), ("page",)
+    yield ui.linked_networks(made_up_partners(), said=["kiwi2 is linked. Nothing is shared yet: set what each may reach.",
+                                                       "sorbet takes it with its next Apply."],     # (Link network's answer)
+                             signed={"file": "papaya.signed-for-kiwi2.yaml", "for": "kiwi2", "text": "federation-signed: 1\n"},
+                             apply=["sorbet"]), ("page",)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
     yield ui.audit_log(made_up_log()), ("app", "page")

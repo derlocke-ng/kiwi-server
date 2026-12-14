@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Link network says what happened, in words** (backlog 97): after *Link network* the control page and Kiwi showed
+  the command line's sentence, "share and from in /…/federation.yaml, then apply the master": a file and a step to
+  type. Now: "kiwi2 is linked. Nothing is shared yet: set what each may reach." (or that what is shared stays, when
+  its link file is taken again), and, when the master waits for its apply, "papaya takes it with its next Apply."
+  with the master's *Apply* beside it on the page. The control node does not apply by itself after a link. Every
+  line that names a file, a folder or a command stays the command line's. POST /api/federation/accept gives the
+  master as `apply` (start it with POST /api/jobs). The command line's own output is as it was.
+
 ## 2.360.0 — saves as changes, a short command line, Inspect on the page
 
 - **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,

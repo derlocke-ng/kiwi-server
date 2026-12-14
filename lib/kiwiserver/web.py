@@ -7107,7 +7107,7 @@ def make_app(control: Control):
             partners, cas, kw = {}, {}, dict(kw, error=kw.get("error") or str(e))
         if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
             place = uimod.linked_networks(partners, cas, kw.get("card_error") or kw.get("error") or "", bool(kw.get("saved")),
-                                          kw.get("said") or (), kw.get("signed"))
+                                          kw.get("said") or (), kw.get("signed"), kw.get("apply") or ())
             body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/federation"))
             return page("ui.html", request, "/federation", adw=True, place=place, body=body, said="")
         return page("federation.html", request, "/federation", partners=partners, cas=cas, **kw)
@@ -7387,11 +7387,13 @@ def make_app(control: Control):
 
     @app.post("/api/federation/accept")
     async def api_federation_accept(request: Request):
-        """{card, again} -> {network, domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, said, again}: the
-        other network's link file taken, as *Link network* under *Link a new network* takes it, audited under the
+        """{card, again} -> {network, domain, mesh, share, from, exit, internet, ca, ca_mark, ca_why, said, again, apply}:
+        the other network's link file taken, as *Link network* under *Link a new network* takes it, audited under the
         controller. `network` is the name it is linked under here, the rest its row as GET /api/federation gives it
-        (nothing is shared with it yet), `said` the page's lines about it. A network linked already: 409 with
-        `network`, unless `again` is true, which takes its link file again (its new address, link key or CA, as the
+        (nothing is shared with it yet), `said` the page's lines about it, in words (control.link_said: no file, no
+        command); `apply` the machines whose Apply brings the link to them (the master, when it waits for one: POST
+        /api/jobs {action: apply, hosts}; the page's Apply beside the line that says so), [] else. A network linked
+        already: 409 with `network`, unless `again` is true, which takes its link file again (its new address, link key or CA, as the
         page does). 409 too when another linked network has its VPN subnet. 400 {error, wrong: {card}}: not a link
         file, or one that is not taken, said. The certificates a linked network sends back are taken the same way.
         `signed`: {file, text} where this network signed the names its devices give the other network's machines (it
@@ -7422,7 +7424,7 @@ def make_app(control: Control):
                                           "changed in it." % linked, "network": linked}, status_code=409)
         clash = not linked and not signed and any(x.get("mesh") == raw.get("mesh") for x in had.values())
         try:
-            said, back = await run_in_threadpool(control.take_card, text, who)
+            said, back, apply = await run_in_threadpool(control.take_card, text, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {"card": str(e)}}, status_code=409 if clash else 400)
         try:
@@ -7430,7 +7432,7 @@ def make_app(control: Control):
             rows = fed_rows()
         except KiwiError:           # taken; its row comes with GET /api/federation
             network, rows = name, {}
-        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked),
+        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked), apply=apply,
                                  signed={"file": back["file"], "text": back["text"]} if back else None),
                             headers={"Cache-Control": "no-store"})
 
@@ -7471,10 +7473,10 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            said, back = control.take_card(card, user=u)
+            said, back, apply = control.take_card(card, user=u)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
-        return federation_page(request, said=said, signed=back)
+        return federation_page(request, said=said, signed=back, apply=apply)
 
     @app.post("/federation")
     async def federation_do(request: Request):

@@ -18,7 +18,8 @@ defaults:                          # every host, unless it says otherwise
     password_hash: $6$…            # the console login, from: openssl passwd -6
     ssh_keys: [~/.ssh/id_ed25519.pub]   # keys, or files holding keys
   network: { dhcp: true }          # or dhcp: false + address/gateway/dns, or an iprange
-  updates: { days: [Sun], time: "03:30", length_minutes: 90 }
+  updates: { days: [Sun], time: "03:30", length_minutes: 90 }   # a machine without its own time starts
+                                   # after its Tang servers' machines (machines.md, Updates)
   tls: { auto: true, ca_dir: secrets/ca }   # the fleet CA; import kiwiCA.pem on your devices
                                    # ca_key: rsa4096 (default), ecdsa-p384, ecdsa-p256 or ed25519 (no browser
                                    # takes it): the kind of key a new CA gets (design/rotate-ca-vpn.md)

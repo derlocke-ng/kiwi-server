@@ -44,6 +44,7 @@ has no way for a `do` leaves the button out.
 The data is one dict, `net`, made by each side from what it has (Kiwi Server from `list`/`status --porcelain`, the
 page from the control node's state): see `machine()` for a machine's fields.
 """
+import re
 import time
 import urllib.parse
 
@@ -3219,11 +3220,30 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
     return {"key": "settings", "title": "Settings of %s" % host if here else "Defaults", "sub": "", "parts": [pages]}
 
 
-def settings_saved(host, saved, running, error=""):
+_COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo|kiwi-server|kiwi-stack|journalctl|systemctl)\s.*$", re.S)
+
+
+def page_warning(listed, installed=True):
+    """A machine's first problem in its settings as the page says it (Kiwi Server's banner over its Settings): an
+    error, else a warning. Not a step still to take (not enrolled yet: its next step says so), not "no disk" on a
+    machine that is installed (no install media are made for it), and never a command to type (the owner, 7 Dec
+    2026: codes and buttons): a message's command part is left out. `listed`: its row of `list --porcelain`."""
+    said = [e for e in listed.get("errors") or [] if "not enrolled yet" not in str(e)] or \
+        [w for w in listed.get("warnings") or [] if not (installed and str(w).startswith("no disk:"))]
+    return _COMMAND.sub("", str(said[0])).strip() if said else ""
+
+
+def settings_saved(host, saved, running, error="", warning=""):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
-    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits)."""
+    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
+    warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
+    restarts, say)."""
     if error:
         return [group("", [row(error, icon=["dialog-warning-symbolic", "bad", ""], lines=0)], where="page")]
+    if warning and saved not in ("0", "1"):
+        title, sub, more = head(capital(warning))
+        sub, rest = lines_in([sub])
+        return [group("", [row(title, sub, info=info_of(more, *rest), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
     if saved == "0":
         return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
     if saved != "1":

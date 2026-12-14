@@ -30,7 +30,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import facts, store as storemod, titles as titlesmod
+from . import facts, store as storemod, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -1069,6 +1069,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
+{% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
 {% if m.places %}<dt>VPN addresses{{ info("Its VPN address in each master's VPN subnet. When one master is unreachable, the others reach it through the other one.") }}</dt>
 <dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
 {% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
@@ -1274,7 +1275,7 @@ name="reset:{{ f.name }}" value="1"><span>From Defaults{% set as_all = yesno(f.i
 <form method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form>
 {% elif saved == "1" %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
-{% elif saved %}<p class="banner warn">Nothing was changed.</p>{% endif %}
+{% elif saved %}<p class="banner warn">Nothing was changed.</p>{% elif warning %}<p class="banner warn">{{ warning[:1]|upper }}{{ warning[1:] }}</p>{% endif %}
 {% if groups %}<p class="muted">{% if host %}What you leave empty comes from Defaults; the grey text says what that is.
 {% else %}What a machine does not set for itself, it takes from here.{% endif %} Only what you change is saved.</p>
 {% if host %}<p class="small">{% if only %}<a href="/hosts/{{ host }}/settings">Every setting</a> · <b>Only what {{ host }} sets itself</b>
@@ -3132,7 +3133,9 @@ def make_app(control: Control):
                         "media": (control.media(h["name"]) or (None, 0))[1], "on_done": h.get("on_done") or "poweroff",
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
-                        "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or ""})
+                        "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
+                        # its maintenance window as it keeps it, and why when not as set (after its Tang servers' machines')
+                        "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or ""})
             # the firmware updates fwupd offers there, with what restarts it (firmware.py): its button and question
             out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),
                                                     h["role"], out[-1]["modules"]) if s and s.get("ok", True) else None
@@ -5485,12 +5488,20 @@ def make_app(control: Control):
                     error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
-                    same="as inherited" if host else "the usual", documents_error=documents_error)
+                    same="as inherited" if host else "the usual", documents_error=documents_error, warning=settings_warning(host))
 
     DOCUMENTS = ("Drafts of what an audit asks for, written from what the network knows: the technical and organisational "
                  "measures, the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation "
                  "(GoBD), and the machines with their apps. Your data protection officer, tax advisor or security officer "
                  "checks them and fills in the blanks. They hold no password, key or address.")
+
+    def settings_warning(host):
+        """A machine's first problem in its settings, as Kiwi Server's banner over its Settings (ui.page_warning:
+        its maintenance window where a Tang server's machine restarts, say); "" for the defaults."""
+        if host is None:
+            return ""
+        h = next((x for x in (control.fleet_info() or {}).get("hosts") or [] if x.get("name") == host), None) or {}
+        return uimod.page_warning(h, installed=(h.get("phase") or "") not in FRESH)
 
     def shared_settings(request, host, groups, typed, wrong, error, running, documents_error):
         """Settings from kiwiserver.ui: Kiwi Server's sections beside the one looked at, in one form whose Save and Save
@@ -5513,7 +5524,7 @@ def make_app(control: Control):
                 '<select class="adw-combo" name="lang" form="ksdocs"><option value="de" selected>Deutsch</option><option value="en">English'
                 '</option></select></span></label></div><div><button class="adw-btn pill" form="ksdocs">Download…</button></div>'
                 % (bad, markupsafe.escape(DOCUMENTS))))
-        said = uimod.settings_saved(host, request.query_params.get("saved"), bool(running), error or "")
+        said = uimod.settings_saved(host, request.query_params.get("saved"), bool(running), error or "", settings_warning(host))
         if not groups:                      # (nothing could be read: what went wrong, and no empty form)
             place = dict(place, parts=[])
         ctx = PageCtx(request, net, {"documents": documents}, "/hosts/%s/settings" % host if host else "/settings")

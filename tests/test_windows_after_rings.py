@@ -1,0 +1,442 @@
+"""Maintenance windows after the Tang servers' (lib/kiwiserver/windows.py; backlog 75, the owner's yes of 13 Dec 2026):
+a machine without its own updates.time starts after the windows of the machines that run its Tang servers; its own
+time is kept, with a warning; chains in order, a cycle kept as set with the warning, past midnight into the next day.
+The window reaches the machine: the role's window step writes its timer, its script or Zincati's strategy anew."""
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+os.environ["KIWI_SERVER_HOME"] = ROOT
+
+from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
+from kiwiserver.targets import coreos  # noqa: E402
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
+
+
+def tang(*rings, **more):
+    """A machine that runs the Tang servers `rings` (the tang module)."""
+    return dict({"node": {"modules": ["tang"], "tang": {"rings": {r: str(7500 + i) for i, r in enumerate(rings)}}}}, **more)
+
+
+def opened_by(*rings, **more):
+    """A machine whose disk those Tang servers unlock at boot."""
+    return dict({"unlock": {"rings": list(rings), "threshold": 1}}, **more)
+
+
+class TestWindowsAfterRings(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def fleet(self, hosts, **defaults):
+        d = {"target": "debian", "role": "node", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",
+             "admin": {"user": "kiwi", "password": "pw", "ssh_keys": [KEY]}}
+        d.update(defaults)
+        self.data = {"defaults": d, "hosts": hosts}
+        return config.Fleet(os.path.join(self.tmp, "fleet.yaml"), self.data)
+
+    def window(self, f, name):
+        return pieces.window_of(f.hosts[name].updates())
+
+    def warnings(self, f, name):
+        h = f.hosts[name]
+        h.validate(None)
+        return h.warnings
+
+    def test_a_machine_starts_after_its_tang_servers_machines_window(self):
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "papaya"), "Sun@03:30+90")          # the Tang server's machine: as set
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")            # its window's end, 05:00, and 30 minutes
+        lime = f.hosts["lime"]
+        self.assertEqual(windows.why(windows.of(lime)), "After papaya's maintenance window: its Tang server runs there")
+        self.assertEqual(windows.words(lime.updates()), "Sunday from 05:30")
+        self.assertEqual(self.warnings(f, "lime"), [])
+        # what restarts it follows: its timer, its window script, Zincati, its machine agent's window
+        self.assertIn("05:30", targets.on_calendar(lime.updates()["days"], lime.updates()["time"]))
+        self.assertIn("${at:-05:30}", targets.window_restart_sh(lime))
+        self.assertIn('start_time = "05:30"', coreos.zincati_config(lime))
+        # the settings as written are untouched: only the window it keeps moved
+        self.assertEqual(lime.cfg["updates"]["time"], "03:30")
+
+    def test_its_own_time_is_kept_and_a_warning_says_it_overlaps(self):
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home", updates={"time": "04:00"}),
+                        "quince": opened_by("home", updates={"time": "05:30"})})
+        self.assertEqual(self.window(f, "lime"), "Sun@04:00+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])), "")
+        self.assertEqual(self.warnings(f, "lime"), ["restarts while papaya may restart, where its Tang server home runs: their "
+                                                    "maintenance windows overlap (updates.time)"])
+        self.assertEqual(self.window(f, "quince"), "Sun@05:30+90")          # after papaya's (and its 30 minutes): no warning
+        self.assertEqual(self.warnings(f, "quince"), [])
+
+    def test_a_chain_is_worked_out_in_order(self):
+        # a's window is its own (03:30 to 05:00); b's Tang server unlocks c, a's unlocks b; the network's time is 05:00
+        f = self.fleet({"a": tang("a", updates={"time": "03:30"}), "b": tang("b", unlock={"rings": ["a"], "threshold": 1}),
+                        "c": opened_by("b")}, updates={"time": "05:00"})
+        self.assertEqual(self.window(f, "a"), "Sun@03:30+90")
+        self.assertEqual(self.window(f, "b"), "Sun@05:30+90")
+        self.assertEqual(self.window(f, "c"), "Sun@07:30+90")               # after b's window as b keeps it
+        self.assertEqual(windows.why(windows.of(f.hosts["c"])), "After b's maintenance window: its Tang server runs there")
+
+    def test_machines_that_unlock_each_others_disks_keep_their_times_with_a_warning(self):
+        f = self.fleet({"x": tang("x", unlock={"rings": ["y"], "threshold": 1}),
+                        "y": tang("y", unlock={"rings": ["x"], "threshold": 1})})
+        self.assertEqual((self.window(f, "x"), self.window(f, "y")), ("Sun@03:30+90", "Sun@03:30+90"))
+        self.assertEqual(self.warnings(f, "x"), ["restarts while y may restart, where its Tang server y runs: their maintenance "
+                                                 "windows overlap, and they unlock each other's disks (updates.time on one of them)"])
+        self.assertIn("they unlock each other's disks", self.warnings(f, "y")[0])
+        # a time of its own for one of them settles it: the other starts after it
+        f = self.fleet({"x": tang("x", unlock={"rings": ["y"], "threshold": 1}, updates={"time": "03:30"}),
+                        "y": tang("y", unlock={"rings": ["x"], "threshold": 1})})
+        self.assertEqual((self.window(f, "x"), self.window(f, "y")), ("Sun@03:30+90", "Sun@05:30+90"))
+        self.assertEqual((self.warnings(f, "x"), self.warnings(f, "y")), ([], []))
+
+    def test_past_midnight_it_moves_into_the_next_day(self):
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home")}, updates={"days": ["Sun"], "time": "23:00"})
+        self.assertEqual(self.window(f, "lime"), "Mon@01:00+90")
+        self.assertEqual(windows.words(f.hosts["lime"].updates()), "Monday from 01:00")
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home")}, updates={"days": ["Sat", "Sun"], "time": "23:30"})
+        self.assertEqual(self.window(f, "lime"), "Sun,Mon@01:30+90")         # each of its days moves along
+        # every day (no days): still every day, later
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home")}, updates={"days": [], "time": "23:30"})
+        self.assertEqual((f.hosts["lime"].updates()["days"], f.hosts["lime"].updates()["time"]), ([], "01:30"))
+        self.assertEqual(windows.words(f.hosts["lime"].updates()), "every day from 01:30")
+
+    def test_without_rings_nothing_moves(self):
+        f = self.fleet({"papaya": tang("home"), "plain": {},
+                        "operator": opened_by("operator"),                  # a Tang server no machine runs (the operator's)
+                        "asks": {"unlock": {"rings": ["home"], "threshold": 1, "opens": "by-a-person"}},
+                        "off": opened_by("home", updates={"enabled": False})})
+        for name in ("plain", "operator", "asks"):
+            self.assertEqual(self.window(f, name), "Sun@03:30+90", name)
+            self.assertEqual(self.warnings(f, name), [], name)
+        self.assertEqual(self.window(f, "off"), "-")
+
+    def test_a_tang_servers_machine_on_another_day_moves_nothing(self):
+        f = self.fleet({"papaya": tang("home", updates={"days": ["Sat"]}), "lime": opened_by("home")})
+        self.assertEqual((self.window(f, "papaya"), self.window(f, "lime")), ("Sat@03:30+90", "Sun@03:30+90"))
+        self.assertEqual(self.warnings(f, "lime"), [])
+        # a machine whose updates are off never restarts in a window: nothing to wait for
+        f = self.fleet({"papaya": tang("home", updates={"enabled": False}), "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+
+    def test_its_switch_and_every_tang_servers_machine_count(self):
+        f = self.fleet({"papaya": tang("home"), "medlar": tang("own", updates={"time": "05:30"}),
+                        "lime": {"unlock": {"rings": ["home"], "threshold": 1, "switch": "own"}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@07:30+90")            # after medlar's, which starts after papaya's
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])),
+                         "After the maintenance windows of papaya and medlar: its Tang servers run there")
+
+    def test_another_time_zone_is_compared_in_winter_and_summer(self):
+        # papaya keeps UTC: its 03:30 to 05:00 is 04:30 to 06:00 in Berlin in winter, 05:30 to 07:00 in summer
+        f = self.fleet({"papaya": tang("home", timezone="UTC"), "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@07:30+90")
+
+    def test_the_settings_form_and_the_page_say_why(self):
+        f = self.fleet({"papaya": tang("home"), "lime": opened_by("home"), "quince": opened_by("home", updates={"time": "04:00"})})
+        self.assertEqual(windows.from_data(self.data)["lime"]["updates"], windows.of(f.hosts["lime"])["updates"])
+        schema = {"roles": [], "modules": []}
+
+        def time_field(host):
+            return next(x for g in form.groups(schema, ["debian"], self.data, host) for x in g["fields"]
+                        if x["path"] == ["updates", "time"])
+        self.assertEqual(time_field("lime")["help"], "HH:MM local time. Its window now: Sunday from 05:30. After papaya's "
+                                                     "maintenance window: its Tang server runs there")
+        self.assertIn("It restarts while papaya may restart, where its Tang server home runs", time_field("quince")["help"])
+        self.assertEqual(time_field("papaya")["help"], "HH:MM local time")
+        # the page's Settings say the machine's warning, as Kiwi Server's banner does; after Save what was saved
+        f.hosts["quince"].validate(None)
+        said = ui.settings_saved("quince", None, True, "", f.hosts["quince"].warnings[0])[0]["rows"][0]
+        self.assertEqual((said["title"], said["sub"], said["info"]), ("Restarts while papaya may restart", "Where its Tang server "
+                                                                      "home runs", "Their maintenance windows overlap (updates.time)"))
+        self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, "", f.hosts["quince"].warnings[0])))
+
+
+    def test_its_clevis_binding_says_how_many_tang_servers_must_be_up(self):
+        # threshold 1 of two: away's machine restarts on Saturday, home's is enough on Sunday
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"days": ["Sat"]}),
+                        "lime": opened_by("home", "away")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        # both on Sunday: after the one that ends first (papaya's, 05:00), not after sorbet's three hours
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"length_minutes": 180}),
+                        "lime": opened_by("home", "away")})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])), "After papaya's maintenance window: its Tang server runs there")
+        # both must answer: after both
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"length_minutes": 180}),
+                        "lime": {"unlock": {"rings": ["home", "away"], "threshold": 2}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@07:00+90")
+        # an own time where one is up: no warning
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"days": ["Sat"]}),
+                        "lime": opened_by("home", "away", updates={"time": "04:00"})})
+        self.assertEqual(self.warnings(f, "lime"), [])
+
+    def test_a_machine_in_ram_and_one_without_encryption_move_nothing(self):
+        f = self.fleet({"sorbet": tang("away", target="coreos-ram"), "lime": opened_by("away"),
+                        "papaya": tang("home"), "plain": opened_by("home", encryption=False)})
+        self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))), ("Sun@03:30+90", ""))
+        self.assertEqual(self.window(f, "plain"), "Sun@03:30+90")
+
+    def test_time_zones_are_compared_every_week_and_a_skipped_hour_is_stepped_over(self):
+        # New York's clocks change three weeks before Berlin's in spring and a week after in autumn: then its 03:30
+        # is 08:30 here, else 09:30. Two dates a year (winter, summer) saw only 09:30
+        f = self.fleet({"ny": tang("home", timezone="America/New_York", updates={"time": "03:30"}), "lime": opened_by("home")},
+                       updates={"time": "08:00"})
+        self.assertEqual(self.window(f, "lime"), "Sun@11:30+90")
+        # 02:30 on the Sunday Berlin's clocks skip from 02:00 to 03:00 does not exist: 03:00
+        f = self.fleet({"papaya": tang("home", updates={"time": "00:30"}), "lime": opened_by("home")}, updates={"time": "00:30"})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:00+90")
+        # (a time as set is kept as it is)
+        f = self.fleet({"lime": {"updates": {"time": "02:30"}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@02:30+90")
+
+    def test_every_day_is_a_window_for_the_machine_agent(self):
+        self.assertEqual(pieces.window_of({"days": [], "time": "03:30", "length_minutes": 90}), "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90")
+        self.assertEqual(pieces.window_words(pieces.window_of({"time": "03:30", "length_minutes": 90})), "every day from 03:30")
+        self.assertEqual(pieces.window_of({"enabled": False, "days": [], "time": "03:30", "length_minutes": 90}), "-")
+
+    def test_the_page_says_no_step_no_install_media_and_no_command(self):
+        new = {"phase": "enroll", "errors": ["mango: not enrolled yet: kiwi-server device add fleet.yaml mango, once its master runs"],
+               "warnings": ["no disk: set — configs render, but no install media can be built"]}
+        self.assertEqual(ui.page_warning(new, installed=False), "no disk: set — configs render, but no install media can be built")
+        self.assertEqual(ui.page_warning(new, installed=True), "")
+        self.assertEqual(ui.page_warning({"warnings": ["notify.mail.password: a password written in the fleet file: kiwi-server "
+                                                       "secrets keep <network> moves it"]}), "notify.mail.password: a password written "
+                                                                                             "in the fleet file")
+        self.assertEqual(ui.page_warning({"errors": ["x: it stopped (sudo journalctl -u kiwi-role)"]}), "x: it stopped")
+
+
+class TestTheWindowReachesTheMachine(unittest.TestCase):
+    """The role's window step (roles.window_lines), as its rendered script has it, run with systemd stood in for and
+    the machine's files under a folder of the test (KS_WINDOW_ROOT)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-step-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.roles = rolesmod.discover()
+
+    def script(self, target, moved=True, **lime):
+        d = {"target": target, "role": "bare", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",
+             "admin": {"user": "kiwi", "password": "pw", "ssh_keys": [KEY]}}
+        hosts = {"lime": dict({"unlock": {"rings": ["home"], "threshold": 1}} if moved else {}, **lime)}
+        if moved:
+            hosts["papaya"] = tang("home", role="node")
+        f = config.Fleet(os.path.join(self.tmp, "fleet.yaml"), {"defaults": d, "hosts": hosts})
+        h = f.hosts["lime"]
+        rolesmod.resolve_settings(self.roles[h.role], h, None)
+        return h, rolesmod.render_script(h, self.roles[h.role], VERSION)
+
+    def step(self, script, root):
+        """The step as the script has it: its files' lines and its function, run in bash."""
+        lines = script.splitlines()
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW["))]
+        fn = script[script.index("ks_update_window() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +
+              "\n" + fn + "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def put(self, root, path, text="the window as it was installed\n"):
+        p = root + path
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def read(self, root, path):
+        with open(root + path) as fh:
+            return fh.read()
+
+    def test_debian_and_ucore_get_their_timer_and_script_anew(self):
+        for target, timer, script in (("debian", "kiwi-reboot-if-required.timer", targets.WINDOW_SCRIPT),
+                                      ("ucore", "kiwi-staged-reboot.timer", coreos.STAGED_REBOOT_SCRIPT)):
+            root = os.path.join(self.tmp, target)
+            unit = "/etc/systemd/system/" + timer
+            self.put(root, unit)
+            self.put(root, script)
+            h, text = self.script(target)
+            self.assertEqual(h.updates()["time"], "05:30")
+            said = self.step(text, root)
+            self.assertIn("OnCalendar=Sun *-*-* 05:30:00", self.read(root, unit))
+            self.assertEqual(self.read(root, script), targets.window_restart_sh(h))
+            self.assertIn("${at:-05:30}", self.read(root, script))
+            self.assertEqual(os.stat(root + script).st_mode & 0o777, 0o755)
+            self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")],
+                             ["systemctl daemon-reload", "systemctl try-restart %s" % timer], target)
+            self.assertEqual(self.step(text, root), "", target)                 # as it is already: nothing done
+            # a window moved again: written again; one not moved: as its install media wrote it
+            _h, plain = self.script(target, moved=False)
+            self.assertIn("daemon-reload", self.step(plain, root))
+            self.assertIn("OnCalendar=Sun *-*-* 03:30:00", self.read(root, unit))
+
+    def test_coreos_gets_zincatis_strategy_anew_and_nothing_is_made_where_it_was_not(self):
+        root = os.path.join(self.tmp, "coreos")
+        path = "/etc/zincati/config.d/55-updates-strategy.toml"
+        self.put(root, path)
+        h, text = self.script("coreos")
+        self.assertEqual(self.step(text, root).splitlines(),
+                         ["say its maintenance window as the network sets it now: 55-updates-strategy.toml",
+                          "systemctl try-restart zincati.service"])
+        self.assertEqual(self.read(root, path), coreos.zincati_config(h))
+        self.assertIn('start_time = "05:30"', self.read(root, path))
+        self.assertEqual(self.step(text, root), "")
+        empty = os.path.join(self.tmp, "set-up-another-way")
+        _h, text = self.script("debian")
+        self.assertEqual(self.step(text, empty), "")
+        self.assertFalse(os.path.exists(empty))
+
+    def timer_step(self, script, root, enabled):
+        """The step with a systemctl that knows whether the timer is enabled; what it was asked."""
+        lines = script.splitlines()
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_"))]
+        fn = script[script.index("ks_update_window() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        stub = 'systemctl() { echo "systemctl $*"; [[ $1 != is-enabled ]] || %s; }' % ("true" if enabled else "false")
+        sh = ("set -euo pipefail\n" + stub + "\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) + "\n" + fn +
+              "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [x for x in r.stdout.splitlines() if x.startswith("systemctl") and "able" in x]
+
+    def test_updates_off_switch_the_reboot_timer_off_and_on_again(self):
+        for target, timer in (("debian", "kiwi-reboot-if-required.timer"), ("ucore", "kiwi-staged-reboot.timer")):
+            root = os.path.join(self.tmp, "timer-" + target)
+            self.put(root, "/etc/systemd/system/" + timer)
+            _h, off = self.script(target, moved=False, updates={"enabled": False})
+            self.assertEqual(self.timer_step(off, root, True), ["systemctl is-enabled -q %s" % timer,
+                                                                 "systemctl disable --now %s" % timer])
+            self.assertEqual(self.timer_step(off, root, False), ["systemctl is-enabled -q %s" % timer])   # off already
+            _h, on = self.script(target, moved=False)
+            self.assertEqual(self.timer_step(on, root, False), ["systemctl is-enabled -q %s" % timer,
+                                                                "systemctl enable --now %s" % timer])
+            self.assertEqual(self.timer_step(on, root, True), ["systemctl is-enabled -q %s" % timer])     # on already
+        # a disk that waits at boot for a Tang server someone forwards in: unlock switched its timer off; left so
+        _h, held = self.script("debian", moved=False, unlock={"rings": ["home"], "threshold": 1,
+                                                              "via": {"home": "http://127.0.0.1:7500"}})
+        self.assertIn("KS_WINDOW_ON='-'", held)
+        self.assertEqual(self.timer_step(held, os.path.join(self.tmp, "timer-debian"), False), [])
+        # CoreOS: Zincati's strategy says it (enabled = false), no timer of its own
+        h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
+        self.assertIn("KS_WINDOW_TIMER=''", zincati)
+        self.assertIn("enabled = false", coreos.zincati_config(h))
+
+    def test_a_moved_window_is_its_own_small_step_not_the_whole_role(self):
+        _h, moved = self.script("debian")
+        _h, plain = self.script("debian", moved=False)
+        self.assertNotEqual(moved, plain)
+        # the role's own part is the same (no whole role for it, on the machine agent or over SSH) ...
+        self.assertEqual(cli._system_print(moved), cli._system_print(plain))
+        # ... and what the network says for the machine is not: it is applied
+        self.assertNotEqual(rolesmod.data_print_of(moved), rolesmod.data_print_of(plain))
+        # the step runs after every apply (the stack's steps alone too), alone with --window, and the agent asks so
+        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi\nks_main "$@"\n'
+                                       'ks_update_window\n'))
+        self.assertIn('"$1/role.sh" --window', machineagent.SCRIPT)
+        r = subprocess.run(["bash", "-n"], input=moved, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("awk") and shutil.which("sh"), "awk or sh missing")
+class TestTheRestartWaitsForBackups(unittest.TestCase):
+    """The window's restart (targets.window_restart_sh) waits while the machine's own backup jobs run, by the clock,
+    until its window's end at most (with date, sleep, busctl, systemctl and rpm-ostree stood in for)."""
+    BEGIN = 1_800_000_000
+    HOST = type("H", (), {"updates": staticmethod(lambda: {"time": "04:15", "length_minutes": 90, "days": ["Sun"]})})
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-backup-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(os.path.join(self.tmp, "run", "kiwi-server"))
+        os.makedirs(os.path.join(self.tmp, "lib"))
+        os.makedirs(self.bin)
+        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo", "cut"):
+            if shutil.which(tool):
+                os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        open(os.path.join(self.tmp, "run", "reboot-required"), "w").close()
+
+    def fake(self, name, body):
+        with open(os.path.join(self.bin, name), "w") as fh:
+            fh.write("#!/bin/sh\necho \"$*\" >> %s/%s.log\n%s\n" % (self.tmp, name, body))
+        os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def now(self):
+        with open(os.path.join(self.tmp, "now")) as fh:
+            return int(fh.read())
+
+    def file(self, *path):
+        try:
+            with open(os.path.join(self.tmp, *path)) as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def run_window(self, job, until, begin=BEGIN):
+        """`job` (list-units' line) runs until `until` seconds after the window's beginning (`begin`); the restart is
+        asked two minutes in. What it said, and whether it restarted."""
+        t = self.tmp
+        with open(os.path.join(t, "now"), "w") as fh:
+            fh.write(str(begin + 120))
+        self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (begin, t))
+        self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
+        self.fake("busctl", "")
+        self.fake("rpm-ostree", "echo '{}'")
+        self.fake("systemctl", 'case "$1" in\nshow) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
+                               'list-units) [ "$(cat %s/now)" -lt %d ] && echo "%s" ;;\nesac\nexit 0' % (t, begin + until, job))
+        text = targets.window_restart_sh(self.HOST).replace("/run/", t + "/run/").replace("/var/lib/kiwi-server", t + "/lib")
+        out = subprocess.run(["sh", "-c", "set -- kiwi-reboot-if-required\n" + text], capture_output=True, text=True,
+                             env={"PATH": self.bin, "HOME": t}).stdout
+        with open(os.path.join(t, "systemctl.log")) as fh:
+            calls = fh.read().splitlines()
+        os.remove(os.path.join(t, "systemctl.log"))
+        return out, "reboot" in calls
+
+    def test_it_waits_for_a_backup_that_runs_and_not_for_one_that_waits_to_try_again(self):
+        said, restarted = self.run_window("kn-backup.service loaded activating start Backup of lime", 600)
+        self.assertTrue(restarted, said)
+        self.assertIn("rebooting", said)
+        self.assertGreaterEqual(self.now(), self.BEGIN + 600)
+        said, restarted = self.run_window("kn-backup.service loaded activating auto-restart Backup of lime", 3600)
+        self.assertTrue(restarted, said)
+        self.assertEqual(self.now(), self.BEGIN + 120)              # not a second waited
+
+    def test_a_backup_that_runs_through_a_window_is_said_and_not_waited_for_in_the_next(self):
+        offsite = "kn-backup-offsite.service loaded activating start Offsite copy"
+        said, restarted = self.run_window(offsite, 3 * 3600)
+        self.assertFalse(restarted)
+        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window, which does not wait "
+                      "for it", said)
+        at, who = self.file("run", "kiwi-server", "restart-held").split(" ", 1)
+        self.assertEqual((who, self.file("lib", "window-skipped")), ("kn-backup-offsite.service\n",
+                                                                     "%d kn-backup-offsite.service\n" % self.BEGIN))
+        # the machine's page says so, never silent
+        f = facts.parse("now=1000\napplied=x\nclock=yes\nuptime=99999\nreboot=yes\nrestart_held=900 %s" % who, local_now=1000)
+        p = next(x for x in facts.assess(f, now=1000)[1] if x["key"] == "restart-held-backup")
+        self.assertEqual((p["text"], p["hint"]), ("its reboot in the maintenance window was held back: its offsite copy ran "
+                                                  "through the window", facts.HINTS["restart-held-backup"]))
+        # the same window asked again: it still waits
+        said, restarted = self.run_window(offsite, 3 * 3600)
+        self.assertFalse(restarted)
+        # the next week's window: the copy runs again, and the restart goes ahead at once (rclone resumes it)
+        said, restarted = self.run_window(offsite, 3 * 3600, begin=self.BEGIN + 7 * 86400)
+        self.assertTrue(restarted, said)
+        self.assertEqual(self.now(), self.BEGIN + 7 * 86400 + 120)
+        self.assertEqual((self.file("lib", "window-skipped"), self.file("run", "kiwi-server", "restart-held")), (None, None))
+        # and the week after it waits for its backups again
+        said, restarted = self.run_window("kn-backup.service loaded activating start Backup", 600, begin=self.BEGIN + 14 * 86400)
+        self.assertTrue(restarted)
+        self.assertGreaterEqual(self.now(), self.BEGIN + 14 * 86400 + 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

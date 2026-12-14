@@ -129,7 +129,9 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         fi
     else
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
-        KS_HOLD_RESTARTS=$3 "$stack" apply "$1"
+        KS_HOLD_RESTARTS=$3 "$stack" apply "$1" || return $?
+        # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
+        if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi
     fi
 }
 ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), and the network's user CA, into sshd

@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its
+  own `updates.time` whose Tang servers run on machines with an overlapping maintenance window starts 30 minutes after
+  those windows end (past midnight on the next day), as far as its Clevis binding needs: with `threshold: 1` of two
+  Tang servers, one whose machine is up is enough. With the usual Sunday 03:30 for 90 minutes the machines a Tang
+  server unlocks now reboot from 05:30; before, a Tang server's machine that took longer than the 30 minutes its Tang
+  servers are asked for sent them to the next week. Chains are placed in order; machines that unlock each other's
+  disks keep their times. Time zones are compared in every week of a year (clocks change on other weeks), and a start
+  in the hour clocks skip in spring moves past it. A machine in RAM and one with `encryption: false` move nothing. An
+  `updates.time` of its own is kept as it is; `validate` and the machine's Settings (page and Kiwi Server) warn when
+  it overlaps. The page's Details (new: *Maintenance window*), Kiwi Server and `show` show the window a machine keeps,
+  with an ⓘ that names the machine it waits for.
+- **A changed maintenance window reaches running machines**: the reboot timer, the window's restart script and
+  Zincati's strategy were written only by install media (and `adopt`), so a changed `updates.time` never reached a
+  machine that runs. Every apply now writes them anew where they differ (a step of its own: a window moved alone runs
+  it after the stack's steps, on the machine agent too, not the whole role), and the timer or Zincati takes the new
+  time. `updates.enabled: false` now switches a running machine's reboot timer off, and `true` on again, except where
+  unlock keeps it off (a disk that waits for a forwarded Tang server).
+- **The window's restart waits for the machine's backups**: while its nightly backup, its restore test or a backup
+  server's offsite copy runs, the restart waits, until the window's end at most, as it does for fwupd. A backup that
+  waits to try again holds nothing back. One that runs through the window is a problem on the machine's page ("held
+  back: its offsite copy ran through the window"), and the next window does not wait for backups, so a job that
+  always runs long cannot hold an update back for good.
+- **A machine whose window is every day** (`updates.days: []`) now gives its machine agent that window; it had none.
+- **The control page's Settings of a machine say its first problem**, as Kiwi Server's banner does: not a step still
+  to take (not enrolled yet), not "no disk" on a machine that is installed, and never a command.
+
 ## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 
 - **Link network says what happened, in words** (backlog 97): after *Link network* the control page and Kiwi showed

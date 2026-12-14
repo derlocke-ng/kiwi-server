@@ -266,6 +266,81 @@ def motd_lines():
             "}", ""]
 
 
+def _ansi_c(text):
+    """A text as one line of bash: $'...' with its line breaks, backslashes and quotes escaped. Plain text, not
+    base64: Inspect's masking takes a long base64 run for key material."""
+    return "$'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\t", "\\t") \
+        .replace("\r", "\\r") + "'"
+
+
+def window_timer(host):
+    """(its reboot timer, whether the window step turns it on: "1", off: "0", or leaves it as it is: "-"). Off when its
+    updates are; on when they are, unless unlock switched it off on purpose: a disk that waits at boot for a Tang
+    server someone forwards in must not restart unasked (unlock.bind, the same condition)."""
+    from . import unlock
+    from .targets import window_files
+    timer = next((unit for _p, _t, _m, unit in window_files(host) if unit.endswith(".timer")), "")
+    if not host.updates()["enabled"]:
+        return timer, "0"
+    try:
+        held = unlock.wanted(host) and unlock.forwarded(host)
+    except (KeyError, TypeError, ValueError):
+        held = True             # (settings nobody can read: validate says so; the timer is left as it is)
+    return timer, "-" if held else "1"
+
+
+def window_file_lines(host):
+    """Its maintenance window's files (targets.window_files) as the window step reads them, one line each:
+    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT'; and its reboot timer, on or off (window_timer).
+    Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small
+    step, not the whole role."""
+    from .targets import window_files
+    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()"]
+    for path, text, mode, unit in window_files(host):
+        out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s" % (mode, unit or "-"))))
+        out.append("KS_WINDOW_FILES[%s]=%s" % (path, _ansi_c(text)))
+    timer, on = window_timer(host)
+    out += ["KS_WINDOW_TIMER=%s" % _q(timer), "KS_WINDOW_ON=%s" % _q(on)]
+    return out
+
+
+def window_lines():
+    """The role script's part for its maintenance window (fleet.yaml updates; windows.py): the files of its window's
+    restart, or Zincati's strategy, as its install media write them (KS_WINDOW_FILES), written anew where they are
+    there and differ; then systemd reads them again and the timer, or Zincati, takes the new time (try-restart: one
+    that is off stays off). A file that is not there is left: a machine set up another way. Its own small step: it
+    runs after every apply, the stack's steps alone too (the end of the script), and the machine agent runs it with
+    `--window` after a stack of its pieces. Its reboot timer is switched off while its updates are, and on again
+    (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT: another root, for the tests."""
+    return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
+            "ks_update_window() {",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit f reload=0 units=() u",
+            "    [[ -n $root || $EUID -eq 0 ]] || return 0",
+            '    for path in "${!KS_WINDOW_FILES[@]}"; do',
+            '        read -r mode unit <<< "${KS_WINDOW_HOW[$path]:-0644 -}"',
+            "        f=$root$path",
+            "        [[ -f $f ]] || continue",
+            '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; continue; }',
+            '        if [[ $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            '        { chmod "$mode" "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; continue; }',
+            '        ks_say "its maintenance window as the network sets it now: ${path##*/}"',
+            "        [[ $path != /etc/systemd/system/* ]] || reload=1",
+            '        [[ $unit == - ]] || units+=("$unit")',
+            "    done",
+            "    (( reload == 0 )) || systemctl daemon-reload || true",
+            '    if [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
+            '        if [[ ${KS_WINDOW_ON:-} == 0 ]] && systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
+            '            systemctl disable --now "$KS_WINDOW_TIMER" || true',
+            '            ks_say "its updates are off: its maintenance window reboots it no more"',
+            '        elif [[ ${KS_WINDOW_ON:-} == 1 ]] && ! systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
+            '            systemctl enable --now "$KS_WINDOW_TIMER" || true',
+            '            ks_say "its updates are on: its maintenance window reboots it again"',
+            "        fi",
+            "    fi",
+            '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
+            "}", ""]
+
+
 _DATA_PRINTS = collections.OrderedDict()      # sha256 of a role script -> its data print, the newest ones
 _DATA_KEPT = 4096
 _data_lock = threading.Lock()
@@ -346,7 +421,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         "# ---- generated settings ----------------------------------------------",
         "KS_VERSION=%s" % _q(version)] + settings + [
         "declare -A KS_FILES=()",
-    ]
+    ] + window_file_lines(host)
     if folder:
         lines += ['KS_BUNDLE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")',
                   "KS_STACK_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_CLI,
@@ -392,6 +467,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += watchdog_lines()
     lines += journal_lines()
     lines += motd_lines()
+    lines += window_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
@@ -405,7 +481,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     post = (host.cfg.get("post_script") or "").rstrip("\n")
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
-    lines += ["}", "", "ks_main \"$@\"", ""]
+    # its maintenance window: alone (the machine agent, after a stack of its pieces), and after every apply
+    lines += ["}", "", "if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi",
+              "ks_main \"$@\"", "ks_update_window", ""]
     data.append("post %s" % post)
     out = "\n".join(lines)
     # each part as one JSON string: a value with a line break in it stays one part

@@ -125,15 +125,37 @@ machines).
 | coreos-ram | a new ISO from `kiwi-server build`, booted (by hand for now) | the boot from it is the update, `watch` applies the role again; containers update in the maintenance window as everywhere |
 
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
-off.
+off. Every apply brings a changed window to the machine: its reboot timer (or
+Zincati's settings) and the script that reboots it are written anew, and the
+timer is off while updates are. A machine whose disk waits at boot for a Tang
+server someone forwards keeps its timer off either way.
 
-Two things keep a reboot from taking a machine away:
+What keeps a reboot from taking a machine away:
 
 - **No reboot while the disk could not be unlocked again.** A machine whose disk
-  is unlocked by Tang servers asks them before it reboots for updates. When too
-  few answer, it does not reboot, says so in its journal, and tries again in
-  the next maintenance window. Without this a machine reboots into a locked disk
-  on the night the machine with its Tang server is off.
+  is unlocked by Tang servers asks them before it reboots for updates, every 30
+  seconds for up to 30 minutes. When too few answer, it does not reboot, says so
+  in its journal, and tries again in the next maintenance window. Without this a
+  machine reboots into a locked disk on the night the machine with its Tang
+  server is off.
+- **Not in the same hour as its Tang servers.** A machine whose disk is unlocked
+  by Tang servers starts its maintenance window 30 minutes after the windows of
+  the machines that run them end, where the windows overlap. With the usual
+  Sunday from 03:30 for 90 minutes, the machine with the Tang server reboots from
+  03:30 and the machines it unlocks from 05:30. Only as many need to be up as its
+  Clevis binding asks for (`unlock.threshold`). Past midnight the window moves
+  into the next day. A machine that runs a Tang server and whose own disk other
+  Tang servers unlock is placed after those first. The machine's page and Kiwi
+  Server show the window it keeps, and its ⓘ names the machine it waits for.
+  An `updates.time` set on the machine itself is kept as it is. When that window
+  overlaps, `kiwi-server validate`, the machine's Settings and Kiwi Server warn.
+  Two machines that unlock each other's disks keep their times, with the same
+  warning; an `updates.time` of its own for one of them settles it.
+- **Not in the middle of a backup.** While the machine's nightly backup, its
+  restore test or a backup server's offsite copy runs, the reboot waits, until
+  the window's end at the latest. Then the machine's page says which job held
+  it, and the next window reboots it without waiting for backups: an offsite
+  copy goes on where it stopped, a backup and a restore test try again later.
 - **A power cut.** When the power comes back every machine starts at once, and a
   machine whose disk is unlocked by a Tang server may start before the machine that
   runs the Tang server. It waits and asks again every few seconds, for as long as it

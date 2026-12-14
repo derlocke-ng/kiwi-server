@@ -9,6 +9,7 @@ ContainerName=km-vpn-client
 Network=knet-master.network
 IP=172.64.0.2
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 AddCapability=NET_ADMIN
 Sysctl=net.ipv4.ip_forward=1
 Sysctl=net.ipv4.tcp_mtu_probing=1

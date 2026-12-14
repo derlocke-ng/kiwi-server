@@ -9,6 +9,7 @@ ContainerName=kn-sftp
 Network=knet-node.network
 IP=172.128.0.251
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 AddHost=m1.home:172.128.0.5
 AddHost=pihole.m1.home:172.128.0.5
 AddHost=dl.m1.home:172.128.0.5

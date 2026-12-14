@@ -26,6 +26,8 @@ services:
     - net.ipv4.tcp_mtu_probing=1
     - net.ipv4.tcp_base_mss=1024
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     oom_score_adj: -500
     logging:
       driver: json-file
@@ -46,6 +48,8 @@ services:
     - 80:80
     - 443:443
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     oom_score_adj: -500
     healthcheck:
       test:

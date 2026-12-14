@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # kiwi-stack — run the stack kiwi-server put on this machine.
 #   kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart
+#   kiwi-stack update --go-back NAME | --forget NAME   back to the image an update kept for NAME; or forget its note
 #   kiwi-stack held               restart now what a change left for the update window
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
@@ -331,15 +332,439 @@ own_dns() { # on|off
     fi
     systemctl restart systemd-resolved 2>/dev/null || true
 }
-verify() {
+# The health checks of the containers themselves (backlog 11): verify waits until they say healthy, and an update checks
+# each container that got a new image. Going back to the image it had is the container's own choice (the label
+# kiwi.update.go-back=true): a part with data never moves by itself. Both runtimes answer the same templates.
+ctr() { if [[ $STACK_RUNTIME == podman ]]; then podman "$@"; else docker "$@"; fi; }
+# STATE|HEALTH|START INTERVAL RETRIES (ns)|ID|STARTED|NETWORK|ERROR: HEALTH is healthy, unhealthy or starting, empty
+# without a check; STARTED in seconds (podman) or as docker writes it; NETWORK is container:ID for one in another's
+# network; ERROR what the runtime said when it could not start it
+LOOK='{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{with .Config.Healthcheck}}{{printf "%d %d %d" .StartPeriod .Interval .Retries}}{{end}}|{{.Id}}|'
+look() {
+    local started='{{.State.StartedAt}}'
+    if [[ $STACK_RUNTIME == podman ]]; then started='{{.State.StartedAt.Unix}}'; fi
+    ctr container inspect -f "$LOOK$started|{{.HostConfig.NetworkMode}}|{{.State.Error}}" "$1" 2>/dev/null
+}
+epoch() { if [[ $1 =~ ^[0-9]+$ ]]; then echo "$1"; elif [[ -n $1 ]]; then date -d "$1" +%s 2>/dev/null || true; fi; }
+image_id() { local id; id=$(ctr image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1; [[ -n $id ]] || return 1; echo "${id#sha256:}"; }
+runs_image() { local id; id=$(ctr container inspect -f '{{.Image}}' "$1" 2>/dev/null || true); echo "${id#sha256:}"; }
+# how long a container's own check may take to decide: its start period and as many intervals as it may fail (where it
+# sets none, both runtimes' defaults: 30 s, 3 times), and a little; KS_HEALTH_DEFAULT when that cannot be read
+health_bound() {   # "START INTERVAL RETRIES", in ns
+    local s='' i='' r=''
+    read -r s i r <<<"$1" || true
+    if ! [[ $s =~ ^[0-9]+$ && $i =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]]; then echo "${KS_HEALTH_DEFAULT:-120}"; return 0; fi
+    (( i > 0 )) || i=30000000000
+    (( r > 0 )) || r=3
+    echo $(( (s + i * r) / 1000000000 + 10 ))
+}
+health_said() {   # NAME: the last thing its health check said, on one short line
+    local said
+    said=$(ctr container inspect -f '{{if .State.Health}}{{range .State.Health.Log}}{{printf "%q" .Output}}{{"\n"}}{{end}}{{end}}' "$1" 2>/dev/null \
+           | grep -v '^""$' | tail -n 1 || true)
+    said=${said#\"}; said=${said%\"}; said=${said//\\n/ }; said=${said//\\t/ }; said=${said//\\\"/\"}
+    said=$(tr -s ' ' <<<"$said"); said=${said# }; said=${said% }
+    printf '%s' "${said:0:100}"
+}
+# Waits until each NAME is well, KS_HEALTH_WAIT seconds at most (300), and no container longer than that: it runs, and
+# where it has a health check of its own, that says healthy. "starting" is waited for as long as its own check may
+# take; "unhealthy" is not. A check that runs seldom (Tang's: every 5 minutes) is asked once at once (podman). MODE:
+#   verify  one without a check that runs is well
+#   now     one look, nothing waited for (status): one still starting is named, and is no fault
+#   update  on a new image: a restart counts too, and one without a check must stay up KS_UPDATE_SETTLE s (30); one
+#           that never ran on it is "never": its restart failed (NEVER_RAN), the runtime says why it could not start it,
+#           it is there and never started, or it is the container from before the update and its unit failed. Not one
+#           that is only gone: podman removes a container that ran (a migration, then a crash) and stopped; docker does
+#           not, so there gone means it was never made
+# A container in another's network goes and comes with that one (BindsTo): such a restart is that one's, not its own.
+# Prints "NAME WHY ID [DETAIL]" for each that is not well, WHY one of unhealthy, slow, starting, down, never,
+# restarting, ID the container's at the last look (- when there is none).
+declare -A NEVER_RAN=() WAS_LIFE=()
+never_ran() {   # NAME STATE ID STARTED ERROR   (as wait_well saw it, not running)
+    [[ -n ${NEVER_RAN[$1]:-} || -n $5 ]] && return 0
+    if [[ $2 == gone ]]; then [[ $STACK_RUNTIME == docker ]]; return; fi
+    [[ $4 =~ ^[0-9]+$ && $4 != 0 ]] || return 0                         # there, and never started
+    [[ $STACK_RUNTIME == podman && "$3 $4" == "${WAS_LIFE[$1]:-}" ]] && systemctl is-failed -q "$1.service" 2>/dev/null
+}
+wait_well() {   # MODE NAME...
+    local mode=$1 cap=${KS_HEALTH_WAIT:-300} step=${KS_HEALTH_STEP:-5} settle=${KS_UPDATE_SETTLE:-30} waited=0
+    local name st hs cfg id started net err life n iv left=("${@:2}") next=() bad=0
+    local -A due=() first=() netof=() long=() asked=()
+    [[ $mode == now ]] && cap=0
+    (( step > 0 )) || step=1
+    while (( ${#left[@]} )); do
+        next=()
+        for name in "${left[@]}"; do
+            st='' hs='' cfg='' id='' started='' net='' err=''
+            IFS='|' read -r st hs cfg id started net err <<<"$(look "$name" || true)" || true
+            [[ -n $st ]] || st=gone
+            life="$id $started"
+            started=$(epoch "$started"); id=${id:--}
+            if [[ $st == running && -z ${first[$name]:-} ]]; then
+                first[$name]=$life netof[$name]=$net
+                if [[ -n $hs ]]; then n=$(health_bound "$cfg")
+                elif [[ $mode == update ]]; then n=$(( waited + settle ))
+                else n=0; fi
+                if (( n > cap )); then n=$cap; long[$name]=1; fi
+                due[$name]=$n
+            fi
+            n=${due[$name]:-${KS_HEALTH_DEFAULT:-120}}      # (not seen running yet)
+            (( n <= cap )) || n=$cap
+            if [[ $st != running ]]; then
+                if (( waited < n )); then next+=("$name"); continue; fi
+                if [[ $mode == update && -z ${first[$name]:-} ]] && never_ran "$name" "$st" "$id" "$started" "$err"; then
+                    echo "$name never $id $st"      # it never ran on its new image: nothing of it can have changed data
+                else
+                    echo "$name down $id $st"
+                fi
+                bad=1
+                continue
+            fi
+            if [[ $life != "${first[$name]}" ]]; then
+                if [[ $net == container:* && $net != "${netof[$name]}" ]]; then first[$name]=$life netof[$name]=$net
+                elif [[ $mode == update ]]; then echo "$name restarting $id"; bad=1; continue; fi
+            fi
+            if [[ $hs == starting && $STACK_RUNTIME == podman && $mode != now && -z ${asked[$name]:-} ]]; then
+                iv=''; read -r _ iv _ <<<"$cfg" || true
+                if [[ $iv =~ ^[0-9]+$ ]] && (( iv > 60000000000 )); then
+                    asked[$name]=1
+                    podman healthcheck run "$name" >/dev/null 2>&1 || true
+                    IFS='|' read -r _ hs _ <<<"$(look "$name" || true)" || true
+                fi
+            fi
+            case $hs in
+                healthy) ;;
+                unhealthy) echo "$name unhealthy $id"; bad=1 ;;
+                '') if [[ $mode == update ]] && (( waited < n )); then next+=("$name"); fi ;;
+                *)  if (( waited < n )); then next+=("$name")
+                    elif [[ $mode == now || -n ${long[$name]:-} ]]; then echo "$name starting $id $waited"     # its own time is not over
+                    else echo "$name slow $id $waited"; bad=1; fi ;;
+            esac
+        done
+        left=("${next[@]}")
+        (( ${#left[@]} )) || break
+        sleep "$step"
+        waited=$(( waited + step ))
+    done
+    return "$bad"
+}
+# What updates found, for kiwi-server to read: "NAME REF NEW OLD WHEN KIND WHY", one line per container.
+#   back  it went back from the image NEW to OLD, and REF (the image name the stack uses) points at OLD again: a
+#         restart, a reboot and the next apply start OLD. NEW is not taken again while the registry has it.
+#   kept  it was not well on NEW and stays on it; OLD is kept on the machine (KEEP_TAG) for `update --go-back NAME`
+#   moved it runs NEW, but its image name points at OLD again (podman put it back for another container of that name):
+#         it starts OLD at its next start
+WENT_BACK=${KS_WENT_BACK:-/var/lib/kiwi-server/update-went-back}
+KEEP_TAG=localhost/kiwi-stack-before
+GOBACK_LABEL='{{index .Config.Labels "kiwi.update.go-back"}}'
+declare -A WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=()
+UPDATE_RC=0      # the update's exit: not 0 when it failed, or left a container that is not well
+note_of() { awk -v n="$1" '$1 == n' "$WENT_BACK" 2>/dev/null | head -n 1; }
+note_write() {   # NAME REF NEW OLD KIND WHY...: in place of the note NAME had
+    mkdir -p "${WENT_BACK%/*}"
+    { awk -v n="$1" '$1 != n' "$WENT_BACK" 2>/dev/null || true; echo "$1 $2 $3 $4 $(date -u +%FT%TZ) $5 ${*:6}"; } > "$WENT_BACK.new"
+    mv -f "$WENT_BACK.new" "$WENT_BACK"
+}
+went_back_drop() {   # NAME: its note goes, and with a kept one the tag that kept the old image
+    [[ -s $WENT_BACK ]] || return 0
+    local kind
+    kind=$(note_of "$1" | awk '{print $6}')
+    awk -v n="$1" '$1 != n' "$WENT_BACK" > "$WENT_BACK.new" || true
+    if [[ -s $WENT_BACK.new ]]; then mv -f "$WENT_BACK.new" "$WENT_BACK"; else rm -f "$WENT_BACK.new" "$WENT_BACK"; fi
+    if [[ $kind == kept ]]; then ctr rmi "$KEEP_TAG:$1" >/dev/null 2>&1 || true; fi
+    return 0
+}
+remember_images() {   # [NAME...]: before an update, each running container's image, its image name, health and choice
+    local s id ref gb hs seen cid started n r old kind line lines=() field='{{.Config.Image}}'
+    [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
+    if (( $# == 0 )); then WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() WAS_LIFE=() NEVER_RAN=(); set -- $STACK_SERVICES; fi
+    for s in "$@"; do
+        id='' ref='' gb='' hs=''
+        IFS='|' read -r id ref gb <<<"$(ctr container inspect -f "{{.Image}}|$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        id=${id#sha256:}
+        [[ -n $id && -n $ref ]] || continue
+        seen=$(look "$s") || continue      # (a runtime that cannot show its health: not judged, as before)
+        IFS='|' read -r _ hs _ cid started _ <<<"$seen" || true
+        WAS_IMAGE[$s]=$id WAS_REF[$s]=$ref WAS_GOOD[$s]=$id WAS_GOBACK[$s]=$gb WAS_HEALTH[$s]=$hs
+        WAS_LIFE[$s]="${cid:--} $(epoch "$started")"
+    done
+    # one an earlier update kept on its new image: to go back is to the image it had before that one
+    [[ -s $WENT_BACK ]] || return 0
+    mapfile -t lines < "$WENT_BACK"
+    for line in "${lines[@]}"; do
+        read -r n r _ old _ kind _ <<<"$line" || continue
+        if [[ $kind == kept && ${WAS_REF[$n]:-} == "$r" ]]; then WAS_GOOD[$n]=$old; fi
+    done
+    return 0
+}
+moved() {   # the remembered containers that run another image now (or are gone, and their name points elsewhere)
+    local s id
+    for s in "${!WAS_IMAGE[@]}"; do
+        id=$(runs_image "$s")
+        [[ -n $id ]] || id=$(image_id "${WAS_REF[$s]}" || true)
+        if [[ -n $id && $id != "${WAS_IMAGE[$s]}" ]]; then echo "$s"; fi
+    done | LC_ALL=C sort
+}
+went_back_tidy() {   # the notes that no longer say anything go
+    [[ -s $WENT_BACK ]] || return 0
+    local n r new kind line seen st hs started lines=()
+    mapfile -t lines < "$WENT_BACK"
+    for line in "${lines[@]}"; do
+        read -r n r new _ _ kind _ <<<"$line" || continue
+        if [[ " $STACK_SERVICES " != *" $n "* ]]; then went_back_drop "$n"; continue; fi          # the stack no longer has it
+        if [[ -n ${WAS_REF[$n]:-} && ${WAS_REF[$n]} != "$r" ]]; then went_back_drop "$n"; continue; fi   # another image name now
+        # moved: it has started the image its name points at since, or runs another one
+        if [[ $kind == moved ]]; then
+            if [[ $(runs_image "$n") != "$new" ]]; then went_back_drop "$n"; fi
+            continue
+        fi
+        # kept on its new image, and well there by now (it only took longer): healthy, or without a check up longer than
+        # the settle time without a restart: nothing to go back for, and the old image may go
+        [[ $kind == kept ]] || continue
+        seen=$(look "$n") || continue
+        IFS='|' read -r st hs _ _ started _ <<<"$seen" || true
+        started=$(epoch "$started")
+        [[ $st == running && $(runs_image "$n") == "$new" ]] || continue
+        if [[ $hs == healthy ]] || { [[ -z $hs && $started =~ ^[0-9]+$ ]] && (( $(date +%s) - started >= ${KS_UPDATE_SETTLE:-30} )); }; then
+            went_back_drop "$n"
+        fi
+    done
+    return 0
+}
+# REF was just pulled. Where a note says a container went back from the image REF points at now, REF points at the image
+# it had again (0: nothing restarts). Only with `complete` (the pull went through; one cut short says nothing more):
+# another image, those notes go and it is tried (1); the image the container went back to, the registry no longer has
+# the one it went back from, and the note goes. Matched by the image name, not the container: several may share it.
+held_back() {   # REF [complete]
+    local n r bad old when kind line now held=1 lines=()
+    [[ -s $WENT_BACK ]] || return 1
+    now=$(image_id "$1" || true)
+    [[ -n $now ]] || return 1
+    mapfile -t lines < "$WENT_BACK"
+    for line in "${lines[@]}"; do
+        read -r n r bad old when kind _ <<<"$line" || continue
+        [[ $r == "$1" && $kind == back ]] || continue
+        if [[ $now == "$bad" ]]; then
+            if ctr tag "$old" "$1" >/dev/null 2>&1; then
+                echo "update: $n stays on ${old:0:12}: the registry still has ${bad:0:12}, which went back ($when)"
+                held=0
+                continue
+            fi
+            echo "update: $n: the image it went back to is gone; ${bad:0:12} is tried again"
+            went_back_drop "$n"
+        elif [[ ${2:-} != complete ]]; then
+            continue
+        elif [[ $now == "$old" ]]; then
+            echo "update: $n: the registry no longer has ${bad:0:12}, which it went back from: its note goes"
+            went_back_drop "$n"
+        else
+            echo "update: $n: a newer image than ${bad:0:12} came; it is tried"
+            went_back_drop "$n"
+        fi
+    done
+    return "$held"
+}
+keep_back() {   # [complete]: after a pull of every image, each image name a note holds back
+    [[ -s $WENT_BACK ]] || return 0
+    local r refs=()
+    mapfile -t refs < <(awk '$6 == "back" {print $2}' "$WENT_BACK" | sort -u)
+    for r in "${refs[@]}"; do held_back "$r" "${1:-}" || true; done
+    return 0
+}
+# NAME: its own choice (kiwi.update.go-back=true), and the choice of every container on the machine that uses its image
+# name, running or not: going back re-tags the name, and each of them starts the old image from then on
+may_go_back() {
+    local s ref gb field='{{.Config.Image}}' all=()
+    [[ ${WAS_GOBACK[$1]:-} == true ]] || return 1
+    [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
+    for s in "${!WAS_REF[@]}"; do
+        if [[ ${WAS_REF[$s]} == "${WAS_REF[$1]}" && ${WAS_GOBACK[$s]:-} != true ]]; then return 1; fi
+    done
+    mapfile -t all < <(ctr ps -a --format '{{.Names}}' 2>/dev/null || true)
+    for s in "${all[@]}"; do
+        [[ -n $s ]] || continue
+        ref='' gb=''
+        IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        if [[ $ref == "${WAS_REF[$1]}" && $gb != true ]]; then return 1; fi
+    done
+    return 0
+}
+# NAME never ran on its new image. Its image name goes back only when no other container of that name moves with it
+# against its choice: each never ran on the new image either (NEVER_NOW) or carries the label. Prints the first that
+# would move (0), else nothing (1)
+declare -A NEVER_NOW=()
+name_held() {   # NAME
+    local s ref gb field='{{.Config.Image}}' all=()
+    [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
+    mapfile -t all < <({ printf '%s\n' "${!WAS_REF[@]}"; ctr ps -a --format '{{.Names}}' 2>/dev/null || true; } | LC_ALL=C sort -u)
+    for s in "${all[@]}"; do
+        [[ -n $s && $s != "$1" && -z ${NEVER_NOW[$s]:-} ]] || continue
+        ref='' gb=''
+        IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        if [[ -z $ref ]]; then ref=${WAS_REF[$s]:-} gb=${WAS_GOBACK[$s]:-}; fi
+        if [[ $ref == "${WAS_REF[$1]:-}" && $gb != true ]]; then echo "$s"; return 0; fi
+    done
+    return 1
+}
+# Back to the image NAME had (WAS_GOOD): its image name points at it again, and on podman the containers of that image
+# that run the new one restart (docker: compose up, once for all of them)
+go_back() {   # NAME WHY [NEW]   (NEW: the image it was not well on; else the one its image name points at)
+    local name=$1 why=$2 ref=${WAS_REF[$1]:-} good=${WAS_GOOD[$1]:-} new=${3:-} s
+    [[ -n $new ]] || new=$(image_id "$ref" || true)
+    if [[ -z $ref || -z $good || $ref == *@* ]] || ! ctr tag "$good" "$ref" >/dev/null 2>&1; then
+        echo "update: $name is $why on its new image, and the one it had cannot be put back — kiwi-stack logs $name" >&2
+        return 1
+    fi
+    went_back_drop "$name"      # (a kept one: the image it had is the name's own now)
+    note_write "$name" "$ref" "$new" "$good" back "$why"
+    echo "went back: $name ${new:0:12} $why, ${good:0:12} restored"
+    logger -t kiwi-stack "went back: $name ${new:0:12} $why, ${good:0:12} restored" 2>/dev/null || true
+    [[ $STACK_RUNTIME == podman ]] || return 0
+    for s in "${!WAS_REF[@]}"; do      # (another of that image name restarts here only by its own choice; else at its next start)
+        if [[ ( $s == "$name" || ( ${WAS_REF[$s]} == "$ref" && ${WAS_GOBACK[$s]:-} == true ) ) && $(runs_image "$s") != "$good" ]]; then
+            systemctl restart "$s.service" </dev/null || true
+        fi
+    done
+    return 0
+}
+keep_new() {   # NAME WHY [NEW [HELD_BY]]: not well on its new image, and it stays on it; the one it had is kept for a go-back
+    local name=$1 why=$2 ref=${WAS_REF[$1]:-} good=${WAS_GOOD[$1]:-} new=${3:-} said
+    [[ -n $new ]] || new=$(runs_image "$name"); [[ -n $new ]] || new=$(image_id "$ref" || true)
+    said="update: $name is $why on its new image ${new:0:12}"
+    if [[ -n ${4:-} ]]; then        # it never ran, and its image name stays where it is for another container
+        why="never started; $4 uses the same image name and keeps data"
+        said="update: $name never started on its new image ${new:0:12}; not put back: $4 uses the same image name and keeps data"
+    fi
+    if [[ -n $good && $good != "$new" ]] && ctr tag "$good" "$KEEP_TAG:$name" >/dev/null 2>&1; then
+        note_write "$name" "$ref" "$new" "$good" kept "$why"
+        said+="; old image ${good:0:12} kept for a manual go-back (kiwi-stack update --go-back $name)"
+    else
+        said+=" — kiwi-stack logs $name"
+    fi
+    echo "$said" >&2
+    logger -t kiwi-stack "$said" 2>/dev/null || true
+}
+check_updated() {   # NAME...: the containers an update moved to a new image are well, or go back (their choice), or stay
+    local name why detail held line lines=() back=() new=()
+    local -A sick=() now=()
+    for name in "$@"; do      # (one not remembered before the update, its image unknown: not judged, as before)
+        if [[ -n ${WAS_IMAGE[$name]:-} ]]; then new+=("$name"); fi
+    done
+    (( ${#new[@]} )) || return 0
+    echo "update: new images for ${new[*]}: waiting until they are well"
+    mapfile -t lines < <(wait_well update "${new[@]}")
+    NEVER_NOW=()
+    for line in "${lines[@]}"; do      # (the image each runs, before one going back re-tags a name others share)
+        read -r name why _ <<<"$line" || continue
+        now[$name]=$(runs_image "$name"); [[ -n ${now[$name]} ]] || now[$name]=$(image_id "${WAS_REF[$name]}" || true)
+        if [[ $why == never ]]; then NEVER_NOW[$name]=1; fi
+    done
+    for line in "${lines[@]}"; do
+        read -r name why _ detail <<<"$line" || continue
+        sick[$name]=1
+        # it never ran on the new image (it does not start): back whatever the label, nothing can have changed its data,
+        # and a machine is never left with its VPN, names or proxy down on an image that does not start
+        if [[ $why == never ]]; then
+            if held=$(name_held "$name"); then keep_new "$name" "never started" "${now[$name]:-}" "$held"; UPDATE_RC=1
+            elif go_back "$name" "never started" "${now[$name]:-}" </dev/null; then back+=("$name")
+            else UPDATE_RC=1; fi
+            continue
+        fi
+        if [[ $why == starting ]]; then
+            echo "update: $name still starting after ${detail}s, within the time its own check allows: it keeps the new image"
+            continue
+        fi
+        # unhealthy before already (a check that fails in every image): no worse now, it keeps the new image
+        if [[ ${WAS_HEALTH[$name]:-} == unhealthy && ( $why == unhealthy || $why == slow ) ]]; then
+            echo "update: $name was unhealthy before its update and still is: it keeps the new image"
+            continue
+        fi
+        case $why in
+            slow) why="still starting after ${detail}s" ;;
+            down) why="not running" ;;
+        esac
+        # one whose check never said healthy in its time (a database that still migrates) never goes back by itself
+        if [[ $why != still* ]] && may_go_back "$name"; then
+            if go_back "$name" "$why" "${now[$name]:-}" </dev/null; then back+=("$name"); else UPDATE_RC=1; fi
+        else
+            keep_new "$name" "$why" "${now[$name]:-}"
+            UPDATE_RC=1
+        fi
+    done
+    for name in "${new[@]}"; do      # well on its new image: a note that kept it there goes
+        if [[ -z ${sick[$name]:-} && $(note_of "$name" | awk '{print $6}') == kept ]]; then went_back_drop "$name"; fi
+    done
+    (( ${#back[@]} )) || return 0
+    if [[ $STACK_RUNTIME == docker ]]; then compose up --detach --remove-orphans </dev/null || UPDATE_RC=1; fi
+    mapfile -t lines < <(wait_well verify "${back[@]}")
+    for line in "${lines[@]}"; do
+        read -r name why _ <<<"$line" || continue
+        [[ $why != starting ]] || continue
+        echo "update: $name is $why on the image it had, too — kiwi-stack logs $name" >&2
+        UPDATE_RC=1
+    done
+    return 0
+}
+# An apply's verify: KS_VERIFY_SNAPSHOT holds the stack at the apply's start ("NAME ID STATE HEALTH", lib.sh
+# ks_stack_snapshot), KS_VERIFY_RESTARTED what it restarted (names; "all" when it started the whole stack). 0: this
+# container's state is not the apply's doing: it was there and not well at the start (unhealthy, starting, restarting,
+# failed), or it is the same container and the apply did not restart it. Not by the clock: a time server set at the
+# apply can step it back, and a container that restarts itself every few minutes is not the apply's
+from_before() {   # NAME ID
+    local n id st hs
+    [[ -n ${KS_VERIFY_SNAPSHOT:-} && -r $KS_VERIFY_SNAPSHOT && ${KS_VERIFY_RESTARTED:-} != all ]] || return 1
+    read -r n id st hs < <(awk -v n="$1" '$1 == n' "$KS_VERIFY_SNAPSHOT") || return 1     # (not in the stack then)
+    [[ $st != absent ]] || return 1                                                       # made or started by it
+    if [[ $st != running || $hs == unhealthy || $hs == starting ]]; then return 0; fi    # not well at its start
+    if [[ $id != "$2" || " ${KS_VERIFY_RESTARTED:-} " == *" $1 "* ]]; then return 1; fi   # it restarted it, or what it follows
+    return 0
+}
+went_back_said() {   # status: what updates found, while it stays so; first a container down on an image that never ran
+    [[ -s $WENT_BACK ]] || return 0
+    local n bad old when kind why
+    { awk '$6 == "kept" && $7 == "never"' "$WENT_BACK"; awk '!($6 == "kept" && $7 == "never")' "$WENT_BACK"; } |
+    while read -r n _ bad old when kind why; do
+        case $kind in
+            back)  echo "went back: $n ${bad:0:12} $why, ${old:0:12} restored ($when)" ;;
+            kept)  echo "not well after its update: $n ${bad:0:12} $why ($when); old image ${old:0:12} kept for kiwi-stack update --go-back $n" ;;
+            moved) echo "starts the old image at its next start: $n runs ${bad:0:12}, its image name points at ${old:0:12} ($why, $when)" ;;
+        esac
+    done
+    return 0
+}
+go_back_by_hand() {   # NAME (kiwi-stack update --go-back): to the image the note of an update kept for it
+    local n r old kind why line lines=()
+    read -r n r _ old _ kind why <<<"$(note_of "$1")" || true
+    if [[ -z ${n:-} ]]; then echo "kiwi-stack: no update kept $1 on a new image (kiwi-stack status names those)" >&2; return 1; fi
+    if [[ $kind == back ]]; then echo "$1 went back already: it runs ${old:0:12}"; return 0; fi
+    remember_images
+    WAS_REF[$1]=$r WAS_GOOD[$1]=$old
+    go_back "$1" "${why:-not well}" || return 1
+    if [[ $STACK_RUNTIME == docker ]]; then compose up --detach --remove-orphans </dev/null || return 1; fi
+    mapfile -t lines < <(wait_well verify "$1")
+    for line in "${lines[@]}"; do
+        read -r n why _ <<<"$line" || continue
+        [[ $why != starting ]] || continue
+        echo "kiwi-stack: $1 is $why on the image it had, too — kiwi-stack logs $1" >&2
+        return 1
+    done
+    return 0
+}
+forget_note() {   # NAME (kiwi-stack update --forget): the note goes; the next update takes the newest image for it
+    if [[ -z $(note_of "$1") ]]; then echo "kiwi-stack: there is no note of an update for $1" >&2; return 1; fi
+    went_back_drop "$1"
+    echo "the note for $1 is gone: the next update takes the newest image for it"
+}
+# (the end of the health part)
+verify() {   # [now]: the health checks looked at once and not waited for (status)
     # every service of the stack is running, or the names of those that are not;
     # a unit still (re)starting counts as down — a pull that cannot finish must not pass.
     # Asked again for a minute: a restarted container's network is followed by the
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
-    local s down=() asleep=() state tries=${KS_VERIFY_TRIES:-13}
+    local s down=() asleep=() up=() state tries=${KS_VERIFY_TRIES:-13}
     while :; do
-        down=() asleep=()
+        down=() asleep=() up=()
         for s in $STACK_SERVICES; do
             # stopped while nobody uses it, woken by the first who does (a game server): not down
             if [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$s ]]; then
@@ -350,10 +775,10 @@ verify() {
             [[ " ${STACK_LEASED:-} " == *" $s "* ]] && continue
             if [[ $STACK_RUNTIME == podman ]]; then
                 state=$(systemctl is-active "$s.service" 2>/dev/null || true)
-                [[ $state == active ]] || down+=("$s ($state)")
+                if [[ $state == active ]]; then up+=("$s"); else down+=("$s ($state)"); fi
             else
                 state=$(docker inspect -f '{{.State.Status}}' "$s" 2>/dev/null || echo missing)
-                [[ $state == running ]] || down+=("$s ($state)")
+                if [[ $state == running ]]; then up+=("$s"); else down+=("$s ($state)"); fi
             fi
         done
         (( ${#down[@]} && --tries > 0 )) || break
@@ -363,16 +788,26 @@ verify() {
         printf 'not running: %s\n' "${down[@]}" >&2
         return 1
     fi
-    # one that runs and says it is not well (its health check fails): named here, and no failure.
-    # An apply that changed something else must not fail for a part that hangs since yesterday;
-    # right after a restart a container is "starting", so this never names what the apply restarted
-    if [[ $STACK_RUNTIME == podman ]]; then
-        local c sick=()
-        while read -r c; do
-            [[ -n $c && " $STACK_SERVICES " == *" $c "* ]] && sick+=("$c")
-        done < <(podman ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null || true)
-        (( ${#sick[@]} == 0 )) || echo "unhealthy (it runs, and its own check fails): ${sick[*]} — kiwi-stack logs <name>" >&2
-    fi
+    # and well, where it has a health check of its own (backlog 11): "starting" is waited for, as long as its own check
+    # may take (KS_HEALTH_WAIT at most, 300 s); "unhealthy" fails, with the last thing its check said
+    # An apply asks with the stack as it was at its start (from_before): one it did not touch, or one not well already
+    # then (a part in a loop of restarts), is named and that apply goes on; one it made, started or restarted fails it
+    local line name why id detail said before sick=0 lines=()
+    if (( ${#up[@]} )); then mapfile -t lines < <(wait_well "${1:-verify}" "${up[@]}"); fi
+    for line in "${lines[@]}"; do
+        read -r name why id detail <<<"$line" || continue
+        before=''
+        if from_before "$name" "$id"; then before=", from before this apply"; fi
+        case $why in
+            starting)  echo "still starting: $name (its health check has not said healthy yet)" >&2; continue ;;
+            unhealthy) said=$(health_said "$name")
+                       echo "unhealthy$before: $name${said:+ (its check: $said)} — kiwi-stack logs $name" >&2 ;;
+            slow)      echo "not healthy after ${detail}s$before: $name (its check never said healthy) — kiwi-stack logs $name" >&2 ;;
+            *)         echo "not running$before: $name (${detail:-$why})" >&2 ;;
+        esac
+        [[ -n $before ]] || sick=1
+    done
+    (( sick == 0 )) || return 1
     if (( ${#asleep[@]} )); then
         local list
         list=$(printf '%s, ' "${asleep[@]}")
@@ -504,7 +939,7 @@ tries() {
     local out rc wait
     for wait in $KS_UPDATE_WAITS last; do
         out=$("$@" 2>&1) && rc=0 || rc=$?
-        printf '%s\n' "$out"
+        [[ -z $out ]] || printf '%s\n' "$out"
         if (( rc == 0 )); then rm -f "$POSTPONED"; return 0; fi
         grep -qiE "$REGISTRY_AWAY" <<<"$out" || return "$rc"
         [[ $wait == last ]] && break
@@ -516,28 +951,151 @@ tries() {
     echo "update postponed: a registry did not answer three times; the running containers stay; tried again in $AGAIN_IN"
     return 0
 }
-# one image at a time: pull it, restart what runs it, drop the old copy; room for one new image is enough
-update_one_by_one() {
-    local unit image state failed=()
-    while read -r unit image state; do
-        [[ $state == pending ]] || continue
-        echo "update: $image (for $unit), one at a time: the disk is nearly full"
-        if podman pull -q "$image" </dev/null >/dev/null; then
-            systemctl restart "$unit" </dev/null
-        else
-            echo "update: $image not updated: its pull failed ($unit keeps the image it has)"
-            failed+=("$image")
+# one image at a time: pull it, restart what runs it, drop the old copy; room for one new image is enough.
+# `went-back`: the disk has room, but a container went back from an image, and podman auto-update would bring that one
+# again (it asks the registry for every container that runs, with no way to leave one out): each image is pulled here
+# and compared, and the old copies are dropped at the end. A restarted container is checked before its old copy goes.
+# podman's plan (it asks the registry and pulls nothing): "UNIT IMAGE pending|false" lines into FILE
+update_plan() { podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' > "$1"; }
+update_one_by_one() {   # [went-back]   (remember_images first)
+    local why=${1:-tight} unit image state name plan now kind r rc=0 failed=() moved=() lines=() line
+    local -A pulled=()
+    plan=$(mktemp)
+    tries update_plan "$plan" || rc=$?          # (a registry away: asked again, then postponed, as the whole update is)
+    mapfile -t lines < "$plan"
+    rm -f "$plan"
+    if (( rc )); then UPDATE_RC=$rc; return 0; fi
+    for line in "${lines[@]}"; do               # the registry has the image it went back to: the other one is gone
+        read -r unit image state <<<"$line" || continue
+        [[ $state == false ]] || continue
+        read -r _ r _ _ _ kind _ <<<"$(note_of "${unit%.service}")" || true
+        if [[ ${kind:-} == back && $r == "$image" ]]; then
+            echo "update: ${unit%.service}: the registry has the image it went back to again: its note goes"
+            went_back_drop "${unit%.service}"
         fi
-        podman image prune -f </dev/null >/dev/null
-    done < <(podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' 2>/dev/null)
+    done
+    for line in "${lines[@]}"; do
+        read -r unit image state <<<"$line" || continue
+        [[ $state == pending ]] || continue
+        name=${unit%.service}
+        if [[ $why == tight ]]; then echo "update: $image (for $unit), one at a time: the disk is nearly full"; fi
+        if [[ -z ${pulled[$image]:-} ]]; then
+            if podman pull -q "$image" </dev/null >/dev/null; then
+                if held_back "$image" complete </dev/null; then pulled[$image]=held; else pulled[$image]=new; fi
+            else
+                echo "update: $image not updated: its pull failed ($unit keeps the image it has)"
+                failed+=("$image"); pulled[$image]=failed
+            fi
+        fi
+        now=$(image_id "$image" || true)
+        if [[ ${pulled[$image]} == new && ( -z $now || $(runs_image "$name") != "$now" ) ]]; then
+            if ! systemctl restart "$unit" </dev/null; then UPDATE_RC=1; NEVER_RAN[$name]=1; fi   # (judged below: it never ran)
+            if [[ $why == tight ]]; then check_updated "$name" </dev/null; else moved+=("$name"); fi
+        fi
+        if [[ $why == tight ]]; then podman image prune -f </dev/null >/dev/null 2>&1 || true; fi
+    done
+    if (( ${#moved[@]} )); then check_updated "${moved[@]}"; fi
+    if [[ $why != tight ]]; then podman image prune -f >/dev/null 2>&1 || true; fi
     mkdir -p "${NOT_UPDATED%/*}"
     if (( ${#failed[@]} )); then
         printf '%s\n' "${failed[@]}" > "$NOT_UPDATED"
         again_later
     else
-        rm -f "$NOT_UPDATED" "$POSTPONED"
+        update_done
     fi
     return 0
+}
+# The update (the weekly timer, kiwi-server's apply --update, the page): newer images, and the containers that got one
+# restarted; each of those is checked before the old copies go (check_updated)
+update_podman() {
+    local rc=0 m=() out n
+    if [[ ${STACK_AUTO_UPDATE:-registry} != registry ]]; then
+        echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
+        return 0
+    fi
+    remember_images
+    went_back_tidy
+    if tight; then podman image prune -f >/dev/null 2>&1 || true; update_one_by_one; return 0; fi
+    if awk '$6 == "back" {f = 1} END {exit !f}' "$WENT_BACK" 2>/dev/null; then update_one_by_one went-back; return 0; fi
+    # podman puts the old image back by itself when a unit does not start on the new one (it never ran on it: nothing
+    # can have changed data): "rolled back" in its report (a word podman writes with a space)
+    out=$(mktemp)
+    tries podman auto-update --format '{{.Unit}}|{{.Image}}|{{.Updated}}' > "$out" || rc=$?
+    cat "$out"
+    mapfile -t m < <(awk -F'|' '$3 ~ /rolled.back/ {sub(/\.service$/, "", $1); print $1}' "$out" | LC_ALL=C sort -u)
+    rm -f "$out"
+    for n in "${m[@]}"; do rolled_back "$n"; done
+    if (( rc )); then UPDATE_RC=$rc; else update_done; fi
+    mapfile -t m < <(moved)
+    check_updated "${m[@]}"
+    podman image prune -f >/dev/null 2>&1 || true
+}
+# podman put the old image back for NAME by itself. The new one is noted as one NAME went back from (not taken again while
+# the registry has it, as after a go-back): its ID is learnt by pointing the name at it a moment (its layers are here).
+# Another container of that image name that runs the new one starts the old one at its next start: said, and noted
+rolled_back() {   # NAME
+    local name=$1 ref=${WAS_REF[$1]:-} old=${WAS_IMAGE[$1]:-} bad='' s
+    UPDATE_RC=1
+    echo "update: $name did not start on its new image: podman put the old one back" >&2
+    [[ -n $ref && -n $old && $ref != *@* ]] || return 0
+    if podman pull -q "$ref" </dev/null >/dev/null 2>&1; then bad=$(image_id "$ref" || true); fi
+    podman tag "$old" "$ref" >/dev/null 2>&1 || true
+    [[ -n $bad && $bad != "$old" ]] || return 0
+    note_write "$name" "$ref" "$bad" "$old" back "never started"
+    for s in "${!WAS_REF[@]}"; do
+        if [[ $s != "$name" && ${WAS_REF[$s]} == "$ref" && $(runs_image "$s") == "$bad" ]]; then
+            note_write "$s" "$ref" "$bad" "$old" moved "podman put the name back for $name"
+            echo "update: $s runs ${bad:0:12} and starts ${old:0:12} at its next start: podman put the name back for $name" >&2
+        fi
+    done
+    return 0
+}
+update_docker() {
+    local m=() rc=0
+    remember_images
+    went_back_tidy
+    if [[ ${STACK_AUTO_UPDATE:-registry} == registry ]]; then
+        tries compose pull || rc=$?
+        # an image name a note holds back points at the image it had again, also after a pull cut short
+        if (( rc == 0 )) && [[ ! -e $POSTPONED ]]; then keep_back complete; else keep_back; fi
+        if (( rc )); then UPDATE_RC=$rc; return 0; fi      # (a pull that failed starts nothing, as before)
+        update_done
+    else
+        rm -f "$POSTPONED" "$NOT_UPDATED"
+    fi
+    compose up --detach --remove-orphans </dev/null || { echo "update: not every container started: each is checked" >&2; UPDATE_RC=1; }
+    mapfile -t m < <(moved)
+    check_updated "${m[@]}"
+}
+# One at a time with an apply: kiwi-server's apply over SSH and its machine agent take this lock, and an apply that
+# restarts a container while an update watches it would read as that container's restart. Waits as they do (15 min)
+APPLY_LOCK=${KS_APPLY_LOCK:-/run/kiwi-apply.lock}
+apply_lock() {   # again|once: again, the update is tried again later (6 h) when the lock does not come
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 8>"$APPLY_LOCK" || return 0
+    if flock -w "${KS_APPLY_LOCK_WAIT:-900}" 8; then return 0; fi
+    if [[ ${1:-} == again ]]; then
+        echo "kiwi-stack: something has applied on this machine for 15 minutes: the update is tried again later" >&2
+        again_later
+    else
+        echo "kiwi-stack: something has applied on this machine for 15 minutes: try again when it is done" >&2
+    fi
+    return 1
+}
+UPDATE_USAGE="usage: kiwi-stack update [--go-back NAME | --forget NAME]"
+update_verb() {   # [--go-back NAME | --forget NAME]
+    case ${1:-} in
+        '') ;;
+        --go-back|--forget) [[ -n ${2:-} ]] || { echo "$UPDATE_USAGE" >&2; exit 1; } ;;
+        *) echo "$UPDATE_USAGE" >&2; exit 1 ;;
+    esac
+    case ${1:-} in
+        --go-back) apply_lock once || exit 75; go_back_by_hand "$2" || UPDATE_RC=1; return 0 ;;
+        --forget) apply_lock once || exit 75; forget_note "$2" || exit 1; exit 0 ;;
+    esac
+    backup_first || exit 1          # (before the lock: a long backup does not hold an apply back)
+    apply_lock again || exit 75     # (75: kiwi-stack-update.service counts it as done; it runs again in 6 h)
+    if [[ $STACK_RUNTIME == podman ]]; then update_podman; else update_docker; fi
 }
 if [[ $STACK_RUNTIME == podman ]]; then
     case "${1:-}" in
@@ -547,18 +1105,15 @@ if [[ $STACK_RUNTIME == podman ]]; then
                  systemctl start kiwi-stack.target; mesh_route; own_dns on ;;
         stop)    own_dns off; host_units stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
         restart) "$0" stop; "$0" start ;;
-        update)  backup_first || exit 1
-                 if [[ ${STACK_AUTO_UPDATE:-registry} != registry ]]; then echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
-                 elif tight; then podman image prune -f >/dev/null; update_one_by_one
-                 else tries podman auto-update || exit $?; update_done; podman image prune -f >/dev/null; fi; mesh_route; host_units restart --no-block ;;
-        status)  podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify || true ;;
+        update)  update_verb "${@:2}"; mesh_route; host_units restart --no-block; exit "$UPDATE_RC" ;;
+        status)  went_back_tidy; went_back_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
         verify)  verify ;;
         logs)    if [[ -n ${2:-} ]]; then journalctl -f -u "$2.service"; else mapfile -t u < <(units); journalctl -f "${u[@]/#/-u}"; fi ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 else
     case "${1:-}" in
@@ -566,15 +1121,14 @@ else
         up)      vpn_endpoint || true; compose up --detach --remove-orphans; mesh_route; own_dns on ;;
         stop)    own_dns off; host_units stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
-        update)  backup_first || exit 1
-                 if [[ ${STACK_AUTO_UPDATE:-registry} == registry ]]; then tries compose pull || exit $?; update_done; else rm -f "$POSTPONED" "$NOT_UPDATED"; fi; compose up --detach --remove-orphans; mesh_route; docker image prune -f >/dev/null; host_units restart --no-block ;;
-        status)  compose ps; unit_status; verify || true ;;
+        update)  update_verb "${@:2}"; mesh_route; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
+        status)  went_back_tidy; went_back_said; compose ps; unit_status; verify now || true ;;
         verify)  verify ;;
         logs)    compose logs --follow "${@:2}" ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 fi

@@ -2295,7 +2295,8 @@ _STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS
 # and the lines of its maintenance window, its OS updates and its security baseline: their own small steps after every
 # apply (roles.window_lines, os_updates_lines, baseline_lines), so a window moved after its Tang servers' machines'
 # (windows.py), updates switched on or off, or `firewall: false`, runs those steps, not the whole role
-_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW|APT)\[|KS_WINDOW_(?:TIMER|ON|UPDATES)=|KS_BASELINE_[A-Z]+=).*$\n?", re.M)
+_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW|APT)\[|KS_WINDOW_(?:TIMER|ON|UPDATES|ORDER)=|KS_BASELINE_[A-Z]+=).*$\n?",
+                           re.M)
 
 
 def _system_print(script):

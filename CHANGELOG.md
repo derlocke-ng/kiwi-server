@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Kiwi shows a machine's Install media and Inspect**: Kiwi 0.1.270 draws the page's file part and fetches install media itself, so the two ⋮ entries are no longer left out for it.
+
 ## 2.360.0 — saves as changes, a short command line, Inspect on the page
 
 - **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,

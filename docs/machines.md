@@ -130,6 +130,13 @@ Zincati's settings) and the script that reboots it are written anew, and the
 timer is off while updates are. A machine whose disk waits at boot for a Tang
 server someone forwards keeps its timer off either way.
 
+Every apply also brings `updates.enabled` itself, as an install would have
+set it. On Debian and Armbian, updates switched on after an install with them
+off install unattended-upgrades and write its settings
+(`/etc/apt/apt.conf.d/20auto-upgrades` and `52kiwi-updates`). Switched off,
+unattended-upgrades stays installed, and `20auto-upgrades` tells it not to
+run. On uCore, `rpm-ostreed-automatic.timer` is switched on or off with them.
+
 What keeps a reboot from taking a machine away:
 
 - **No reboot while the disk could not be unlocked again.** A machine whose disk
@@ -147,10 +154,18 @@ What keeps a reboot from taking a machine away:
   into the next day. A machine that runs a Tang server and whose own disk other
   Tang servers unlock is placed after those first. The machine's page and Kiwi
   Server show the window it keeps, and its ⓘ names the machine it waits for.
+  The machines on the way to a Tang server count the same. One is the master
+  whose Tang port forward passes the Tang port on to a Tang server at home, for
+  a machine at another site ([security](security.md)). The other is the control
+  node, where it opens the tunnel to a Tang server for a machine and the Tang
+  server's own machine does not (`unlock.openers`).
   An `updates.time` set on the machine itself is kept as it is. When that window
   overlaps, `kiwi-server validate`, the machine's Settings and Kiwi Server warn.
   Two machines that unlock each other's disks keep their times, with the same
-  warning; an `updates.time` of its own for one of them settles it.
+  warning; an `updates.time` of its own for one of them settles it. To keep a
+  machine at the time Defaults have (03:30, say) when its window would move,
+  type that time in its Settings: it is saved on the machine, and the field
+  says "Kept at 03:30 on purpose".
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
   the window's end at the latest. Then the machine's page says which job held

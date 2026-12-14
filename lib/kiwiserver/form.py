@@ -309,6 +309,12 @@ def from_text(ftype, text):
 # ---------------------------------------------------------------------------
 # the document
 # ---------------------------------------------------------------------------
+class Kept(str):
+    """A value kept on a machine where it equals the inherited one (Doc.set): its updates.time typed as Defaults have
+    it on a machine whose maintenance window would else move after its Tang servers' machines' (windows.py; backlog
+    99). Every other value equal to the inherited one still means "inherit"."""
+
+
 class Doc:
     """The fleet file as a dict, read and written by path. A machine is named by its host
     name; None is the defaults, which every machine inherits."""
@@ -367,8 +373,11 @@ class Doc:
 
     def set(self, host, path, value, default=None):
         """An override, where the value is another than the inherited one. None, or the
-        inherited value itself, takes the override away: the machine follows the defaults again."""
-        if value is not None and value == self.inherited(host, path, default):
+        inherited value itself, takes the override away: the machine follows the defaults again.
+        A Kept value stays even so (a machine's updates.time kept on purpose)."""
+        if isinstance(value, Kept):
+            value = str(value)
+        elif value is not None and value == self.inherited(host, path, default):
             value = None
         d = self.block(host)
         for p in path[:-1]:
@@ -604,8 +613,15 @@ def groups(schema, targets, data, host=None):
         for g in out:
             for f in g["fields"]:
                 if e and tuple(f["path"]) == ("updates", "time"):
+                    # would its window move without a time of its own? Then the time Defaults have, typed here, is kept
+                    # (changes(): Kept), and one kept so says it
+                    free = windows.without_own_time(doc.data, host) if f["set"] else e
+                    f["moves"] = bool(free and free["after"])
                     if e["after"] and not f["set"]:
                         f["help"] = "%s. Its window now: %s. %s" % (f["help"], windows.words(e["updates"]), windows.why(e))
+                    elif f["moves"] and f["value"] == f["inherited"]:
+                        f["help"] = "%s. Kept at %s on purpose%s" % (f["help"], f["value"], ". It " + e["warnings"][0]
+                                                                     if e["warnings"] else "")
                     elif e["warnings"]:
                         f["help"] = "%s. It %s" % (f["help"], e["warnings"][0])
     for g in out:
@@ -721,7 +737,9 @@ def changes(found, posted):
             same = to_text(f["type"], new) == to_text(f["type"], f["value"])
         if same:                    # left alone, also where the file says what it would inherit anyway
             continue
-        if new is not None and new == f["inherited"]:
+        if new is not None and new == f["inherited"] and f.get("moves"):
+            new = Kept(new)         # Defaults' time on a machine whose window would else move: kept (a choice of its own)
+        elif new is not None and new == f["inherited"]:
             new = None              # the inherited value itself: no override
         if new is not None or f["value"] is not None:
             out[path] = new

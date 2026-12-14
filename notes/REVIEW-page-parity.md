@@ -16,7 +16,7 @@ networks and one Save for the access rules and the onion services together.
 
 | Who lacks it | What | Where it is |
 |---|---|---|
-| The page | Linking a network from its fleet file on this computer | Kiwi Server (the page takes a pasted link file) |
+| The page, on purpose | Linking a network from its fleet file on this computer | Kiwi Server: that file holds the other network's secrets. The page takes their link file, pasted or opened from its file, and shows the certificates to send back once (14 Dec 2026) |
 | ~~The page~~ | ~~A desktop's page from the model~~ | done: `ui.desktop_place`, drawn by both (2.340.0) |
 
 ## Header bar (8 December 2026, branch app-bar)

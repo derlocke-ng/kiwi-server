@@ -7159,7 +7159,7 @@ def make_app(control: Control):
             partners, cas, kw = {}, {}, dict(kw, error=kw.get("error") or str(e))
         if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
             place = uimod.linked_networks(partners, cas, kw.get("card_error") or kw.get("error") or "", bool(kw.get("saved")),
-                                          kw.get("said") or ())
+                                          kw.get("said") or (), kw.get("signed"))
             body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/federation"))
             return page("ui.html", request, "/federation", adw=True, place=place, body=body, said="")
         return page("federation.html", request, "/federation", partners=partners, cas=cas, **kw)
@@ -7439,7 +7439,9 @@ def make_app(control: Control):
         (nothing is shared with it yet), `said` the page's lines about it. A network linked already: 409 with
         `network`, unless `again` is true, which takes its link file again (its new address, link key or CA, as the
         page does). 409 too when another linked network has its VPN subnet. 400 {error, wrong: {card}}: not a link
-        file, or one that is not taken, said. The certificates a linked network sends back are taken the same way."""
+        file, or one that is not taken, said. The certificates a linked network sends back are taken the same way.
+        `signed`: {file, text} where this network signed the names its devices give the other network's machines (it
+        has this network's domain: translated at the link), the file to send back, shown once; else null."""
         from . import federation as fedmod
         who = bearer(request)
         if not who:
@@ -7466,7 +7468,7 @@ def make_app(control: Control):
                                           "changed in it." % linked, "network": linked}, status_code=409)
         clash = not linked and not signed and any(x.get("mesh") == raw.get("mesh") for x in had.values())
         try:
-            said = await run_in_threadpool(control.take_card, text, who)
+            said, back = await run_in_threadpool(control.take_card, text, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {"card": str(e)}}, status_code=409 if clash else 400)
         try:
@@ -7474,7 +7476,8 @@ def make_app(control: Control):
             rows = fed_rows()
         except KiwiError:           # taken; its row comes with GET /api/federation
             network, rows = name, {}
-        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked)),
+        return JSONResponse(dict(rows.get(network) or {}, network=network, said=said, again=bool(linked),
+                                 signed={"file": back["file"], "text": back["text"]} if back else None),
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/federation/{name}/ca.pem")
@@ -7514,10 +7517,10 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            said = control.take_card(card, user=u)
+            said, back = control.take_card(card, user=u)
         except KiwiError as e:
             return federation_page(request, card_error=str(e))
-        return federation_page(request, said=said)
+        return federation_page(request, said=said, signed=back)
 
     @app.post("/federation")
     async def federation_do(request: Request):
@@ -7768,6 +7771,9 @@ def make_app(control: Control):
             verb, _c, rest = do.partition(":")
             if verb == "copy":
                 return {"copy": rest}
+            if verb == "download":          # a file shown once (a linked network's certificates): saved by the browser
+                name, _c, text = rest.partition(":")
+                return {"href": "data:application/yaml;charset=utf-8," + urllib.parse.quote(text), "download": name}
             if verb in ("settings-save", "settings-apply"):     # (one form, its two buttons: then= says which)
                 return {"post": "/hosts/%s/settings" % rest if rest else "/settings"}
             host = rest.split(":")[-1] if rest else ""

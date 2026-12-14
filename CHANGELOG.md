@@ -30,6 +30,12 @@
   change is said without a command or the path of `federation.yaml`, and a network backup with no fleet file
   points to Kiwi Server's *Restore network* instead of `kiwi-server restore`. A test renders every place the page
   and Kiwi draw and finds no command to type in any of them.
+- **Older machines get the current maintenance-window reboot** (backlog 108): Debian and Armbian machines installed
+  before 2.338.0 still rebooted at once in their window, from one line in their unit, without the window script: no
+  wait for fwupd or backups, no stop at the window's end, no last check of their Tang servers. The window step of the
+  next apply (and the machine agent's) writes the script, then the unit, as install media and `adopt` write them. The
+  Tang-server and LUKS-password guards are drop-ins and stay. Nothing starts: the unit does not run, and the timer
+  stays on or off as it was. A machine without the unit gets nothing. uCore and Fedora CoreOS had no such gap.
 - **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a
   container that went back to its earlier version, one not well on its new version whose earlier version it keeps,
   and one that starts its earlier version at its next start; `status`, the control page and Kiwi Server now read

@@ -2205,14 +2205,26 @@ LINKED_INFO = ("A linked network reaches what is shared with it (a machine, mach
                "after a change.")
 
 
-def linked_networks(partners, cas=None, error="", saved=False, said=()):
+def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=None):
     """Linked networks as Kiwi Server has them: how to link one (this network's link file, theirs), then each linked network
     with what is shared with it, its Allowed IPs, exit both ways and its CA certificate, one Save for all. `partners`:
     federation.yaml ({name: {share, from, exit, internet, mesh, domain, endpoint}}); `cas`: {name: {offered, why, mark}}
-    where known. The fields are named as the page's own form named them (federation_changes() reads them back)."""
+    where known. The fields are named as the page's own form named them (federation_changes() reads them back).
+    `signed`: {file, for, text}, the certificates this network's CA just signed for a network that has its domain
+    (control.take_card), shown once: Kiwi Server's `link --accept` writes them beside the link file it opened."""
     cas, parts = cas or {}, []
     if said:
         parts.append(group("", [row(x, icon=["emblem-ok-symbolic", "ok", ""], lines=0) for x in said], where="page"))
+    if signed:
+        them = signed["for"]
+        parts.append(group("Send this back to %s" % them, [
+            row(signed["file"], "Certificates for %s's machines" % them, lines=0,
+                buttons=[button("Download", "download:%s:%s" % (signed["file"], signed["text"]), "suggested"),
+                         button("Copy", "copy:" + signed["text"])])],
+            desc="%s's admin takes it as their link file. Shown once." % them,
+            info="%s has your domain, so your devices call its machines by other names. Your CA signed those; its machines "
+                 "use them once it has taken this file and applied them. Lost it? Take its link file again." % them,
+            where="page", once=True))
     if saved:
         parts.append(group("", [row("Saved. Now apply the master", "And the machines that share something",
                                     icon=["emblem-ok-symbolic", "ok", ""], lines=0)], where="page"))
@@ -2230,10 +2242,12 @@ def linked_networks(partners, cas=None, error="", saved=False, said=()):
         link="docs/design/federation.md", key="link"))
     if not partners:                    # (the long how-to behind the ⓘ beside the empty state's own words)
         parts[-1] = dict(parts[-1], desc="Give each other your link files.", info=LINK_DESC)
+    # (their link file pasted, or opened from a file into the field: file)
     parts.append({"kind": "form", "title": "", "do": "link-take", "where": "page", "submit": button("Link network", "link-take", "suggested"),
-                  "fields": [{"name": "card", "label": "Their link file", "kind": "text", "hint": "federation-card: 1 …", "required": True}]})
+                  "fields": [{"name": "card", "label": "Their link file", "kind": "text", "hint": "federation-card: 1 …", "required": True,
+                              "file": True}]})
     if not partners:
-        return {"key": "federation", "title": "Linked networks", "sub": "", "parts": parts}
+        return shown_back({"key": "federation", "title": "Linked networks", "sub": "", "parts": parts}, signed)
     inner = []
     for n, p in partners.items():
         p = p or {}
@@ -2260,7 +2274,15 @@ def linked_networks(partners, cas=None, error="", saved=False, said=()):
             ca], desc="Its names end in .%s · VPN subnet %s%s" % (p.get("domain") or "?", p.get("mesh") or "?",
                                                                    " · at %s" % p["endpoint"] if p.get("endpoint") else ""), key="partner:" + n))
     parts.append(sheet(inner, "federation-save"))
-    return {"key": "federation", "title": "Linked networks", "sub": "", "parts": parts}
+    return shown_back({"key": "federation", "title": "Linked networks", "sub": "", "parts": parts}, signed)
+
+
+def shown_back(place, signed):
+    """Linked networks with the certificates to send back, for a controller as `shown_once` (never in the place)."""
+    if signed:
+        once_of(place, {"title": "Send this back to %s" % signed["for"], "value": signed["text"],
+                        "text": "%s: %s's admin takes it as their link file." % (signed["file"], signed["for"])})
+    return place
 
 
 def federation_changes(partners, typed):

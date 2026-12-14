@@ -66,6 +66,7 @@ def control(b, ctx, cls="adw-btn"):
             cls, style, esc(b["label"]), esc(b["label"]), esc(_js(a["copy"])), label))
     if "href" in a:
         return '<a class="%s%s" href="%s"%s>%s</a>' % (cls, style, esc(a["href"]),
+                                                     ' download="%s"' % esc(a["download"]) if a.get("download") else
                                                      ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", label)
     return posted(a, asks(None if a.get("confirm") else b.get("ask"), a.get("confirm") or "", b["label"]),
                   '<button class="%s%s">%s</button>' % (cls, style, label), ctx)
@@ -478,11 +479,15 @@ def form(p, ctx):
                 " required" if f.get("required") else ""))
     b = p.get("submit") or {"label": "Save", "style": "suggested"}
     method, action = ("get", a["get"]) if "get" in a else ("post", a["post"])
+    # a text a file holds (another network's link file): Kiwi Server's Open…, read into the field here, in the browser
+    opens = "".join(' <label class="adw-btn pill">Open…<input type="file" accept=".yaml,.yml,.txt,text/plain" hidden '
+                    'onchange="var f=this.files[0],t=this.form.elements[%s];if(f)f.text().then(function(x){t.value=x})"></label>'
+                    % esc(_js(f["name"])) for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
     return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s">%s%s%s<div class="boxed-list">%s</div>'
-            '<div><button class="adw-btn pill%s">%s</button></div></form></section>' % (
+            '<div><button class="adw-btn pill%s">%s</button>%s</div></form></section>' % (
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"])))
+                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----

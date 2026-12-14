@@ -26,6 +26,15 @@
 - **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
   masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
   one, the first master's, as before.
+- **A machine's ⋮ on the control page has Install media and Inspect, as Kiwi Server's has** (page parity): *Install
+  media* makes the machine's install media on the control node (the `build` job, asked first), then *Fetch* and
+  *Remove* them there; *Inspect* has *Full status* (its last answer as the control node knows it, and its facts), its
+  *Compose file* and its *Role script*, rendered now with every secret as `••••` and its setting's name. Masked are
+  the values of its secret settings (generated ones too), the files its settings name, what the fleet file and the
+  secret store keep, its data disks' and its agent's keys, every value given to a name that sounds secret, and any
+  key material left; a file the role script carries shows only its size. Each file shown is in the audit log. In a
+  terminal: `kiwi-server script NETWORK MACHINE --masked [--compose]`. Kiwi Server's two submenus read the same
+  list (`areas.MACHINE_SUBMENUS`).
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

@@ -131,6 +131,8 @@ def menu(entries, ctx, title):
         if a is None:
             continue
         inner = '<span><b>%s</b>%s</span>' % (esc(e["label"]), ('<small>%s</small>' % esc(e["line"])) if e.get("line") else "")
+        if e.get("more"):               # (Kiwi Server's submenu: here a place of its own with its entries)
+            inner += '<span class="go">›</span>'
         if e.get("off"):                # greyed, its line says why (Kiwi Server: an insensitive entry)
             items.append('<span class="mi off" role="menuitem" aria-disabled="true">%s</span>' % inner)
             continue
@@ -705,6 +707,10 @@ def draw(parts, ctx):
                 " open" if ctx.open_details else "", theme_icon("pan-end-symbolic", "ico sym arrow"), esc(p["title"]), inner))
         elif p["kind"] == "slot":
             out.append(str(ctx.slot(p["name"], p) or ""))
+        elif p["kind"] == "code":            # a file as it is, in a monospace block (Inspect: a role script, a Compose file)
+            head = ('<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div></div>' % (
+                esc(p["title"]), ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "")) if p.get("title") else ""
+            out.append('<section class="adw-group">%s<pre class="adw-code">%s</pre></section>' % (head, esc(p["code"])))
     return markupsafe.Markup("".join(out))
 
 

@@ -3053,16 +3053,30 @@ def warn_offline(hosts, what):
 
 
 def cmd_script(args):
+    masked = getattr(args, "masked", False)
+    if getattr(args, "compose", False) and not masked:
+        raise KiwiError("--compose goes with --masked: the Compose file as it is lies in the output folder after render")
     fleet, roles, ms = load(args)
     h = fleet.select([args.host])[0]
-    if not args.offline:
+    if not args.offline and not masked:
         make_bare(fleet, [h], lambda m: print(":: %s" % m, file=sys.stderr))   # stdout is the script
     check(fleet, roles, ms, [h])
-    if args.offline:
+    if args.offline and not masked:
         atrestmod.check(h)      # the whole role: not for a machine written without an encrypted disk (atrest.py)
     tc = make_tc(args)
     util.QUIET = True   # stdout is the script; the CA / certificate notes would end up inside it
-    script, _bundle = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet)).script(h)
+    script, bundle = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet)).script(h)
+    if masked:          # the whole role with every secret as •••• and its setting's name (the control page's Inspect)
+        from . import masking
+        secrets = masking.known(fleet, h, ms)
+        if args.compose:
+            compose = (bundle.files.get("docker-compose.yml") if bundle is not None else None) or (None,)
+            if compose[0] is None:
+                raise KiwiError("%s runs no apps: it has no Compose file" % h.name)
+            sys.stdout.write(masking.mask(compose[0], secrets))
+        else:
+            sys.stdout.write(masking.script(script, secrets))
+        return
     if args.offline:
         warn_offline([h], "script")
     sys.stdout.write(script)
@@ -9697,6 +9711,9 @@ def build_parser():
     s = sub("script", cmd_script); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--self-contained", "--offline", dest="offline", action="store_true",
                    help="the whole role and its secrets, not only the base system; --offline is its old name")
+    s.add_argument("--masked", action="store_true",
+                   help="the whole role with every secret as •••• and its setting's name (the control page's Inspect)")
+    s.add_argument("--compose", action="store_true", help="with --masked: its Compose file instead of its role script")
     sub("ca", cmd_ca).add_argument("fleet", metavar="network")
     s = sub("secrets", cmd_secrets); s.add_argument("action", choices=["show", "init", "open", "close", "unlock", "lock", "status", "join", "add", "remove", "copy-key",
                                       "recovery", "autolock", "screen-watch", "password", "admin-password", "keep", "forget",

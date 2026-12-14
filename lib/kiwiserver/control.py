@@ -3430,6 +3430,52 @@ class Control:
             return json.loads(r.stdout or "{}") or {}
         except ValueError:
             return {}
+
+    def full_status(self, name):
+        """A machine's last answer as this node knows it (its agent's report, or the last look), for Inspect, Full
+        status: the row of `status --porcelain` ({host, target, ok, output, problems, notes, facts, seen}), its words and
+        facts through the masks (masking.py), or None when nothing was heard of it yet."""
+        from . import config, masking
+        o = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
+        if o is None:
+            return None
+        known = {}
+        if not self.locked():
+            with contextlib.suppress(KiwiError, OSError, ValueError):
+                known = masking.stored(config.Fleet.load(self.fleet_path))
+        o = dict(o)
+        for k in ("output", "story"):
+            if isinstance(o.get(k), str):
+                o[k] = masking.mask(o[k], known)
+        o["problems"] = [dict(p, text=masking.mask(str(p.get("text") or ""), known)) for p in o.get("problems") or []
+                         if isinstance(p, dict)]
+        o["notes"] = [masking.mask(str(n), known) for n in o.get("notes") or []]
+        seen = o.pop("facts", None)         # (as lines, masked: what it measured, one per line)
+        o["facts"] = masking.mask("\n".join("%s: %s" % (k, json.dumps(v, ensure_ascii=False, sort_keys=True)
+                                                        if isinstance(v, (dict, list)) else v)
+                                            for k, v in sorted(seen.items())), known) if isinstance(seen, dict) else ""
+        return o
+
+    def inspect(self, name, compose=False):
+        """A machine's role script, or its Compose file, as its ⋮ Inspect shows them: rendered now from its settings,
+        every secret as •••• and its setting's name (`script --masked`, masking.py). {text} or {error}."""
+        from . import masking
+        if self.locked():
+            return {"error": "the secret store is closed: log in"}
+        if not HOST.match(name or ""):
+            return {"error": "which machine?"}
+        try:
+            r = subprocess.run(list(self.kiwi) + ["script", self.fleet_path, name, "--masked"] + (["--compose"] if compose else []),
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                               timeout=180)
+        except subprocess.TimeoutExpired:
+            return {"error": "Rendering it took too long."}
+        if r.returncode != 0:
+            said = [x for x in (r.stderr or r.stdout).strip().splitlines() if x.strip() and not x.startswith(":: ")]
+            # (said as it was, through the nets: an error never shows a value the page would mask)
+            return {"error": masking.nets((said or ["it could not be rendered"])[-1].replace("error: ", ""))[:300]}
+        return {"text": r.stdout}
+
     def vps_server(self, name):
         """A rented machine at its provider, for its Server page: {snapshots: [{name, creationTime, online,
         description}], rescue_password: bool} — or {error}. Asked live (netcup's API, the token in the store)."""

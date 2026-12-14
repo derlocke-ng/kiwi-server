@@ -17,7 +17,8 @@ services:
       VIP_ROUTER_ID: "{{ router_id or (address.split('/')[0].split('.')[-1] | int) }}"
       VIP_PASSWORD: "{{ password }}"
       VIP_CHECK_DNS: "{{ '1' if check_dns and 'dns' in modules else '0' }}"
-      VIP_CHECK_PING: "{{ check_ping }}"
+      # a list; a string from a kiwi-server that fills in one address as before stays one address
+      VIP_CHECK_PING: "{{ check_ping if check_ping is string else check_ping | join(' ') }}"
     restart: unless-stopped
     logging:
       driver: json-file

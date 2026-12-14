@@ -38,6 +38,13 @@
   node's API for Kiwi Server). Before, a value equal to Defaults' was always dropped, and only an edit of the fleet
   file kept it. The field says "Kept at 03:30 on purpose". Every other value equal to Defaults' still means "as
   Defaults".
+- **Updates switched on after an install with them off get installed** (backlog 104): every apply now brings
+  `updates.enabled` as an install would have set it, not only the reboot timer. Debian and Armbian get
+  unattended-upgrades (through the LAN's package cache, as every package of the role) and its apt settings
+  (`20auto-upgrades`, `52kiwi-updates`) when updates are on; switched off, unattended-upgrades stays installed and
+  `20auto-upgrades` tells it not to run. uCore's `rpm-ostreed-automatic.timer`, which stages updates, is enabled or
+  disabled with them. Only what differs is done, as a small step of its own beside the window's (the machine agent's
+  `--window` too), and nothing is installed while updates are off.
 
 ## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 

@@ -130,6 +130,13 @@ Zincati's settings) and the script that reboots it are written anew, and the
 timer is off while updates are. A machine whose disk waits at boot for a Tang
 server someone forwards keeps its timer off either way.
 
+Every apply also brings `updates.enabled` itself, as an install would have
+set it. On Debian and Armbian, updates switched on after an install with them
+off install unattended-upgrades and write its settings
+(`/etc/apt/apt.conf.d/20auto-upgrades` and `52kiwi-updates`). Switched off,
+unattended-upgrades stays installed, and `20auto-upgrades` tells it not to
+run. On uCore, `rpm-ostreed-automatic.timer` is switched on or off with them.
+
 What keeps a reboot from taking a machine away:
 
 - **No reboot while the disk could not be unlocked again.** A machine whose disk

@@ -290,6 +290,31 @@ def reboot_units(host):
     return svc, timer
 
 
+# its OS updates: unattended-upgrades installs them every day (late_script with updates on, adopt), never reboots
+AUTO_UPGRADES = ("APT::Periodic::Update-Package-Lists \"1\";\n"
+                 "APT::Periodic::Unattended-Upgrade \"1\";\n"
+                 "APT::Periodic::AutocleanInterval \"7\";\n")
+KIWI_UPDATES = ("// kiwi-server: updates install daily; the reboot happens in the\n"
+                "// fleet's window (kiwi-reboot-if-required.timer), not here.\n"
+                "Unattended-Upgrade::Automatic-Reboot \"false\";\n"
+                "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n"
+                "Unattended-Upgrade::Remove-New-Unused-Dependencies \"true\";\n"
+                "Unattended-Upgrade::Remove-Unused-Kernel-Packages \"true\";\n")
+# updates switched off on a machine that had them (roles.os_updates_lines): unattended-upgrades stays installed, idle
+AUTO_UPGRADES_OFF = ("// kiwi-server: OS updates are off (updates.enabled: false): unattended-upgrades does not run.\n"
+                     "APT::Periodic::Update-Package-Lists \"0\";\n"
+                     "APT::Periodic::Unattended-Upgrade \"0\";\n")
+APT_CONF = "/etc/apt/apt.conf.d"
+
+
+def update_files(host):
+    """[(path, text)]: its OS updates' apt settings as the role keeps them (roles.os_updates_lines). On: the files an
+    install with updates on writes (20auto-upgrades, 52kiwi-updates); off: 20auto-upgrades with nothing to run."""
+    if host.updates()["enabled"]:
+        return [(APT_CONF + "/20auto-upgrades", AUTO_UPGRADES), (APT_CONF + "/52kiwi-updates", KIWI_UPDATES)]
+    return [(APT_CONF + "/20auto-upgrades", AUTO_UPGRADES_OFF)]
+
+
 def iso_files(host, role_script):
     """Everything under /kiwi-server on the ISO: relpath -> (text, mode)."""
     a = host.admin
@@ -318,14 +343,7 @@ def iso_files(host, role_script):
         "sudoers-kiwi": ("%s ALL=(ALL) NOPASSWD: ALL\n" % a["user"], 0o644),
         "authorized_keys": ("".join(k + "\n" for k in host.ssh_keys()), 0o600),
         "motd": ((str(host.cfg.get("motd") or "").rstrip("\n") + "\n") if host.cfg.get("motd") else "", 0o644),
-        "20auto-upgrades": ("APT::Periodic::Update-Package-Lists \"1\";\n"
-                            "APT::Periodic::Unattended-Upgrade \"1\";\n"
-                            "APT::Periodic::AutocleanInterval \"7\";\n", 0o644),
-        "52kiwi-updates": ("// kiwi-server: updates install daily; the reboot happens in the\n"
-                           "// fleet's window (kiwi-reboot-if-required.timer), not here.\n"
-                           "Unattended-Upgrade::Automatic-Reboot \"false\";\n"
-                           "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n"
-                           "Unattended-Upgrade::Remove-New-Unused-Dependencies \"true\";\n"
-                           "Unattended-Upgrade::Remove-Unused-Kernel-Packages \"true\";\n", 0o644),
+        "20auto-upgrades": (AUTO_UPGRADES, 0o644),
+        "52kiwi-updates": (KIWI_UPDATES, 0o644),
     }
     return out

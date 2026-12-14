@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
 from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, unlock, windows  # noqa: E402
-from kiwiserver.targets import coreos  # noqa: E402
+from kiwiserver.targets import coreos, debian  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
 
@@ -410,11 +410,87 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         # ... and what the network says for the machine is not: it is applied
         self.assertNotEqual(rolesmod.data_print_of(moved), rolesmod.data_print_of(plain))
         # the step runs after every apply (the stack's steps alone too), alone with --window, and the agent asks so
-        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi\nks_main "$@"\n'
-                                       'ks_update_window\n'))
+        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; exit 0; fi\n'
+                                       'ks_main "$@"\nks_update_window\nks_os_updates\n'))
         self.assertIn('"$1/role.sh" --window', machineagent.SCRIPT)
         r = subprocess.run(["bash", "-n"], input=moved, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # updates switched on or off: the same small steps (os_updates_lines)
+        _h, off = self.script("debian", moved=False, updates={"enabled": False})
+        self.assertEqual(cli._system_print(off), cli._system_print(plain))
+        self.assertNotEqual(rolesmod.data_print_of(off), rolesmod.data_print_of(plain))
+
+    def os_step(self, script, root, installed=True, enabled=True, apt_ok=True):
+        """The OS updates' step as the script has it (roles.os_updates_lines), with systemctl, dpkg-query and ks_apt
+        stood in for: what it asked and said, in order (the apt files sorted: bash keeps no order of them)."""
+        lines = script.splitlines()
+        values = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_", "KS_UPDATES_ENABLED="))]
+        fn = script[script.index("ks_os_updates() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        stubs = ('systemctl() { echo "systemctl $*"; [[ $1 != is-enabled ]] || %s; }\n' % ("true" if enabled else "false") +
+                 "dpkg-query() { %s; }\n" % ("echo 'install ok installed'" if installed else "return 1") +
+                 'ks_apt() { echo "ks_apt $*"; %s; }\n' % ("true" if apt_ok else "return 1") +
+                 'ks_say() { echo "say $*"; }\nks_warn() { echo "warn $*"; }\nKS_OS=debian\n')
+        sh = "set -euo pipefail\n" + stubs + "\n".join(values) + "\n" + fn + "KS_WINDOW_ROOT=%s\nks_os_updates\n" % shlex.quote(root)
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = r.stdout.splitlines()
+        files = sorted(x for x in said if x.startswith("say its OS updates as the network sets them now"))
+        return [x for x in said if x not in files] + files
+
+    def test_updates_switched_on_later_bring_unattended_upgrades_and_off_let_it_rest(self):
+        apt = "/etc/apt/apt.conf.d/"
+        now = "say its OS updates as the network sets them now: "
+        for target in ("debian", "armbian"):
+            root = os.path.join(self.tmp, "apt-" + target)
+            os.makedirs(root + apt)
+            h, on = self.script(target, moved=False)
+            _h, off = self.script(target, moved=False, updates={"enabled": False})
+            # installed with updates off: no unattended-upgrades, no settings; off, nothing is done
+            self.assertEqual(self.os_step(off, root, installed=False), [], target)
+            self.assertEqual(os.listdir(root + apt), [])
+            # switched on: the package (never when off), then the settings its install media write with updates on
+            self.assertEqual(self.os_step(on, root, installed=False, apt_ok=False),
+                             ["ks_apt unattended-upgrades", "warn unattended-upgrades did not install: the next apply tries again"])
+            self.assertEqual(os.listdir(root + apt), [])
+            self.assertEqual(self.os_step(on, root, installed=False), [
+                "ks_apt unattended-upgrades", "say its updates are on: unattended-upgrades installs them",
+                now + "20auto-upgrades", now + "52kiwi-updates"], target)
+            media = debian.iso_files(h, "")
+            for name in ("20auto-upgrades", "52kiwi-updates"):
+                self.assertEqual(self.read(root, apt + name), media[name][0], name)
+                self.assertEqual(os.stat(root + apt + name).st_mode & 0o777, 0o644)
+            self.assertEqual(self.os_step(on, root), [], target)            # as it is: nothing done
+            # switched off: unattended-upgrades stays installed and runs no more; on again
+            self.assertEqual(self.os_step(off, root), [now + "20auto-upgrades"], target)
+            self.assertIn('APT::Periodic::Unattended-Upgrade "0";', self.read(root, apt + "20auto-upgrades"))
+            self.assertEqual(self.read(root, apt + "52kiwi-updates"), media["52kiwi-updates"][0])
+            self.assertEqual(self.os_step(off, root), [], target)
+            self.assertEqual(self.os_step(on, root), [now + "20auto-upgrades"], target)
+            # a machine set up another way (no apt settings): left as it is
+            self.assertEqual(self.os_step(on, os.path.join(self.tmp, "elsewhere-" + target), installed=False), [])
+
+    def test_ucores_timer_that_stages_updates_follows_updates_on_and_off(self):
+        t = "rpm-ostreed-automatic.timer"
+        root = os.path.join(self.tmp, "ucore-os")
+        self.put(root, "/usr/lib/systemd/system/" + t)
+        h, on = self.script("ucore", moved=False)
+        hoff, off = self.script("ucore", moved=False, updates={"enabled": False})
+        self.assertEqual(self.os_step(on, root, enabled=False), ["systemctl is-enabled -q " + t, "systemctl enable --now " + t,
+                                                                 "say its updates are on: rpm-ostree fetches and stages them again"])
+        self.assertEqual(self.os_step(on, root, enabled=True), ["systemctl is-enabled -q " + t])        # as it is
+        self.assertEqual(self.os_step(off, root, enabled=True), ["systemctl is-enabled -q " + t, "systemctl disable --now " + t,
+                                                                 "say its updates are off: rpm-ostree fetches none"])
+        self.assertEqual(self.os_step(off, root, enabled=False), ["systemctl is-enabled -q " + t])
+        # as its install media: off disables it (Ignition), on leaves uCore's own (enabled)
+        units = coreos.build_butane(hoff, "")["systemd"]["units"]
+        self.assertIn({"name": t, "enabled": False}, units)
+        self.assertNotIn(t, [u["name"] for u in coreos.build_butane(h, "")["systemd"]["units"]])
+        # no such timer there (set up another way), and CoreOS (Zincati's strategy, a window file): nothing
+        self.assertEqual(self.os_step(on, os.path.join(self.tmp, "no-timer"), enabled=False), [])
+        _h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
+        self.assertIn("KS_WINDOW_UPDATES=''", zincati)
+        self.assertEqual(self.os_step(zincati, root), [])
 
 
 @unittest.skipUnless(shutil.which("awk") and shutil.which("sh"), "awk or sh missing")

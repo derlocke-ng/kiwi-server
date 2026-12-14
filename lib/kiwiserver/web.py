@@ -1398,7 +1398,7 @@ Away from home they do not open: a master gives your devices the VPN.</p></div>{
 <form method="post" action="/devices/download">{{ tok }}<input type="hidden" name="name" value="{{ shown }}"><button>Download config ({{ shown }}.conf)</button></form>
 <p class="warn small">Whoever has this QR code or WireGuard config is on your VPN as this device. Do not send it around.</p></div>{% endif %}
 {% if own %}<div class="card">{% if through %}<p class="banner ok">{{ through }}.</p>{% endif %}<p>{{ own }}</p></div>{% endif %}
-{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+{% if error %}<p class="banner bad">{{ error }}</p>{% if again %}<form class="inline" method="post" action="/devices/remove">{{ tok }}<input type="hidden" name="name" value="{{ again }}"><button class="primary">Remove again</button></form>{% endif %}{% endif %}
 <h2>Devices on your VPN</h2>
 {% if not t.all %}<p class="muted">None yet.</p>{% else %}
 {% if t.groups|length > 1 %}<div class="counts"><a class="count{{ " on" if not t.q }}" href="/devices"><b>{{ t.all }}</b> {{ "device" if t.all == 1 else "devices" }}</a>
@@ -6809,7 +6809,12 @@ def make_app(control: Control):
                 return devices_page(request, ordered="%s's machine agent takes it with its next report, within a minute: %s." % (
                     name, "the system's update starts" if what.endswith("update") else "its profile is applied again"))
             if what == "remove":
-                control.remove_device(name, u)
+                try:
+                    control.remove_device(name, u)
+                except KiwiError as e:      # a master kept its place (it did not answer): Remove again, beside the words
+                    if util.named(e, "vpn-place-kept"):
+                        return devices_page(request, error=str(e), again=name)
+                    raise
                 return devices_page(request, removed=name)
             if what == "through":               # what goes through its VPN, the other way round
                 row = next((d for d in control.device_rows() if d["name"] == name), None)

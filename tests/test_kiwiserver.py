@@ -22919,7 +22919,7 @@ class TestFirstRunPage(StoreBase):
         self.c.kiwi = [sys.executable, "-c", "import json; print(json.dumps({'hosts': [{'host': 'a', 'ok': True}]}))"]
         self.assertEqual(self.c.refresh_status()["hosts"], [{"host": "a", "ok": True}])
         self.c.kiwi = [sys.executable, "-c", "import sys; sys.stderr.write('error: boom'); sys.exit(1)"]
-        self.assertEqual(self.c.refresh_status()["error"], "error: boom")
+        self.assertEqual(self.c.refresh_status()["error"], "boom")              # (its last line, as the page says one)
 
     def test_a_new_network_is_linked_from_the_page_by_card(self):
         """The page gives this network's card and takes another's (`federate --invite / --accept`):

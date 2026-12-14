@@ -620,7 +620,7 @@ class Control:
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)
             except Exception as e:      # noqa: BLE001 - said on the page, whatever it was
-                state.update(state="failed", error=str(e).replace("error: ", "")[:200])
+                state.update(state="failed", error=util.in_words(e).replace("error: ", "")[:200])
         threading.Thread(target=work, daemon=True).start()
         return handle
 
@@ -1034,8 +1034,7 @@ class Control:
         try:
             got = jsonmod.loads(r.stdout.decode(errors="replace").strip().splitlines()[-1])
         except (ValueError, IndexError):
-            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:200])
+            raise util.failed(r.stderr.decode(errors="replace"), "no answer", 200)
         self._conformity = (time.time(), got)
         return got
 
@@ -1056,8 +1055,7 @@ class Control:
         except subprocess.TimeoutExpired:
             raise KiwiError("writing them took too long")
         if r.returncode != 0 or not r.stdout.startswith(b"PK"):
-            lines = [x for x in r.stderr.decode(errors="replace").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+            raise util.failed(r.stderr.decode(errors="replace"), "no answer")
         self.audit(user, "wrote the documents for audits", lang=lang)
         return compliance.archive_name(lang), r.stdout
 
@@ -1163,7 +1161,7 @@ class Control:
             return None
         self._arm_disk()
         r = subprocess.run(list(self.kiwi) + ["control", "ring", self.fleet_path], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
         try:
             pin = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
@@ -1171,8 +1169,7 @@ class Control:
         if pin is None and r.returncode == 0:
             return None
         if pin is None:
-            self.audit("control", "the secret store's Clevis binding was not set up: %s" % (
-                (r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or ["?"])[-1][:200])
+            self.audit("control", "the secret store's Clevis binding was not set up: %s" % util.failed(r.stderr or r.stdout, "?", 200))
             return None
         if not pin:                              # not wanted (any more)
             for f in (self.auto_file, self.auto_file + ".json"):
@@ -1265,8 +1262,9 @@ class Control:
         if len(password) < MIN_PASSWORD:
             raise KiwiError("the control password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
         if not self.store.exists():
-            raise KiwiError("the control node takes the network's secrets only as the secret store: "
-                            "kiwi-server secrets init %s first" % self.fleet_path)
+            raise util.Worded("the control node takes the network's secrets only as the secret store: "
+                              "kiwi-server secrets init %s first" % self.fleet_path,
+                              "the control node takes the network's secrets only as the secret store, and this network has none yet")
         if not self.store.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: log in")
         salt = pysecrets.token_hex(16)
@@ -2364,7 +2362,7 @@ class Control:
             return None
         try:
             r = subprocess.run(list(self.kiwi) + ["history", self.fleet_path, name, "--days", str(days), "--porcelain"],
-                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=60)
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=60, env=self._app_env())
             return json.loads(r.stdout.strip().splitlines()[-1])["entries"] if r.returncode == 0 and r.stdout.strip() else None
         except (subprocess.TimeoutExpired, ValueError, IndexError, KeyError):
             return None
@@ -2973,8 +2971,7 @@ class Control:
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode or not os.path.isfile(path):        # (in words: a command it names is the command line's)
-                raise KiwiError(util.without_command((r.stderr.strip().splitlines() or ["the link file could not be made"])[-1]
-                                                     .replace("error: ", "")))
+                raise util.failed(r.stderr, "the link file could not be made")
             return util.read_text(path)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -3002,8 +2999,7 @@ class Control:
                 r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--accept", path], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:        # (said of the pasted text, not of the file it was put in for the command; in words)
-                    raise self._of_links(util.without_command((r.stderr.strip().splitlines() or ["the link file was not taken"])[-1]
-                                                              .replace("error: ", "").replace(path + ": ", "")))
+                    raise self._of_links(util.failed(r.stderr.replace(path + ": ", ""), "the link file was not taken"))
                 # a line about a file the command wrote beside the pasted one names a folder that goes now: left out
                 # (this network's own link file is Download link file's)
                 said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip() and tmp not in x]
@@ -3131,7 +3127,7 @@ class Control:
             try:
                 return json.loads(r.stdout)
             except ValueError:
-                raise KiwiError((r.stderr.strip().splitlines() or ["the access rules could not be read"])[-1].replace("error: ", ""))
+                raise util.failed(r.stderr, "the access rules could not be read")
         return self._read_once("access", read)
 
     def save_access(self, changes, new="", new_as="nothing", user="admin", new_lan=""):
@@ -3148,7 +3144,7 @@ class Control:
                                    stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
                     self.save_fleet()           # what was written before this one stays
-                    raise KiwiError("%s: %s" % (name, (r.stderr.strip().splitlines() or ["not saved"])[-1].replace("error: ", "")))
+                    raise KiwiError("%s: %s" % (name, util.failed(r.stderr, "not saved")))
             if todo:
                 self.save_fleet()
         names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what comes, then what goes)
@@ -3172,7 +3168,7 @@ class Control:
         try:
             plan = json.loads(r.stdout)
         except ValueError:
-            raise KiwiError((r.stderr.strip().splitlines() or ["the preview could not be made"])[-1].replace("error: ", ""))
+            raise util.failed(r.stderr, "the preview could not be made")
         if not isinstance(plan, dict) or "stops" not in plan:
             raise KiwiError("the preview could not be made")
         return plan
@@ -3195,7 +3191,7 @@ class Control:
         r = subprocess.run(list(self.kiwi) + ["onion", self.fleet_path] + list(argv), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
         if r.returncode:
-            raise KiwiError((r.stderr.strip().splitlines() or ["not done"])[-1].replace("error: ", ""))
+            raise util.failed(r.stderr, "not done")
         return r.stdout
 
     def accounts(self, *argv, user="admin"):
@@ -3212,7 +3208,7 @@ class Control:
         except subprocess.TimeoutExpired:
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
-            raise KiwiError((r.stderr.strip().splitlines() or ["not done"])[-1].replace("error: ", ""))
+            raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where"):
             self._accounts_kept = {}          # something changed: the page asks anew
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member"):
@@ -3257,7 +3253,7 @@ class Control:
         r = subprocess.run(list(self.kiwi) + ["sshca", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
         if r.returncode:
-            raise KiwiError((r.stderr.strip().splitlines() or ["not done"])[-1].replace("error: ", ""))
+            raise util.failed(r.stderr, "not done")
         return (r.stdout + r.stderr).strip()
 
     def sshca_init(self, user="admin"):
@@ -3384,8 +3380,7 @@ class Control:
         try:
             data = json.loads(r.stdout)
         except ValueError:
-            lines = [x for x in (r.stderr or r.stdout).strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+            raise util.failed(r.stderr or r.stdout, "no answer")
         times = {}
         for sv in data.get("servers") or []:
             for sn in sv.get("snapshots") or []:
@@ -3427,8 +3422,7 @@ class Control:
                 raise ValueError
             return data
         except ValueError:
-            lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+            raise util.failed(r.stderr, "no answer")
 
     # ---- the unlock kit (docs/design/unlock-kit.md): what a controller's phone needs to open a waiting machine itself ----
     def _kit(self, name):
@@ -3497,8 +3491,7 @@ class Control:
                 raise ValueError
             return rows
         except (ValueError, KeyError, TypeError):
-            lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+            raise util.failed(r.stderr, "no answer")
 
     # ---- machines: a new one, its install media ---------------------------------------
     def media_dir(self):
@@ -3508,10 +3501,23 @@ class Control:
             return os.path.join(self.run, "media")
         return os.path.join(self.fleet_dir, "output")
 
+    def _app_env(self, names=False):
+        """The environment of a command whose answer the page and Kiwi show, as an app's (util.from_an_app: words and
+        buttons, never a command to type), its error's name asked for where the page decides by it (`names`)."""
+        env = dict(os.environ, KIWI_FROM_APP="1")
+        env.pop(util.NAMES_ASKED, None)
+        if names:
+            env[util.NAMES_ASKED] = "1"
+        return env
+
     def _env(self):
         env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir(),
                    # the agents' reports and the names that reported once: who a rotation's finish waits for
-                   KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path())
+                   KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path(),
+                   # what its commands say is read on the page and in Kiwi: words and buttons, never a command to type
+                   # (util.from_an_app, NamedError's page; on the node KIWI_CONTROL_HOST says it too, not on a page served
+                   # elsewhere)
+                   KIWI_FROM_APP="1")
         env.pop(util.NAMES_ASKED, None)     # its jobs' output is read as it was said (a command asks for names itself)
         return env
 
@@ -3709,7 +3715,7 @@ class Control:
         r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--boot-key", "--porcelain"], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
-            return {"error": ((r.stderr or r.stdout).strip().splitlines() or ["it did not answer"])[-1]}
+            return {"error": str(util.failed(r.stderr or r.stdout, "it did not answer"))}
         try:
             return json.loads(r.stdout or "{}") or {}
         except ValueError:
@@ -3764,7 +3770,7 @@ class Control:
             if said and "store-locked" in said[-1] or "secret store is closed" in (said or [""])[-1]:
                 return {"locked": True}
             # (said as it was, through the nets: an error never shows a value the page would mask)
-            return {"error": masking.nets((said or ["it could not be rendered"])[-1].replace("error: ", ""))[:300]}
+            return {"error": masking.nets(str(util.failed("\n".join(said), "it could not be rendered")))[:300]}
         return {"text": r.stdout}
 
     def vps_server(self, name):
@@ -3776,7 +3782,7 @@ class Control:
         r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
-            return {"error": ((r.stderr or r.stdout).strip().splitlines() or ["its provider did not answer"])[-1]}
+            return {"error": str(util.failed(r.stderr or r.stdout, "its provider did not answer"))}
         try:
             rows = json.loads(r.stdout or "[]")
         except ValueError:
@@ -3822,7 +3828,7 @@ class Control:
         r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            cwd=self.fleet_dir, env=self._env())
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or [what])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, what)
         return r.stdout
 
     def router_apply(self, name, address, password, full=False, user="admin"):
@@ -3994,8 +4000,7 @@ class Control:
                 try:
                     out.update(json.loads(r.stdout))
                 except (ValueError, TypeError):
-                    raise KiwiError("the settings could not be read here: %s" % (
-                        (r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or ["no answer"])[-1][:200])
+                    raise KiwiError("the settings could not be read here: %s" % util.failed(r.stderr or r.stdout, "no answer", 200))
             util.write_text(path, json.dumps(out), 0o600)
         return json.loads(util.read_text(path))
 
@@ -4053,8 +4058,7 @@ class Control:
         except (ValueError, AttributeError):
             # no answer is not "nothing wrong": the file could not even be read, or the check broke
             lines = (r.stderr or r.stdout).strip().splitlines()
-            said = [x[7:] for x in lines if x.startswith("error: ")] or lines[-1:] or ["the fleet file could not be checked"]
-            raise KiwiError(said[0][:300])
+            raise util.failed(([x for x in lines if x.startswith("error: ")] or lines[-1:] or [""])[0], "the fleet file could not be checked")
 
     def sources_run(self, args, user="admin"):
         """`kiwi-server sources FLEET …` (add, update, remove) on this copy: the same checks as in a
@@ -4067,8 +4071,10 @@ class Control:
             r = subprocess.run(list(self.kiwi) + ["sources", self.fleet_path] + [str(a) for a in args], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=dict(self._env(), **{util.NAMES_ASKED: "1"}),
                                timeout=600)
-            err = util.said(r.stderr)       # its names apart (the page decides by them), the rest as it was said
-            said = util.said("\n".join(line[3:] if line.startswith(":: ") else line for line in (r.stdout + err).strip().splitlines()),
+            err = util.said(r.stderr)       # its names apart (the page decides by them), the rest as it was said, in words
+            lines = [line[3:] if line.startswith(":: ") else line for line in (r.stdout + err).strip().splitlines()]
+            # (a line that was a command alone goes; an empty one stays)
+            said = util.said("\n".join(util.without_command(x) for x in lines if util.without_command(x) or not x.strip()),
                              err.names)
             if r.returncode:
                 return False, said.replace("error: ", "", 1)
@@ -4091,7 +4097,7 @@ class Control:
         try:
             got = json.loads(r.stdout)
         except ValueError:
-            raise KiwiError((r.stderr.strip().splitlines() or ["its disks could not be read"])[-1].replace("error: ", ""))
+            raise util.failed(r.stderr, "its disks could not be read")
         if not isinstance(got, dict):
             raise KiwiError("its disks could not be read")
         return got
@@ -4732,7 +4738,7 @@ class Control:
             return None
         keep = os.path.join(self.run, "client-unlock", name + ".json")
         r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120)
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
         try:
             got = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
@@ -4821,12 +4827,11 @@ class Control:
             (["--group", group] if vpn and group else []) + (["--full"] if vpn and full else []) + \
             (["--managed"] if managed else [])
         with self.lock:
-            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                             or ["the desktop was not added"])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, "the desktop was not added")
         self.audit(user, "added the %s %s%s" % ("managed desktop" if managed else "desktop", name,
                                                    " with its VPN" if vpn else ""))
         return self.client_invite(name, user, both=True)
@@ -4840,12 +4845,11 @@ class Control:
             raise KiwiError("no desktop called %s" % name)
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                             or ["the desktop was not removed"])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
         self.audit(user, "removed the desktop %s" % name)
 
     def set_computer_kind(self, name, managed, user="admin"):
@@ -5082,9 +5086,8 @@ class Control:
         way or just ended (netboot.states); the others: none. Cheap: no fleet file is read, nothing asked."""
         from . import netboot as netbootmod
 
-        def job_said(jid):          # the job's reason: its log's last line (the CLI's error)
-            lines = [x.strip() for x in self.log(jid)[0].splitlines() if x.strip()]
-            return lines[-1].replace("error: ", "", 1)[:300] if lines else ""
+        def job_said(jid):          # the job's reason: its log's last line (the CLI's error), in words
+            return str(util.failed(self.log(jid)[0], ""))
         try:
             jobs = self.jobs(40) if jobs is None else jobs
         except (OSError, ValueError):
@@ -5552,7 +5555,7 @@ class Control:
                     if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
                         raise ValueError
                 except ValueError:
-                    data = {"hosts": [], "error": (err or "".join(tail) or "no output").strip()[-500:]}
+                    data = {"hosts": [], "error": str(util.failed(err or "".join(tail), "no output", 500))}
             data["time"] = (before.get("time") or self.clock()) if only else self.clock()
             self._put(path, json.dumps(data))
             try:
@@ -5729,8 +5732,7 @@ class Control:
         try:
             return next(h["logins"] for h in json.loads(r.stdout)["hosts"] if h["name"] == host)
         except (ValueError, KeyError, TypeError, StopIteration):
-            lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no answer").replace("error: ", "")[:300])
+            raise util.failed(r.stderr, "no answer")
 
     def role_script(self, host):
         """The role script Apply would send to a machine (`script --offline`), for reading.
@@ -5746,8 +5748,7 @@ class Control:
         except subprocess.TimeoutExpired:
             raise KiwiError("the role script of %s took too long to make" % host)
         if r.returncode != 0 or not r.stdout.strip():
-            lines = [x for x in (r.stderr or "").strip().splitlines() if x.strip()]
-            raise KiwiError((lines[-1] if lines else "no script came out").replace("error: ", "")[:300])
+            raise util.failed(r.stderr, "no script came out")
         return r.stdout
 
     # ---- devices: phones and laptops on the VPN ---------------------------------------
@@ -5808,12 +5809,11 @@ class Control:
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else []) \
             + (["--public-key", public_key] if public_key else [])
         with self.lock:
-            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                             or ["the master did not take the new device"])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, "the master did not take the new device")
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
 
@@ -5908,12 +5908,11 @@ class Control:
             raise util.NamedError("no-such-device", "there is no device called %s" % name)
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name, "--existing"] + (["--split"] if split else [])
         with self.lock:
-            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                             or ["the master did not give the WireGuard config again"])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, "the master did not give the WireGuard config again")
         self.audit(user, "%s: traffic through the VPN: %s" % (name, "split tunnel" if split else "full tunnel"))
         return self.device_config(name)
 
@@ -5925,12 +5924,11 @@ class Control:
             raise util.NamedError("no-such-device", "there is no device called %s" % name)
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, name, "--remove"], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env(names=True))
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                             or ["the master did not remove the device"])[-1][:300])
+            raise util.failed(r.stderr or r.stdout, "the master did not remove the device")
         self.audit(user, "removed the device %s" % name)
 
     # ---- one "Add a phone or computer" (addone.py) ------------------------------------------
@@ -5985,8 +5983,7 @@ class Control:
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
-                    raise KiwiError("the group of the one-time VPN keys was not made: %s"
-                                    % (r.stderr.strip().splitlines() or ["?"])[-1].replace("error: ", ""))
+                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
                 self.save_fleet()
             self.audit(user, "made the group %s: a phone's one-time VPN key reaches only this control page" % group)
             self.fleet_info(fresh=True)
@@ -6099,13 +6096,12 @@ class Control:
             argv = list(self.kiwi) + ["enroll", self.fleet_path, place, "--group", accessmod.JOIN_GROUP, "--split",
                                       "--ends", str(ends)] + (["--existing"] if again else [])
             with self.lock:
-                r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
                 if not self._pushed():
                     self.save_fleet()
             config = self.device_config(place) or ""
             if r.returncode != 0 or not config:
-                raise KiwiError(((r.stderr or r.stdout).strip().replace("error: ", "").splitlines()
-                                 or ["the master made no VPN config for %s" % place])[-1][:300])
+                raise util.failed(r.stderr or r.stdout, "the master made no VPN config for %s" % place)
             self.audit(user, "made the one-time VPN key %s, for the phone %s" % (place, name))
         link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else ""})
         until = self._joins_until(link)
@@ -6142,14 +6138,14 @@ class Control:
         """A one-time place off every master (`enroll --remove`, which goes on past a master that has it no longer).
         The remote work runs without the lock; only the store's save takes it."""
         r = subprocess.run(list(self.kiwi) + ["enroll", self.fleet_path, place, "--remove"], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=600)
+                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=600, env=self._app_env())
         with self.lock:
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
-            said = ((r.stderr or r.stdout).strip().replace("error: ", "").splitlines() or ["not taken off"])[-1][:300]
-            if "there is no device called" not in said:
-                raise KiwiError(said)
+            said = util.failed(r.stderr or r.stdout, "not taken off")
+            if "there is no device called" not in str(said):
+                raise said
 
     def sweep_phone_codes(self, now=None):
         """The phones' one-time places whose time is up, taken off every master. The note stays until no master has

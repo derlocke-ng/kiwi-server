@@ -414,14 +414,17 @@ def read_zone(folder_path):
 def said(body):
     """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
     secret, tries, said} or None, "held": [the services that restart in its window], "agent": which agent
-    it is (0: one that says nothing of it, and applies its stack only)}."""
-    out = {"runs": None, "failed": None, "held": [], "agent": 0}
+    it is (0: one that says nothing of it, and applies its stack only), "names": the checksum of the network's
+    zone it holds (a master or a site's gateway, agent 5 on; zone.py), or None}."""
+    out = {"runs": None, "failed": None, "held": [], "agent": 0, "names": None}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)
         if parts[0] != "kiwi-engine" or len(parts) < 3:
             continue
         if parts[1] == "agent":         # which agent it is: from 2 on it runs the whole role its pieces bring
             out["agent"] = int(parts[2]) if parts[2].isdigit() else 0
+        elif parts[1] == "names":       # the zone it holds
+            out["names"] = parts[2][:64] if re.fullmatch(r"[0-9a-f]{64}", parts[2]) else None
         elif len(parts) < 4:
             continue
         elif parts[1] == "held":

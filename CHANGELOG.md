@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The agents of the masters and of each site's gateway take the network's zone** (backlog 4, engine step 3): they
+  check the signed `names` line, fetch the zone, check its checksum and keep it beside the one before
+  (`/var/lib/kiwi-server/engine/names`, root's alone; no secret in it). Their reports say which zone they hold (agent
+  5). Then they ask kiwi-stack for their view of it (`kiwi-stack names`), which does nothing until a machine's pieces
+  say so. Nothing uses the zone on a machine yet: every name answers as before.
 - **A gateway with the `mesh` app and two masters in use gives its LAN groups both masters' addresses** (backlog 89):
   what a group of the home network may reach is given at each machine's address on the first master and on the
   second, as the gateway checks both VPN subnets (kiwi-modules 0.176.0). With `vpn-client` or one master: as before.

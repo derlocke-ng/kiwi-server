@@ -251,8 +251,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
             rm -f "$eng/failed"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
-                x=${x%/}
-                case ${x##*/} in "$plain-$secret"|"$prev") ;; *) rm -rf "$x" ;; esac
+                x=${x%/}               # (names: the network's zone, zone_take)
+                case ${x##*/} in "$plain-$secret"|"$prev"|names) ;; *) rm -rf "$x" ;; esac
             done
             logger -t kiwi-agent "runs the pieces $plain $secret"
         else
@@ -273,6 +273,37 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             rm -rf "$new.new"
         fi
         engine_ran=1
+        return 0
+    done < "$1"
+}
+# ---- the network's names (docs/design/names.md, zone.py): the control node's answer to a master or a
+# site's gateway names the zone, the line "names SUM AT SIGNATURE". Fetched as the pieces are, checked against SUM and
+# kept beside the one before ($eng/names: zone.tsv, zone.prev.tsv; root's, no secret in it). kiwi-stack writes this
+# machine's view of it (kiwi-stack names), only when its pieces say so: nothing does yet
+zone_take() {
+    local kind sum at sign want now said z=$eng/names engine_said=""
+    while read -r kind sum at sign; do
+        [ "$kind" = names ] || continue
+        case $sum in ""|*[!0-9a-f]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'names\n%s\n%s\n%s' "$NAME" "$sum" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the network's names are not signed by the control node: left"; return 0; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
+        [ -s "$z/zone.tsv" ] && [ "$(sha256sum < "$z/zone.tsv" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has it
+        mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
+        if ! fetch names "$sum" "$z/zone.new"; then
+            rm -f "$z"/zone.new*
+            logger -t kiwi-agent "the network's names did not come: $engine_said"
+            return 0
+        fi
+        rm -f "$z/zone.new.got" "$z/zone.new.head"; chmod 0600 "$z/zone.new"
+        if [ -s "$z/zone.tsv" ]; then mv -f "$z/zone.tsv" "$z/zone.prev.tsv"; fi
+        mv -f "$z/zone.new" "$z/zone.tsv"
+        logger -t kiwi-agent "takes the network's names $sum"
+        if [ -x "$stack" ] && ! said=$("$stack" names "$z/zone.tsv" 2>&1); then
+            logger -t kiwi-agent "kiwi-stack did not write this machine's view of the names: $(printf '%s' "$said" | tail -n 1 | cut -c1-160)"
+        fi
         return 0
     done < "$1"
 }
@@ -469,10 +500,11 @@ else
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
-    # servers its pieces name)
-    echo "kiwi-engine agent 4" >> "$body"
+    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds)
+    echo "kiwi-engine agent 5" >> "$body"
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
+    [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     [ -s "$pending" ] && echo "kiwi-engine held $(tr '\n' ' ' < "$pending")" >> "$body"
     # a netboot node: the installers it holds, whose went lately, what it could not take
@@ -508,6 +540,7 @@ if [ "$out" = 200 ]; then
     orders "$resp"
     engine_ran=""
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
+    zone_take "$resp"   # a master or a site's gateway: the network's names
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
     (rings) || true     # its disk bound to the Tang servers its pieces name

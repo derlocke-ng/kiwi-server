@@ -387,7 +387,9 @@ browser left open at a computer nobody watches does not stay logged in.
   computer's keyring that the secret store listed as `desktop`: a node has no keyring.
 - A recovery key that does not open the network backup, or a wrong setup code, restores
   nothing. Five wrong tries from one address and the page waits ten minutes.
-- A network backup larger than 64 MB is refused.
+- A network backup larger than 64 MB is refused, and so is one of the older kind that
+  unpacks to more than 32 MB. The page takes one network backup at a time: one sent while
+  another is still arriving is refused.
 - A network backup of the older kind, `fleet-….tar.enc`, opens with its backup passphrase.
   Such a network had no secret store. The control node makes one from the network
   backup's `secrets/`, in memory, and shows its new recovery key once. Write it down: from

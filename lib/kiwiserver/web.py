@@ -5,6 +5,7 @@ set with `kiwi-server serve FLEET --set-password`; it opens the encrypted store 
 """
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -22,6 +23,7 @@ import markupsafe
 from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.requests import ClientDisconnect
 
 from . import addflow, addone
 from . import areas as areasmod
@@ -3854,6 +3856,8 @@ def make_app(control: Control):
             form = await parser.parse()
         except MultiPartException:
             return "large" if seen > limit else "broken"
+        except ClientDisconnect:            # (gone half way: nobody reads the answer)
+            return "broken"
         try:
             fields, files = {}, {}
             for key, value in form.multi_items():
@@ -3865,25 +3869,54 @@ def make_app(control: Control):
         finally:
             await form.close()
 
+    # One network backup sent at a time: the setup code is in the form, so each one is read (up to COPY_MAX, in
+    # memory) before it can be checked; whoever sends more at once, or never finishes sending, is refused.
+    restoring = asyncio.Lock()
+    RESTORE_SEND_MAX = 600              # seconds a network backup may take to arrive
+
+    async def drained(request):
+        """The rest of a body, read and dropped: a browser shows the answer only once it has sent it all."""
+        with contextlib.suppress(ClientDisconnect):
+            async for _chunk in request.stream():
+                pass
+
     @app.post("/setup/restore")
     async def setup_restore(request: Request):
         """A network back from its copy, on a machine with nothing on it (Control.restore_run)."""
         if not control.fresh():
             return login_page()
         host = request.headers.get("host", "")
+        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
 
         async def again(why, code="", status=200):
             r = await run_in_threadpool(setup_page, None, None, None, host, why, code)
             r.status_code = status
             return r
+        if control.setup_code_locked(address(request)) is not None:     # five wrong tries: nothing of it is kept
+            await drained(request)
+            return await again(wrong_code, status=429)
+        if restoring.locked():
+            await drained(request)
+            return await again("Another network backup is being sent to this machine. Send yours again in a minute.", status=429)
+        async with restoring:
+            return await restore_sent(request, again, wrong_code)
+
+    async def restore_sent(request, again, wrong_code):
         large = "That file is too large to be a network backup (%d MB at most)." % (COPY_MAX >> 20)
-        got = await upload(request, COPY_MAX + 65536)      # (the other fields and the form's own lines)
+        try:
+            got = await asyncio.wait_for(upload(request, COPY_MAX + 65536), RESTORE_SEND_MAX)   # (the other fields, the form's lines)
+        except asyncio.TimeoutError:
+            return await again("The network backup took too long to arrive. Send it again.", status=408)
         if got == "large":
             return await again(large, status=413)
         if got == "broken":
             return await again("The form did not arrive whole. Choose the network backup and send it again.")
         fields, files = got
         code, pw = fields.get("code", "").strip(), fields.get("password", "").strip()
+        if not control.setup_code_ok(code, address(request)):           # first: the file goes at once
+            files.clear()
+            await asyncio.sleep(1)
+            return await again(wrong_code, code)
         if not files.get("copy"):
             return await again("Choose the network backup: a file named fleet-….tar or fleet-….tar.enc.", code)
         if len(files["copy"]) > COPY_MAX:
@@ -3892,9 +3925,6 @@ def make_app(control: Control):
             return await again("The password needs 12 characters at least.", code)
         if pw != fields.get("again", "").strip():
             return await again("The two passwords are not the same.", code)
-        if not control.setup_code_ok(code, address(request)):
-            await asyncio.sleep(1)
-            return await again("That is not the setup code. After five wrong tries, wait ten minutes.", code)
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
             recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
                                                       address(request), fields.get("unsigned") == "1")

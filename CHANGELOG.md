@@ -16,7 +16,9 @@
   with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
   unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
   wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
-  kept by no browser (`Cache-Control: no-store`), after a first run too.
+  kept by no browser (`Cache-Control: no-store`), after a first run too. The restore form takes one network backup at a
+  time, and none from an address locked out after five wrong tries (it was read whole before its setup code was
+  checked).
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

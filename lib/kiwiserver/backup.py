@@ -48,6 +48,8 @@ EXCLUDE_SUFFIXES = (".iso", ".tmp", ".part")
 # ---- the archive ------------------------------------------------------------------
 
 def _openssl(args, data, passphrase):
+    if "\0" in passphrase:         # (no variable carries one: no network backup was ever made with it)
+        raise KiwiError("a backup passphrase holds no NUL character")
     env = {**os.environ, "KIWI_BACKUP_PASS": passphrase}
     try:
         r = subprocess.run(["openssl", "enc"] + args + ["-pass", "env:KIWI_BACKUP_PASS"],
@@ -68,7 +70,7 @@ def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
     except KiwiError as e:
-        if "openssl is required" in str(e):
+        if "openssl is required" in str(e) or "NUL" in str(e):
             raise
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
@@ -126,21 +128,30 @@ def create(fleet, passphrase):
     return encrypt(buf.getvalue(), passphrase)
 
 
+MEMBERS_MOST = 10000        # what a network backup unpacked with a limit may hold (a real one: tens of files)
+
+
 def restore(data, passphrase, into, most=None):
     """Unpack an archive into a directory (created 0700); every file 0600. `most`: the bytes its
-    files may unpack to (a control node unpacks it in RAM)."""
+    files may unpack to, and then MEMBERS_MOST files at most (a control node unpacks it in RAM):
+    looked at member by member, so that a gzip of a great many empty ones stops early."""
     raw = decrypt(data, passphrase)
     # a wrong passphrase gets past openssl's padding check about once in 256 tries: what comes
     # out is then noise, which gzip or tar refuse in their own words (it once failed CI so)
+    too_large = KiwiError("this network backup unpacks to more than %d MB or %d files: too large here"
+                          % ((most or 0) >> 20, MEMBERS_MOST))
     try:
         tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
-        members = tar.getmembers()
+        members, total = [], 0
+        for m in tar:
+            members.append(m)
+            total += m.size
+            if most is not None and (total > most or len(members) > MEMBERS_MOST):
+                tar.close()
+                raise too_large
     except (tarfile.TarError, OSError, EOFError, zlib.error):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
                               "or it is not a kiwi-server network backup")
-    if most is not None and sum(m.size for m in members) > most:
-        tar.close()
-        raise KiwiError("this network backup unpacks to more than %d MB: too large here" % (most >> 20))
     os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
@@ -149,7 +160,10 @@ def restore(data, passphrase, into, most=None):
             parts = m.name.split("/")
             if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
                 raise KiwiError("refusing archive member %r" % m.name)
-            tar.extract(m, into, **kw)
+            try:
+                tar.extract(m, into, **kw)
+            except (OSError, ValueError, tarfile.TarError) as e:    # a folder and a file of one name, a full disk …
+                raise KiwiError("the network backup could not be unpacked (%s): %s" % (m.name[:80], getattr(e, "strerror", None) or e))
             if m.isfile():
                 names.append(m.name)
     for root, dirs, files in os.walk(into):

@@ -2,13 +2,19 @@
 backup passphrase) restored on a new control node's first page, as one with a secret store is: unpacked in RAM, its
 secrets/ made a secret store, a new recovery key shown once, nothing in the clear on the disk (Control.restore_run,
 /setup/restore). A copy with its store comes back as before."""
+import errno
+import io
 import json
 import os
 import re
+import socket
 import sys
+import tarfile
+import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -151,15 +157,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertNotIn("older kind", json.dumps(c.audit_tail(5)))
 
     def test_what_has_no_fleet_file_is_refused_and_leaves_nothing(self):
-        import io
-        import tarfile
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            blob = b"top secret"
-            info = tarfile.TarInfo("secrets/x")
-            info.size = len(blob)
-            tar.addfile(info, io.BytesIO(blob))
-        data = backup.encrypt(buf.getvalue(), PASSPHRASE)
+        data = older_kind([("secrets/x", b"top secret")])
         c, folder = self.node()
         with self.assertRaisesRegex(KiwiError, "holds no fleet file"):
             c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
@@ -172,8 +170,103 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
 
 
+    def test_what_would_fill_the_ram_is_refused_early(self):
+        """The security review of #747: a gzip of a great many empty files, and a large YAML file, stop before they
+        cost memory; what is refused so is not a wrong try."""
+        c, _folder = self.node()
+        many = older_kind([("e%d" % i, b"") for i in range(backup.MEMBERS_MOST + 1)])
+        t = time.time()
+        with self.assertRaisesRegex(KiwiError, r"or %d files: too large here" % backup.MEMBERS_MOST):
+            c.restore_run(c.setup_code(), NEW, many, PASSPHRASE, address="10.0.0.7")
+        self.assertLess(time.time() - t, 30)
+        with mock.patch.object(c, "FLEET_FILE_MAX", 1000):
+            for name in ("fleet.yaml", "home.yaml", "federation.yaml"):
+                big = older_kind([("fleet.yaml", b"hosts: {}\n"), (name, b"- a\n" * 400), ("secrets/x", b"top secret")])
+                with self.assertRaisesRegex(KiwiError, "%s is larger than a fleet file can be" % name):
+                    c.restore_run(c.setup_code(), NEW, big, PASSPHRASE, address="10.0.0.7")
+        self.assertEqual(c.failures.get("10.0.0.7", []), [])
+        self.assertTrue(c.fresh())
+        self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
+        self.assertLessEqual(controlmod.Control.UNPACKED_MAX, 32 << 20)
+
+    def test_a_fleet_file_of_another_name_is_found_by_its_keys(self):
+        data = older_kind([("home.yaml", b"defaults:\n  domain: kiwi\nhosts:\n  a: {}\n"), ("notes.yaml", b"- not a fleet\n"),
+                           ("secrets/x", b"top secret")])
+        c, folder = self.node()
+        recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        self.assertTrue(recovery and token)
+        with open(os.path.join(folder, "fleet.yaml"), "rb") as fh:
+            self.assertIn(b"domain: kiwi", fh.read())
+        self.assertIn("1 of its files have no place", json.dumps(c.audit_tail(5)))     # notes.yaml
+
+    def test_what_cannot_be_unpacked_is_said_and_not_counted(self):
+        c, _folder = self.node()
+        clash = older_kind([("fleet.yaml", b"hosts: {}\n"), ("secrets", None), ("secrets", b"a file where a folder was")])
+        with self.assertRaisesRegex(KiwiError, "could not be unpacked"):
+            c.restore_run(c.setup_code(), NEW, clash, PASSPHRASE, address="10.0.0.8")
+        with self.assertRaisesRegex(KiwiError, "holds no NUL"):
+            c.restore_run(c.setup_code(), NEW, older_kind([("fleet.yaml", b"hosts: {}\n")]), "pass\0phrase", address="10.0.0.8")
+        self.assertEqual(c.failures.get("10.0.0.8", []), [])
+        self.assertTrue(c.fresh())
+        self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
+
+    def test_a_restore_that_stops_half_way_stays_paused(self):
+        data, _fleet_file = self.older_copy()
+        c, folder = self.node()
+        # it stops before anything reached the disk: nothing is paused, a first run after it would not be either
+        with mock.patch.object(controlmod.Control, "set_password", mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))):
+            with self.assertRaisesRegex(KiwiError, "was not restored: No space left on device"):
+                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        self.assertTrue(c.fresh())
+        self.assertIsNone(c.restored())
+        self.assertEqual(c.failures.get("?", []), [])
+        # it stops with the store on the disk but not the fleet file: paused, so nothing of it reaches the machines
+        real = util.write_bytes
+
+        def full(path, blob, mode=0o644):
+            if path.endswith("fleet.yaml.age"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, blob, mode)
+        with mock.patch.object(util, "write_bytes", full):
+            with self.assertRaisesRegex(KiwiError, "was not restored"):
+                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        self.assertFalse(c.fresh())
+        self.assertIsNotNone(c.restored())
+        self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
+        self.assertEqual([d for d in os.listdir(self.run_dir) if d.startswith("kiwi-")], [])
+
+    def test_the_new_recovery_key_goes_back_when_the_audit_log_fails(self):
+        data, _fleet_file = self.older_copy()
+        c, folder = self.node()
+        audit = c.audit
+
+        def full(user, what, **kw):
+            if what.startswith("the network was restored"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return audit(user, what, **kw)
+        with mock.patch.object(c, "audit", full):
+            recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        self.assertIsNone(token)                            # (logging in on the page works later)
+        self.assertTrue(store.decrypt_file(recovery, os.path.join(folder, store.FILE)))
+        self.assertTrue(c.login(NEW, "10.0.0.11"))
+
+
+def older_kind(files, passphrase=PASSPHRASE):
+    """A network backup of the older kind from [(name, bytes)]: bytes None is a folder."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+        for name, blob in files:
+            info = tarfile.TarInfo(name)
+            if blob is None:
+                info.type, info.mode = tarfile.DIRTYPE, 0o700
+                tar.addfile(info)
+            else:
+                info.size = len(blob)
+                tar.addfile(info, io.BytesIO(blob))
+    return backup.encrypt(buf.getvalue(), passphrase)
+
+
 def mock_most(c, most):
-    from unittest import mock
     return mock.patch.object(c, "UNPACKED_MAX", most)
 
 
@@ -244,6 +337,43 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         with urllib.request.urlopen(req) as r:          # logged in: the first page of the network
             self.assertEqual(r.status, 200)
             self.assertNotIn("Restore network…", r.read().decode())
+
+    def test_one_network_backup_is_sent_at_a_time_and_a_locked_out_address_sends_none(self):
+        """The security review of #747: the setup code is in the form, so each body is read before it is checked. One
+        at a time, then, and none from an address after five wrong tries."""
+        data, _fleet_file = self.older_copy()
+        fields = {"recovery": PASSPHRASE, "code": self.c.setup_code(), "password": NEW, "again": NEW}
+        copy = {"copy": ("fleet-fleet.tar.enc", data)}
+        port = int(self.url.rsplit(":", 1)[1])
+        slow = socket.create_connection(("127.0.0.1", port))        # one that is sending, slowly
+        try:
+            slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
+                         b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
+            for _ in range(50):
+                status, body, _h, cookie = self.send(fields, copy)
+                if status == 429:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(status, 429)
+            self.assertIn("Another network backup is being sent to this machine", body)
+            self.assertEqual(cookie, "")
+            self.assertTrue(self.c.fresh())
+        finally:
+            slow.close()
+        # five wrong tries from this address: what it sends next is dropped unread, whatever code it carries
+        self.c.failures["127.0.0.1"] = [time.time()] * 5
+        status, body, _h, _cookie = self.send(fields, copy)
+        self.assertEqual(status, 429)
+        self.assertIn("That is not the setup code. After five wrong tries, wait ten minutes.", body)
+        self.assertTrue(self.c.fresh())
+        self.c.failures.clear()
+        for _ in range(50):                                 # the slow one has gone: the next is taken
+            status, body, _h, cookie = self.send(fields, copy)
+            if status != 429:
+                break
+            time.sleep(0.1)
+        self.assertEqual(status, 200, body[:300])
+        self.assertTrue(cookie.startswith("kiwi_session="))
 
 
 if __name__ == "__main__":

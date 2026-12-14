@@ -127,6 +127,11 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
     container.insert(1, "ContainerName=%s" % (body.get("container_name") or service))
     if auto_update:
         container.append("AutoUpdate=registry")
+    labels = body.get("labels") or {}
+    # (kiwi.update.go-back: kiwi-stack's update reads it from the container, so podman's has to carry it too)
+    for item in (["%s=%s" % (k, "" if v is None else v) for k, v in labels.items()] if isinstance(labels, dict)
+                 else [str(x) for x in labels]):
+        container.append("Label=%s" % _esc(item))
     if body.get("hostname"):
         container.append("HostName=%s" % body["hostname"])
     if body.get("init"):

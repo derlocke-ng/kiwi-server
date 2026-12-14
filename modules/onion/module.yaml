@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: onion
   title: Onion services (Tor)
-  version: 1.1.0
+  version: 1.1.1
   description: "Services of this machine as Tor onion services, for people who are not on the VPN. Tor leaves through the VPN client, never through the machine's own connection"
   category: security
   node_types: [master, node]

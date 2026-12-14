@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.360.0 — saves as changes, a short command line, Inspect on the page
 
 - **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,
   page parity): *Their link file* has *Open…* beside *Link network*, as Kiwi Server has it; the browser reads the file

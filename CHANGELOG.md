@@ -18,6 +18,7 @@
   desktop set NETWORK NAME KEY=VALUE…` does the same from the command line (a Wi-Fi's password on stdin), and without a
   control node changes the file here with the same checks. A control node older than this API: Kiwi Server saves the
   desktop's settings here and says so; the next sync takes them there.
+- **Kiwi shows a machine's Install media and Inspect**: Kiwi 0.1.270 draws the page's file part and fetches install media itself, so the two ⋮ entries are no longer left out for it.
 
 ## 2.360.0 — saves as changes, a short command line, Inspect on the page
 

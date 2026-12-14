@@ -2996,9 +2996,9 @@ def make_app(control: Control):
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
     # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
     PAGE_ONLY = {"/controllers/recovery"}
-    # ...and a machine's Install media and Inspect (14 Dec 2026): Kiwi draws no file ("code") yet, and fetches install media
-    # at /api/machines/NAME/media; their places answer as JSON already (/hosts/NAME/install-media, /hosts/NAME/inspect)
-    PAGE_ONLY_DO = re.compile(r"machine:(media|inspect):|media-file:")
+    # ...and the media file's own link: Kiwi (0.1.270) fetches install media itself at /api/machines/NAME/media, with
+    # its own download, and never follows the page's href. A machine's Install media and Inspect places it draws.
+    PAGE_ONLY_DO = re.compile(r"media-file:")
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's

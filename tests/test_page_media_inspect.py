@@ -410,11 +410,11 @@ class TestThePage(StoreBase):
         st, body, _h = self.get("/hosts/n?look=classic")        # (the former look's ⋮ too)
         self.assertIn('href="/hosts/n/install-media"', body)
         self.assertIn('href="/hosts/n/inspect"', body)
-        # Kiwi draws the machine's place from the same model: both left out until it draws a file (acts null)
+        # Kiwi draws the machine's place from the same model, both entries included (Kiwi 0.1.270)
         st, got, _h = self.get("/hosts/n", token="tok", json_too=True)
         self.assertEqual(st, 200)
-        self.assertIsNone(got["acts"]["machine:media:n"])
-        self.assertIsNone(got["acts"]["machine:inspect:n"])
+        self.assertEqual(got["acts"]["machine:media:n"]["href"], "/hosts/n/install-media")     # Kiwi 0.1.270 draws both
+        self.assertEqual(got["acts"]["machine:inspect:n"]["href"], "/hosts/n/inspect")
         self.assertEqual(got["acts"]["machine:apply:n"]["post"], "/run")
 
     def test_inspect_masks_every_secret(self):

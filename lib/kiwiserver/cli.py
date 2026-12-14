@@ -5118,6 +5118,9 @@ def cmd_control(args):
         util.say("%s asks to join as controller %s. On a controller of the network, accept it (Kiwi Server shows the request, "
                  "or: kiwi-server control accept <network> %s). Then run this command again here." % (socket.gethostname(), me, me))
         return
+    if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
+        control_settings(args, fleet_dir, fleet_name, key)
+        return
     if args.action == "diff":       # this copy against the other side's, before saying which counts
         st = store.Store.for_fleet(fleet_path)
         k = key or store.keyring_key(st.store_id())
@@ -5377,6 +5380,65 @@ def cmd_control(args):
     else:
         n = controlsync.pull(fleet, h, tgt, args.force, key, keep=getattr(args, "keep", None))
         util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the control node's now" % (n, h.name))
+
+
+def control_settings(args, fleet_dir, fleet_name, key=None):
+    """`control settings NETWORK`: changed settings on stdin ({"changes": [{host, values, clear}]}, form.doc_changes,
+    secrets among them: never on a command line) to the control node, as its Settings saves them (the control node's
+    data as the truth, authority.md §1b, step 2); then this copy follows (a pull, tried three times). A refusal is said
+    with the field it is about (--porcelain: {saved, done, error, wrong, host, reached, pulled}; `done`: how many of
+    the changes' bodies were saved before it) and ends with exit status 1; so does a node that cannot be asked (`reached`
+    false: nothing was changed by this command). --porcelain says each body the node took as it comes, a line
+    {"progress": {done, saved}} before the answer's, so that one who stops waiting knows what is there."""
+    from . import controlsync
+    try:
+        sent = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        raise KiwiError("control settings: the changes as JSON on stdin, {\"changes\": [{\"host\", \"values\", \"clear\"}]}")
+    bodies = sent.get("changes") if isinstance(sent, dict) else sent
+    if not isinstance(bodies, list) or not all(isinstance(b, dict) and isinstance(b.get("values") or {}, dict) for b in bodies):
+        raise KiwiError("control settings: the changes as JSON on stdin, {\"changes\": [{\"host\", \"values\", \"clear\"}]}")
+    if not controlsync.remote_of(fleet_dir):
+        raise util.NamedError("not-joined", "this network's copy belongs to no control node: its settings are saved in %s"
+                              % fleet_name)
+    took = {"done": 0, "saved": []}
+
+    def progress(done, saved):
+        took.update(done=done, saved=saved)
+        if args.porcelain:
+            print(json.dumps({"progress": {"done": done, "saved": saved}}), flush=True)
+    try:
+        got = dict(controlsync.settings_api(fleet_dir, bodies, key, on_saved=progress), reached=True)
+    except Exception as e:  # noqa: BLE001     (after a body the node took, whatever broke: still an answer)
+        if took["done"]:
+            got = {"saved": took["saved"], "done": took["done"], "error": "%s: %s" % (type(e).__name__, e), "wrong": {},
+                   "host": "", "reached": True}
+        elif not args.porcelain or not isinstance(e, KiwiError):
+            raise
+        else:
+            got = {"saved": [], "done": 0, "error": str(e), "wrong": {}, "host": "", "reached": False}
+    # this copy follows: after a change there, or when there was none to make (it may be behind the node)
+    try:
+        got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key, tries=3) if got.get("done") or not got["error"] \
+            else False
+    except Exception as e:  # noqa: BLE001     (writing the copy here broke: the node has it, the answer is still said)
+        util.warn("the control node has the change; it did not come back here yet: %s" % e)
+        got["pulled"] = False
+    if args.porcelain:
+        print(json.dumps(got))
+    else:
+        if got["saved"] and got["error"]:
+            util.say("saved on the control node before that: %s" % ", ".join(got["saved"]))
+        elif got["saved"]:
+            util.say("saved on the control node: %s" % ", ".join(got["saved"]))
+        elif not got["error"]:
+            util.say("nothing changed: the control node has these settings already")
+        for field, why in sorted(got["wrong"].items()):
+            util.warn("%s%s: %s" % ("%s: " % got["host"] if got["host"] else "", field, why))
+    if got["error"]:
+        if args.porcelain:
+            sys.exit(1)
+        raise KiwiError(got["error"])
 
 
 def cmd_serve_public(args):
@@ -9490,6 +9552,8 @@ USAGE = """kiwi-server — scripts, configs and install media for the machines o
   kiwi-server control add <network> phone|vpn|desktop|managed <name> [--group G] [--manage] [--traffic network]
                                                 add a device or a desktop through the control node (with --manage
                                                 a controller too: a phone gets one QR code for the Kiwi app)
+  kiwi-server control settings <network>        changed settings (JSON on stdin) to the control node, as its Settings
+                                                saves them; then this copy follows (Kiwi Server's Save)
   kiwi-server control push|pull|join <network> --dir FOLDER
                                                 the same through a synced folder (Nextcloud, …);
                                                 then control requests|accept|deny <network> [name]
@@ -9803,11 +9867,11 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "settings"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
-                        "controllers the control node knows")
+                        "controllers the control node knows; settings: changed settings (JSON on stdin) saved there")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "

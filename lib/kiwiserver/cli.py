@@ -439,7 +439,7 @@ class Renderer:
         if not vs.get("password"):
             vs["password"] = self.fleet.derive_secret(address.split("/")[0], "vip", "password", length=8)
         if not vs.get("check_ping") and "gateway" in host.modules and self._master_ip:
-            vs["check_ping"] = self._master_ip
+            vs["check_ping"] = self.check_addresses(host)
         ds = host.module_settings.get("dns") if "dns" in host.modules else None
         if ds is not None and ds.get("dhcp_enabled"):
             bare = address.split("/")[0]
@@ -456,6 +456,17 @@ class Renderer:
             rs = host.module_settings.get("dhcp-relay") if "dhcp-relay" in host.modules else None
             if rs is not None and not rs.get("follow"):
                 rs["follow"] = bare
+
+    def check_addresses(self, host):
+        """What a gateway's moving address checks (vip.check_ping): the master's VPN address. With the mesh app and two
+        masters in use, each master's own, the first one first: the gateway works while any of them answers, and with
+        the first one's alone both gateways of a pair failed the check while it was down. Several only where the vip
+        app takes a list (its check_ping a list); else the first master's, one address, as before."""
+        setting = next((s for s in self.ms.get("vip").settings if s.key == "check_ping"), None)
+        if setting is None or setting.type != "list":
+            return self._master_ip
+        every = [x["address"] for x in masters_seen(self.fleet) if x["address"]] if "mesh" in host.modules else []
+        return every[:2] if len(every) > 1 else [self._master_ip]
 
     def fill_ai(self, host):
         fill_ai(host)
@@ -891,9 +902,17 @@ class Renderer:
         if "gateway" in host.modules and self._lan:
             # and what it may reach in the mesh through this gateway
             ips = {n: ip for ip, n in self.dns_records()}
-            machines = [{"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname),
-                         "master": h.role in self.roles and self.roles[h.role].node_type == "master"}
-                        for h in self.fleet.hosts.values() if not h.standby_of]
+            # with the mesh app it reaches the second master in use too (kiwi-mesh-b): a machine there at its address
+            # in that master's VPN subnet (docs/design/two-masters.md), given what it is given at the first one's
+            others = self.fleet.masters()[1:2] if "mesh" in host.modules else []
+            machines = []
+            for h in self.fleet.hosts.values():
+                if h.standby_of:
+                    continue
+                master = h.role in self.roles and self.roles[h.role].node_type == "master"
+                also = [] if master else [_conf_address(self.fleet, conf_stem(self.fleet, m, h.hostname)) for m in others]
+                machines.append({"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname), "master": master,
+                                 "also": [a for a in also if a]})
             host.module_settings["gateway"]["lan_groups"] = accessmod.gateway_lan(self._lan, machines)
         if role.node_type != "master" and "vpn-client" in host.modules and self._master_ip:
             # its master has a standby: the tunnel moves there when the master is gone (docs/design/standby.md)
@@ -1271,6 +1290,18 @@ def warn_control_on_one(h):
         h.warnings.append(msg)
 
 
+def warn_gateway_on_one(h):
+    """Two masters in use and a gateway with vpn-client (config.Fleet.gateway_on_one): its LAN reaches the first
+    master only. A warning: the machine renders and applies as before."""
+    first = h.fleet.gateway_on_one(h)
+    if first is None:
+        return
+    msg = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (%s) only. "
+           "Give it `mesh` instead of `vpn-client`" % first.name)
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1290,6 +1321,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
+        warn_gateway_on_one(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -1734,6 +1766,7 @@ def cmd_list(args):
         if not errs:
             errs = settings_errors(roles, ms, h)
         warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
+        warn_gateway_on_one(h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
@@ -8056,7 +8089,7 @@ def _federation_side(args, path):
     # Made here when the fleet has none yet, as its first render would.
     tls = fleet.defaults.get("tls") or {}
     ca = os.path.join(_fleet_ca(fleet, make=tls.get("auto", True) is not False), "kiwiCA.pem")
-    return fleet, os.path.basename(fleet.dir.rstrip("/")) or h.name, {
+    return fleet, fedmod.network_name(fleet.dir, fleet.defaults.get("domain")) or h.name, {
         "endpoint": str(vs["wg_host"]), "public_key": fedmod.public_key(vs["federation_secret"]),
         "mesh": h.role_settings.get("mesh_subnet") or h.role_settings_raw.get("mesh_subnet") or "10.8.0.0/16",
         "domain": h.domain, "dns": vs.get("server_ip") or "", "groups": groups,
@@ -8226,7 +8259,7 @@ def _alias_certs(signer, owner, seen, signer_name):
         signed.append(h.name)
     if signed:
         util.say("%s's CA signed what its devices call %s's machines (%s): apply them for their pages to be trusted there"
-                 % (signer_name, os.path.basename(owner.dir.rstrip("/")), ", ".join(signed)))
+                 % (signer_name, fedmod.network_name(owner.dir, owner.defaults.get("domain")), ", ".join(signed)))
     if later:
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
@@ -8266,16 +8299,18 @@ def cmd_federate(args):
                 return _take_signed(fleet, name, raw, args.accept)
             them, theirs = fedmod.read_card(args.accept)
             if them == name:
-                raise KiwiError("%s: the link file is of a network called %s, as this one: one of them renames its folder" % (args.accept, them))
+                raise KiwiError("%s: the link file is of a network called %s, as this one: one of them needs another name "
+                                "(docs/network.md, Linked networks)" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
             linked = link_on_node(fleet, args.accept, them, name)
             if linked:              # the control node linked it; the copy here has it now (unless its pull failed: said)
                 them = linked
+                name = fedmod.network_name(fleet.dir, fleet.defaults.get("domain")) or name    # the one it was linked with there
                 seen = (fedmod.partners(fleet.dir).get(them) or {}).get("seen_as")
                 _say_seen(them, seen)
             else:
                 seen = _seen_as(fleet, entry, them, theirs)
-                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen))
+                them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name)
                 _say_seen(them, seen)
                 fedmod.partners(fleet.dir)
                 util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
@@ -8293,12 +8328,12 @@ def cmd_federate(args):
     sides = [_federation_side(args, path) for path in (args.fleet, args.other)]
     (fa, na, ea), (fb, nb, eb) = sides
     if na == nb:
-        raise KiwiError("both networks are called %s: rename one folder" % na)
+        raise KiwiError("both networks are called %s: one of them needs another name (docs/network.md, Linked networks)" % na)
     if not ea["mesh"] or not eb["mesh"]:
         raise KiwiError("both VPN subnets must be set (%s, %s)" % (ea["mesh"], eb["mesh"]))
     seen_b, seen_a = _seen_as(fa, ea, nb, eb), _seen_as(fb, eb, na, ea)
-    nb = fedmod.write(fa.dir, nb, dict(eb, seen_as=seen_b))        # the names each side knows the other by
-    na = fedmod.write(fb.dir, na, dict(ea, seen_as=seen_a))
+    nb, na = (fedmod.write(fa.dir, nb, dict(eb, seen_as=seen_b), our_name=na),         # the names each side knows the other by
+              fedmod.write(fb.dir, na, dict(ea, seen_as=seen_a), our_name=nb))
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them

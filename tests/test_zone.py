@@ -1,6 +1,7 @@
 """The network's names as one file, the zone (lib/kiwiserver/zone.py, docs/design/names.md; engine step 3): what
-is in it for one and for two masters, who takes it, the signed line that offers it, and that an agent of
-today passes over that line. No machine uses the zone yet."""
+is in it for one and for two masters, who takes it, the signed line that offers it, and how a master's or a
+gateway's agent takes it and keeps it. No machine uses the zone yet: kiwi-stack's view of it (`kiwi-stack names`)
+waits for a setting nothing sets yet. view() below is the reference for that view."""
 import ipaddress
 import os
 import re
@@ -142,6 +143,29 @@ class TestZone(Base):
         f.hosts["gate-b"].module_settings["vpn-server"]["federation"] = {}
         self.assertEqual(rows(zone.make(f, self.roles, self.ms, r))[1][("TXT", "_kiwi-master.kiwi")], ["-", "-", "-", '"gate.kiwi"', "-"])
 
+    @unittest.skipUnless("\nnames_view() {" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common",
+                                                                  "kiwi-stack")).read() and have("awk"),
+                         "the vendored kiwi-stack has no `kiwi-stack names` yet (its next release), or no awk here")
+    def test_kiwi_stack_works_out_the_same_view(self):
+        """kiwi-stack's view of the zone (`kiwi-stack names`, awk on the machine) is view()'s: for each master, a
+        standby (its master's), and a gateway at home and one at another site; for one and for two masters."""
+        stack = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common", "kiwi-stack")
+        fn = subprocess.run(["sed", "-n", "/^names_view() {/,/^}/p", stack], capture_output=True, text=True, check=True).stdout
+        path = os.path.join(self.tmp, "zone.tsv")
+
+        def awk(text, master="", site="", lan=""):
+            write(path, text)
+            out = subprocess.run(["bash", "-c", fn + '\nnames_view "$0" "$1" "$2" "$3"', path, master, site, lan],
+                                 capture_output=True, text=True, check=True).stdout
+            return [tuple(x.split(" ")) for x in out.splitlines()]
+        for two in (False, True):
+            f = self.network(two=two)
+            text = zone.make(f, self.roles, self.ms, self.renderer(f))
+            for m in ("gate", "gate-b") if two else ("gate",):
+                self.assertEqual(awk(text, m), view(text, m))
+            self.assertEqual(awk(text, site="home", lan="192.168.1.6/24"), view(text, "m1", lan="192.168.1.6/24"))
+            self.assertEqual(awk(text, site="office", lan="192.168.2.1/24"), view(text, "x", lan="192.168.2.1/24", site="office"))
+
     def test_the_masters_and_the_gateways_take_it(self):
         f = self.network(two=True)
         self.assertEqual(zone.takers(f, self.roles, self.ms), ["gate", "gate-b", "m1"])
@@ -206,15 +230,48 @@ class TestZone(Base):
         self.assertEqual(pieces.read_names(out)["takers"], ["gate", "m1"])
 
 
-class TestAgentOfToday(unittest.TestCase):
-    """An agent that does not know the names line passes over it: orders and its pieces' line go on as before."""
-    KEY = "a-machine-key-of-the-test"
+CURL = r"""o=; h=; url=; data=; heads=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) o=$2; shift ;;
+        -D) h=$2; shift ;;
+        -H) heads="$heads$2
+"; shift ;;
+        --data-binary) data=${2#@}; shift ;;
+        -w|--max-time|--cacert|-X|--resolve) shift ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+echo "$url" >> %(t)s/asked
+case $url in
+    */api/report) cp "$data" %(t)s/reported; cp %(t)s/answer "$o"; : > "$h"; printf 200 ;;
+    */api/pieces/names)
+        printf '%%s' "$heads" > %(t)s/names-asked
+        if [ -f %(t)s/zone ]; then
+            cp %(t)s/zone "$o"; printf 'HTTP/1.1 200 OK\r\nX-Kiwi-Sign: %%s\r\n\r\n' "$(cat %(t)s/zone.sign)" > "$h"; printf 200
+        else
+            echo '{"error": "no zone yet"}' > "$o"; : > "$h"; printf 404
+        fi ;;
+    *) : > "$o"; : > "$h"; printf 404 ;;
+esac
+"""
 
-    @unittest.skipUnless(have("openssl"), "openssl not installed")
-    def test_it_skips_the_names_line(self):
+
+class TestAgentTakesTheZone(unittest.TestCase):
+    """The agent of a master or a site's gateway takes the zone its control node's answer names (engine step 3, PR 4): the
+    line checked with its key and its time, the zone fetched as a piece is, checked against the line's checksum, kept
+    beside the one before; kiwi-stack is asked for its view (which does nothing until the machine's pieces say so).
+    Orders and its pieces' line go on as before. The real agent script against a stand-in control node (curl)."""
+    KEY = "a-machine-key-of-the-test"
+    ZONE1 = b"kiwi-zone\t1\tkiwi\tgate\nA\tgate.kiwi\t-\t-\t-\t10.8.0.1\n"
+    ZONE2 = b"kiwi-zone\t1\tkiwi\tgate\nA\tgate.kiwi\t-\t-\t-\t10.8.0.1\nA\tm1.kiwi\t192.168.1.6\thome\t-\t10.8.0.6\n"
+
+    def setUp(self):
+        import shutil
         import tempfile
-        t = tempfile.mkdtemp()
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", t]))
+        self.t = t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, t, True)
         for d in ("agent", "state", "bin", "etc", "run"):
             os.makedirs(os.path.join(t, d))
         write(os.path.join(t, "agent/conf"), "URL=https://control.test\nNAME=gate\n")
@@ -222,37 +279,148 @@ class TestAgentOfToday(unittest.TestCase):
         write(os.path.join(t, "agent/ca.pem"), "")
         write(os.path.join(t, "agent/facts.sh"), "echo facts of gate\n")
         write(os.path.join(t, "etc/stack.env"), 'STACK_SERVICES="km-pihole"\n')
-        stubs = {"curl": 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; esac; shift; done\n'
-                         'cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200\n',
+        stubs = {"curl": CURL,
                  "systemctl": 'echo "systemctl $*" >> %(t)s/said\n',
                  "logger": 'echo "logger $*" >> %(t)s/logged\n',
-                 "flock": 'exit 0\n'}
+                 "flock": 'exit 0\n',
+                 "kiwi-stack": 'echo "$*" >> %(t)s/views\n[ -f %(t)s/old-stack ] || exit 0\necho "usage: kiwi-stack start|stop"\nexit 1\n'}
         for name, body in stubs.items():
             write(os.path.join(t, "bin", name), "#!/bin/bash\n" + body % {"t": t})
             os.chmod(os.path.join(t, "bin", name), 0o755)
-        now = int(time.time())
-        total = "ab" * 32
-        order = "order o1 restart km-pihole %d %s\n" % (now, agent.order_signature(self.KEY, "gate", "o1", "restart", "km-pihole", now))
-        want = "want %s %s %d now - %s\n" % ("cd" * 32, "ef" * 32, now, "0" * 64)          # signed by nobody: refused, so read
-        write(os.path.join(t, "answer"), "names %s %d %s\n" % (total, now, pieces.names_signature(self.KEY, "gate", total, now))
-              + order + want)
-        script = (agent.SCRIPT.replace("/etc/kiwi-server/agent", t + "/agent").replace("/var/lib/kiwi-server/agent", t + "/state")
-                  .replace("/etc/kiwi-server/stack.env", t + "/etc/stack.env"))
-        path = os.path.join(t, "bin", "kiwi-agent")
-        write(path, script)
-        os.chmod(path, 0o755)
-        r = subprocess.run([path], env=dict(os.environ, PATH=t + "/bin:" + os.environ["PATH"], KIWI_AGENT_RUN=t + "/run",
-                                            KIWI_ENGINE_DIR=t + "/engine", KIWI_STACK_BIN=t + "/no-kiwi-stack"),
+        self.agent = os.path.join(t, "bin", "kiwi-agent")
+        write(self.agent, agent.SCRIPT.replace("/etc/kiwi-server/agent", t + "/agent").replace("/var/lib/kiwi-server/agent", t + "/state")
+              .replace("/etc/kiwi-server/stack.env", t + "/etc/stack.env"))
+        os.chmod(self.agent, 0o755)
+        self.eng = os.path.join(t, "engine")
+
+    def line(self, total, at=None, key=None, name="gate"):
+        at = int(time.time()) if at is None else at
+        return "names %s %d %s" % (total, at, pieces.names_signature(key or self.KEY, name, total, at))
+
+    def answer(self, *lines):
+        write(os.path.join(self.t, "answer"), "".join(x + "\n" for x in lines))
+
+    def serve(self, blob, sign=None):
+        with open(os.path.join(self.t, "zone"), "wb") as fh:
+            fh.write(blob)
+        write(os.path.join(self.t, "zone.sign"), sign or pieces.signature(self.KEY, blob))
+
+    def run_agent(self):
+        for f in ("logged", "asked"):
+            if os.path.exists(os.path.join(self.t, f)):
+                os.remove(os.path.join(self.t, f))
+        r = subprocess.run([self.agent], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], KIWI_AGENT_RUN=self.t + "/run",
+                                                  KIWI_ENGINE_DIR=self.eng, KIWI_STACK_BIN=self.t + "/bin/kiwi-stack",
+                                                  KIWI_PENDING_FILE=self.t + "/restart-pending"),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        with open(os.path.join(t, "said")) as fh:
-            self.assertIn("systemctl restart km-pihole.service", fh.read())        # the order after it ran
-        with open(os.path.join(t, "logged")) as fh:
-            logged = fh.read()
-        self.assertIn("the pieces to run are not signed by the control node", logged)      # the want line was read
-        self.assertNotIn("names", logged)
-        self.assertNotIn(total, logged)
-        self.assertFalse(os.path.exists(os.path.join(t, "engine", "failed")))
+
+    def read(self, name, binary=False):
+        try:
+            with open(os.path.join(self.t, name), "rb" if binary else "r") as fh:
+                return fh.read()
+        except OSError:
+            return b"" if binary else ""
+
+    def kept(self, name="zone.tsv"):
+        try:
+            with open(os.path.join(self.eng, "names", name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def fetched(self):
+        return [x for x in self.read("asked").split() if x.endswith("/api/pieces/names")]
+
+    @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
+    def test_it_takes_checks_and_keeps_the_zone(self):
+        now = int(time.time())
+        one, two = pieces.checksum(self.ZONE1), pieces.checksum(self.ZONE2)
+        # beside an order and a pieces' line, as the control node answers (orders, want, names): those go on as before
+        order = "order o1 restart km-pihole %d %s" % (now, agent.order_signature(self.KEY, "gate", "o1", "restart", "km-pihole", now))
+        want = "want %s %s %d now - %s" % ("cd" * 32, "ef" * 32, now, "0" * 64)            # signed by nobody: refused, so read
+        self.answer(order, want, self.line(one))
+        self.serve(self.ZONE1)
+        self.run_agent()
+        self.assertIn("systemctl restart km-pihole.service", self.read("said"))           # the order ran
+        self.assertIn("the pieces to run are not signed by the control node", self.read("logged"))
+        self.assertFalse(os.path.exists(os.path.join(self.eng, "failed")))
+        # fetched once, by a request signed for this machine and this kind
+        self.assertEqual(len(self.fetched()), 1)
+        heads = dict(x.split(": ", 1) for x in self.read("names-asked").splitlines() if ": " in x)
+        self.assertEqual(heads["X-Kiwi-Host"], "gate")
+        self.assertEqual(heads["X-Kiwi-Sign"], pieces.request_signature(self.KEY, "gate", heads["X-Kiwi-Time"], "names"))
+        # kept for root alone; no copy before it; kiwi-stack asked for its view
+        self.assertEqual(self.kept(), self.ZONE1)
+        self.assertIsNone(self.kept("zone.prev.tsv"))
+        self.assertEqual(os.stat(os.path.join(self.eng, "names")).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(self.eng, "names", "zone.tsv")).st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.eng, "names"))), ["zone.tsv"])
+        took = os.path.join(self.eng, "names", "zone.tsv")
+        self.assertEqual(self.read("views").splitlines(), ["names " + took])
+        self.assertIn("takes the network's names %s" % one, self.read("logged"))
+        self.assertIn("kiwi-engine agent 5", self.read("reported").splitlines())
+        # the next report says which zone it holds; the same zone is not fetched again
+        self.run_agent()
+        self.assertEqual(pieces.said(self.read("reported"))["names"], one)
+        self.assertEqual(self.fetched(), [])
+        self.assertEqual(len(self.read("views").splitlines()), 1)
+        # another zone: taken, the one before kept beside it. A kiwi-stack without the verb (one from before): said
+        self.answer(self.line(two))
+        self.serve(self.ZONE2)
+        write(os.path.join(self.t, "old-stack"), "")
+        self.run_agent()
+        self.assertEqual((self.kept(), self.kept("zone.prev.tsv")), (self.ZONE2, self.ZONE1))
+        self.assertEqual(self.read("views").splitlines(), ["names " + took] * 2)
+        self.assertIn("kiwi-stack did not write this machine's view of the names: usage: kiwi-stack start|stop", self.read("logged"))
+        self.run_agent()
+        self.assertEqual(pieces.said(self.read("reported"))["names"], two)
+
+    @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
+    def test_what_it_does_not_take(self):
+        now = int(time.time())
+        one, three = pieces.checksum(self.ZONE1), pieces.checksum(b"kiwi-zone\t1\tkiwi\tgate\n")
+        self.answer(self.line(one))
+        self.serve(self.ZONE1)
+        self.run_agent()
+        self.assertEqual(self.kept(), self.ZONE1)
+
+        def nothing(logged):
+            self.assertEqual((self.kept(), self.kept("zone.prev.tsv")), (self.ZONE1, None))
+            self.assertEqual(sorted(os.listdir(os.path.join(self.eng, "names"))), ["zone.tsv"])
+            self.assertEqual(len(self.read("views").splitlines()), 1)
+            if logged:
+                self.assertIn(logged, self.read("logged"))
+        # a line not signed with its key, or for another machine: left, not fetched
+        for line in (self.line(three, key="another machine's key"), self.line(three, name="m1"),
+                     "names %s %d %s" % (three, now, "0" * 64)):
+            self.answer(line)
+            self.run_agent()
+            self.assertEqual(self.fetched(), [])
+            nothing("the network's names are not signed by the control node: left")
+        # an old line (another 900 s ago), or one from the future: left
+        for at in (now - 1000, now + 600):
+            self.answer(self.line(three, at=at))
+            self.run_agent()
+            self.assertEqual(self.fetched(), [])
+            nothing(None)
+        # a zone that is not the one the line names, one not signed by the control node, none at all: not kept
+        self.answer(self.line(three))
+        for blob, sign, said in ((self.ZONE2, None, "the names piece is not the one asked for"),
+                                 (b"kiwi-zone\t1\tkiwi\tgate\n", "0" * 64, "the names piece is not signed by the control node"),
+                                 (None, None, "the control node did not give the names piece (404)")):
+            if blob is None:
+                os.remove(os.path.join(self.t, "zone"))
+            else:
+                self.serve(blob, sign)
+            self.run_agent()
+            self.assertEqual(len(self.fetched()), 1)
+            nothing("the network's names did not come: " + said)
+        # an answer without the line (a machine that answers for no names): nothing
+        self.answer()
+        self.run_agent()
+        self.assertEqual(self.fetched(), [])
+        nothing(None)
 
 
 if __name__ == "__main__":

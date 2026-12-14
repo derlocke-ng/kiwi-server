@@ -82,7 +82,8 @@ def ended(d, now):
 
 
 def started(d, job, this):
-    """Its update runs as this job, on this release: taken when that job has ended (control._run)."""
+    """Its update runs as this job, on this release: taken when that job has ended (control._run). Named
+    before the job starts, so that its end finds it; None: the start failed, the next tick tries again."""
     got = read(d)
     if got is not None:
         got.update(job=job, ran_on=this)

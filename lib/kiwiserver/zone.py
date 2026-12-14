@@ -2,7 +2,8 @@
 
 Made on the control node with the pieces (`kiwi-server pieces`), kept beside them (pieces.keep_names) and
 offered to the machines that answer for names (the masters and each site's gateway: takes) with a signed
-line `names SUM AT SIGNATURE`. Each of them will work out its own view of it. No machine uses it yet.
+line `names SUM AT SIGNATURE`. Their agents keep it (machineagent.SCRIPT's zone_take), and kiwi-stack works out each
+one's own view of it (`kiwi-stack names`, once its pieces say so). No machine uses it yet.
 
 Tab-separated, so that a machine without Python (CoreOS) reads it with awk -F'\\t':
 

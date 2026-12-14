@@ -13,6 +13,35 @@
   then waits for this copy; closing the window goes on). Without a control node nothing changes.
 - **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
 
+## 2.359.0 — a gateway with two masters, the names zone on the machines
+
+- **A control node's link file names the network after its domain, not "fleet"** (its folder, /fleet): `kiwi2.home`
+  gives kiwi2, on the node and on its computers alike. A network without a control node keeps its folder's name. Once
+  linked, the name stays: `federation.yaml` keeps it with each link (`our_name`); links made before keep the name they
+  were made with.
+- **The update a control node's self-update hands over is taken also when it ends at once**: the hand-over names
+  its job before the job starts (a start that fails names none, for the next try), and is taken before the job's end
+  is written.
+- **A podman health check left failed by a container's restart is no failed unit of the machine** under any podman's
+  name for it (`<id>.service`, `<id>-startup-…`, `libpod-healthcheck-<id>-…` of podman 6 besides `<id>-<random>`), and
+  the machine's report leaves out every unit whose description is podman's health check run. The container is judged
+  by its own health.
+- **The agents of the masters and of each site's gateway take the network's zone** (backlog 4, engine step 3): they
+  check the signed `names` line, fetch the zone, check its checksum and keep it beside the one before
+  (`/var/lib/kiwi-server/engine/names`, root's alone; no secret in it). Their reports say which zone they hold (agent
+  5). Then they ask kiwi-stack for their view of it (`kiwi-stack names`), which does nothing until a machine's pieces
+  say so. Nothing uses the zone on a machine yet: every name answers as before.
+- **A gateway with the `mesh` app and two masters in use gives its LAN groups both masters' addresses** (backlog 89):
+  what a group of the home network may reach is given at each machine's address on the first master and on the
+  second, as the gateway checks both VPN subnets (kiwi-modules 0.176.0). With `vpn-client` or one master: as before.
+- **`validate` warns about a gateway with `vpn-client` while two masters are in use**: `vpn-client` reaches the first
+  master only; with two a gateway runs with `mesh`. Kiwi Server shows it on the machine's Settings. Nothing is refused.
+- **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
+  masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
+  one, the first master's, as before.
+- **kiwi-modules 0.177.0 and kiwi-stack 0.9.62**: the moving address holds while any master answers; mesh uses the
+  network's MTU; `kiwi-stack names` writes the names view when asked (nothing asks yet).
+
 ## 2.358.0 — changes go to the control node; a person's data as one file
 
 - **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the

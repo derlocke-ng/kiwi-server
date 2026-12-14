@@ -649,6 +649,11 @@ kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it;
 kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
 
+A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
+node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and
+on your computers alike. Once linked, the name stays: `federation.yaml` keeps it with each
+link (`our_name`), because a linked network of your domain sees yours under it.
+
 ### A linked network's certificates on your devices
 
 A linked network's services carry certificates of its own CA. Your devices trust them once

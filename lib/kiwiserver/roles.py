@@ -424,7 +424,8 @@ def baseline_lines():
     it fails the role. KS_BASELINE_ROOT: another root, and KS_SYSCTL_TOOL another loader, for the tests."""
     return ["# ---- its security baseline (fleet.yaml firewall; baseline.py) --------------------------",
             "ks_baseline() {",
-            "    [[ -n ${KS_BASELINE_ROOT:-} || $EUID -eq 0 ]] || return 0",
+            "    # (a test that puts the window's files elsewhere, KS_WINDOW_ROOT, never reaches the computer's own firewall)",
+            "    [[ -n ${KS_BASELINE_ROOT:-} ]] || [[ $EUID -eq 0 && -z ${KS_WINDOW_ROOT:-} ]] || return 0",
             "    ks_baseline_sysctl || true",
             "    ks_baseline_firewall || true",
             "    return 0",
@@ -434,7 +435,7 @@ def baseline_lines():
             "    [[ -n ${KS_BASELINE_SYSCTL:-} ]] || return 0",
             '    mkdir -p "${f%/*}" || return 0',
             '    printf %s "$KS_BASELINE_SYSCTL" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; return 0; }',
-            '    if [[ -f $f ]] && cmp -s "$f.kiwi-new" "$f"; then rm -f "$f.kiwi-new"; return 0; fi',
+            '    if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; return 0; fi',
             '    { chmod 0644 "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; return 0; }',
             "    if [[ -z $tool ]]; then",
             "        tool=sysctl",
@@ -484,7 +485,8 @@ def baseline_lines():
             "    text=${KS_BASELINE_NFT//%s/$list}" % baselinemod.SSH_PORTS,
             '    mkdir -p "${f%/*}" || return 0',
             '    printf %s "$text" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; return 0; }',
-            '    if [[ -f $f ]] && cmp -s "$f.kiwi-new" "$f" && nft list table %s >/dev/null 2>&1; then' % baselinemod.TABLE,
+            '    if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]] && nft list table %s >/dev/null 2>&1; then'
+            % baselinemod.TABLE,
             '        rm -f "$f.kiwi-new"',
             "    else",
             "        # checked, then loaded in one transaction: rules that do not load leave the ones it had",

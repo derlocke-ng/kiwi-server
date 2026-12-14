@@ -1,12 +1,12 @@
 # The security baseline of a Debian machine (design, 14 December 2026)
 
 A Debian or Armbian machine had no firewall at all: every port that something
-listened on was open to its LAN, and a master's to the Internet. uCore runs
+listened on was open to its LAN, and a master's to the Internet. This baseline
+gives Debian and Armbian machines three things by default, from the
+[Roadmap](../ROADMAP.md)'s "security baseline per target": a firewall, a guard
+against SSH logins in bulk, and a set of kernel settings (sysctl). uCore runs
 firewalld, and uCore and CoreOS keep Fedora's own settings; they are not
-changed. This baseline gives Debian and
-Armbian machines three things by default, from the [Roadmap](../ROADMAP.md)'s
-"security baseline per target": a firewall, a guard against SSH logins in bulk,
-and a set of kernel settings (sysctl). Status: built, not yet released, not yet
+changed. Status: built, not yet released, not yet
 tested on real hardware. The code is `lib/kiwiserver/baseline.py` and the role's
 step `ks_baseline` (`roles.baseline_lines`).
 
@@ -20,10 +20,9 @@ the machine itself (the input chain). Its policy is drop. It accepts:
   discovery need, IGMP, and the answers to its own DHCP and DHCPv6 requests;
 - everything from its container networks: podman's bridges (`podman*`), docker's
   `docker0`, and under docker the stack's own bridge (`knet-node`,
-  `knet-master`). Containers ask
-  the machine for names there (aardvark-dns), and what comes over the VPN to a
-  node or a master passes through the VPN client's or the WireGuard server's
-  container, so over that bridge. With the `mesh` module, its WireGuard
+  `knet-master`). Containers ask the machine for names there (aardvark-dns),
+  and what comes over the VPN to a node or a master passes through the VPN
+  client's or the WireGuard server's container, so over that bridge. With the `mesh` module, its WireGuard
   interfaces (`kiwi-mesh-*`) too. This is the trust firewalld's trusted zone
   gives the stack network and the VPN on uCore;
 - SSH, at `admin.ssh_port` and at every port sshd listens on when the rules are

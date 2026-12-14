@@ -266,14 +266,22 @@ def motd_lines():
             "}", ""]
 
 
+def _ansi_c(text):
+    """A text as one line of bash: $'...' with its line breaks, backslashes and quotes escaped. Plain text, not
+    base64: Inspect's masking takes a long base64 run for key material."""
+    return "$'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\t", "\\t") \
+        .replace("\r", "\\r") + "'"
+
+
 def window_file_lines(host):
-    """Its maintenance window's files (targets.window_files) as the window step reads them: one line each,
-    KS_WINDOW_FILES[path]='MODE UNIT BASE64'. Left out of the role's own fingerprint (cli._system_print) with
-    KS_UPDATES_*: a window moved alone runs this small step, not the whole role."""
+    """Its maintenance window's files (targets.window_files) as the window step reads them, one line each:
+    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT'. Left out of the role's own fingerprint
+    (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small step, not the whole role."""
     from .targets import window_files
-    out = ["declare -A KS_WINDOW_FILES=()"]
+    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()"]
     for path, text, mode, unit in window_files(host):
-        out.append("KS_WINDOW_FILES[%s]=%s" % (path, _q("%04o %s %s" % (mode, unit or "-", util.b64(text)))))
+        out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s" % (mode, unit or "-"))))
+        out.append("KS_WINDOW_FILES[%s]=%s" % (path, _ansi_c(text)))
     return out
 
 
@@ -286,13 +294,13 @@ def window_lines():
     `--window` after a stack of its pieces. KS_WINDOW_ROOT: another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit text f reload=0 units=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit f reload=0 units=() u",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
             '    for path in "${!KS_WINDOW_FILES[@]}"; do',
-            '        read -r mode unit text <<< "${KS_WINDOW_FILES[$path]}"',
+            '        read -r mode unit <<< "${KS_WINDOW_HOW[$path]:-0644 -}"',
             "        f=$root$path",
             "        [[ -f $f ]] || continue",
-            '        base64 -d <<< "$text" > "$f.kiwi-new" 2>/dev/null || { rm -f "$f.kiwi-new"; continue; }',
+            '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; continue; }',
             '        if [[ $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
             '        { chmod "$mode" "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; continue; }',
             '        ks_say "its maintenance window as the network sets it now: ${path##*/}"',

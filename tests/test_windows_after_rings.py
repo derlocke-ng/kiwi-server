@@ -238,7 +238,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
     def step(self, script, root):
         """The step as the script has it: its files' lines and its function, run in bash."""
         lines = script.splitlines()
-        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES["))]
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW["))]
         fn = script[script.index("ks_update_window() {"):]
         fn = fn[:fn.index("\n}\n") + 3]
         sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +

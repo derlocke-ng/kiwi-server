@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,
+  page parity): *Their link file* has *Open…* beside *Link network*, as Kiwi Server has it; the browser reads the file
+  into the field. When the other network has this network's domain (translated at the link), *Link network* now shows,
+  once, the certificates this network's CA signed for its machines, under *Send this back to* it, to download or copy
+  (`<this>.signed-for-<other>.yaml`); before, the page made them in a folder that went at once, and the other network
+  never got them. POST /api/federation/accept gives them as `signed` for Kiwi. Linking another network of yours from
+  its fleet file stays Kiwi Server's: that file holds the other network's secrets.
 - **A machine's ⋮ on the control page has Install media and Inspect, as Kiwi Server's has** (page parity): *Install
   media* makes the machine's install media on the control node (the `build` job, asked first), then *Fetch* and
   *Remove* them there; *Inspect* has *Full status* (its last answer as the control node knows it, and its facts), its

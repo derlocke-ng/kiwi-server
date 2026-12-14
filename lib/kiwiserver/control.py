@@ -2922,7 +2922,10 @@ class Control:
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and
-        nothing is shared with it yet. Returns what was said, line by line."""
+        nothing is shared with it yet. Returns (what was said, line by line; the file to send back or None). The file
+        to send back: where it sees this network's domain as its own (translated at the link), this network's CA signed
+        the names its devices give the partner's machines, {file, for, text}; certificates only, nothing secret, made
+        from the requests in the card and kept nowhere here."""
         import shutil
         import tempfile
         from . import federation as fedmod
@@ -2944,6 +2947,11 @@ class Control:
                 # a line about a file the command wrote beside the pasted one names a folder that goes now: left out
                 # (this network's own link file is Download link file's)
                 said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip() and tmp not in x]
+                signed = None
+                for f in sorted(os.listdir(tmp)):       # (`<this>.signed-for-<partner>.yaml`, written beside the card)
+                    if ".signed-for-" in f and f.endswith(".yaml"):
+                        signed = {"file": f, "for": f.split(".signed-for-", 1)[1][:-len(".yaml")],
+                                  "text": util.read_text(os.path.join(tmp, f))}
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             self._keep_in_ram(fedmod.FILE)      # a first link made the file: it belongs with the fleet's files, encrypted on disk
@@ -2951,7 +2959,7 @@ class Control:
         self.audit(user, "linked with another network (its link file taken)")
         self._gen += 1
         self.fleet_info(fresh=True)
-        return said
+        return said, signed
 
     def _keep_in_ram(self, name):
         """A fleet file a command just made beside the others (the first federation.yaml): on a

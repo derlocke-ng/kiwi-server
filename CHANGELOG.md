@@ -26,6 +26,8 @@
 - **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
   masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
   one, the first master's, as before.
+- **kiwi-modules 0.177.0 and kiwi-stack 0.9.62**: the moving address holds while any master answers; mesh uses the
+  network's MTU; `kiwi-stack names` writes the names view when asked (nothing asks yet).
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

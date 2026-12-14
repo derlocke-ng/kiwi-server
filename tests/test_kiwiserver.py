@@ -11404,21 +11404,13 @@ class TestManage(Base):
     def test_two_masters_a_gateways_moving_address_holds_while_any_master_answers(self):
         """The moving address of a gateway pair checks that the master answers through it (vip.check_ping). With the
         mesh app and two masters, the first one's alone failed on both gateways while it was down: each master's own
-        address, where the vip app takes a list. The vip app of kiwi-modules 0.176.0 takes one: the first master's."""
+        address, where the vip app takes a list (kiwi-modules 0.177.0: vip 1.1.0, any address that answers holds it)."""
         f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         h = f.hosts["sh3"]
         b = r.bundle(h, r.prepare(h))
-        self.assertEqual(h.module_settings["vip"]["check_ping"], "10.8.0.1")
-        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
-        # a vip app whose check_ping is a list: both masters, the first one first
-        setting = next(s for s in self.ms.get("vip").settings if s.key == "check_ping")
-        setting.type, setting.default = "list", []
-        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
-        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
-        h = f.hosts["sh3"]
-        r.bundle(h, r.prepare(h))
         self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1", "10.9.0.1"])
+        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1 10.9.0.1")
         # with vpn-client the gateway reaches the first master only: its address alone
         f = self.two_masters_gateway(["vpn-client", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)

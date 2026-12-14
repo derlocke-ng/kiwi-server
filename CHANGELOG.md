@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its
   own `updates.time` whose Tang servers run on machines with an overlapping maintenance window starts 30 minutes after

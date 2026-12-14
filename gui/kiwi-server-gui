@@ -12560,12 +12560,10 @@ class Window(Adw.ApplicationWindow):
         then["netboot"] = None if reinstall.get("off") else (lambda: self.netboot_ask(name))
         why = {"netboot": reinstall["line"]} if reinstall.get("off") else {}
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
-        # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it)
-        made = [(3, (None, "Install media", "", ["Install media", (None, "Make its install media…", "", act("win.build-host")),
-                                                  (None, "Open the output folder", "", act("win.folder-host"))])),
-                (3, (None, "Inspect", "What kiwi-server makes of its settings",
-                     ["Inspect", (None, "Role script", "", act("win.script-host")), (None, "Compose file", "", act("win.stack-host")),
-                      (None, "Full status", "", act("win.status-host")), (None, "Render", "", act("win.render-host"))]))]
+        # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it, from
+        # areas.MACHINE_SUBMENUS as the control page's: each entry's key is its action, win.<key>-host)
+        made = [(sec, (None, name, line, [name] + [(None, label, "", act("win.%s-host" % k)) for k, label in entries]))
+                for _key, name, line, sec, entries in areasmod.MACHINE_SUBMENUS]
         made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
                  for key, label, line, sec in areasmod.MACHINE_MENU if then[key] is not False]
         out, last = [], None

@@ -1062,6 +1062,8 @@ no admins on it. The next Apply profile brings it.</p></form>
 <hr><form method="post" action="/run" onsubmit="return confirm('Apply {{ m.name }} again? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.apply) }}</button></form>
 {% if m.role == "node" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu"><input type="hidden" name="host" value="{{ m.name }}"><button class="mi" role="menuitem">{{ item(*machine_menu.mtu) }}</button></form>{% endif %}
+<hr><a class="mi" role="menuitem" href="/hosts/{{ m.name }}/install-media">{{ item(*machine_more.media) }}<span class="go">›</span></a>
+<a class="mi" role="menuitem" href="/hosts/{{ m.name }}/inspect">{{ item(*machine_more.inspect) }}<span class="go">›</span></a>
 <hr>{% if m.phase == "applied" %}<a class="mi" role="menuitem" href="#rebuild">{{ item(*machine_menu.rebuild) }}</a>{% endif %}
 <a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
@@ -2816,6 +2818,7 @@ def make_app(control: Control):
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
     env.globals.update(add_menu=areasmod.ADD, add_section=areasmod.ADD_SECTION, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
+                       machine_more={k: (n, ln) for k, n, ln, _s, _e in areasmod.MACHINE_SUBMENUS},
                        add_links={"phone": "/add?kind=phone", "pc": "/add?kind=pc", "node": "/machines/add?kind=home",
                                   "board": "/machines/add?kind=board", "master": "/machines/add?kind=rented",
                                   "router": "/machines/add?kind=router", "account": "/accounts/new",
@@ -2985,7 +2988,7 @@ def make_app(control: Control):
         collect(drawn)
         act = page_act(page_net()[0], where) if dos else None
         answer = {"place": drawn, "said": re.sub(r"\s+", " ", said), "here": where,
-                  "acts": {d: (None if d in PAGE_ONLY else act(d)) for d in sorted(dos)} if act else {}}
+                  "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else act(d)) for d in sorted(dos)} if act else {}}
         if once:
             answer["shown_once"] = once
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
@@ -2993,6 +2996,9 @@ def make_app(control: Control):
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
     # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
     PAGE_ONLY = {"/controllers/recovery"}
+    # ...and a machine's Install media and Inspect (14 Dec 2026): Kiwi draws no file ("code") yet, and fetches install media
+    # at /api/machines/NAME/media; their places answer as JSON already (/hosts/NAME/install-media, /hosts/NAME/inspect)
+    PAGE_ONLY_DO = re.compile(r"machine:(media|inspect):|media-file:")
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -4431,16 +4437,18 @@ def make_app(control: Control):
             return RedirectResponse("/hosts/" + name, status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
         kind = "application/x-iso9660-image" if m[0].endswith(".iso") else "application/octet-stream"     # or a board's image
-        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]))
+        # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
+        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
 
     @app.post("/hosts/{name}/media/{what}")
-    def media_do(request: Request, name: str, what: str, csrf: str = Form("")):
+    def media_do(request: Request, name: str, what: str, csrf: str = Form(""), back: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         if what == "drop":
             control.drop_media(name, user=u)
-            return RedirectResponse("/hosts/" + name, status_code=303)
+            # (back to where it was asked: its setup step, or its Install media)
+            return RedirectResponse("/hosts/%s%s" % (name, "/install-media" if back == "media" else ""), status_code=303)
         try:
             jid = control.start("build", [name], user=u)
         except KiwiError as e:
@@ -4455,7 +4463,8 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]))
+        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]),
+                            headers={"Cache-Control": "no-store"})
 
     # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
     # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
@@ -7064,6 +7073,45 @@ def make_app(control: Control):
                 control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
         return shared_place(request, "/machines", uimod.server_place(name, server, shown))
 
+    @app.get("/hosts/{name}/install-media")
+    def install_media_page(request: Request, name: str):
+        """A machine's install media (its ⋮, Install media; kiwiserver.ui.media_place): made here by a job (`build`),
+        kept in memory, fetched from here (/hosts/NAME/media, in the audit log). Kiwi Server makes them on the computer."""
+        if not user(request):
+            return login_page()
+        row = next((h for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("name") == name), None)
+        if not HOST.fullmatch(name) or row is None:
+            return RedirectResponse("/machines", status_code=303)
+        job = next((j["id"] for j in control.jobs(40) if j.get("action") == "build" and name in (j.get("hosts") or [])
+                    and j.get("state") in ("waiting", "running")), "")
+        media = control.media_state(name, building={name} if job else set())
+        return shared_place(request, "/machines", uimod.media_place(name, media, disk=str(row.get("disk") or ""),
+                                                                    target=str(row.get("target") or ""), job=job))
+
+    @app.get("/hosts/{name}/inspect")
+    def inspect_page(request: Request, name: str, show: str = "status"):
+        """What kiwi-server makes of a machine's settings (its ⋮, Inspect; kiwiserver.ui.inspect_place): Full status as
+        this node knows it, its Compose file and its role script rendered now with every secret masked (masking.py).
+        A file shown is in the audit log."""
+        who = user(request)
+        if not who:
+            return login_page()
+        if not HOST.fullmatch(name) or not is_machine(name):
+            return RedirectResponse("/machines", status_code=303)
+        show = show if show in uimod.INSPECT_VIEWS else "status"
+        if show == "status":
+            got = control.full_status(name)
+            said = got if isinstance(got, dict) and "host" not in got else {"status": got}       # ({locked}, {error})
+        else:
+            said = control.inspect(name, compose=show == "stack")
+            if "text" in said:
+                what = "Compose file" if show == "stack" else "role script"
+                control.audit(who, "%s shown, secrets masked" % what, hosts=[name], address=address(request))
+                said = {"code": said["text"]}
+        resp = shared_place(request, "/machines", uimod.inspect_place(name, show, said))
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.get("/api/hosts/{name}/rescue-password")
     def rescue_password_api(request: Request, name: str):
         """A rented machine's rescue system's root password while it is on, for a controller to show once."""
@@ -7741,6 +7789,10 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s?show=luks" % host}
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
+                if key == "media":          # Kiwi Server's submenus: a place of their own each, with their entries
+                    return {"href": "/hosts/%s/install-media" % host}
+                if key == "inspect":
+                    return {"href": "/hosts/%s/inspect" % host}
                 m = (by.get(host) or {}).get("page") or {}
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
@@ -7818,6 +7870,9 @@ def make_app(control: Control):
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
+                # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
+                "media-file": {"href": "/hosts/%s/media" % host},
+                "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",

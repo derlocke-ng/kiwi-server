@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **A machine's ⋮ on the control page has Install media and Inspect, as Kiwi Server's has** (page parity): *Install
+  media* makes the machine's install media on the control node (the `build` job, asked first), then *Fetch* and
+  *Remove* them there; *Inspect* has *Full status* (its last answer as the control node knows it, and its facts), its
+  *Compose file* and its *Role script*, rendered now with every secret as `••••` and its setting's name. Masked are
+  the values of its secret settings (generated ones too), the files its settings name, what the fleet file and the
+  secret store keep, every value of role variables, of an app's extra environment and of a game server's env, its
+  data disks' and its agent's keys (a value a setting says is a password from 3 characters, as a word of its own),
+  in every form a file writes them (YAML's, a shell's, JSON's, an address's); every value given to a name that sounds
+  secret, also inside a line; and any key material left. The Compose file is masked as data before it is
+  written; a file the role script carries and its post script show only their size. The render works on a copy of
+  the secrets that is thrown away: Inspect makes nothing (no seed, CA or certificate) and says what is not made yet.
+  With the secret store closed it shows nothing. Each file shown is in the audit log; install media are fetched
+  `no-store`. In a terminal: `kiwi-server script NETWORK MACHINE --masked [--compose]`. Kiwi Server's two submenus
+  read the same list (`areas.MACHINE_SUBMENUS`).
+- **A short front for the command line** (backlog 13, review item 8): `kiwi-server` alone lists the eleven everyday
+  commands, `kiwi-server help all` every one. The network may be left out: a command takes `KIWI_FLEET`, else the one
+  set with `kiwi-server network use`, else the one network this computer knows (`~/kiwi*/fleet.yaml` and the ones Kiwi
+  Server opened); with two and none set it stops and asks, and a fleet file named always wins (`network list` shows
+  them). The network it takes is said first on stderr (`network: ~/kiwi/fleet.yaml (the only one here)`); with a
+  default, only the forms that read (`status`, `list`, `logins`, `preview` …, a list in `front.READS`) run without a
+  question; every other asks with the network's path and refuses `--yes`; a working folder that holds another
+  network's `fleet.yaml` stops it. A folder that holds a `fleet.yaml` stands for it (on the command line, in
+  `KIWI_FLEET`, for `network use`). `kiwi-server update [machine…]` is Update network: with a control node, its update
+  job there (its own newer release first, its log followed here); without one, `apply --update --careful --reboot`
+  over the machines that are set up, the control node's own last, chosen as the job chooses them
+  (`control.update_hosts`); a network with a control node this copy has not joined is refused, unless
+  `KIWI_NO_FORWARD=1`. New names by what they act on, each the old command with the same arguments: `machine
+  list|show|add|adopt|remove|restart|off|wake|history`, `data backup|snapshots|restore|prune`, `network
+  backup|restore|recovery|renumber`, `app move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove
+  --this-computer` (`connect`). Every old spelling works as before. Bash completion knows the new ones, asks the
+  network on the line (also `~/…` and a folder), and asks at most two seconds with `KIWI_COMPLETING=1`, which fetches
+  no module source and writes no seed.
+- **A job on the control node followed from a computer ends when it was stopped or cut by the node's restart**
+  (`control run`, Kiwi Server's jobs through the node): it waited for ever. `control run NETWORK update` follows the
+  network's update the node hands over after its own update.
 - **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
   with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
   unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A

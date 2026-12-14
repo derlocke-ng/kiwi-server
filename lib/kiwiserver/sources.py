@@ -142,7 +142,10 @@ def checkout(name, url, commit, cache=None):
 
 
 def folders(fleet, cache=None):
-    """[(name, folder)] of a fleet's module sources, fetched where needed: for kiwimodules' discover()."""
+    """[(name, folder)] of a fleet's module sources, fetched where needed: for kiwimodules' discover(). For bash
+    completion (KIWI_COMPLETING): only the ones this computer has, nothing fetched."""
+    if os.environ.get("KIWI_COMPLETING"):
+        return [(s["name"], f) for s in getattr(fleet, "module_sources", None) or [] for f in [cached(s, cache)] if f]
     return [(s["name"], fetch(s, cache)) for s in getattr(fleet, "module_sources", None) or []]
 
 

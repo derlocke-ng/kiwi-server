@@ -6,8 +6,9 @@ step the names are one file, the **zone**: the network's DNS records, made on th
 and fetched only by the machines that answer for names, the masters and each site's gateway.
 Every other machine asks them. The owner's answers of 8 December 2026 are worked in; it waits for his
 word. Built so far, changing nothing on any machine: the control node makes the zone
-(`lib/kiwiserver/zone.py`, which describes its format) and offers it to the masters and gateways. No
-machine uses it yet.
+(`lib/kiwiserver/zone.py`, which describes its format) and offers it to the masters and gateways; their
+agents take it and keep it, and `kiwi-stack names` works out a server's view of it once the machine's
+pieces say so (`STACK_NAMES_VIEW`, which nothing sets yet). No machine uses it yet.
 
 ## Why it is copied today
 

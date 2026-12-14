@@ -11348,6 +11348,118 @@ class TestManage(Base):
         g.hosts["ctl"].role_settings_raw["vpn"] = True
         self.assertEqual([m.name for m in g.control_on_one(g.hosts["ctl"])[1]], ["gate-b"])
 
+    def two_masters_gateway(self, gw_modules, lan=None, vip=False):
+        """A network with two masters in use (gate 10.8, gate-b 10.9), a gateway sh3 and a node papaya, both with a
+        place on each master (NAME.conf, NAME@gate-b.conf)."""
+        sec = os.path.join(self.tmp, "secrets")
+        for stem, addr in (("sh3.kiwi", "10.8.0.2"), ("sh3.kiwi@gate-b", "10.9.0.2"),
+                           ("papaya.kiwi", "10.8.0.25"), ("papaya.kiwi@gate-b", "10.9.0.25")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\n"
+                  "AllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n" % (addr, addr))
+            os.chmod(os.path.join(sec, stem + ".conf"), 0o600)
+        node = {"modules": list(gw_modules), "pub_iface": "eth0"}
+        if "vpn-client" in gw_modules:
+            node["vpn-client"] = {"wireguard_config": "secrets/sh3.kiwi.conf"}
+        if vip:
+            node["vip"] = {"address": "192.168.2.70/16"}
+        defaults = dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"})
+        if lan:
+            defaults["lan"] = {"groups": lan}
+        return self.fleet({"defaults": defaults, "hosts": {
+            "gate": {"role": "master", "master": self.master()},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+            "sh3": {"role": "node", "node": node},
+            "papaya": {"role": "node", "node": {"modules": ["vpn-client", "reverse-proxy"],
+                                                "vpn-client": {"wireguard_config": "secrets/papaya.kiwi.conf"}}}}})
+
+    def test_two_masters_a_gateway_with_mesh_gives_the_home_groups_both_masters_addresses(self):
+        """kiwi-modules 0.176.0: a gateway with the mesh app sends its LAN to each master's VPN subnet through its own
+        interface, and its LAN groups' rules are checked for both (gw.sh: RANGE[b]). What a group may reach is given at
+        each machine's address on both masters; a master at its own. With vpn-client, or one master: as before."""
+        lan = {"iot": {"subnet": "192.168.20.0/24", "reach": ["cloud.papaya", "papaya:22", "gate:53"]},
+               "cams": {"subnet": "192.168.40.0/24", "reach": ["nodes"]}}
+        f = self.two_masters_gateway(["mesh", "gateway"], lan)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        b = r.bundle(h, r.prepare(h))
+        got = h.module_settings["gateway"]["lan_groups"]
+        for rule in ("192.168.20.0/24 to 10.8.0.25 tcp:443,tcp:80,tcp:22", "192.168.20.0/24 to 10.9.0.25 tcp:443,tcp:80,tcp:22",
+                     "192.168.20.0/24 to 10.8.0.1 tcp:53", "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.9.0.25 any",
+                     "192.168.40.0/24 to 10.9.0.2 any"):
+            self.assertIn(rule, got)
+        self.assertNotIn("10.9.0.1", " ".join(r for r in got if r.startswith("192.168.20.0/24")))   # gate-b not named
+        self.assertEqual(got[-1], "192.168.40.0/24 drop")
+        gw = b.files["kiwi/gw.sh"][0]
+        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.9.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -d "${RANGE[b]}" -j KIWI_GW_LAN', gw)
+        self.assertIn('[b]="10.9.0.0/16"', gw)
+        # the same gateway with vpn-client: the first master's addresses alone
+        f = self.two_masters_gateway(["vpn-client", "gateway"], lan)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertNotIn("10.9.0.25", " ".join(h.module_settings["gateway"]["lan_groups"]))
+        self.assertIn("192.168.40.0/24 to 10.8.0.25 any", h.module_settings["gateway"]["lan_groups"])
+
+    def test_two_masters_a_gateways_moving_address_holds_while_any_master_answers(self):
+        """The moving address of a gateway pair checks that the master answers through it (vip.check_ping). With the
+        mesh app and two masters, the first one's alone failed on both gateways while it was down: each master's own
+        address, where the vip app takes a list. The vip app of kiwi-modules 0.176.0 takes one: the first master's."""
+        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        b = r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], "10.8.0.1")
+        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
+        # a vip app whose check_ping is a list: both masters, the first one first
+        setting = next(s for s in self.ms.get("vip").settings if s.key == "check_ping")
+        setting.type, setting.default = "list", []
+        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1", "10.9.0.1"])
+        # with vpn-client the gateway reaches the first master only: its address alone
+        f = self.two_masters_gateway(["vpn-client", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1"])
+
+    def test_two_masters_a_gateway_with_vpn_client_is_warned(self):
+        """With two masters in use a gateway runs with the mesh app: vpn-client reaches the first master only. `validate`
+        and the listing (the app's Settings) say so; nothing is refused. With mesh, with one master or vpn: false: nothing.
+        A gateway with neither is refused with the gateway app's own sentence (the page's Save says it)."""
+        said = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (gate) only. "
+                "Give it `mesh` instead of `vpn-client`")
+
+        def warned(f):
+            rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+            self.assertEqual(rc, 0, out + err)
+            return [w for w in json.loads(out)["warnings"] if "a gateway runs with" in w]
+        f = self.two_masters_gateway(["vpn-client", "gateway"])
+        self.assertEqual(warned(f), ["sh3: " + said])
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(said, {h["name"]: h for h in json.loads(out)["hosts"]}["sh3"]["warnings"])
+        self.assertEqual(warned(self.two_masters_gateway(["mesh", "gateway"])), [])
+        self.assertEqual(warned(self.two_masters_gateway(["vpn-client", "mesh", "gateway"])), [])
+        g = self.two_masters_gateway(["vpn-client", "gateway"])
+        h = g.hosts["sh3"]
+        h.modules = ["vpn-client", "gateway"]
+        h.role_settings_raw["vpn"] = False                    # a VPN provider's tunnel: no master at all
+        self.assertIsNone(g.gateway_on_one(h))
+        h.role_settings_raw["vpn"] = True
+        self.assertEqual(g.gateway_on_one(h).name, "gate")
+        one = yaml.safe_load(util.read_text(self.two_masters_gateway(["vpn-client", "gateway"]).path))
+        del one["hosts"]["gate-b"]
+        self.assertEqual(warned(self.fleet(one)), [])
+        # neither: refused, in the gateway app's words
+        f = self.two_masters_gateway(["gateway", "reverse-proxy"])
+        rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", out)
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
@@ -23278,7 +23390,8 @@ class TestFirstRunPage(StoreBase):
         os.chmod(agent, 0o755)
         stack = os.path.join(m, "kiwi-stack")                   # stands in: notes the folder it is given, ends as told
         pending = os.path.join(m, "restart-pending")            # (and, told to hold, what it would have restarted)
-        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n*) exit 9 ;;\nesac\n'
+        write(stack, '#!/bin/sh\ncase $1 in\nheld) rm -f %(p)s; echo now >> %(m)s/heldnow; exit 0 ;;\napply) ;;\n'
+                     'names) echo "$2" >> %(m)s/views; exit 0 ;;\n*) exit 9 ;;\nesac\n'
                      'echo "$2" >> %(m)s/applied\necho "${KS_HOLD_RESTARTS:-0}" >> %(m)s/hold\n'
                      '[ "${KS_HOLD_RESTARTS:-0}" = 1 ] && printf "km-pihole\\nkm-unknown\\n" > %(p)s\n'
                      '[ -f "$2/stack.sh" ] && [ -f "$2/docker-compose.yml" ] || exit 8\nexit "$(cat %(m)s/rc 2>/dev/null || echo 0)"\n'
@@ -23330,7 +23443,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 4)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang servers)
+        self.assertEqual(reported()["agent"], 5)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        #                                               servers; 5: it takes the network's names)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
@@ -23341,8 +23455,19 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
         self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
         self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
+        # a master answers for names: it took the network's zone (zone.py), kept it for root, had kiwi-stack write its
+        # view (which does nothing until its pieces say so), and says which zone it holds
+        zone = pieces.read_names(self.c.pieces_dir)
+        took = os.path.join(eng, "names", "zone.tsv")
+        self.assertIn(name, zone["takers"])
+        with open(took, "rb") as fh:
+            self.assertEqual(fh.read(), pieces.read_zone(self.c.pieces_dir))
+        self.assertEqual(os.stat(os.path.dirname(took)).st_mode & 0o777, 0o700)
+        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])
         tick()
         self.assertEqual(len(applied()), 1)                     # it runs them: nothing to do
+        self.assertEqual(reported()["names"], zone["sum"])
+        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])     # the same zone: not again
 
         # the network changes: other pieces, and the machine follows with its next report
         path = os.path.realpath(self.c.fleet_path)
@@ -23358,7 +23483,8 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(fleetstate.read(self.c.fleet_dir)["rendered"][name], second["print"])
         self.assertNotIn(name, self.c.fleet_info(fresh=True).get("changed") or [])      # nothing left to apply there
         kept = sorted(x for x in os.listdir(eng) if os.path.isdir(os.path.join(eng, x)))
-        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)]))   # the one before stays
+        self.assertEqual(kept, sorted(["%s-%s" % (x["plain"], x["secret"]) for x in (first, second)] + ["names"]))   # the one before
+        #                                                                                       stays, and the zone
         self.assertEqual(util.read_text(os.path.join(m, "hold")).split(), ["0", "0"])   # its first pieces, and a change a person made to it
 
         # an effect of a change elsewhere (here a default of the network): what restarts for it is held for
@@ -23485,8 +23611,12 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(e.exception.code, 403)
         e.exception.close()
 
+        # the zone it took is still there (the network's as it is now): other pieces since, and their folders that went
+        with open(took, "rb") as fh:
+            self.assertEqual(pieces.checksum(fh.read()), pieces.read_names(self.c.pieces_dir)["sum"])
+        self.assertIsNotNone(reported()["names"])
         # the network's zone (zone.py, docs/design/names.md): a master answers for names, so its answer names the zone
-        # too, signed with its key. The agent above passed over that line every time
+        # too, signed with its key
         def answer(who):
             when, body = int(time.time()), b"facts\n"
             k = agentmod.key(fleet, fleet.hosts[who])

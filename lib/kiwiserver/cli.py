@@ -439,7 +439,7 @@ class Renderer:
         if not vs.get("password"):
             vs["password"] = self.fleet.derive_secret(address.split("/")[0], "vip", "password", length=8)
         if not vs.get("check_ping") and "gateway" in host.modules and self._master_ip:
-            vs["check_ping"] = self._master_ip
+            vs["check_ping"] = self.check_addresses(host)
         ds = host.module_settings.get("dns") if "dns" in host.modules else None
         if ds is not None and ds.get("dhcp_enabled"):
             bare = address.split("/")[0]
@@ -456,6 +456,17 @@ class Renderer:
             rs = host.module_settings.get("dhcp-relay") if "dhcp-relay" in host.modules else None
             if rs is not None and not rs.get("follow"):
                 rs["follow"] = bare
+
+    def check_addresses(self, host):
+        """What a gateway's moving address checks (vip.check_ping): the master's VPN address. With the mesh app and two
+        masters in use, each master's own, the first one first: the gateway works while any of them answers, and with
+        the first one's alone both gateways of a pair failed the check while it was down. Several only where the vip
+        app takes a list (its check_ping a list); else the first master's, one address, as before."""
+        setting = next((s for s in self.ms.get("vip").settings if s.key == "check_ping"), None)
+        if setting is None or setting.type != "list":
+            return self._master_ip
+        every = [x["address"] for x in masters_seen(self.fleet) if x["address"]] if "mesh" in host.modules else []
+        return every[:2] if len(every) > 1 else [self._master_ip]
 
     def fill_ai(self, host):
         fill_ai(host)
@@ -891,9 +902,17 @@ class Renderer:
         if "gateway" in host.modules and self._lan:
             # and what it may reach in the mesh through this gateway
             ips = {n: ip for ip, n in self.dns_records()}
-            machines = [{"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname),
-                         "master": h.role in self.roles and self.roles[h.role].node_type == "master"}
-                        for h in self.fleet.hosts.values() if not h.standby_of]
+            # with the mesh app it reaches the second master in use too (kiwi-mesh-b): a machine there at its address
+            # in that master's VPN subnet (docs/design/two-masters.md), given what it is given at the first one's
+            others = self.fleet.masters()[1:2] if "mesh" in host.modules else []
+            machines = []
+            for h in self.fleet.hosts.values():
+                if h.standby_of:
+                    continue
+                master = h.role in self.roles and self.roles[h.role].node_type == "master"
+                also = [] if master else [_conf_address(self.fleet, conf_stem(self.fleet, m, h.hostname)) for m in others]
+                machines.append({"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname), "master": master,
+                                 "also": [a for a in also if a]})
             host.module_settings["gateway"]["lan_groups"] = accessmod.gateway_lan(self._lan, machines)
         if role.node_type != "master" and "vpn-client" in host.modules and self._master_ip:
             # its master has a standby: the tunnel moves there when the master is gone (docs/design/standby.md)
@@ -1271,6 +1290,18 @@ def warn_control_on_one(h):
         h.warnings.append(msg)
 
 
+def warn_gateway_on_one(h):
+    """Two masters in use and a gateway with vpn-client (config.Fleet.gateway_on_one): its LAN reaches the first
+    master only. A warning: the machine renders and applies as before."""
+    first = h.fleet.gateway_on_one(h)
+    if first is None:
+        return
+    msg = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (%s) only. "
+           "Give it `mesh` instead of `vpn-client`" % first.name)
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1290,6 +1321,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
+        warn_gateway_on_one(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -1734,6 +1766,7 @@ def cmd_list(args):
         if not errs:
             errs = settings_errors(roles, ms, h)
         warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
+        warn_gateway_on_one(h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")

@@ -26,6 +26,14 @@
 - **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
   masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
   one, the first master's, as before.
+- **A short front for the command line** (backlog 13, review item 8): `kiwi-server` alone lists the eleven everyday
+  commands, `kiwi-server help all` every one. The network may be left out: a command takes `KIWI_FLEET`, else the one
+  set with `kiwi-server network use`, else the one network this computer knows (`~/kiwi*/fleet.yaml` and the ones Kiwi
+  Server opened); with two and none set it stops and asks, and a fleet file named always wins (`network list` shows
+  them). New names by what they act on, each the old command with the same arguments: `update` (`apply --update`),
+  `machine list|show|add|adopt|remove|restart|off|wake|history`, `data backup|snapshots|restore|prune`, `network
+  backup|restore|recovery|renumber`, `app move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove
+  --this-computer` (`connect`). Every old spelling works as before; bash completion knows the new ones.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

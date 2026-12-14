@@ -22,6 +22,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
+from . import front as frontmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -9399,9 +9400,37 @@ def device_seen(fleet, name, run=None):
     return out
 
 
+def cmd_network(args):
+    """`network use FILE`: the network a command takes when none is named; `network list`: the networks this
+    computer knows, and which is the default (front.py)."""
+    if args.action == "use":
+        path = frontmod.use(args.file)
+        util.say("the default network: %s" % shown_path(path))
+        if os.environ.get("KIWI_FLEET"):
+            util.note("KIWI_FLEET names %s, and wins while it is set" % shown_path(os.environ["KIWI_FLEET"]))
+        return
+    if args.file:
+        raise KiwiError("network list takes no fleet file")
+    got = frontmod.listing()
+    if args.porcelain:
+        print(json.dumps(got, indent=2))
+        return
+    if not got["networks"]:
+        util.say("this computer knows no network: kiwi-server init makes one")
+        return
+    real = os.path.realpath(got["default"]) if got["default"] else None
+    for n in got["networks"]:
+        mine = os.path.realpath(n) == real
+        print("%s %s%s" % ("*" if mine else " ", shown_path(n), "   (the default: %s)" % got["why"] if mine else ""))
+    if not real:
+        print("no default: name the network in each command, or kiwi-server network use <fleet file>")
+
+
 def cmd_device(args):
     """`device add|remove NETWORK NAME`, `device seen NETWORK NAME` and `device qr FILE`: the word list's names
     (8 Dec 2026) for `enroll`, `enroll --remove` and `qr`, which keep working."""
+    if getattr(args, "this_computer", False):       # the front makes it `connect` before the parser sees it
+        raise KiwiError("device %s --this-computer: write the option out in full" % args.action)
     if args.action == "seen":
         if not args.name:
             raise KiwiError("which device? kiwi-server device seen <network> <name>")
@@ -9446,7 +9475,7 @@ def _setup_presets():
 NEW_ACTIONS = {"secrets": {"open": "unlock", "close": "lock", "rekey": "move-pq"}, "control": {"events": "watch"}}
 
 
-USAGE = """kiwi-server — scripts, configs and install media for the machines of a Kiwi network
+USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
 
   kiwi-server init [fleet.yaml]                 a new network: the first-run setup (--example: the commented example)
   kiwi-server add <network> master|node|bare|standby [name]
@@ -9593,6 +9622,22 @@ USAGE = """kiwi-server — scripts, configs and install media for the machines o
   kiwi-server targets                           coreos, ucore, debian, armbian, coreos-ram: the operating systems
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
   kiwi-server doctor                            is everything here?
+
+The same commands by what they act on (the names above keep working; kiwi-server <noun> lists its own):
+  kiwi-server update [machine...]               newest settings and versions on the machines (apply --update)
+  kiwi-server machine list|show|add|adopt|remove|restart|off|wake|history ...
+                                                the machines (list, show, add, adopt, remove, power, wake, history)
+  kiwi-server device add|remove [name] --this-computer
+                                                this computer on the VPN (connect, connect --remove)
+  kiwi-server data backup|snapshots|restore <machine> [app...]
+                                                a machine's data (backups --now, backups, backups --restore)
+  kiwi-server data prune [machine...]           old snapshots off the backup servers (prune)
+  kiwi-server network use <fleet file> | list   the default network; the networks this computer knows
+  kiwi-server network backup|restore|recovery|renumber ...
+                                                the network (backup, restore, recovery, renumber)
+  kiwi-server app move|switchover|warm-standby|list ...
+                                                the apps (move, switchover, warm-standby, parts)
+  kiwi-server disk list|unlock <machine>        a machine's disks (disks, unlock)
 
 options:  -o/--output-dir DIR   --cache DIR   --toolchain auto|native|container
           --porcelain (JSON)    --quiet       --verbose
@@ -9951,6 +9996,7 @@ def build_parser():
     peer_options(s, True)
     s.add_argument("--png", action="store_true", help="qr: a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="qr: an SVG image on standard output")
+    s.add_argument("--this-computer", action="store_true", help="add, remove: this computer, as connect does (connect --remove)")
     s = sub("enroll", cmd_enroll); s.add_argument("fleet", metavar="network"); s.add_argument("name", help="a machine of the network, or a device's name")
     peer_options(s, False)
     s = sub("backup", cmd_backup); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
@@ -10164,6 +10210,8 @@ def build_parser():
     s.add_argument("--name", help="add: the source's name (default: the repository's); new: the example module's")
     s.add_argument("--path", help="add: a folder on this computer instead of a link (while you write a module)")
     s.add_argument("--check", action="store_true", help="list: ask each repository for its newest version")
+    s = sub("network", cmd_network); s.add_argument("action", choices=["use", "list"])
+    s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
     sub("toolchain", cmd_toolchain).add_argument("action", nargs="?", choices=("status", "build"))
     sub("doctor", cmd_doctor)
@@ -10195,15 +10243,26 @@ INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "
 def main(argv=None):
     p = build_parser()
     words = sys.argv[1:] if argv is None else list(argv)
+    if not words:                               # kiwi-server alone: the everyday commands (help all: every one)
+        print(frontmod.short_help())
+        return 0
+    try:
+        words = frontmod.rewrite(words, p)      # a new name, a network left out: the old spelling, else untouched
+    except frontmod.Answered as done:
+        return done.code
+    except KiwiError as e:
+        util.error(e)
+        return 2
     known = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices
     first = next((w for w in words if not w.startswith("-")), None)
     if first is not None and first not in known and words and not words[0].startswith("-"):
         import difflib                          # a typo: one line and a guess, not the whole help
-        near = difflib.get_close_matches(first, sorted(set(known) - INNER), n=2, cutoff=0.7)
+        near = difflib.get_close_matches(first, sorted((set(known) - INNER) | set(frontmod.NOUNS) | {"update"}),
+                                         n=2, cutoff=0.7)
         print("kiwi-server: there is no command %r%s; kiwi-server --help lists them"
               % (first, " (did you mean %s?)" % " or ".join(near) if near else ""), file=sys.stderr)
         return 2
-    args = p.parse_args(argv)
+    args = p.parse_args(words)
     for name, fn in (("secrets", cmd_secrets), ("control", cmd_control)):
         if getattr(args, "fn", None) is fn:
             args.action = NEW_ACTIONS[name].get(args.action, args.action)

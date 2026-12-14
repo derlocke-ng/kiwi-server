@@ -95,7 +95,7 @@ the hosting provider on the page is the next step ([design](design/starter.md)).
 
 ```bash
 kiwi-server init                # a few questions; the network goes into ~/kiwi/fleet.yaml
-kiwi-server next ~/kiwi/fleet.yaml   # does the next step and says what it did; run it again
+kiwi-server next                # does the next step and says what it did; run it again
 ```
 
 `init` first says what you need: a master (the one machine reachable from
@@ -164,6 +164,42 @@ New machines are named after fruits, masters after fruit dishes:
 - `kiwi-server names` prints the suggestions
 
 What goes into the file: [The fleet file](fleet.md).
+
+### Commands without the fleet file
+
+```bash
+kiwi-server                     # the everyday commands, one line each
+kiwi-server help all            # every command
+```
+
+Most commands act on a network, and the network is its fleet file. You can
+leave it out. A command then takes, in this order:
+
+1. the fleet file in the variable `KIWI_FLEET`, for one shell;
+2. the one you set with `kiwi-server network use ~/kiwi-2/fleet.yaml`;
+3. the one network this computer knows: `~/kiwi/fleet.yaml` or a folder
+   beside it such as `~/kiwi-2`, and the networks Kiwi Server opened lately.
+
+When this computer knows two networks and you set none, the command does not
+pick one. It stops, lists them and asks you to name one.
+`kiwi-server network list` shows the networks it knows and which one it takes.
+A fleet file named in the command always wins, so every command on these pages
+also works with it: `kiwi-server status ~/kiwi/fleet.yaml papaya`.
+
+The commands also have names by what they act on. `kiwi-server machine`
+lists what can be done to a machine, and the same works for `data` (a
+machine's backups), `network`, `app` and `disk`. Each one runs a command of
+the full list, which keeps its old name:
+
+| New name | The same as |
+|---|---|
+| `kiwi-server update [machine...]` | `kiwi-server apply <fleet> --update [machine...]` |
+| `kiwi-server machine restart papaya` | `kiwi-server power <fleet> papaya restart` |
+| `kiwi-server data backup papaya` | `kiwi-server backups <fleet> papaya --now` |
+| `kiwi-server data restore papaya nextcloud` | `kiwi-server backups <fleet> papaya nextcloud --restore` |
+| `kiwi-server network backup` | `kiwi-server backup <fleet>` |
+| `kiwi-server app move vault papaya lychee` | `kiwi-server move <fleet> vault papaya lychee` |
+| `kiwi-server device add --this-computer` | `kiwi-server connect <fleet>` |
 
 ## Install a machine
 

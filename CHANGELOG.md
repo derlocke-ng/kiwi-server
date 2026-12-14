@@ -36,7 +36,10 @@
   (at most 20, names and image names of plain characters only, the reason cut short) and show each as a problem of
   the machine with its buttons: *Try the new one again…*, *Go back…* and *Keep the new one…* (each asked first),
   *Restart*. They run `kiwi-server container NETWORK MACHINE NAME go-back` or `forget` (new), which calls
-  `kiwi-stack update --go-back` or `--forget` on the machine; from the control page as a job in its audit log.
+  `kiwi-stack update --go-back` or `--forget` on the machine; from the control page as a job in its audit log. A
+  container that also reports unhealthy or is down has one row, not two (backlog 109): the note's words with how it
+  is now, the worse level, and *Restart* and *Log* beside. The made-up network of the previews has one note of each
+  kind (lychee, quince, lime).
 - **podman's default network (10.88.0.0/16) is a range a LAN group keeps out of**, beside Docker's default bridge:
   `access`, the control page and Kiwi refuse a LAN group in it, and `validate` warns about one there from before.
 

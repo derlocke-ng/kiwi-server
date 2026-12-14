@@ -139,7 +139,7 @@ class TestAssess(unittest.TestCase):
         self.assertTrue(p["text"].startswith("kn-vault is not well on its new image; its earlier image is kept (never started"))
         self.assertEqual([(a["label"], a["do"]) for a in p["actions"]],
                          [("Go back…", "container:go-back:{target}:{host}"), ("Keep the new one…", "container:forget:{target}:{host}"),
-                          ("Log", "container:logs:{target}:{host}")])
+                          ("Restart", "container:restart:{target}:{host}"), ("Log", "container:logs:{target}:{host}")])
 
     def test_moved_is_a_warning_that_names_who_went_back(self):
         _f, (state, problems, _notes) = assessed(NOTES[2])
@@ -179,6 +179,82 @@ class TestAssess(unittest.TestCase):
     def test_none_can_be_muted(self):
         """A container that is not well, or not on the image it should be, is never left out (QUIETABLE)."""
         self.assertFalse({"went-back", "image-kept", "image-moved"} & set(facts.QUIETABLE))
+
+
+def reported(services, *notes):
+    """assess() of a machine whose containers say `services` ({name: (unit state, podman's status)}) and the notes."""
+    lines = "".join("service=%s %s\ncontainer=%s|running|%s|img\n" % (n, st, n, status) for n, (st, status) in services.items())
+    f = facts.parse(BASE + lines + "went_back=" + "|".join(notes) + "|\n", local_now=1000)
+    return facts.assess(f)
+
+
+class TestOneRowPerContainer(unittest.TestCase):
+    """Backlog 109: a container that reports unhealthy, or is down, and has a note of its update is one row, not two:
+    the note's words first, with how it is now, the worse level, the buttons of both."""
+    UNHEALTHY = ("active", "Up 3 minutes (unhealthy)")
+    DOWN = ("failed", "")
+
+    def rows_of(self, problems, name):
+        return [p for p in problems if p.get("target") == name or p["text"].startswith(name + " ")]
+
+    def test_kept_and_unhealthy_are_one_row_with_go_back_keep_restart_and_log(self):
+        state, problems, _notes = reported({"kn-vault": self.UNHEALTHY}, NOTES[1])
+        rows = self.rows_of(problems, "kn-vault")
+        self.assertEqual([p["key"] for p in rows], ["image-kept"])               # the kept note's row wins
+        p = rows[0]
+        self.assertEqual((state, p["level"], p["target"]), ("bad", "bad", "kn-vault"))
+        self.assertFalse(p["text"].endswith("now it reports unhealthy"))         # (its words say it already)
+        self.assertEqual([a["label"] for a in p["actions"]], ["Go back…", "Keep the new one…", "Restart", "Log"])
+        state, problems, _notes = reported({"kn-vault": self.DOWN}, NOTES[1])
+        p, = self.rows_of(problems, "kn-vault")
+        self.assertEqual(p["key"], "image-kept")
+        self.assertTrue(p["text"].endswith("; now it is stopped (failed)"), p["text"])
+        self.assertEqual([a["label"] for a in p["actions"]], ["Go back…", "Keep the new one…", "Restart", "Log"])
+
+    def test_back_or_moved_and_down_or_unhealthy_are_one_row_too(self):
+        _st, problems, _notes = reported({"kn-nginx": self.DOWN, "kn-db": self.UNHEALTHY}, NOTES[0], NOTES[2])
+        back, = self.rows_of(problems, "kn-nginx")
+        self.assertEqual((back["key"], back["level"]), ("went-back", "bad"))     # down is worse than its warning
+        self.assertTrue(back["text"].endswith("was not well (unhealthy); now it is stopped (failed)"), back["text"])
+        self.assertEqual([a["label"] for a in back["actions"]], ["Try the new one again…", "Restart", "Log"])
+        moved, = self.rows_of(problems, "kn-db")
+        self.assertEqual((moved["key"], moved["level"]), ("image-moved", "warn"))
+        self.assertTrue(moved["text"].endswith("; now it reports unhealthy"))
+        self.assertEqual([a["label"] for a in moved["actions"]], ["Restart", "Log"])
+        rows = ui.problem_rows([("papaya", p) for p in problems], False)
+        self.assertNotIn("A container on it stopped", " ".join(r["title"] + r["sub"] for r in rows))     # its own words
+
+    def test_others_keep_their_own_rows(self):
+        _st, problems, _notes = reported({"kn-vault": self.UNHEALTHY, "kn-git": self.DOWN}, NOTES[1])
+        self.assertEqual(sorted(p["key"] for p in problems if p.get("target")), ["image-kept", "service"])
+        _st, problems, _notes = reported({"kn-git": self.UNHEALTHY})
+        self.assertEqual([p["key"] for p in problems if p.get("target")], ["unhealthy"])     # no note: as before
+
+    def test_kiwi_stacks_word_for_a_container_that_is_down_is_said_as_the_places_say_it(self):
+        _st, problems, _notes = reported({}, NOTES[0].replace(" back unhealthy", " back not running"))
+        p, = [p for p in problems if p["key"] == "went-back"]
+        self.assertTrue(p["text"].endswith("was not well (stopped)"))
+        self.assertNotIn("not running", p["text"])           # (ui.in_plain_words would say a stopped container instead)
+
+
+class TestTheMadeUpNetwork(unittest.TestCase):
+    def test_it_has_a_note_of_each_kind_for_the_pictures(self):
+        sys.path.insert(0, os.path.join(HERE, "drills"))
+        self.addCleanup(sys.path.pop, 0)
+        import madeup
+        _listed, status = madeup.answers()
+        kinds = {(h["host"], n["kind"]) for h in status["hosts"] for n in (h.get("facts") or {}).get("went_back") or []}
+        self.assertEqual(sorted(k for _h, k in kinds), ["back", "kept", "moved"])
+        self.assertEqual(len({h for h, _k in kinds}), 3)                            # on three machines
+        for h in status["hosts"]:
+            f = h.get("facts") or {}
+            if f.get("went_back"):
+                _state, problems, _notes = facts.assess(f)
+                mine = [p for p in problems if p.get("target") == f["went_back"][0]["name"]]
+                self.assertEqual(len(mine), 1, h["host"])                                  # one row a container
+                self.assertIn(mine[0], h["problems"])                                      # as the real look says it
+                self.assertEqual(h["state"], {"ok": "ok", "warn": "warn", "bad": "bad"}[max(
+                    (p["level"] for p in h["problems"]), key=["ok", "warn", "bad"].index, default="ok")], h["host"])
 
 
 class TestTheCommand(tk.Base):

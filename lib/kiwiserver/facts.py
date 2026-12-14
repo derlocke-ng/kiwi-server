@@ -712,6 +712,7 @@ ACTIONS = {
                    {"label": "Keep the new one…", "do": "container:forget:{target}:{host}",
                     "ask": ["Keep the new image of {target}?", "{host} lets go of the earlier image; the next update "
                                                                "takes the newest one.", "Keep"]},
+                   {"label": "Restart", "do": "container:restart:{target}:{host}"},
                    {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -792,9 +793,13 @@ def assess(f, quiet=(), now=None):
     elif f.get("update_postponed"):
         problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed"))
     # a container its update did not leave well (kiwi-stack 0.9.63): back on its earlier image, not well on the new one
-    # with the earlier one kept, or on its way back at its next start. The buttons name the container (CONTAINER only)
+    # with the earlier one kept, or on its way back at its next start. The buttons name the container (CONTAINER only).
+    # One row per container (backlog 109): its report that it is down or unhealthy goes into the note's row, the note's
+    # words first, with how it is now, the worse level, and the buttons of both
+    said_now = {p["target"]: p for p in problems if p["key"] in ("service", "unhealthy") and p.get("target")}
     for n in f.get("went_back") or []:
-        who, why = n["name"], " (%s)" % n["why"] if n.get("why") else ""
+        # ("not running" is the words of a container that is down, which the shared places say their own way: stopped)
+        who, why = n["name"], " (%s)" % n["why"].replace("not running", "stopped") if n.get("why") else ""
         if n["kind"] == "back":
             p = warn("%s went back to its earlier image: the new one, %s, was not well%s" % (who, n["new"][:12], why),
                      "went-back")
@@ -808,6 +813,16 @@ def assess(f, quiet=(), now=None):
             p["target"] = who
         else:
             p["actions"] = []
+        report = said_now.pop(who, None)
+        if report:
+            problems.remove(report)
+            if report["key"] == "service":
+                p["text"] += "; now it is stopped%s" % (re.search(r" \([^()]*\)$", report["text"]) or [""])[0]
+            elif n["kind"] != "kept":           # (kept: "not well on its new image" says it already)
+                p["text"] += "; now it reports unhealthy"
+            p["level"] = "bad" if "bad" in (p["level"], report["level"]) else p["level"]
+            p["target"] = who
+            p["actions"] += [a for a in report["actions"] if a["do"] not in {x["do"] for x in p["actions"]}]
         problems.append(p)
     if f.get("secureboot_ca_missing"):
         problems.append(warn("Secure Boot: the firmware lacks Microsoft's 2023 UEFI certificate, so the bootloader is "

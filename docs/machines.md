@@ -427,6 +427,9 @@ so, with a button for each way on:
 - **Goes back at its next start.** Another container of the same image went
   back, and this one follows at its next start. **Restart** does it now.
 
+A container that is also down or reports unhealthy has one row, not two: the
+row says how the container is now, and has **Restart** and **Log** as well.
+
 The same from the command line:
 
 ```bash

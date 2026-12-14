@@ -30,6 +30,18 @@
   change is said without a command or the path of `federation.yaml`, and a network backup with no fleet file
   points to Kiwi Server's *Restore network* instead of `kiwi-server restore`. A test renders every place the page
   and Kiwi draw and finds no command to type in any of them.
+- **A firewall, an SSH guard and kernel settings on every Debian and Armbian machine** (backlog 35, the Roadmap's
+  security baseline): an nftables table of its own (`inet kiwi`, input only, policy drop) opens SSH and exactly the
+  ports its apps open (the same list kiwi-stack opens in firewalld on uCore), each rule named after its app, VRRP for
+  `vip`, and trusts its container networks and the VPN that comes through them. Forwarding is not touched: published
+  container ports, the gateway and the VPN client stay with podman, docker and the apps. New SSH connections are
+  limited to 20 a minute from one address where the `fail2ban` app does not run. `/etc/sysctl.d/60-kiwi-baseline.conf`:
+  loose reverse path filter, SYN cookies, no ICMP redirects taken or sent, no source routes, kernel addresses and
+  log for root, protected links. A small step after every apply (the machine agent's too) writes and loads only what
+  differs; new rules are checked with `nft -c` and rules that do not load leave the old ones; SSH stays open at every
+  port sshd listens on; `kiwi-firewall.service` loads them at boot. `firewall: false` on a machine, or firewalld or
+  ufw running there, takes the table away. The apply names ports that listen and stay closed. uCore and CoreOS are not
+  changed. To try out on the test network (docs/design/debian-baseline.md).
 
 ## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 

@@ -22,7 +22,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import front as frontmod, windows as windowsmod
+from . import baseline as baselinemod, front as frontmod, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -937,7 +937,8 @@ class Renderer:
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
                                    leased=self.leased_parts(host))
-        b = modmod.Renderer(self.ms).render(spec)
+        # (kiwi-modules' renderer, which notes the module each opened port is for: the firewall names it, baseline.py)
+        b = baselinemod.Renderer(self.ms).render(spec)
         b.no_resolved_stub = any(bool(self.ms.get(m).host.get("disable_resolved_stub")) for m in b.modules)
         return b
 
@@ -2291,10 +2292,10 @@ def _same_as_told(script, told):
 # the lines of a role script that only the stack's own steps act on (kiwi-stack --stack-only): its
 # files, its quadlets, the fleet's names in /etc/hosts. Every other line is the machine's own.
 _STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=).*$\n?", re.M)
-# and the lines of its maintenance window and its OS updates: their own small steps after every apply
-# (roles.window_lines, os_updates_lines), so a window moved after its Tang servers' machines' (windows.py), or updates
-# switched on or off, runs those steps, not the whole role
-_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW|APT)\[|KS_WINDOW_(?:TIMER|ON|UPDATES)=).*$\n?", re.M)
+# and the lines of its maintenance window, its OS updates and its security baseline: their own small steps after every
+# apply (roles.window_lines, os_updates_lines, baseline_lines), so a window moved after its Tang servers' machines'
+# (windows.py), updates switched on or off, or `firewall: false`, runs those steps, not the whole role
+_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW|APT)\[|KS_WINDOW_(?:TIMER|ON|UPDATES)=|KS_BASELINE_[A-Z]+=).*$\n?", re.M)
 
 
 def _system_print(script):

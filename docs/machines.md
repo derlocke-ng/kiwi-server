@@ -63,6 +63,33 @@ root after the network is up, and never again once
   first boot, for the next boot's try. To run the role again, apply the machine from a
   controller (a computer that manages the network; `kiwi-server apply`): that sends a fresh copy.
 
+## Firewall
+
+A Debian or Armbian machine has a firewall of its own (nftables, the table
+`inet kiwi`). Only SSH and the ports its apps need are open to its networks.
+Its containers, and what comes to it over the VPN, reach it as before. New SSH
+connections from one address are limited to 20 a minute. A machine with the
+`fail2ban` app (every master) keeps that app's own limit instead.
+
+- Every apply writes the rules again from the machine's apps and loads them only
+  when they changed. `kiwi-firewall.service` loads them at every boot.
+- SSH is never closed: the rules always open the ports sshd listens on. Rules
+  that do not load leave the rules the machine had, with a warning.
+- Only what reaches the machine itself is filtered. What it forwards (the apps'
+  published ports, the gateway's LAN) stays with podman, docker and the apps.
+- `firewall: false` in the machine's settings switches it off. When firewalld or
+  ufw runs on the machine, that firewall stays in charge.
+- A service of your own on the machine (on a board you adopted, say) is closed.
+  When the rules change, the apply names every port that listens and stays
+  closed.
+
+The same machines get kernel settings of their own in
+`/etc/sysctl.d/60-kiwi-baseline.conf`: a loose reverse path filter, SYN cookies,
+no ICMP redirects, kernel addresses and the kernel log for root only. uCore and
+CoreOS machines are not changed. The
+[design](design/debian-baseline.md) lists every value and why, and what is still
+to be tested on real hardware.
+
 ## A second disk for the data
 
 The install media take one disk, the system disk (`disk`), and erase it. A

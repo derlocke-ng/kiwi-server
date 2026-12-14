@@ -832,7 +832,9 @@ non-expert":
   handled by aliases.
 - Secrets rotation that knows the cloud database is initialised once.
 - A security baseline per target: a firewall on each Debian machine by
-  default, a brute-force guard on SSH, a sysctl baseline.
+  default, a brute-force guard on SSH, a sysctl baseline. *Built for Debian and
+  Armbian, not yet released or tested on real hardware
+  ([design](design/debian-baseline.md)).*
 - An audit of what leaves the network: the machine's own traffic (updates,
   image pulls, the Mullvad list, backups) uses the raw ISP link; make that
   visible and optionally route it too.

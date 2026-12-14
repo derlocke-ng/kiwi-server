@@ -238,6 +238,9 @@ BASE_GROUPS = [
         dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
+        dict(path=("firewall",), type="bool", label="Firewall", default=True,
+             help="On: only SSH and the ports of its apps are open to its networks. Off: no firewall from the network",
+             doc="docs/design/debian-baseline.md"),
     ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),

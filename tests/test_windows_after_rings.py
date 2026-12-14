@@ -410,8 +410,9 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         # ... and what the network says for the machine is not: it is applied
         self.assertNotEqual(rolesmod.data_print_of(moved), rolesmod.data_print_of(plain))
         # the step runs after every apply (the stack's steps alone too), alone with --window, and the agent asks so
-        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; exit 0; fi\n'
-                                       'ks_main "$@"\nks_update_window\nks_os_updates\n'))
+        # (on Debian the security baseline's step after it, test_baseline)
+        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; ks_baseline; exit 0; fi\n'
+                                       'ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'))
         self.assertIn('"$1/role.sh" --window', machineagent.SCRIPT)
         r = subprocess.run(["bash", "-n"], input=moved, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)

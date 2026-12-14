@@ -183,9 +183,14 @@ def app_words(said):
     return (said or "").replace("run kiwi-server toolchain build once", "in Help, open Build tools and press Build once")
 
 
+# run_cli's exit status for a command it stopped after its time (as `timeout` says it): what it said until then is kept
+TIMED_OUT = 124
+
+
 def run_cli(cli, args, timeout=120, input=None):
     """(exit status, stdout, stderr). stderr is a Said: what was said, and in its .names the names of what
-    happened (cli_env), for told()."""
+    happened (cli_env), for told(). A command that took longer than `timeout` is stopped: TIMED_OUT, with what it
+    said until then."""
     if input is None and agent_reads(list(args)):
         got = agent_ask({"argv": [str(a) for a in args], "names": True}, timeout)
         if got and "rc" in got:
@@ -196,7 +201,10 @@ def run_cli(cli, args, timeout=120, input=None):
         r = subprocess.run([cli] + list(args), capture_output=True, text=True, timeout=timeout, env=cli_env(),
                            **({"input": input} if input is not None else {"stdin": subprocess.DEVNULL}))
         return r.returncode, r.stdout, split_names(app_words(r.stderr))
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        said = [x.decode(errors="replace") if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr)]
+        return TIMED_OUT, said[0], split_names(app_words(said[1]) + "\nno answer within %d minutes\n" % max(1, timeout // 60))
+    except OSError as e:
         return 1, "", split_names(str(e))
 
 
@@ -421,16 +429,28 @@ def send_changes(cli, doc, schema, targets, wait=None):
     if not bodies:
         return "node", {"saved": [], "done": 0, "error": "", "wrong": {}, "host": "", "pulled": False, "bodies": []}
 
-    def ask():
+    def ask():          # (only what the API takes: the rest of a body is for advance() and for the person)
         return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps(
-            {"changes": [{k: v for k, v in b.items() if k not in ("paths", "dropped")} for b in bodies]}))     # (for advance())
+            {"changes": [{k: b[k] for k in ("host", "values", "clear") if k in b} for b in bodies]}))
     rc, out, err = wait(ask) if wait else ask()
-    try:
-        got = json.loads(out)
-    except ValueError:
-        got = None
-    if not isinstance(got, dict) or "error" not in got:
-        return "file", ((err or out).strip().replace("error: ", "").splitlines() or ["no answer"])[-1]
+    said = []
+    for line in out.splitlines():
+        try:
+            said.append(json.loads(line))
+        except ValueError:
+            pass
+    got = said[-1] if said and isinstance(said[-1], dict) and "error" in said[-1] else None
+    last = ((err or out).strip().replace("error: ", "").splitlines() or ["no answer"])[-1]
+    if got is None and rc == TIMED_OUT:
+        # stopped while it waited: the control node may have taken some of it (each body it took is said as it comes);
+        # never the whole file here then, which the next sync would push over what it holds
+        took = [x["progress"] for x in said if isinstance(x, dict) and isinstance(x.get("progress"), dict)]
+        return "node", {"saved": (took[-1].get("saved") or []) if took else [], "done": (took[-1].get("done") or 0) if took else 0,
+                        "error": "No answer from the control node after that: Sync now shows what it holds" if took else
+                                 "No answer from the control node: it may have saved it; Sync now shows",
+                        "wrong": {}, "host": "", "pulled": False, "bodies": bodies}
+    if got is None:
+        return "file", last
     if got["error"] and not got.get("reached", True):
         return "file", got["error"]
     return "node", dict(got, bodies=bodies)
@@ -8204,9 +8224,10 @@ class Window(Adw.ApplicationWindow):
 
     def save_on_node(self, said=None):
         """A save when the network has a control node (send_changes): the changes go there, checked there field by
-        field, and this copy follows. ("node", True): saved there (`said`, or "Saved on the control node");
-        ("node", False): refused, shown on its field (show_wrong) and said. ("file", why): into the file here, as before
-        (the caller does that); `why` when the control node could not be asked."""
+        field, and this copy follows. ("node", True): saved there and here (`said`, or "Saved on the control node");
+        ("node", False): refused (shown on its field: show_wrong), stopped part of the way, or saved there while this
+        copy did not follow (what reads the file must wait); said. ("file", why): into the file here, as before (the
+        caller does that); `why` when the control node could not be asked."""
         doc, path = self.doc, self.doc.path
         if not to_control_node(doc.dir):
             return "file", ""
@@ -8228,24 +8249,16 @@ class Window(Adw.ApplicationWindow):
                 self.append_log("save: %s: saved here, the next sync takes it there\n" % got)
                 got = ""
             return "file", got
-        from kiwiserver import form as formmod
-        done = got.get("done") or 0
-        if done and not got.get("pulled"):
-            # the control node has it, the pull did not come: the file here gets what it saved too, on the file as it is
-            # now (a pull while this copy was changed may have brought more), for what reads it next (install media, an
-            # apply); the next sync finds both sides alike
-            try:
-                keep = FleetDoc(path)
-                keep.data = formmod.advance(keep.data, sent, got["bodies"][:done], dropped=False)
-                keep.save()
-                self.keep_passwords()
-            except (OSError, ValueError, yaml.YAMLError) as e:
-                self.append_log("save: saved on the control node, not here yet: %s\n" % e)
         if self.doc is not doc:             # (another network opened meanwhile: saved there all the same)
             return "node", True
+        from kiwiserver import form as formmod
+        done, pulled = got.get("done") or 0, got.get("pulled")
+        # what another role or operating system has no field for, which the control node did not keep either
+        gone = [w for b in got["bodies"][:done] for w in b.get("not_kept") or []]
+        gone = " Not kept: %s." % ", ".join(gone) if gone else ""
         if got.get("error"):
-            no = got["error"] if got["error"].startswith("Not saved") else "Not saved: %s" % got["error"]
-            if done:                        # part of it is there: the next save sends only the rest
+            no = got["error"] if got["error"].startswith(("Not saved", "No answer")) else "Not saved: %s" % got["error"]
+            if done and pulled:             # part of it is there and here: the next save sends only the rest
                 doc.base = formmod.advance(doc.base, sent, got["bodies"][:done])
                 doc.dirty = doc.data != doc.base
                 now = time.time()
@@ -8253,19 +8266,28 @@ class Window(Adw.ApplicationWindow):
                     if b.get("host"):
                         self.saved_at[b["host"]] = now
                 self.mark_dirty()
-            self.toast("%s%s" % ("Saved on the control node: %s. " % ", ".join(got.get("saved") or []) if done and got.get("saved")
-                                 else "", no), "bad")
+            # (not pulled: what this copy was read as stays, and the next save sends that part again, which changes
+            # nothing there)
+            self.toast("%s%s%s" % ("Saved on the control node: %s. " % ", ".join(got.get("saved") or []) if done and got.get("saved")
+                                   else "", no, gone), "bad")
             if got.get("wrong"):
                 self.show_wrong(got.get("host") or "defaults", got["wrong"])
             return "node", False
+        if done and not pulled:
+            # the control node has it, and this copy did not follow (three pulls): the file here stays as it was (none
+            # of this window's values, and no password, is written into it); the changes stay to be saved, and the next
+            # Save brings the control node's copy (it changes nothing there). What reads the file waits.
+            self.toast("Saved on the control node; this copy follows at the next sync." + gone, "warn",
+                       "Save again, or Sync now, when the control node answers.")
+            return "node", False
         doc.saved(sent if doc.data != sent else None)       # (what was typed meanwhile stays to be saved)
         self.note_saved(was)
-        if got.get("pulled") and not doc.dirty:
+        if pulled and not doc.dirty:
             self.open_path(path, sync=False)        # this copy as the control node has it now
         else:
             self.mark_dirty()
             self.poll()
-        self.toast(said or ("Saved on the control node" if got.get("saved") else "Nothing changed"), "ok")
+        self.toast((said or ("Saved on the control node." if got.get("saved") else "Nothing changed.")) + gone, "ok")
         return "node", True
 
     def show_wrong(self, scope, wrong):

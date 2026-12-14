@@ -881,8 +881,9 @@ def _bodies(host, found, fields, before, gone=()):
     comes with it (another role, or a field only the new operating system has); a changed preset on its own (it sets
     the list of apps anew there, and the apps it brings have their settings only after it); after a changed list, the
     settings of an app that is on only because another needs it (in the same change only the apps in the list count)
-    and the onion services' switches. Each body says which `paths` it carries (advance()); `gone`, the changes the new
-    role or operating system has no field for, go with the first as `dropped`."""
+    and the onion services' switches. Each body says which `paths` it carries and which it `resets` there as a side
+    effect (a preset: the list of apps), for advance(); `gone`, the changes the new role or operating system has no field
+    for, go with the first as `dropped`, and in words as `not_kept` ("paste title (another role)") for the person."""
     def body(paths, more=()):
         values, clear = {}, []
         for p in paths:
@@ -893,8 +894,12 @@ def _bodies(host, found, fields, before, gone=()):
                 values[f["name"]] = str(found[p])
             else:
                 values[f["name"]] = _sent(f, found[p])
+        resets = [[p[0], "modules"] for p in paths if len(p) == 2 and p[1] == "preset" and fields[p]["kind"] == "role"]
+        why = "another role" if ("role",) in found else "another operating system"
         return dict({"host": host or "", "values": values, "paths": [list(p) for p in paths]},
-                    **({"clear": clear} if clear else {}), **({"dropped": [list(p) for p in more]} if more else {}))
+                    **({"clear": clear} if clear else {}), **({"resets": resets} if resets else {}),
+                    **({"dropped": [list(p) for p in more],
+                        "not_kept": ["%s (%s)" % (_words(fields[p]), why) for p in more]} if more else {}))
     paths = list(found)
     first = [p for p in paths if p in FORM_KEYS]
     others = [p for p in paths if p not in FORM_KEYS]
@@ -915,6 +920,12 @@ def _bodies(host, found, fields, before, gone=()):
     stages += [[p for p in paths if p not in later], later]
     stages = [st for st in stages if st]
     return [body(st, gone if i == 0 else ()) for i, st in enumerate(stages)] or ([body([], gone)] if gone else [])
+
+
+def _words(f):
+    """A field as a person reads it in a sentence: its app and its label (paste title, Swap (GB))."""
+    label = f["label"].rstrip(" *")
+    return ("%s %s" % (f["module"], label[:1].lower() + label[1:])) if f.get("module") else label
 
 
 def _at(block, path):
@@ -951,6 +962,9 @@ def doc_changes(schema, targets, old, new):
         under = {p[:i] for p in fields for i in range(1, len(p))}
         found, left = {}, []
         _walk(a or {}, b or {}, (), fields, under, found, left)
+        if not after:           # (its form as it is now cannot be read: nothing of it can be said field by field)
+            left += list(found)
+            found = {}
         gone = []
         if any(p in found for p in FORM_KEYS):
             # another role or operating system: what its form has no field for is dropped, as the page's changes() drops
@@ -970,9 +984,10 @@ def doc_changes(schema, targets, old, new):
 
 
 def advance(base, new, bodies, dropped=True):
-    """`base` with what these bodies carried (their `paths`, and what they `dropped`) as `new` has it: after a save that
-    stopped part of the way, the next one sends only the rest. dropped=False: only what the control node saved (for
-    this computer's copy of its data)."""
+    """`base` with what these bodies carried (their `paths`, and what they `dropped`) as `new` has it, and what they
+    `reset` on the control node gone (a preset takes the list of apps away there): after a save that stopped part of the
+    way, the next one sends only the rest, and what the node changed by itself again. dropped=False: only what the
+    control node saved."""
     base = copy.deepcopy(base or {})
     for b in bodies:
         scope = (base.setdefault("defaults", {}) if not b.get("host") else
@@ -988,4 +1003,8 @@ def advance(base, new, bodies, dropped=True):
                 d.pop(p[-1], None)
             else:
                 d[p[-1]] = copy.deepcopy(value)
+        for p in b.get("resets") or []:
+            parent = _at(scope, p[:-1])
+            if isinstance(parent, dict):
+                parent.pop(p[-1], None)
     return base

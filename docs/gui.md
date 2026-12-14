@@ -48,7 +48,9 @@ beside it. Some changes are still saved on this computer and sent with the next
 sync: changes the control node's *Settings* do not cover (a desktop's settings,
 a machine removed before saving, a list emptied on a machine that would
 otherwise take the list from *Defaults*), and every save while the control node
-does not answer.
+does not answer. If the control node saved your change but Kiwi Server could
+not fetch the network data afterwards, the file on this computer stays as it
+was and Kiwi Server says so; *Save* again or *Sync now* fetches it later.
 
 One job runs at a time. A button pressed while one runs says which job is
 still running; press it again when that one is done.

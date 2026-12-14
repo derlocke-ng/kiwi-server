@@ -5352,10 +5352,11 @@ def cmd_control(args):
 def control_settings(args, fleet_dir, fleet_name, key=None):
     """`control settings NETWORK`: changed settings on stdin ({"changes": [{host, values, clear}]}, form.doc_changes,
     secrets among them: never on a command line) to the control node, as its Settings saves them (the control node's
-    data as the truth, authority.md §1b, step 2); then this copy follows. A refusal is said with the field it is about
-    (--porcelain: {saved, done, error, wrong, host, reached, pulled}; `done`: how many of the changes' bodies were
-    saved before it) and ends with exit status 1; so does a node that cannot be asked (`reached` false: nothing was
-    changed by this command)."""
+    data as the truth, authority.md §1b, step 2); then this copy follows (a pull, tried three times). A refusal is said
+    with the field it is about (--porcelain: {saved, done, error, wrong, host, reached, pulled}; `done`: how many of
+    the changes' bodies were saved before it) and ends with exit status 1; so does a node that cannot be asked (`reached`
+    false: nothing was changed by this command). --porcelain says each body the node took as it comes, a line
+    {"progress": {done, saved}} before the answer's, so that one who stops waiting knows what is there."""
     from . import controlsync
     try:
         sent = json.loads(sys.stdin.read() or "{}")
@@ -5367,14 +5368,18 @@ def control_settings(args, fleet_dir, fleet_name, key=None):
     if not controlsync.remote_of(fleet_dir):
         raise util.NamedError("not-joined", "this network's copy belongs to no control node: its settings are saved in %s"
                               % fleet_name)
+    def progress(done, saved):
+        if args.porcelain:
+            print(json.dumps({"progress": {"done": done, "saved": saved}}), flush=True)
     try:
-        got = dict(controlsync.settings_api(fleet_dir, bodies, key), reached=True)
+        got = dict(controlsync.settings_api(fleet_dir, bodies, key, on_saved=progress), reached=True)
     except KiwiError as e:
         if not args.porcelain:
             raise
         got = {"saved": [], "done": 0, "error": str(e), "wrong": {}, "host": "", "reached": False}
     # this copy follows: after a change there, or when there was none to make (it may be behind the node)
-    got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key) if got.get("done") or not got["error"] else False
+    got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key, tries=3) if got.get("done") or not got["error"] \
+        else False
     if args.porcelain:
         print(json.dumps(got))
     else:

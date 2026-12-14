@@ -38,6 +38,13 @@ defaults:
 - Proven on a kernel by `tests/drills/lan-netns.py`: rootless namespaces, a node with the table
   kiwi-stack writes, a namespace in a LAN group and one in none, a published port, and the
   gateway node's chain in front of a VPN.
+- A LAN group's subnet keeps out of every other range the network uses
+  (`config.Fleet.ranges_in_use`, each named in the refusal): the VPN groups, each master's VPN
+  subnet, range of devices in no group and isolated subnet, the linked networks' VPN subnets
+  and groups as they are seen here, each machine's Docker subnet and Docker's default bridge.
+  A site's LAN and a machine's VLANs are not in that list: a LAN group may be the whole LAN.
+  `access` refuses a new or changed one (the control page and Kiwi run it); one in the fleet
+  file from before is a warning, so the network goes on applying (backlog 98, 14 Dec 2026).
 - `kiwi-server access FLEET iot cloud.papaya`, the control page's and Kiwi Server's *Access
   rules*: one more row per LAN group, as for the VPN groups. `tests/drills/access.py` gets a test
   address in a LAN group's subnet.

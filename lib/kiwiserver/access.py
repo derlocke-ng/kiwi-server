@@ -418,8 +418,18 @@ def stack_vlans(network):
     return out
 
 
-def lan_problems(lan, mesh="", vpn_groups=()):
-    """What is wrong with the groups of the home network, in sentences."""
+def lan_problems(lan, mesh="", vpn_groups=(), ranges=()):
+    """What is wrong with the groups of the home network, in sentences. `ranges`: [(what, network)], every other range
+    the network uses (config.Fleet.ranges_in_use), the VPN subnet `mesh` among them when not named there: a LAN group
+    that overlaps one would take its addresses, said with the first it meets, the most particular ("10.112.4.0/25
+    overlaps the VPN group family (10.112.4.0/24)"). A site's own LAN is none of them: a LAN group may be all of it."""
+    uses = list(ranges)
+    try:
+        own = ipaddress.ip_network(str(mesh), strict=False) if mesh else None
+    except ValueError:
+        own = None
+    if own is not None and all(o != own for _w, o in uses):
+        uses.append(("the VPN subnet", own))
     bad, seen = [], []
     for name, g in (lan or {}).items():
         if not NAME.match(str(name)) or name in ("all", "nodes", "nothing", "apps"):
@@ -436,12 +446,9 @@ def lan_problems(lan, mesh="", vpn_groups=()):
         if net.version != 4 or not net.is_private:
             bad.append("lan.groups.%s: %s is not a private IPv4 network" % (name, net))
             continue
-        if mesh:
-            try:
-                if net.overlaps(ipaddress.ip_network(str(mesh), strict=False)):
-                    bad.append("lan.groups.%s: %s is in the VPN subnet %s" % (name, net, mesh))
-            except ValueError:
-                pass
+        hit = next(((w, o) for w, o in uses if net.overlaps(o)), None)
+        if hit:
+            bad.append("lan.groups.%s: %s overlaps %s (%s)" % (name, net, hit[0], hit[1]))
         for other, o in seen:
             if net.overlaps(o):
                 bad.append("lan.groups.%s: %s overlaps %s's" % (name, net, other))

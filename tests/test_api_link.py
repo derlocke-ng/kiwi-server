@@ -38,6 +38,12 @@ def key(n):
     return base64.b64encode(bytes([n]) * 32).decode()
 
 
+def said_cli_only(lines):
+    """The lines of Link network's answer that name a file, a folder or a command (backlog 97): none may."""
+    import re
+    return [x for x in lines if "kiwi-server" in x or "federation.yaml" in x or re.search(r"(?<![\w.])(?:~|\.{1,2})?/[A-Za-z_.~]", x)]
+
+
 def their_card(name="kiwi2", **change):
     """Another network's link file, as `link --invite` writes it there."""
     entry = dict({"endpoint": "198.51.100.9", "public_key": key(7), "mesh": "10.77.0.0/16", "domain": "internal",
@@ -179,10 +185,14 @@ class TestLinkApi(StoreBase):
                          ("kiwi2", "internal", "10.77.0.0/16", [], [], False))
         row = self.call("GET", "/api/federation")[1]["kiwi2"]
         self.assertEqual({k: out[k] for k in row}, row)                                    # its row, as Linked networks has it
-        self.assertTrue(any("kiwi2 is a linked network of node now" in x for x in out["said"]), out["said"])
+        # in words: no file to edit, no command to type (backlog 97: "share and from in /…/federation.yaml, then apply
+        # the master"); the master here was never applied, so it takes the link with its first apply: no Apply offered
+        self.assertEqual((out["said"], out["apply"]), (["kiwi2 is linked. Nothing is shared yet: set what each may reach."], []))
         said = "\n".join(out["said"])
         self.assertNotIn(self.c.run, said)                       # the file the command wrote beside it is gone: not named
         self.assertNotIn("--accept", said)
+        self.assertNotIn(self.c.fleet_dir, said)
+        self.assertEqual(said_cli_only(out["said"]), [])
         self.assertEqual(self.audit(), [("phone", "linked with another network (its link file taken)")])
         self.assertEqual(fedmod.partners(self.c.fleet_dir)["kiwi2"]["endpoint"], "198.51.100.9")
         self.no_leftovers()
@@ -210,6 +220,56 @@ class TestLinkApi(StoreBase):
         self.assertIn("two linked networks of one VPN subnet cannot share the link", out["error"])
         self.assertEqual(list(fedmod.partners(self.c.fleet_dir)), ["kiwi2"])
         self.no_leftovers()
+
+    def test_the_master_that_waits_for_its_apply_is_offered_it(self):
+        """Backlog 97: the master takes the link with its apply, and the control node does not apply it by itself
+        after a link. The answer names the master (`apply`, its line last): Kiwi starts its apply as any (POST /api/jobs
+        {action: apply}), the page puts its Apply beside the line (test_page_link_files)."""
+        self.network()
+        master, node = (next(h["name"] for h in self.c.fleet_info()["hosts"] if (h.get("role") == "master") is m) for m in (True, False))
+        real = self.c.fleet_info
+
+        def waits(fresh=False):
+            info = real(fresh=fresh)
+            return dict(info, changed=[master]) if info else info
+        with mock.patch.object(self.c, "fleet_info", waits):
+            st, out, _h = self.call("POST", "/api/federation/accept", {"card": their_card()})
+            self.assertEqual(st, 200, out)
+            self.assertEqual(out["apply"], [master])
+            self.assertEqual(out["said"], ["kiwi2 is linked. Nothing is shared yet: set what each may reach.",
+                                           "%s takes it with its next Apply." % master])
+            self.assertIn("apply", controlmod.ACTIONS)          # what POST /api/jobs {action: apply, hosts} starts
+            # its link file again: what is shared with it stays, and is said so
+            self.assertEqual(self.call("POST", "/api/federation", {"kiwi2": {"share": [node]}})[0], 200)
+            st, out, _h = self.call("POST", "/api/federation/accept", {"card": their_card(endpoint="198.51.100.10"), "again": True})
+        self.assertEqual((st, out["said"], out["share"]), (200, ["kiwi2 is linked; what is shared with it stays.",
+                                                                 "%s takes it with its next Apply." % master], [node]), out)
+        self.assertEqual(said_cli_only(out["said"]), [])
+
+    def test_the_words_of_link_network(self):
+        """control.link_said without a node: the command line's sentence about the link and every line that names a
+        file, a folder or a command are left out; the rest (a translated network's alias, the certificates sent back)
+        is said as it is."""
+        card = {"federation": 1, "name": "kiwi2", "mesh": "10.77.0.0/16", "endpoint": "198.51.100.9"}
+        found = {"kiwi2": {"share": [], "mesh": "10.77.0.0/16", "endpoint": "198.51.100.9"}}
+        info = {"hosts": [{"name": "sorbet", "role": "master"}, {"name": "sorbet-b", "role": "master", "standby_of": "sorbet"},
+                          {"name": "papaya", "role": "node"}], "changed": ["sorbet", "sorbet-b", "papaya"]}
+        lines = ["kiwi2 has this network's own VPN subnet: it is seen here as 10.94.0.0/16, translated at the link",
+                 "kiwi2 is a linked network of node now; nothing is shared yet: share and from in /fleet/federation.yaml, "
+                 "then apply the master",
+                 "node's link file: ~/kiwi/node.card.yaml. The other network's admin takes it with: kiwi-server link X --accept y",
+                 "node's CA signed what its devices call kiwi2's machines (papaya): ./node.signed-for-kiwi2.yaml. Send it back"]
+        said, apply = controlmod.link_said(lines, card, found, info, ("/fleet",))
+        self.assertEqual(said, ["kiwi2 is linked. Nothing is shared yet: set what each may reach.", lines[0],
+                                "sorbet takes it with its next Apply."])
+        self.assertEqual(apply, ["sorbet"])                     # the master, not its standby nor a node
+        self.assertEqual(said_cli_only(said), [])
+        # under the name it has here (its folder renamed since), nothing waits: no Apply
+        said, apply = controlmod.link_said(lines[1:2], dict(card, name="kiwi-two"), found, dict(info, changed=[]))
+        self.assertEqual((said, apply), (["kiwi2 is linked. Nothing is shared yet: set what each may reach."], []))
+        # the certificates a linked network sent back: its line, as said
+        back = "kiwi2's names for papaya are trusted by its devices once papaya are applied"
+        self.assertEqual(controlmod.link_said([back], {"federation-signed": 1, "by": "kiwi2"}, found, info), ([back], []))
 
     def test_a_link_file_that_is_not_one(self):
         self.network()

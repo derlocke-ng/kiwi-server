@@ -504,7 +504,14 @@ the names the group was not given, and its firewall (the nftables table
 what it routes from the home LAN into the VPN. DNS, DHCP and ping stay open
 to everyone. A LAN group has the admin switch, but not the VPN group's
 *Reach other devices* or "the Internet": the home's router decides those. Apply the
-nodes after a change. On the control page and in Kiwi Server, a new group that is given
+nodes after a change.
+
+A LAN group's subnet is a piece of a site's LAN, or all of it. It may not overlap any
+other range the network uses: a VPN group, the VPN subnet of each master and its range
+for devices in no group, a linked network's VPN subnet and groups, a machine's Docker
+subnet or Docker's default bridge (172.17.0.0/16). `access`, the control page and Kiwi
+refuse such a subnet and say what it collides with ("172.17.5.0/24 overlaps Docker's
+default bridge (172.17.0.0/16)"); `validate` warns about one that was there before. On the control page and in Kiwi Server, a new group that is given
 a subnet is a LAN group. Plans for VLANs on the machines
 themselves: [design/lans.md](design/lans.md).
 

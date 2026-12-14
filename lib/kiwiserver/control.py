@@ -317,6 +317,33 @@ def _hours(seconds):
     return "%d hours" % (seconds // 3600) if seconds >= 7200 else "%d minutes" % max(1, seconds // 60)
 
 
+# a line said for a command line: a command to type, or a file or folder to open (/fleet/federation.yaml, ~/kiwi2)
+CLI_ONLY = re.compile(r"kiwi-server |(?<![\w.])(?:~|\.{1,2})?/[A-Za-z_.~]")
+
+
+def link_said(lines, card, partners, info, places=()):
+    """What taking another network's link file did, in the words of the page and of Kiwi (the owner: people get words,
+    codes or buttons, never a file to edit or a command to type; the one who acts is named). ([lines], [the machines
+    whose Apply brings the link to them]). `lines`: what `federate --accept` said for a command line; a line of it that
+    names a command, a file or a folder (`places`, or any path) is the command line's alone, and its sentence about the
+    link itself is said here instead. `card`: the link file as read; `partners`: federation.yaml now; `info`: the
+    listing (the master, and `changed`: whose Apply waits). The master takes the link with its next apply; its Apply is
+    offered when it waits for one (a master not applied yet takes it with its first)."""
+    from . import federation as fedmod
+    name = str((card or {}).get("name") or "") if (card or {}).get("federation-signed") != 1 else ""
+    network = (fedmod.linked_as(partners, name, card) or name) if name else ""
+    kept = [x for x in lines if not CLI_ONLY.search(x) and not any(p and p in x for p in places)
+            and not (network and x.startswith("%s is a linked network of " % network))]
+    if not network:                     # the certificates a linked network sent back: said as they are
+        return kept, []
+    first = ("%s is linked; what is shared with it stays." % network if (partners.get(network) or {}).get("share")
+             else "%s is linked. Nothing is shared yet: set what each may reach." % network)
+    masters = [h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and not h.get("standby_of")]
+    apply = [m for m in masters if m in (info.get("changed") or [])]
+    last = ["%s takes it with its next Apply." % " and ".join(apply)] if apply else []
+    return [first] + kept + last, apply
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -2922,7 +2949,8 @@ class Control:
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and
-        nothing is shared with it yet. Returns (what was said, line by line; the file to send back or None). The file
+        nothing is shared with it yet. Returns (what was said, line by line, in the page's words (link_said); the file
+        to send back or None; the machines whose Apply brings the link to them). The file
         to send back: where it sees this network's domain as its own (translated at the link), this network's CA signed
         the names its devices give the partner's machines, {file, for, text}; certificates only, nothing secret, made
         from the requests in the card and kept nowhere here."""
@@ -2958,8 +2986,15 @@ class Control:
             self.save_fleet()
         self.audit(user, "linked with another network (its link file taken)")
         self._gen += 1
-        self.fleet_info(fresh=True)
-        return said, signed
+        info = self.fleet_info(fresh=True) or {}
+        try:
+            raw = yaml.safe_load(text)
+            found = fedmod.partners(self.fleet_dir)
+        except (yaml.YAMLError, KiwiError):
+            raw, found = None, {}
+        said, apply = link_said(said, raw if isinstance(raw, dict) else {}, found, info,
+                                (tmp, self.run, self.fleet_dir, os.path.realpath(self.fleet_dir)))
+        return said, signed, apply
 
     def _keep_in_ram(self, name):
         """A fleet file a command just made beside the others (the first federation.yaml): on a

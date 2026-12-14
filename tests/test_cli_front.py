@@ -306,12 +306,14 @@ class TestShortHelp(Home):
 class TestDefaultNetwork(Home):
     def test_the_one_network_this_computer_knows_is_taken(self):
         net = self.network()
+        yes = mock.patch.object(front, "ask", lambda question: True)        # (what does not only read asks: yes)
+        yes.start()
+        self.addCleanup(yes.stop)
         self.assertEqual(self.rewrite("status"), ["status", net])
         self.assertEqual(self.rewrite("status", "papaya", "--porcelain"), ["status", net, "papaya", "--porcelain"])
         self.assertEqual(self.rewrite("secrets", "open"), ["secrets", "open", net])
         self.assertEqual(self.rewrite("secrets", "show", "papaya"), ["secrets", "show", net, "papaya"])
-        with mock.patch.object(front, "ask", lambda question: True):         # a job on the node: asked
-            self.assertEqual(self.rewrite("control", "run", "apply", "papaya"), ["control", "run", net, "apply", "papaya"])
+        self.assertEqual(self.rewrite("control", "run", "apply", "papaya"), ["control", "run", net, "apply", "papaya"])
         self.assertEqual(self.rewrite("ai", "models", "lemon"), ["ai", "models", net, "lemon"])
         self.assertEqual(self.rewrite("device", "add", "phone"), ["device", "add", net, "phone"])
         self.assertEqual(self.rewrite("access", "family", "nodes"), ["access", net, "family", "nodes"])
@@ -449,8 +451,16 @@ class TestTheDefaultIsNeverSilent(Home):
                 got, err = self.said(*words, answer="y")
                 self.assertIn(net, got)
         for words in (["status"], ["prune", "--dry-run"], ["rotate"], ["move", "vault", "papaya", "fig"],
-                      ["power", "papaya", "off"], ["data", "backup", "papaya"]):           # nothing for good: not asked
+                      ["power", "papaya", "off"], ["data", "snapshots", "papaya"]):       # only reads: not asked
             self.assertIn(net, self.said(*words)[0])
+        for words in (["data", "backup", "papaya"], ["apply", "papaya", "--reboot"], ["device", "remove", "phone"],
+                      ["enroll", "phone", "--remove"], ["desktop", "remove", "bob"], ["adopt", "fig", "--as", "a@b"],
+                      ["control", "push", "--force"], ["control", "order", "papaya", "update"], ["onion", "--new-address"],
+                      ["ring", "papaya", "off"], ["unlock", "papaya", "--accept-boot-key", "SHA256:x"],
+                      ["container", "papaya", "kn-nginx", "stop"], ["openwrt", "--apply", "root@r"], ["runbook"],
+                      ["secrets", "password", "--off"], ["vps", "snapshots", "sorbet", "--delete", "x"]):
+            with self.subTest(words):                                           # the recheck's list: asked
+                self.assertIn("wants a yes at a terminal", str(self.said(*words)[0]))
 
     def test_the_working_folders_network_is_never_passed_by(self):
         default = self.network("kiwi")
@@ -473,7 +483,7 @@ class TestTheDefaultIsNeverSilent(Home):
     def test_a_machines_folder_in_output_is_no_network(self):
         net = self.network()
         os.makedirs("papaya")                                                   # ~/kiwi/output/papaya and the like
-        self.assertEqual(self.said("apply", "papaya")[0], ["apply", net, "papaya"])
+        self.assertEqual(self.said("apply", "papaya", answer="y")[0], ["apply", net, "papaya"])
         os.makedirs("other")
         open(os.path.join("other", "fleet.yaml"), "w").close()                  # a folder that holds a network: it
         self.assertEqual(self.said("status", "other")[0], ["status", os.path.join("other", "fleet.yaml")])
@@ -482,6 +492,72 @@ class TestTheDefaultIsNeverSilent(Home):
         net = self.network()
         os.environ["KIWI_FLEET"] = os.path.dirname(net)
         self.assertEqual(self.said("status")[0], ["status", net])
+
+
+class TestEveryCommandIsClassified(Home):
+    """With a default network, only forms that read run without a question (front.READS); every other form asks and
+    takes no --yes. Walks every command the parser knows with every choice of its words: a command added later fails
+    here until it is put in READS or ASKS."""
+
+    def forms(self, sub):
+        """[positionals without the network]: one per choice of each word that has choices, a name for the others."""
+        out = [[]]
+        for a in sub._actions:
+            if a.option_strings or a.dest == "fleet" or a.nargs in ("*", "?"):
+                continue
+            out = [f + [c] for f in out for c in (list(a.choices) if a.choices else ["papaya"])]
+        return out
+
+    def test_every_command_that_takes_a_network(self):
+        net = self.network()
+        subs = front._subs(self.parser)
+        unclassified, wrong = [], []
+        for name, sub in sorted(subs.items()):
+            slot, _optional = front.network_slot(sub)
+            canon = sub.prog.split()[-1]
+            if slot is None:
+                continue
+            if canon not in front.READS and canon not in front.ASKS:
+                unclassified.append(canon)
+            self.assertFalse(canon in front.READS and canon in front.ASKS, canon)
+            if name in front.NO_DEFAULT:
+                continue
+            takes_yes = "--yes" in sub._option_string_actions
+            for given in self.forms(sub):
+                words = [name] + given
+                if (name, given[:1]) in (("device", ["qr"]), ("control", ["join"])):
+                    continue                                                    # no network to them: never a default
+                with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(front, "ask", lambda q: False):
+                    try:
+                        got = front.with_network(words, self.parser)
+                    except KiwiError as e:
+                        got = e
+                    if front.reads(canon, given, set()):
+                        ok = got == [name] + given[:slot] + [net] + given[slot:]
+                    else:
+                        ok = isinstance(got, KiwiError) and "wants a yes at a terminal" in str(got)
+                    if takes_yes and not front.reads(canon, given, {"yes"}):
+                        try:
+                            front.with_network(words + ["--yes"], self.parser)
+                            ok = False
+                        except KiwiError as e:
+                            ok = ok and str(e).startswith("name the network to use --yes")
+                if not ok:
+                    wrong.append(" ".join(words))
+        self.assertEqual(unclassified, [], "put each in front.READS (with the forms that only read) or front.ASKS")
+        self.assertEqual(wrong, [])
+
+    def test_what_only_reads_runs_without_a_question(self):
+        net = self.network()
+        with mock.patch.object(front, "ask", mock.Mock(side_effect=AssertionError("asked"))), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for words in (["status"], ["list"], ["show", "papaya"], ["preview"], ["plan", "papaya"], ["logins"],
+                          ["history", "papaya"], ["parts"], ["backups", "papaya"], ["vps", "list"], ["vps", "probe"],
+                          ["vps", "snapshots", "sorbet"], ["validate"], ["render"], ["sources"], ["sources", "list"],
+                          ["next"], ["secrets", "show", "papaya"], ["container", "papaya", "kn-nginx", "logs"],
+                          ["control", "activity"], ["unlock"], ["nbde"], ["rotate"], ["onion"], ["access"]):
+                with self.subTest(words):
+                    self.assertIn(net, front.with_network(words, self.parser))
 
 
 class TestCompletionKeepsToItsNetwork(unittest.TestCase):

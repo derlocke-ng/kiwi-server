@@ -125,7 +125,8 @@ def noun_help(noun):
 
 NETWORK_RULE = ("<network> is a fleet file. Left out, it is KIWI_FLEET, else the one set with kiwi-server network use,\n"
                 "else the one network this computer knows (~/kiwi*/fleet.yaml, and the ones Kiwi Server opened); it is\n"
-                "said on stderr, and what changes things for good asks first and takes no --yes. A network named wins.")
+                "said on stderr, and a command that does more than read asks first and takes no --yes. A network\n"
+                "named wins.")
 
 
 class Answered(Exception):
@@ -225,33 +226,68 @@ def is_network(word):
             or os.path.isfile(word) or os.path.isfile(os.path.join(word, "fleet.yaml")))   # -: secrets autolock -
 
 
-# what changes machines or data for good (the review of #746). With a default network put in, --yes is refused (a
-# script names its network) and a person is asked, with the network's path; a network named changes nothing.
-# "yes": it acts only with --yes (without, it says what it would do); "ask": it acts without --yes too.
-def danger(cmd, given, dests):
-    """How `cmd` acts for good with these positionals (the network left out) and options: "yes", "ask" or None."""
-    first = given[0] if given else ""
-    if cmd in ("remove", "update", "wake"):
-        return "ask"
-    if cmd in ("power", "move", "switchover", "switch", "firmware", "next"):
-        return "yes"
-    if cmd == "backups" and dests & {"restore", "from_offsite"}:
-        return "ask"                    # data restore
-    if cmd == "vps" and first in ("install", "revert", "rescue", "restart"):
-        return "ask"
-    if cmd == "rotate" and first:
-        return "ask"
-    if cmd == "secrets" and first in ("remove", "forget", "rekey", "move-pq"):
-        return "ask"
-    if cmd == "netboot":
-        return "ask" if dests & {"restart", "cancel"} else "yes"
-    if cmd == "accounts" and first in ("erase", "delete"):
-        return "yes" if first == "erase" else "ask"
-    if cmd == "prune" and not dests & {"dry_run", "every"}:
-        return "ask"
-    if cmd == "control" and first == "run":
-        return "ask"                    # a job on the control node: any of the above, done there
-    return None
+# With a default network, what runs without a question: the commands, or the forms of them, that only read (the
+# reviews of #746). Everything else asks a person, with the network's path, and takes no --yes (a script names its
+# network). Every command that takes a network is in READS or in ASKS (a test walks the parser): one added later is
+# asked about until someone puts it here. When unsure, a form does not read. `g`: its positionals without the network,
+# `d`: the dests of the options given.
+READS = {
+    "names": lambda g, d: True,                     # free names, as JSON (never given a default: NO_DEFAULT)
+    "status": lambda g, d: True,                    # what the machines report
+    "list": lambda g, d: True,                      # the machines and what comes next
+    "show": lambda g, d: True,                      # a machine's effective settings
+    "validate": lambda g, d: True,                  # checks the fleet file
+    "logins": lambda g, d: True,                    # prints the services' logins
+    "preview": lambda g, d: True,                   # what an apply would change, changing nothing
+    "check": lambda g, d: True,                     # the name check: asks every name, changes nothing
+    "history": lambda g, d: True,                   # what a machine remembers
+    "disks": lambda g, d: True,                     # a machine's disks
+    "parts": lambda g, d: True,                     # what happens to each app when its machine stops
+    "warm-standby": lambda g, d: True,              # the apps kept ready, and how old each replica is
+    "recovery": lambda g, d: True,                  # the readiness report
+    "nbde": lambda g, d: True,                      # which Tang servers unlock which machine
+    "renumber": lambda g, d: True,                  # a preview only
+    "render": lambda g, d: True,                    # role scripts into the output folder here, no machine touched
+    "script": lambda g, d: True,                    # prints a machine's script
+    "next": lambda g, d: "yes" not in d,            # without --yes it asks before each step itself
+    "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
+    "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
+    "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
+    "prune": lambda g, d: "dry_run" in d and "every" not in d,                    # says what would go
+    "runbook": lambda g, d: "dry_run" in d,         # says what it would do
+    "power": lambda g, d: "yes" not in d,           # without --yes it only says what it means
+    "move": lambda g, d: "yes" not in d,            # without --yes: the plan
+    "switchover": lambda g, d: "yes" not in d,      # without --yes: the preview
+    "firmware": lambda g, d: "yes" not in d,        # without --yes: which updates fwupd offers
+    "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"},    # what it would do
+    "rotate": lambda g, d: not g,                   # without a kind: what is due
+    "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
+    "unlock": lambda g, d: not g and not d & {"boot_keys", "accept_boot_key", "window", "manual", "boot_key"},  # = nbde
+    "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
+    "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
+    "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),
+    "access": lambda g, d: not g and not d & {"new", "add", "remove", "lan", "exit", "peers", "internet", "admin"},
+    "sources": lambda g, d: (g or ["list"])[0] == "list",               # list (--check asks the repositories)
+    "secrets": lambda g, d: g[:1] in (["show"], ["status"]),            # prints a password, the store's state
+    "vps": lambda g, d: g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
+    "desktop": lambda g, d: g[:1] == ["list"],
+    "device": lambda g, d: g[:1] == ["seen"],       # its last handshake
+    "container": lambda g, d: g[-1:] == ["logs"],   # a container's log
+    "ai": lambda g, d: g[:1] in (["key"], ["models"]) or (g[:1] == ["connect"] and "apply" not in d),
+    "accounts": lambda g, d: g[:1] in (["list"], ["requests"], ["where"]),
+    "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
+                             or (g[:1] == ["invites"] and "withdraw" not in d)
+                             or (g[:1] == ["controllers"] and "remove" not in d)),
+}
+# every form of these changes something: a machine, the network's data, a key, this computer, a file of it
+ASKS = {"add", "remove", "apply", "update", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
+        "enroll", "backup", "wake", "ring", "notify", "bundle"}
+
+
+def reads(cmd, given, dests):
+    """Whether this form of `cmd` (its canonical name) only reads: it runs on a default network without a question."""
+    rule = READS.get(cmd)
+    return bool(rule and rule(list(given), set(dests)))
 
 
 def ask(question):
@@ -384,11 +420,10 @@ def with_network(words, parser, said=None):
     path, why = resolve(cmd)
     print("network: %s (%s)" % (where(path), why), file=sys.stderr, flush=True)
     said = said or " ".join([cmd] + [words[i] for i in pos[:slot]])     # (secrets forget, vps install)
-    kind = danger(cmd, [words[i] for i in pos], dests)
-    if kind and "yes" in dests:
+    if not reads(sub.prog.split()[-1], [words[i] for i in pos], dests) and "yes" in dests:
         raise KiwiError("name the network to use --yes: kiwi-server %s <fleet file> … --yes (the default would be %s)"
                         % (said, where(path)))
-    if kind == "ask" and not ask("kiwi-server %s acts on the network %s (%s). Go on? [y/N] "
+    if not reads(sub.prog.split()[-1], [words[i] for i in pos], dests) and not ask("kiwi-server %s acts on the network %s (%s). Go on? [y/N] "
                                  % (said, where(path), why)):
         raise KiwiError("not done: kiwi-server %s on the default network %s wants a yes at a terminal, or the "
                         "network named" % (said, where(path)))

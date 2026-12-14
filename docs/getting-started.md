@@ -188,10 +188,11 @@ also works with it: `kiwi-server status ~/kiwi/fleet.yaml papaya`. The folder
 that holds it works too: `kiwi-server status ~/kiwi-2`.
 
 A command that takes the default network says so first, on a line of its own:
-`network: ~/kiwi/fleet.yaml (the only one here)`. A command that changes
-things for good, such as `remove`, a restore, `rotate`, `update` or a
-reinstall, asks first and names the network's path. It also refuses `--yes`,
-so a script has to name its network. When the folder you are in holds the
+`network: ~/kiwi/fleet.yaml (the only one here)`. Only commands that read,
+such as `status`, `list`, `logins`, `preview` or `history`, then run straight
+away. Every other command, such as `apply`, `update`, `remove` or a restore,
+asks first and names the network's path. It also refuses `--yes`, so a script
+has to name its network. When the folder you are in holds the
 `fleet.yaml` of another network, the command stops and asks you to name one.
 
 The commands also have names by what they act on. `kiwi-server machine`

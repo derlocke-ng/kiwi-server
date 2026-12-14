@@ -30,19 +30,20 @@
   commands, `kiwi-server help all` every one. The network may be left out: a command takes `KIWI_FLEET`, else the one
   set with `kiwi-server network use`, else the one network this computer knows (`~/kiwi*/fleet.yaml` and the ones Kiwi
   Server opened); with two and none set it stops and asks, and a fleet file named always wins (`network list` shows
-  them). The network it takes is said first on stderr (`network: ~/kiwi/fleet.yaml (the only one here)`); what changes
-  things for good (remove, a restore, rotate, update, power, a reinstall …) asks with its path and refuses `--yes`
-  with a default; a working folder that holds another network's `fleet.yaml` stops it. A folder that holds a
-  `fleet.yaml` stands for it (on the command line, in `KIWI_FLEET`, for `network use`). `kiwi-server update
-  [machine…]` is Update network: with a control node, its update job there (its own newer release first, its log
-  followed here); without one, `apply --update --careful --reboot` over the machines that are set up, the control
-  node's own last, chosen as the job chooses them (`control.update_hosts`); a network with a control node this copy
-  has not joined is refused, unless `KIWI_NO_FORWARD=1`. New names by what they act on, each the old command with the
-  same arguments: `machine list|show|add|adopt|remove|restart|off|wake|history`, `data
-  backup|snapshots|restore|prune`, `network backup|restore|recovery|renumber`, `app
-  move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove --this-computer` (`connect`). Every old
-  spelling works as before. Bash completion knows the new ones, asks the network on the line (also `~/…` and a
-  folder), and asks at most two seconds with `KIWI_COMPLETING=1`, which fetches no module source and writes no seed.
+  them). The network it takes is said first on stderr (`network: ~/kiwi/fleet.yaml (the only one here)`); with a
+  default, only the forms that read (`status`, `list`, `logins`, `preview` …, a list in `front.READS`) run without a
+  question; every other asks with the network's path and refuses `--yes`; a working folder that holds another
+  network's `fleet.yaml` stops it. A folder that holds a `fleet.yaml` stands for it (on the command line, in
+  `KIWI_FLEET`, for `network use`). `kiwi-server update [machine…]` is Update network: with a control node, its update
+  job there (its own newer release first, its log followed here); without one, `apply --update --careful --reboot`
+  over the machines that are set up, the control node's own last, chosen as the job chooses them
+  (`control.update_hosts`); a network with a control node this copy has not joined is refused, unless
+  `KIWI_NO_FORWARD=1`. New names by what they act on, each the old command with the same arguments: `machine
+  list|show|add|adopt|remove|restart|off|wake|history`, `data backup|snapshots|restore|prune`, `network
+  backup|restore|recovery|renumber`, `app move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove
+  --this-computer` (`connect`). Every old spelling works as before. Bash completion knows the new ones, asks the
+  network on the line (also `~/…` and a folder), and asks at most two seconds with `KIWI_COMPLETING=1`, which fetches
+  no module source and writes no seed.
 - **A job on the control node followed from a computer ends when it was stopped or cut by the node's restart**
   (`control run`, Kiwi Server's jobs through the node): it waited for ever. `control run NETWORK update` follows the
   network's update the node hands over after its own update.

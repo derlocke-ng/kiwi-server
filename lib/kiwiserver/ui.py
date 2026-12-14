@@ -295,16 +295,22 @@ def chips(m, now=None):
 ASKS = {"prune": ("Remove the old snapshots on {host}?", "It keeps what its retention policy says.", "Prune")}
 
 
-def problem_actions(host, p):
+def _filled(text, host, p):
+    return text.format(host=host, target=p.get("target") or "", who=p.get("who") or p.get("target") or "")
+
+
+def problem_actions(host, p, every=False):
     """A problem's buttons (facts.ACTIONS, one table for every side): what helps, done from the problem itself; bordered
-    buttons, apart from the chevron that opens the machine (the UX review of 8 Dec 2026: "Backups ›" read as one control)."""
+    buttons, apart from the chevron that opens the machine (the UX review of 8 Dec 2026: "Backups ›" read as one control).
+    Its actions marked `more` are under the row's ⋮ (problem_menu); `every`: those too, as buttons (Kiwi's Home)."""
     buttons = []
     for a in p.get("actions") or []:
+        if a.get("more") and not every:
+            continue
         if a.get("do"):
-            do = a["do"].format(host=host, target=p.get("target") or "")
+            do = _filled(a["do"], host, p)
             ask = a.get("ask") or ASKS.get(do.split(":")[0])        # (its own question: Go back…, of facts.ACTIONS)
-            buttons.append(button(a["label"], do, "", [x.format(host=host, target=p.get("target") or "") for x in ask]
-                                  if ask else None))
+            buttons.append(button(a["label"], do, "", [_filled(x, host, p) for x in ask] if ask else None))
         elif a.get("run") == "firmware":
             buttons.append(button(a["label"] + "…", "firmware:%s" % host))
         elif a.get("run"):
@@ -315,6 +321,18 @@ def problem_actions(host, p):
     if p.get("level") == "warn" and p.get("key") in QUIETABLE:
         buttons.append(button("Mute", "mute:%s:%s" % (host, p["key"])))      # (a button that looks like one: on a phone too)
     return buttons
+
+
+def problem_menu(host, p):
+    """A problem's further actions (facts.ACTIONS marked `more`: Keep the new version…, Restart, Log of a container its
+    update did not leave well), as the entries of the row's ⋮."""
+    out = []
+    for a in p.get("actions") or []:
+        if a.get("more") and a.get("do"):
+            ask = a.get("ask")
+            out.append({"label": a["label"], "line": "", "do": _filled(a["do"], host, p),
+                        "ask": [_filled(x, host, p) for x in ask] if ask else None})
+    return out
 
 
 def problem_rows(items, with_host):
@@ -331,8 +349,12 @@ def problem_rows(items, with_host):
             else:
                 title, text, more = head(text)
             sub, rest = lines_in([text, ("→ " + hint) if hint else ""])
+            name = next((x for x in (p.get("part"), p.get("who")) if x and re.match(re.escape(x) + "[ :]", raw)), "")
+            if name:                    # a part's name is its module's, as written (vault, not Vault): its chips'
+                title, sub = [name + x[len(name):] if x.startswith(capital(name)) else x for x in (title, sub)]
             rows.append(row(title, sub, dot=p.get("level") or "warn", buttons=problem_actions(host, p),
-                            go="/hosts/%s" % host if with_host else None, lines=3, where=side, info=info_of(more, *rest)))
+                            go="/hosts/%s" % host if with_host else None, lines=3, where=side, info=info_of(more, *rest),
+                            **({"menu": problem_menu(host, p)} if problem_menu(host, p) else {})))
     return rows
 
 
@@ -1048,7 +1070,7 @@ def home_json(net, picture=None):
         problems.append({"machine": host, "level": p.get("level") or "warn", "key": p.get("key") or "",
                          "text": in_plain_words(p.get("text") or "", "page"), "hint": p.get("hint") or "",
                          "target": p.get("target") or "", "actions": p.get("actions") or [],
-                         "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p)]})
+                         "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p, every=True)]})
     return {"sub": place["sub"], "locked": bool(net.get("locked")),
             "banner": {"text": first["title"], "level": first["mark"][1]},
             "tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain", "to": t.get("go"),

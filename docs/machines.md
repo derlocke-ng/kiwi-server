@@ -406,29 +406,32 @@ kiwi-server service ~/kiwi/fleet.yaml papaya kiwi-stack-update start
 The control page lists them under **kiwi-server units**, Kiwi Server under **Containers**,
 folded away unless one has failed.
 
-### A new image that is not well
+### A new version that is not well
 
-When a machine updates its apps, it watches each container that got a new image
-until the container is well. A container that does not get well (unhealthy, not
-running, still starting after its time, or never started on the new image) is
-noted on the machine, and its page on the control page and in Kiwi Server says
-so, with a button for each way on:
+When a machine updates its apps, it watches each container that got a new
+version (a new container image) until the container is well. A container that
+does not get well (unhealthy, stopped, still starting after its time, or never
+started on the new version) is noted on the machine. Its page on the control
+page and in Kiwi Server then names the part, for example "vault", and offers
+what helps: the main way on as the row's button, the others under the row's ⋮:
 
-- **Went back to its earlier image.** The container runs the image it had before
-  the update. It goes back by itself when it never started on the new image, or
-  when its app allows it. The machine's next update takes a newer image when one
-  comes out. **Try the new one again…** lets the next update take the newest
-  image anyway, after the fault is fixed.
-- **Not well on its new image; its earlier image is kept.** Every other
-  container stays on the new image: an app that keeps data may still be
-  converting it, and going back could break that data. The earlier image stays
-  on the machine. **Go back…** restarts the container on it. **Keep the new
-  one…** lets the earlier image go.
-- **Goes back at its next start.** Another container of the same image went
+- **Went back a version.** The container runs the version it had
+  before the update. It goes back by itself when it never started on the new
+  version, or when its app allows it. The machine's next update takes a newer
+  version when one comes out. **Try again…** lets the next update take the
+  newest version anyway, after the fault is fixed.
+- **Not well on its new version; its earlier version is kept.** Every other
+  container stays on the new version: an app that keeps data may still be
+  converting it, and going back could break that data. The earlier version
+  stays on the machine. **Go back…** restarts the container on it. **Keep the
+  new version…** lets the earlier version go; it is offered only while the
+  container runs, because without the earlier version there is no way back.
+- **Goes back at its next start.** Another container of the same version went
   back, and this one follows at its next start. **Restart** does it now.
 
-A container that is also down or reports unhealthy has one row, not two: the
-row says how the container is now, and has **Restart** and **Log** as well.
+A container that is also stopped or reports unhealthy has one row, not two: the
+row says how the container is now, with **Restart** and **Log** under its ⋮.
+The ID of the image is in the row's ⓘ.
 
 The same from the command line:
 
@@ -439,8 +442,9 @@ kiwi-server container ~/kiwi/fleet.yaml papaya kn-vault forget
 
 `go-back` and `forget` run `kiwi-stack update --go-back` and `--forget` on the
 machine. When an apply is running there, they wait up to 15 minutes, then stop
-and change nothing. Done from the control page, they are in the machine's audit
-log.
+and change nothing. A machine whose kiwi-stack is older than 0.9.63 does not know
+them: they stop without running it and say to update the network first. Done
+from the control page, they are in the machine's audit log.
 
 ### What a machine remembers
 

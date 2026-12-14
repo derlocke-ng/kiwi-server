@@ -5880,6 +5880,13 @@ def name_under_parts(host, roles, ms, problems):
     for p in problems:
         if p.get("key") not in facts.CONTAINER_KEYS:
             continue
+        if p.get("container"):          # what its update found: said by the part's short name already (facts.part_word)
+            module = owner.get(p["container"])
+            if module and module in ms.modules:
+                p["part"] = module
+                if module != p.get("who"):      # (a part of several containers: immich: immich-ml went back …)
+                    p["text"] = "%s: %s" % (module, p["text"])
+            continue
         module = owner.get(str(p.get("text") or "").split(" ", 1)[0])
         mod = ms.modules.get(module) if module else None
         if mod is not None:
@@ -8008,8 +8015,12 @@ def service_script(name, action, lines=200):
         if not facts.CONTAINER.match(name):
             raise KiwiError("%s is no container: only a container goes back to an earlier image" % name)
         # 75: an apply holds the machine (kiwi-stack waited 15 minutes for it, and said so)
+        # an older kiwi-stack (0.9.62 and before) knows no --go-back or --forget, and runs a whole update with them
+        # (a backup, pulls, restarts, outside the window): asked by its text, never by running it (its --help too)
         return ("n=%s\nks=%s\n"
                 '[ -x "$ks" ] || { echo "this machine has no kiwi-stack" >&2; exit 3; }\n'
+                'grep -q -- "--go-back" "$ks" || { echo "kiwi-stack on this machine is older than 0.9.63: Update network '
+                'first, then try again" >&2; exit 3; }\n'
                 '"$ks" update --%s "$n"; rc=$?\n'
                 '[ "$rc" != 75 ] || echo "$n: nothing changed; try again when the apply on this machine is done" >&2\n'
                 'exit "$rc"\n' % (shlex.quote(name), KIWI_STACK, action))

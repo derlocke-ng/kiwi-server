@@ -10922,8 +10922,8 @@ class Window(Adw.ApplicationWindow):
                                              {"restart": "Restarting %s on %s…", "stop": "Stopping %s on %s…",
                                               "start": "Starting %s on %s…",
                                               # (what its update found: facts.ACTIONS, Go back… and Keep the new one…)
-                                              "go-back": "%s on %s goes back to its earlier image…",
-                                              "forget": "%s on %s: its next update takes the newest image…"}.get(
+                                              "go-back": "%s on %s goes back to its earlier version…",
+                                              "forget": "%s on %s: its next update takes the newest version…"}.get(
                                                  rest.split(":")[0], "Asking %s on %s…") % (rest.split(":")[1], host))),
             "move-plan": lambda: host in self.doc.hosts() and MoveDialog(self, host).present(self),
             # (a sheet's Save: the area's, as the window's bar for changes does it)

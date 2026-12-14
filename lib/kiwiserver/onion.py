@@ -15,6 +15,7 @@ import hmac
 import re
 
 from . import federation
+from . import util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
@@ -97,8 +98,9 @@ def services(host):
         clients = [str(c) for c in ((spec or {}).get("clients") or [])] if isinstance(spec or {}, dict) else None
         r = (spec or {}).get("round", 1) if isinstance(spec or {}, dict) else 1
         if not isinstance(r, int) or r < 1:
-            raise KiwiError("%s: onion.services.%s.round is a whole number, 1 or more (kiwi-server onion --new-address)"
-                            % (host.name, name))
+            raise util.Worded("%s: onion.services.%s.round is a whole number, 1 or more (kiwi-server onion --new-address)"
+                              % (host.name, name), "%s: the address round of the hidden service %s is not a whole number "
+                                                   "of 1 or more: New address sets it" % (host.name, name))
         if clients is None or not NAME.match(str(name)) or not all(NAME.match(c) for c in clients):
             raise KiwiError("%s: onion.services.%s: a service of this machine, and clients: [names] in lowercase letters" % (host.name, name))
         out[str(name)] = clients

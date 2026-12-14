@@ -132,11 +132,12 @@ class Netcup:
         if self.access and time.time() < self.expires - 20:
             return self.access
         if not os.path.isfile(self.token_path):
-            raise KiwiError("not logged in to netcup: kiwi-server vps login <network>")
+            raise util.Worded("not logged in to netcup: kiwi-server vps login <network>", "not logged in to netcup yet")
         refresh = json.loads(util.read_bytes(self.token_path).decode())["refresh_token"]
         status, t = self._form("/token", grant_type="refresh_token", refresh_token=refresh, client_id=CLIENT_ID)
         if status != 200:
-            raise KiwiError("the netcup login has expired: kiwi-server vps login <network>")
+            raise util.Worded("the netcup login has expired: kiwi-server vps login <network>",
+                              "the netcup login has expired: log in to netcup again")
         self._keep(t)
         return self.access
 
@@ -169,8 +170,9 @@ class Netcup:
         except ValueError:
             rows = [s for s in self.servers() if ref in (s.get("name"), s.get("hostname"), s.get("nickname"))]
         if len(rows) != 1:
-            raise KiwiError("%s names %s netcup server%s (kiwi-server vps list)"
-                            % (ref, "no" if not rows else str(len(rows)), "" if len(rows) == 1 else "s"))
+            raise util.Worded("%s names %s netcup server%s (kiwi-server vps list)"
+                              % (ref, "no" if not rows else str(len(rows)), "" if len(rows) == 1 else "s"),
+                              "%s names %s netcup server%s" % (ref, "no" if not rows else str(len(rows)), "" if len(rows) == 1 else "s"))
         return self.server(rows[0]["id"])
 
     def disks(self, sid):

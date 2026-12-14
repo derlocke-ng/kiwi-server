@@ -320,9 +320,11 @@ def _fail(where, r):
     if re.search(r"sudo: (a terminal is required|a password is required|no tty present)", text):
         # the admin user's sudo wants a password: kiwi-server runs everything there as root, without one
         user = where.rsplit("@", 1)[0] if "@" in where else "the admin user"
-        raise KiwiError("%s: sudo there wants a password for %s. kiwi-server needs sudo without one for its admin user: "
-                        "on the machine, echo '%s ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/kiwi-server"
-                        % (where, user, user))
+        raise util.Worded("%s: sudo there wants a password for %s. kiwi-server needs sudo without one for its admin user: "
+                          "on the machine, echo '%s ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/kiwi-server"
+                          % (where, user, user),
+                          "%s: %s needs a password for sudo. Kiwi Server needs its admin user to use it without one: allow "
+                          "that on the machine, then try again" % (where, user))
     if "REMOTE HOST IDENTIFICATION HAS CHANGED" in text or "Host key verification failed" in text:
         host = where.rsplit("@", 1)[-1]
         # CoreOS: the initramfs answers on the system's port, with a key of its own

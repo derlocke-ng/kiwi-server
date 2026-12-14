@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The page and Kiwi say what failed in words, never with a command** (backlog 105): what a command the control
+  node ran said when it failed reached the page as it was, the command it named too: `kiwi-server build …` under a
+  machine's install media, `kiwi-server apply … --changed` after a move, `kiwi-server device remove … again` beside a
+  device a master kept, `kiwi-server next` beside *Apply over IP address*, `kiwi-server secrets open`, … Now each of
+  these errors (about sixty, in the command line and in the modules it uses) has the apps' words beside the command
+  line's: the button that does it (*Make its install media*, *Apply over IP address*, *Apply on Home*, *Check tools*,
+  *Create…* under SSH CA, *Boot key*, *New address*) or what is missing ("this network has no secret store yet"). The
+  control node runs its commands as an app, so they say those; Kiwi Server's commands too. *Remove again* is a button
+  beside the words on Devices. The page reads every command's error one way, its name kept; a command that still
+  names a command there (an older kiwi-server) loses it, as does a job's one line about a machine. Its full log keeps
+  what it said. The command line says what it said before. A test finds every error that names a command: it has
+  words, or its reason to stay the command line's (how a command is typed, a computer's own sync).
 - **The machines on the way to a Tang server count for the maintenance window too** (backlog 99): a machine that
   reaches its Tang server through the master's Tang port forward (another site, no shared LAN, or `unlock.via` to the
   master's public address) starts after the master's window as well, and a machine whose Tang server the control node

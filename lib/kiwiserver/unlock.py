@@ -1529,9 +1529,11 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
             r = runner(_initramfs_ssh_argv(host, a, options, command), stdin=subprocess.DEVNULL, capture_output=True)
             if _key_not_on_record(r):
                 # with a ring, a machine that cannot prove which it is could open the real one's disk
-                raise KiwiError("%s: its initramfs at %s shows an SSH host key that is not on record, so no Tang server is forwarded to it. "
-                                "A reinstalled machine unlocks with kiwi-server unlock %s %s --manual until its first apply"
-                                % (host.name, a, os.path.basename(host.fleet.path), host.name))
+                raise util.Worded("%s: its initramfs at %s shows an SSH host key that is not on record, so no Tang server is forwarded to it. "
+                                  "A reinstalled machine unlocks with kiwi-server unlock %s %s --manual until its first apply"
+                                  % (host.name, a, os.path.basename(host.fleet.path), host.name),
+                                  "%s: its boot system at %s shows an SSH key that is not on record, so no Tang server is forwarded "
+                                  "to it. Installed anew by you: Boot key, on its page, puts its key on record" % (host.name, a))
             if r.returncode == 255:
                 last = _last_words(r)
             if _CONNECTED.encode() in r.stdout:

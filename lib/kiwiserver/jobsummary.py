@@ -8,6 +8,8 @@ it failed).
 """
 import re
 
+from . import util
+
 _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
@@ -98,7 +100,10 @@ def _last_error(lines):
 
 
 def _one_line(text, most=160):
-    text = " ".join(str(text or "").split())
+    """A reason in one line, as the page and Kiwi show it: in words (the log keeps the command a line of it may name;
+    a kiwi-server of now says it in words by itself when the control node runs it, util.Worded)."""
+    words = " ".join(util.without_command(text).split())
+    text = words or ("its log says why" if (text or "").strip() else "")    # a line that was only a command: not empty
     return text if len(text) <= most else text[:most - 1] + "…"
 
 

@@ -206,8 +206,10 @@ def _source(p, name, spec, x):
     try:
         net = ipaddress.ip_network(x, strict=False)
     except ValueError:
-        raise KiwiError("%s: %s: from: %s is neither an address nor a group of %s (its groups: %s; kiwi-server "
-                        "link fills them in)" % (p, name, x, name, ", ".join(sorted(spec["groups"])) or "none known"))
+        raise util.Worded("%s: %s: from: %s is neither an address nor a group of %s (its groups: %s; kiwi-server "
+                          "link fills them in)" % (p, name, x, name, ", ".join(sorted(spec["groups"])) or "none known"),
+                          "%s: %s: from: %s is neither an address nor a group of %s (its groups: %s; taking its link file "
+                          "again fills them in)" % (p, name, x, name, ", ".join(sorted(spec["groups"])) or "none known"))
     try:
         inside = net.subnet_of(ipaddress.ip_network(str(spec["mesh"]), strict=False))
     except (TypeError, ValueError):
@@ -325,7 +327,8 @@ def read_card(path):
     except (OSError, yaml.YAMLError) as e:
         raise KiwiError("%s: not a link file: %s" % (path, e))
     if not isinstance(data, dict) or data.get("federation") != 1 or not data.get("name"):
-        raise KiwiError("%s: not a link file (kiwi-server link NETWORK --invite writes one)" % path)
+        raise util.Worded("%s: not a link file (kiwi-server link NETWORK --invite writes one)" % path,
+                          "%s: not a link file (the other network's Linked networks saves one)" % path)
     missing = [k for k in ("endpoint", "public_key", "mesh") if not data.get(k)]
     if missing:
         raise KiwiError("%s: the link file lacks %s" % (path, ", ".join(missing)))

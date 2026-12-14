@@ -44,6 +44,7 @@ has no way for a `do` leaves the button out.
 The data is one dict, `net`, made by each side from what it has (Kiwi Server from `list`/`status --porcelain`, the
 page from the control node's state): see `machine()` for a machine's fields.
 """
+import re
 import time
 import urllib.parse
 
@@ -3208,6 +3209,19 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
              "buttons": [button("Save", "settings-save:" + (host or ""), "suggested"),
                          button("Save and apply", "settings-apply:" + (host or ""))]}
     return {"key": "settings", "title": "Settings of %s" % host if here else "Defaults", "sub": "", "parts": [pages]}
+
+
+_COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo|kiwi-server|kiwi-stack|journalctl|systemctl)\s.*$", re.S)
+
+
+def page_warning(listed, installed=True):
+    """A machine's first problem in its settings as the page says it (Kiwi Server's banner over its Settings): an
+    error, else a warning. Not a step still to take (not enrolled yet: its next step says so), not "no disk" on a
+    machine that is installed (no install media are made for it), and never a command to type (the owner, 7 Dec
+    2026: codes and buttons): a message's command part is left out. `listed`: its row of `list --porcelain`."""
+    said = [e for e in listed.get("errors") or [] if "not enrolled yet" not in str(e)] or \
+        [w for w in listed.get("warnings") or [] if not (installed and str(w).startswith("no disk:"))]
+    return _COMMAND.sub("", str(said[0])).strip() if said else ""
 
 
 def settings_saved(host, saved, running, error="", warning=""):

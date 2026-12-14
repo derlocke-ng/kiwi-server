@@ -183,9 +183,10 @@ DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 def window_of(updates):
     """A machine's update window as its agent reads it: "Sun,Sat@03:30+90" (those days, from that time, for
-    that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read)."""
+    that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read).
+    No days: every day, as its timer and Zincati take it (an agent got "-" there, and never had a window)."""
     u = updates or {}
-    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])]
+    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])] or list(DAYS)
     at = str(u.get("time") or "")
     try:
         length = int(u.get("length_minutes") or 0)

@@ -2291,13 +2291,17 @@ def _same_as_told(script, told):
 # the lines of a role script that only the stack's own steps act on (kiwi-stack --stack-only): its
 # files, its quadlets, the fleet's names in /etc/hosts. Every other line is the machine's own.
 _STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=).*$\n?", re.M)
+# and the lines of its maintenance window: their own small step after every apply (roles.window_lines), so a
+# window moved after its Tang servers' machines' (windows.py) runs that step, not the whole role
+_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_FILES\[).*$\n?", re.M)
 
 
 def _system_print(script):
-    """The fingerprint of a role script without the lines only the stack's steps act on: the same as
-    at the last apply, a change is the stack's alone, and the stack's steps are all it takes."""
+    """The fingerprint of a role script without the lines only the stack's steps act on, nor its maintenance
+    window's: the same as at the last apply, a change is the stack's alone (or its window's), and the stack's steps
+    (with the window's after them) are all it takes."""
     text = script.decode(errors="replace") if isinstance(script, bytes) else script
-    return _fingerprint(_STACK_LINES.sub("", text))
+    return _fingerprint(_WINDOW_LINES.sub("", _STACK_LINES.sub("", text)))
 
 
 def stack_only(fleet, name, script):

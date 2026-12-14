@@ -29,12 +29,17 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # restart waits for that lock, and only that one (a session's lock that never goes would hold every
 # update back), until the window's end; then it leaves the restart to the next window and writes who held
 # it (HELD_FILE: the machine says so, a problem on its page). Not `systemctl reboot --check-inhibitors=yes`:
-# that also refuses for every lock and every session, kiwi-server's own SSH among them. Its rings are asked
-# again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 2"       # what an older machine's copy lacks (firmware.prepare_script)
+# that also refuses for every lock and every session, kiwi-server's own SSH among them. It waits the same way for
+# the machine's own backup jobs while they run (the nightly backup, its restore test, a backup server's offsite
+# copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
+# window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
+# waits for the next one. Its rings are asked again right before the restart: they may have gone while it waited.
+WINDOW_MARK = "kiwi-window-restart 3"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
+# the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
+BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
 # logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
 # the first that blocks a shutdown and is fwupd's, as "who (why)". Plain POSIX awk, no single quote.
 FWUPD_LOCK_AWK = r"""
@@ -59,7 +64,8 @@ END {
 }"""
 WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
-# beginning. Never after the window's end; while fwupd writes a firmware update it waits, until that end at most.
+# beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
+# waits, until that end at most.
 timer=${1:-kiwi-staged-reboot}
 why=""
 if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
@@ -75,10 +81,19 @@ begin=$(date -d "today ${at:-%(time)s}" +%%s) || exit 0
 [ "$begin" -le "$(date +%%s)" ] || begin=$((begin - 86400))
 end=$((begin + %(minutes)d * 60))
 held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors 2>/dev/null | awk '%(awk)s'; }
-while who=$(held) && [ -n "$who" ]; do
+# its own backup jobs while they run (not one that waits to try again): "kn-backup.service", or nothing
+busy() { systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s 2>/dev/null \
+         | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'; }
+while :; do
+    who=$(held); job=$(busy)
+    [ -n "$who$job" ] || break
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
-        mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
-        echo "$why, but $who held the restart back until the window's end: the next window"
+        if [ -n "$who" ]; then
+            mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
+            echo "$why, but $who held the restart back until the window's end: the next window"
+        else
+            echo "$why, but $job still ran at the window's end: the next window"
+        fi
         exit 0
     fi
     sleep 30
@@ -97,7 +112,27 @@ def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
     u = host.updates()
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
-                             "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER}
+                             "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS}
+
+
+def window_files(host):
+    """[(path, text, mode, unit)]: its maintenance window on the machine, as its install media write it: the timer
+    and script of its window's restart (Debian, Armbian, uCore) or Zincati's strategy (CoreOS), and the unit that
+    takes a new one (try-restart). The role's window step (roles.window_lines) writes them anew where they are
+    there and differ: until then only install media wrote them, and a new time never reached a running machine.
+    None in RAM (coreos-ram): the boot from a new ISO is its update."""
+    from . import coreos, debian
+    if host.target in ("debian", "armbian"):
+        return [("/etc/systemd/system/kiwi-reboot-if-required.timer", debian.reboot_units(host)[1], 0o644,
+                 "kiwi-reboot-if-required.timer"),
+                (WINDOW_SCRIPT, window_restart_sh(host), 0o755, "")]
+    if host.target == "ucore":
+        timer = next(u["contents"] for u in coreos.staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
+        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer"),
+                (coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "")]
+    if host.target == "coreos":
+        return [("/etc/zincati/config.d/55-updates-strategy.toml", coreos.zincati_config(host), 0o644, "zincati.service")]
+    return []
 
 
 def on_calendar(days, time_hhmm):

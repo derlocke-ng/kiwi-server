@@ -5444,12 +5444,12 @@ def make_app(control: Control):
                  "checks them and fills in the blanks. They hold no password, key or address.")
 
     def settings_warning(host):
-        """A machine's first problem in its settings, as Kiwi Server's banner over its Settings: an error, else a
-        warning (its maintenance window where a Tang server's machine restarts, say); "" for the defaults."""
+        """A machine's first problem in its settings, as Kiwi Server's banner over its Settings (ui.page_warning:
+        its maintenance window where a Tang server's machine restarts, say); "" for the defaults."""
         if host is None:
             return ""
         h = next((x for x in (control.fleet_info() or {}).get("hosts") or [] if x.get("name") == host), None) or {}
-        return str(((h.get("errors") or h.get("warnings") or [""])[0]) or "")
+        return uimod.page_warning(h, installed=(h.get("phase") or "") not in FRESH)
 
     def shared_settings(request, host, groups, typed, wrong, error, running, documents_error):
         """Settings from kiwiserver.ui: Kiwi Server's sections beside the one looked at, in one form whose Save and Save

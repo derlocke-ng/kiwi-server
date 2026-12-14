@@ -1,8 +1,11 @@
 """Maintenance windows after the Tang servers' (lib/kiwiserver/windows.py; backlog 75, the owner's yes of 13 Dec 2026):
 a machine without its own updates.time starts after the windows of the machines that run its Tang servers; its own
-time is kept, with a warning; chains in order, a cycle kept as set with the warning, past midnight into the next day."""
+time is kept, with a warning; chains in order, a cycle kept as set with the warning, past midnight into the next day.
+The window reaches the machine: the role's window step writes its timer, its script or Zincati's strategy anew."""
 import os
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +15,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
-from kiwiserver import config, form, pieces, targets, ui, windows  # noqa: E402
+from kiwiserver import VERSION, cli, config, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
 from kiwiserver.targets import coreos  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
@@ -156,6 +159,218 @@ class TestWindowsAfterRings(unittest.TestCase):
         self.assertEqual((said["title"], said["sub"], said["info"]), ("Restarts while papaya may restart", "Where its Tang server "
                                                                       "home runs", "Their maintenance windows overlap (updates.time)"))
         self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, "", f.hosts["quince"].warnings[0])))
+
+
+    def test_its_clevis_binding_says_how_many_tang_servers_must_be_up(self):
+        # threshold 1 of two: away's machine restarts on Saturday, home's is enough on Sunday
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"days": ["Sat"]}),
+                        "lime": opened_by("home", "away")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        # both on Sunday: after the one that ends first (papaya's, 05:00), not after sorbet's three hours
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"length_minutes": 180}),
+                        "lime": opened_by("home", "away")})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])), "After papaya's maintenance window: its Tang server runs there")
+        # both must answer: after both
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"length_minutes": 180}),
+                        "lime": {"unlock": {"rings": ["home", "away"], "threshold": 2}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@07:00+90")
+        # an own time where one is up: no warning
+        f = self.fleet({"papaya": tang("home"), "sorbet": tang("away", updates={"days": ["Sat"]}),
+                        "lime": opened_by("home", "away", updates={"time": "04:00"})})
+        self.assertEqual(self.warnings(f, "lime"), [])
+
+    def test_a_machine_in_ram_and_one_without_encryption_move_nothing(self):
+        f = self.fleet({"sorbet": tang("away", target="coreos-ram"), "lime": opened_by("away"),
+                        "papaya": tang("home"), "plain": opened_by("home", encryption=False)})
+        self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))), ("Sun@03:30+90", ""))
+        self.assertEqual(self.window(f, "plain"), "Sun@03:30+90")
+
+    def test_time_zones_are_compared_every_week_and_a_skipped_hour_is_stepped_over(self):
+        # New York's clocks change three weeks before Berlin's in spring and a week after in autumn: then its 03:30
+        # is 08:30 here, else 09:30. Two dates a year (winter, summer) saw only 09:30
+        f = self.fleet({"ny": tang("home", timezone="America/New_York", updates={"time": "03:30"}), "lime": opened_by("home")},
+                       updates={"time": "08:00"})
+        self.assertEqual(self.window(f, "lime"), "Sun@11:30+90")
+        # 02:30 on the Sunday Berlin's clocks skip from 02:00 to 03:00 does not exist: 03:00
+        f = self.fleet({"papaya": tang("home", updates={"time": "00:30"}), "lime": opened_by("home")}, updates={"time": "00:30"})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:00+90")
+        # (a time as set is kept as it is)
+        f = self.fleet({"lime": {"updates": {"time": "02:30"}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@02:30+90")
+
+    def test_every_day_is_a_window_for_the_machine_agent(self):
+        self.assertEqual(pieces.window_of({"days": [], "time": "03:30", "length_minutes": 90}), "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90")
+        self.assertEqual(pieces.window_words(pieces.window_of({"time": "03:30", "length_minutes": 90})), "every day from 03:30")
+        self.assertEqual(pieces.window_of({"enabled": False, "days": [], "time": "03:30", "length_minutes": 90}), "-")
+
+    def test_the_page_says_no_step_no_install_media_and_no_command(self):
+        new = {"phase": "enroll", "errors": ["mango: not enrolled yet: kiwi-server device add fleet.yaml mango, once its master runs"],
+               "warnings": ["no disk: set — configs render, but no install media can be built"]}
+        self.assertEqual(ui.page_warning(new, installed=False), "no disk: set — configs render, but no install media can be built")
+        self.assertEqual(ui.page_warning(new, installed=True), "")
+        self.assertEqual(ui.page_warning({"warnings": ["notify.mail.password: a password written in the fleet file: kiwi-server "
+                                                       "secrets keep <network> moves it"]}), "notify.mail.password: a password written "
+                                                                                             "in the fleet file")
+        self.assertEqual(ui.page_warning({"errors": ["x: it stopped (sudo journalctl -u kiwi-role)"]}), "x: it stopped")
+
+
+class TestTheWindowReachesTheMachine(unittest.TestCase):
+    """The role's window step (roles.window_lines), as its rendered script has it, run with systemd stood in for and
+    the machine's files under a folder of the test (KS_WINDOW_ROOT)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-step-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.roles = rolesmod.discover()
+
+    def script(self, target, moved=True, **lime):
+        d = {"target": target, "role": "bare", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",
+             "admin": {"user": "kiwi", "password": "pw", "ssh_keys": [KEY]}}
+        hosts = {"lime": dict({"unlock": {"rings": ["home"], "threshold": 1}} if moved else {}, **lime)}
+        if moved:
+            hosts["papaya"] = tang("home", role="node")
+        f = config.Fleet(os.path.join(self.tmp, "fleet.yaml"), {"defaults": d, "hosts": hosts})
+        h = f.hosts["lime"]
+        rolesmod.resolve_settings(self.roles[h.role], h, None)
+        return h, rolesmod.render_script(h, self.roles[h.role], VERSION)
+
+    def step(self, script, root):
+        """The step as the script has it: its files' lines and its function, run in bash."""
+        lines = script.splitlines()
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES["))]
+        fn = script[script.index("ks_update_window() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +
+              "\n" + fn + "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def put(self, root, path, text="the window as it was installed\n"):
+        p = root + path
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def read(self, root, path):
+        with open(root + path) as fh:
+            return fh.read()
+
+    def test_debian_and_ucore_get_their_timer_and_script_anew(self):
+        for target, timer, script in (("debian", "kiwi-reboot-if-required.timer", targets.WINDOW_SCRIPT),
+                                      ("ucore", "kiwi-staged-reboot.timer", coreos.STAGED_REBOOT_SCRIPT)):
+            root = os.path.join(self.tmp, target)
+            unit = "/etc/systemd/system/" + timer
+            self.put(root, unit)
+            self.put(root, script)
+            h, text = self.script(target)
+            self.assertEqual(h.updates()["time"], "05:30")
+            said = self.step(text, root)
+            self.assertIn("OnCalendar=Sun *-*-* 05:30:00", self.read(root, unit))
+            self.assertEqual(self.read(root, script), targets.window_restart_sh(h))
+            self.assertIn("${at:-05:30}", self.read(root, script))
+            self.assertEqual(os.stat(root + script).st_mode & 0o777, 0o755)
+            self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")],
+                             ["systemctl daemon-reload", "systemctl try-restart %s" % timer], target)
+            self.assertEqual(self.step(text, root), "", target)                 # as it is already: nothing done
+            # a window moved again: written again; one not moved: as its install media wrote it
+            _h, plain = self.script(target, moved=False)
+            self.assertIn("daemon-reload", self.step(plain, root))
+            self.assertIn("OnCalendar=Sun *-*-* 03:30:00", self.read(root, unit))
+
+    def test_coreos_gets_zincatis_strategy_anew_and_nothing_is_made_where_it_was_not(self):
+        root = os.path.join(self.tmp, "coreos")
+        path = "/etc/zincati/config.d/55-updates-strategy.toml"
+        self.put(root, path)
+        h, text = self.script("coreos")
+        self.assertEqual(self.step(text, root).splitlines(),
+                         ["say its maintenance window as the network sets it now: 55-updates-strategy.toml",
+                          "systemctl try-restart zincati.service"])
+        self.assertEqual(self.read(root, path), coreos.zincati_config(h))
+        self.assertIn('start_time = "05:30"', self.read(root, path))
+        self.assertEqual(self.step(text, root), "")
+        empty = os.path.join(self.tmp, "set-up-another-way")
+        _h, text = self.script("debian")
+        self.assertEqual(self.step(text, empty), "")
+        self.assertFalse(os.path.exists(empty))
+
+    def test_a_moved_window_is_its_own_small_step_not_the_whole_role(self):
+        _h, moved = self.script("debian")
+        _h, plain = self.script("debian", moved=False)
+        self.assertNotEqual(moved, plain)
+        # the role's own part is the same (no whole role for it, on the machine agent or over SSH) ...
+        self.assertEqual(cli._system_print(moved), cli._system_print(plain))
+        # ... and what the network says for the machine is not: it is applied
+        self.assertNotEqual(rolesmod.data_print_of(moved), rolesmod.data_print_of(plain))
+        # the step runs after every apply (the stack's steps alone too), alone with --window, and the agent asks so
+        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi\nks_main "$@"\n'
+                                       'ks_update_window\n'))
+        self.assertIn('"$1/role.sh" --window', machineagent.SCRIPT)
+        r = subprocess.run(["bash", "-n"], input=moved, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@unittest.skipUnless(shutil.which("awk") and shutil.which("sh"), "awk or sh missing")
+class TestTheRestartWaitsForBackups(unittest.TestCase):
+    """The window's restart (targets.window_restart_sh) waits while the machine's own backup jobs run, by the clock,
+    until its window's end at most (with date, sleep, busctl, systemctl and rpm-ostree stood in for)."""
+    BEGIN = 1_800_000_000
+    HOST = type("H", (), {"updates": staticmethod(lambda: {"time": "04:15", "length_minutes": 90, "days": ["Sun"]})})
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-backup-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(os.path.join(self.tmp, "run", "kiwi-server"))
+        os.makedirs(self.bin)
+        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo"):
+            if shutil.which(tool):
+                os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        open(os.path.join(self.tmp, "run", "reboot-required"), "w").close()
+
+    def fake(self, name, body):
+        with open(os.path.join(self.bin, name), "w") as fh:
+            fh.write("#!/bin/sh\necho \"$*\" >> %s/%s.log\n%s\n" % (self.tmp, name, body))
+        os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def now(self):
+        with open(os.path.join(self.tmp, "now")) as fh:
+            return int(fh.read())
+
+    def run_window(self, job, until):
+        """`job` (list-units' line) runs until `until` seconds after the window's beginning; the restart is asked
+        two minutes in. What it said, and whether it restarted."""
+        t = self.tmp
+        with open(os.path.join(t, "now"), "w") as fh:
+            fh.write(str(self.BEGIN + 120))
+        self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (self.BEGIN, t))
+        self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
+        self.fake("busctl", "")
+        self.fake("rpm-ostree", "echo '{}'")
+        self.fake("systemctl", 'case "$1" in\nshow) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
+                               'list-units) [ "$(cat %s/now)" -lt %d ] && echo "%s" ;;\nesac\nexit 0' % (t, self.BEGIN + until, job))
+        text = targets.window_restart_sh(self.HOST).replace("/run/", t + "/run/")
+        out = subprocess.run(["sh", "-c", "set -- kiwi-reboot-if-required\n" + text], capture_output=True, text=True,
+                             env={"PATH": self.bin, "HOME": t}).stdout
+        with open(os.path.join(t, "systemctl.log")) as fh:
+            calls = fh.read().splitlines()
+        os.remove(os.path.join(t, "systemctl.log"))
+        return out, "reboot" in calls
+
+    def test_it_waits_for_a_backup_that_runs_and_not_for_one_that_waits_to_try_again(self):
+        said, restarted = self.run_window("kn-backup.service loaded activating start Backup of lime", 600)
+        self.assertTrue(restarted, said)
+        self.assertIn("rebooting", said)
+        self.assertGreaterEqual(self.now(), self.BEGIN + 600)
+        said, restarted = self.run_window("kn-backup.service loaded activating auto-restart Backup of lime", 3600)
+        self.assertTrue(restarted, said)
+        self.assertEqual(self.now(), self.BEGIN + 120)              # not a second waited
+        # a backup server's offsite copy that runs past the window's end: the next window
+        said, restarted = self.run_window("kn-backup-offsite.service loaded activating start Offsite copy", 3 * 3600)
+        self.assertFalse(restarted)
+        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window", said)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "run", "kiwi-server", "restart-held")))
 
 
 if __name__ == "__main__":

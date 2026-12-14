@@ -10,6 +10,7 @@ Image=docker.io/dockurr/tor:0.4.9.18
 ContainerName=km-tor
 Network=container:km-vpn-server
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 Volume=/home/user/docker/km-tor/etc:/etc/tor:z
 Volume=/home/user/docker/km-tor/var:/var/lib/tor:z
 LogDriver=journald

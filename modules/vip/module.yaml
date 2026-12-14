@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vip
   title: Virtual IP (VRRP)
-  version: 1.1.0
+  version: 1.1.1
   description: "A virtual IP on the LAN that two machines of a site share (keepalived): one holds it while it is OK, the other takes it within seconds when it is not. Devices on the LAN get it as their DNS server and default gateway and keep it (kiwi-server docs/design/basics-twice.md)."
   category: network
   node_types: [node]

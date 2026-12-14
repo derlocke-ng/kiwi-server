@@ -17,6 +17,9 @@ services:
     networks:
       {{ network_name }}: {}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # the registry answers
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/v2/"]
@@ -40,6 +43,9 @@ services:
     ports:
       - "3142:3142"
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # it answers (any answer: its front page is a 403)
     healthcheck:
       test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:3142/"]
@@ -62,6 +68,9 @@ services:
     networks:
       {{ network_name }}: {}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # it answers (any answer: a folder without an index is a 404)
     healthcheck:
       test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:8080/"]

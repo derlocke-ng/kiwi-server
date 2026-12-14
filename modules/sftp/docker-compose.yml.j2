@@ -10,6 +10,9 @@ services:
     ports:
       - "{{ sftp_port }}:22"
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     networks:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}

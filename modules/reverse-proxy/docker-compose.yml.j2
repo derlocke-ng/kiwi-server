@@ -14,6 +14,9 @@ services:
       - "443:443"
 {% endif %}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # the network's spine: the last the kernel stops when memory runs out (a greedy app goes first)
     oom_score_adj: -500
     # it takes connections (its config is asked before an apply: module.yaml preflight)

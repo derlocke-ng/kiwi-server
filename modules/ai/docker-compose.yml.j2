@@ -37,6 +37,10 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): its models are downloads, nothing
+    # to migrate (Studio keeps its own state in a volume, and does not)
+    labels:
+      kiwi.update.go-back: "true"
     logging:
       driver: json-file
       options:

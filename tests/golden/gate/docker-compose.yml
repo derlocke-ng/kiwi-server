@@ -28,6 +28,8 @@ services:
     - net.ipv4.tcp_mtu_probing=1
     - net.ipv4.tcp_base_mss=1024
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     oom_score_adj: -500
     healthcheck:
       test:
@@ -142,6 +144,8 @@ services:
     container_name: km-tor
     network_mode: service:km-vpn-server
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     logging:
       driver: json-file
       options:
@@ -154,6 +158,8 @@ services:
     container_name: km-nginx
     network_mode: service:km-vpn-server
     restart: unless-stopped
+    labels:
+      kiwi.update.go-back: 'true'
     oom_score_adj: -500
     healthcheck:
       test:

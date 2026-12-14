@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -434,6 +435,17 @@ def typed_path(path):
     if shown.startswith("~/"):
         return "~/" + shlex.quote(shown[2:])
     return shlex.quote(shown)
+
+
+# a command a message of the command line names, from where it begins to the end (`kiwi-server link X --invite`)
+COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo|kiwi-server|kiwi-stack|journalctl|systemctl)\s.*$", re.S)
+
+
+def without_command(text):
+    """A message of the command line as the control page and Kiwi say it: the command it names left out (the owner,
+    7 Dec 2026: people get words, codes or buttons, never a command to type), a bracket it opened closed again."""
+    out = COMMAND.sub("", str(text or "")).rstrip()
+    return out + ")" * max(0, out.count("(") - out.count(")"))
 
 
 def count(n, word, many=None):

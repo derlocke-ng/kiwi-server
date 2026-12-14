@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Linked networks say it in words, with the way there** (backlog 100): a linked network whose link file brought no
+  CA said "link it again (kiwi-server link)" beside *CA certificate* on the control page, in Kiwi and in
+  `/api/federation`'s `ca_why`; now "Take their link file again to bring it", with *Their link file…*, which
+  leads to *Link a network* on the same place. The command line keeps its own text. After *Save* the page said
+  "Saved. Now apply the master" with no button; now it names the machines that take the change (the master, and
+  the machines something is shared of, when their apply waits) with their *Apply* beside it, as *Link network* does
+  since #754. `POST /api/federation` gives them as `apply` for Kiwi. What is wrong in a pasted link file or in a
+  change is said without a command or the path of `federation.yaml`, and a network backup with no fleet file
+  points to Kiwi Server's *Restore network* instead of `kiwi-server restore`. A test renders every place the page
+  and Kiwi draw and finds no command to type in any of them.
+
 ## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its

@@ -163,6 +163,13 @@ def made_up_partners():
                         "exit": ["family"], "internet": False, "from": ["10.10.3.0/24"]} for x in listed["linked"]}
 
 
+def made_up_cas():
+    """The linked networks' CAs as the page has them (Control.partner_cas): their link files brought none."""
+    from kiwiserver import federation as fedmod
+    _ok, why = fedmod.ca_offer({}, "example", [], side="page")
+    return {n: {"offered": False, "why": why, "pem": "", "mark": "", "missing": True} for n in made_up_partners()}
+
+
 def made_up_accounts(**more):
     return dict({"available": True, "people": ui.account_people(madeup.accounts("list"), "players"), "invites": madeup.accounts("invites"),
                  "waiting": madeup.accounts("requests"), "jabber": {"waiting": madeup.accounts("requests", "--jabber"),
@@ -247,6 +254,7 @@ def places():
                                                        "sorbet takes it with its next Apply."],     # (Link network's answer)
                              signed={"file": "papaya.signed-for-kiwi2.yaml", "for": "kiwi2", "text": "federation-signed: 1\n"},
                              apply=["sorbet"]), ("page",)
+    yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
     yield ui.audit_log(made_up_log()), ("app", "page")

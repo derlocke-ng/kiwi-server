@@ -691,7 +691,8 @@ takes it with `kiwi-server federate THEIR-FLEET --accept` that file. On the cont
 *Link network* shows that file once, under *Send this back to* the other network, to download
 or copy; the other admin takes it as their link file, on their page or in Kiwi Server. Its own CA is not
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
-are linked again.
+are linked again: on the control page, *CA certificate* says that their link file brought
+none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
 
 ### Another exit every day
 

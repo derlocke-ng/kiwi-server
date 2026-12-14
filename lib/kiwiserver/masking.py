@@ -26,13 +26,27 @@ from . import compliance, util
 from .util import KiwiError
 
 DOTS = "••••"
-SHORTEST = 6        # a known secret shorter than this is not looked for (it would match by chance)
+# how short a value may be and still be looked for: one the network only guesses at (free-form, a token in a file)
+# from 6 characters, anywhere; one it knows is a secret (a setting of a secret kind, under a password's name) from 3,
+# as a whole word only (zan5! in a command line, never the "abc" inside another word). 1 or 2 characters would match
+# every letter and digit of the file as a word of their own (a = 1)
+SHORTEST = 6
+SHORT_KNOWN = 3
 # a name that sounds secret: its value goes, whatever it is
-SECRET_NAME = re.compile(r"pass|pwd|(^|[^a-z])pw([^a-z]|$)|secret|private|token|key$|api_?key|psk|salt|seed|cred|hash|auth",
-                         re.I)
-# what a person writes free-form, under any name: every value counts as a secret (role variables, an app's extra
-# environment)
-FREE_FORM = ("variables", "extra_env")
+SECRET_NAME = re.compile(r"pass|pwd|(^|[^a-z])(pw|pin)([^a-z]|$)|secret|private|token|key$|api_?key|psk|salt|seed|cred|hash|"
+                         r"auth", re.I)
+
+
+# a name that says it is a password, as a word of its own (sv_password, admin_pin, DB_PASS; never passthrough): its value
+# is looked for from SHORT_KNOWN characters
+PASSWORD_NAME = re.compile(r"(^|[^a-z])(password|passwd|passphrase|pass|pwd|pw|pin|secret|token|psk|api_?key)s?([^a-z]|$)", re.I)
+
+
+def free_form(key):
+    """Whether a map of the fleet is written free-form, every value of it counting as a secret whatever its name: role
+    variables, an app's extra environment (extra_env, jd_extra_env …), a game server's or a catalog game's env."""
+    key = str(key)
+    return key in ("variables", "env") or key.endswith("extra_env")
 # NAME=value (shell, an env file, a Compose list), NAME: value (YAML), [NAME]=value (a bash array)
 _ASSIGN = re.compile(r"""^(\s*(?:-\s*)?(?:export\s+|local\s+|readonly\s+)?["']?\[?)([A-Za-z_][A-Za-z0-9_.-]*)(\]?["']?\s*(?:=|:\s))(\s*)(.*)$""")
 # key material: base64 (padded or not), base64url, hex; 20 characters at least
@@ -49,10 +63,10 @@ def known(fleet, host, ms):
     key."""
     out = {}
 
-    def put(value, name):
+    def put(value, name, least=SHORTEST):
         if isinstance(value, bytes):
             value = value.decode("utf-8", "replace")
-        if isinstance(value, (str, int)) and not isinstance(value, bool) and len(str(value).strip()) >= SHORTEST:
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and len(str(value).strip()) >= least:
             out.setdefault(str(value).strip(), name)
     # (its own settings first: their names are the shortest, cloud.admin_password)
     for name, cfg in (getattr(host, "module_settings", None) or {}).items():
@@ -62,23 +76,24 @@ def known(fleet, host, ms):
             continue
         for s in settings:
             v = (cfg or {}).get(s.key) if isinstance(cfg, dict) else None
-            if s.type == "secret" and v:
+            if s.type == "secret" and v:        # (the schema says so: short ones too)
                 if isinstance(v, dict):         # (one per machine: generate_each)
                     for k, x in v.items():
-                        put(x, "%s.%s.%s" % (name, s.key, k))
+                        put(x, "%s.%s.%s" % (name, s.key, k), SHORT_KNOWN)
                 else:
-                    put(v, "%s.%s" % (name, s.key))
+                    put(v, "%s.%s" % (name, s.key), SHORT_KNOWN)
     for key, data in (getattr(host, "module_files", None) or {}).items():
         put(data, key.replace("/", ".", 1))
     try:
         role = getattr(host, "role_settings", None) or {}
         for k, v in role.items():
             if SECRET_NAME.search(str(k)) and isinstance(v, (str, int)):
-                put(v, "%s.%s" % (host.role, k))
+                put(v, "%s.%s" % (host.role, k), SHORT_KNOWN if PASSWORD_NAME.search(str(k)) else SHORTEST)
     except AttributeError:
         pass
-    for value, where in walk(fleet.raw):
-        put(value, where)
+    own = ("hosts.%s.%s." % (host.name, host.role), "hosts.%s." % host.name, "defaults.%s." % host.role)
+    for value, where, least in walk(fleet.raw):        # (named as in its block: games.servers.doom.env.ADMIN_PIN)
+        put(value, next((where[len(p):] for p in own if where.startswith(p)), where), least)
     for value, where in compliance.secret_values(fleet, {host.name: host}, ms).items():
         put(value, where.replace("%s." % host.name, "", 1) if where.startswith(host.name + ".") else where)
     from . import config, machineagent
@@ -97,37 +112,27 @@ def known(fleet, host, ms):
 
 
 def walk(node, path=(), free=False):
-    """[(value, where)] of the fleet file's own: each value under a name that sounds secret (SECRET_NAME), and every
-    value of what is written free-form (FREE_FORM: role variables, an app's extra environment), down to SHORTEST
-    characters; compliance's own list stops at 8."""
+    """[(value, where, least)] of the fleet file's own: each value under a name that sounds secret (SECRET_NAME) and
+    every value of a map written free-form (free_form), looked for from SHORTEST characters, from SHORT_KNOWN under a
+    name that says it is a password (PASSWORD_NAME). compliance's own list stops at 8."""
     out = []
     if isinstance(node, dict):
         for k, v in node.items():
             here = path + (str(k),)
             if isinstance(v, (dict, list)):
-                out += walk(v, here, free or str(k) in FREE_FORM)
+                out += walk(v, here, free or free_form(k))
             elif isinstance(v, (str, int)) and not isinstance(v, bool) and (free or SECRET_NAME.search(str(k))):
-                out.append((str(v), ".".join(here)))
+                out.append((str(v), ".".join(here), SHORT_KNOWN if PASSWORD_NAME.search(str(k)) else SHORTEST))
     elif isinstance(node, list):
         for i, v in enumerate(node):
             here = path + (str(i),)
+            named = bool(path) and bool(SECRET_NAME.search(path[-1]))
+            sure = bool(path) and bool(PASSWORD_NAME.search(path[-1]))
             if isinstance(v, (dict, list)):
                 out += walk(v, here, free)
-            elif isinstance(v, (str, int)) and not isinstance(v, bool) and (free or (path and SECRET_NAME.search(path[-1]))):
-                out.append((str(v), ".".join(path)))
-    return [(v, w) for v, w in out if len(v.strip()) >= SHORTEST]
-
-
-def stored(fleet):
-    """{value: name} of what the fleet file keeps under a secret's key and what the secret store holds, without a
-    render (a machine's status, said by the machine)."""
-    fleet.make_seed = False
-    try:
-        out = dict(walk(fleet.raw))
-        out.update({v: w for v, w in compliance.secret_values(fleet, {}, None).items() if len(v) >= SHORTEST and v not in out})
-        return out
-    except (KiwiError, OSError, ValueError):
-        return {}
+            elif isinstance(v, (str, int)) and not isinstance(v, bool) and (free or named):
+                out.append((str(v), ".".join(path), SHORT_KNOWN if sure else SHORTEST))
+    return [(v, w, least) for v, w, least in out if len(v.strip()) >= least]
 
 
 def _named(name):
@@ -261,9 +266,13 @@ def mask(text, secrets):
     if isinstance(text, bytes):
         text = text.decode("utf-8", "replace")
     for value, name in _ordered(secrets):
-        for form in _forms(value) if len(value) >= SHORTEST else ():
-            if form in text:
+        for form in _forms(value) if len(value) >= SHORT_KNOWN else ():
+            if form not in text:
+                continue
+            if len(value) >= SHORTEST:
                 text = text.replace(form, _named(name))
+            else:       # (a short one as a word of its own only: never the letters inside another word)
+                text = re.sub(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(form), lambda _m: _named(name), text)
     return nets(text)
 
 

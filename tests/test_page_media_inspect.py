@@ -34,7 +34,8 @@ WRITTEN = {"admin": "Adm1nPassw0rd-Never-Shown", "cloud": "Cl0udAdminSecret-Neve
 # environment under any name, short ones, a game's password in its command line, a post script
 PLANTED = {"umlaut": "Schlüssel-Bund-2026", "var_smtp": "Sm7pPassValue", "var_db7": "hunt3r7",
            "var_api": "abcdefghijklmnopqrstuvwxyz", "env_mysql": "Hunter2Hunter2", "env_admin": "Adm1nPw99",
-           "env_smtp7": "hunt3r8", "env_b32": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "game7": "zan7pw!",
+           "env_smtp7": "hunt3r8", "env_b32": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "game5": "zan5!",
+           "game_pin": "48151623", "game_rcon4": "rc0n",
            "bearer": "abcdefghijklmnopqrstuvwxyzab", "mysql": "Hunter2Secret"}
 
 
@@ -65,7 +66,9 @@ def node_more(db_password):
             "variables": {"smtp_pass": PLANTED["var_smtp"], "DB_PASSWORD": PLANTED["var_db7"], "api_key_2": PLANTED["var_api"]},
             "vault": {"extra_env": {"MYSQL_PWD": PLANTED["env_mysql"], "ADMIN_PW": PLANTED["env_admin"],
                                     "SMTP_PASSWORD": PLANTED["env_smtp7"], "TOTP_SEED_B32": PLANTED["env_b32"]}},
-            "games": {"servers": {"doom": {"game": "zandronum", "password": PLANTED["game7"],
+            "games": {"servers": {"doom": {"game": "zandronum", "password": PLANTED["game5"],
+                                           "env": {"ADMIN_PIN": PLANTED["game_pin"], "RCON_PW": PLANTED["game_rcon4"],
+                                                   "MOTD": "Hey"},
                                            "args": "zandronum-server -port 10666 -iwad /data/freedoom2.wad "
                                                    "+sv_password {password} +map MAP01"}}}}
 
@@ -97,7 +100,7 @@ def every_secret(path, names=("n", "gate")):
         out |= {fleet.derive_secret(str(v["address"]).split("/")[0], "vip", "password", length=8)
                 for v in [h.module_settings.get("vip")] if v}          # (8 characters: no net would see it)
     out.add(util.read_bytes(os.path.join(os.path.dirname(path), "secrets", "seed")).hex())
-    return {v for v in out if isinstance(v, str) and len(v.strip()) >= 6}
+    return {v for v in out if isinstance(v, str) and len(v.strip()) >= masking.SHORT_KNOWN}
 
 
 class TestTheMenus(unittest.TestCase):
@@ -232,6 +235,10 @@ class TestMasking(Base):
         for name in ("MYSQL_PWD", "ADMIN_PW", "SMTP_PASSWORD", "TOTP_SEED_B32"):
             self.assertRegex(compose, r"- %s=••••" % name)
         self.assertIn("+sv_password ••••(", compose)
+        # a game server's env is free-form (review of #748, second round): its values go, its names stay
+        self.assertIn("- ADMIN_PIN=••••(games.servers.doom.env.ADMIN_PIN)", compose)
+        self.assertIn("- RCON_PW=••••(games.servers.doom.env.RCON_PW)", compose)
+        self.assertIn("- MOTD=Hey", compose)      # (free-form under no password's name: a guess, from 6 characters)
         # the post script: by its size, as a file it carries
         head = script.index("ks_post_script() {\n")
         self.assertRegex(script[head:], r"^ks_post_script\(\) \{\n    ••••  # \d+ bytes, with secrets\n\}\n")
@@ -281,6 +288,9 @@ class TestMasking(Base):
                  "password: ''\n    local token=$1\n")
         self.assertEqual(masking.mask(plain, {}), plain)
         self.assertEqual(masking.mask("short ab", {"ab": "x"}), "short ab")         # (too short to look for)
+        # a known secret of 3 to 5 characters: as a word of its own only, never the letters inside another word
+        self.assertEqual(masking.mask("+sv_password zan5! +map MAP01 zan5!x abc abcdef 'abc' x=abc", {"zan5!": "doom", "abc": "p"}),
+                         "+sv_password ••••(doom) +map MAP01 zan5!x ••••(p) abcdef '••••(p)' x=••••(p)")
         # [NAME]=value anywhere in a line, and names that sound secret (review of #748, 2 and 3)
         said = masking.nets("declare -A V=(['smtp_pass']='Sm7pPassValue' [port]=587 ['seed_b32']=\"x y\" [api_key_2]=k1)\n"
                             "MYSQL_PWD=Hunter2\nADMIN_PW=Adm1nPw\nTOTP_SEED=JBSW\nGH_CRED=c")
@@ -473,7 +483,7 @@ class TestThePage(StoreBase):
         self.assertIn("Nothing heard yet", body)
         row = {"host": "n", "target": "10.8.0.25", "ok": True, "state": "warn", "seen": time.time() - 120,
                "output": "applied: 2026-12-14 08:00 with kiwi-server 2.358.0\nuptime: up 3 days\nAPI_TOKEN=Tok3nNeverShownXYZ123abc"
-                         "\nlast word: %s\nkeepalived: auth %s, %s" % (WRITTEN["admin"], vip, PLANTED["game7"]),
+                         "\nlast word: %s\nkeepalived: auth %s, %s" % (WRITTEN["admin"], vip, PLANTED["game5"]),
                "problems": [{"level": "warn", "text": "disk 91% full", "key": "disk"}], "notes": ["backups kept 7 days"],
                "facts": {"os": "Fedora CoreOS 43", "cpu": {"load": 0.5}, "token": "Tok3nNeverShownXYZ123abc"}}
         write(os.path.join(self.c.run, "status.json"), json.dumps({"hosts": [row], "time": time.time()}))
@@ -485,7 +495,7 @@ class TestThePage(StoreBase):
         self.assertNotIn("Tok3nNeverShownXYZ123abc", body)
         self.assertNotIn(WRITTEN["admin"], body)            # (the fleet's own, said by the machine: masked too)
         self.assertNotIn(vip, body)                         # (generated from the seed, 8 characters: known, not guessed)
-        self.assertNotIn(PLANTED["game7"], body)
+        self.assertNotIn(PLANTED["game5"], body)
         self.assertIn("API_TOKEN=••••", body)
         self.assertIn("keepalived: auth ••••(vip.password)", body)
 

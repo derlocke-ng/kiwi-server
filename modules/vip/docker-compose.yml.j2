@@ -20,6 +20,9 @@ services:
       # a list; a string from a kiwi-server that fills in one address as before stays one address
       VIP_CHECK_PING: "{{ check_ping if check_ping is string else check_ping | join(' ') }}"
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     logging:
       driver: json-file
       options:

@@ -81,6 +81,9 @@ services:
       - net.ipv4.tcp_mtu_probing=1
       - net.ipv4.tcp_base_mss=1024
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # the network's spine: the last the kernel stops when memory runs out (a greedy app goes first)
     oom_score_adj: -500
 {% if vpn_provider != 'custom' %}

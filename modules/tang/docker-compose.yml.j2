@@ -18,6 +18,9 @@ services:
       - "{{ port }}:7500"
 {% endif %}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # it hands out its keys. Every five minutes: tang writes each request into the machine's log
     # as an error line, and a ring is not in a hurry
     healthcheck:

@@ -134,6 +134,9 @@ services:
     networks:
       {{ network_name }}: {}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     # its own health page
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/health"]
@@ -152,6 +155,9 @@ services:
     networks:
       {{ network_name }}: {}
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     logging:
       driver: json-file
       options:

@@ -27,6 +27,9 @@
 - **A machine whose window is every day** (`updates.days: []`) now gives its machine agent that window; it had none.
 - **The control page's Settings of a machine say its first problem**, as Kiwi Server's banner does: not a step still
   to take (not enrolled yet), not "no disk" on a machine that is installed, and never a command.
+- **kiwi-stack 0.9.63 and kiwi-modules 0.178.0**: an apply's check waits for the apps it started to be healthy; an image
+  update that never starts goes back by itself, one that runs but is not well goes back only for stateless apps (nginx,
+  VPN client, Tor, Tang …), every other keeps the new image and says so.
 
 ## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 

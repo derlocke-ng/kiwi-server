@@ -8,6 +8,7 @@ Image=docker.io/homeall/dhcphelper:2026.12.02
 ContainerName=kn-dhcphelper
 Network=host
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 AddCapability=NET_ADMIN
 Environment=IP=172.128.0.4
 Environment=TZ=Europe/Berlin

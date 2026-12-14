@@ -9,6 +9,7 @@ ContainerName=kn-nginx
 Network=knet-node.network
 IP=172.128.0.5
 AutoUpdate=registry
+Label=kiwi.update.go-back=true
 PodmanArgs=--oom-score-adj=-500
 AddHost=min.home:172.128.0.5
 Volume=/home/user/docker/kn-nginx/nginx.conf:/etc/nginx/nginx.conf:ro,z

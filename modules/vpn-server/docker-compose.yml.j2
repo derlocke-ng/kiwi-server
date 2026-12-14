@@ -74,6 +74,12 @@ services:
       - net.ipv4.ip_nonlocal_bind=1
 {% endif %}
     restart: unless-stopped
+{% if not wg_easy %}
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): plain WireGuard keeps no data to
+    # migrate (wg0.conf is kiwi-server's); wg-easy keeps its peers in its own file, and does not
+    labels:
+      kiwi.update.go-back: "true"
+{% endif %}
     # the network's spine: the last the kernel stops when memory runs out (a greedy app goes first)
     oom_score_adj: -500
     # the WireGuard interface is up (the image's own check)
@@ -105,6 +111,9 @@ services:
     depends_on:
       - {{ container_prefix }}-vpn-server
     restart: unless-stopped
+    # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
+    labels:
+      kiwi.update.go-back: "true"
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-vpn-server/fed-dns:/app:ro,z
 {% endif %}

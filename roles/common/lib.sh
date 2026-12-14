@@ -1558,6 +1558,8 @@ ks_stack_prune() {
     for img in "${KS_STACK_IMAGES[@]}"; do
         keep+="$(podman image inspect --format '{{.Id}}' "$img" 2>/dev/null || true) "
     done
+    # (and the image a container had before an update kept it on a new one: for kiwi-stack update --go-back)
+    if [[ -s $KS_WENT_BACK ]]; then keep+="$(awk '$6 == "kept" {print $4}' "$KS_WENT_BACK" | tr '\n' ' ') "; fi
     while read -r id; do
         id=${id#sha256:}
         [[ -n $id && $keep != *" $id "* ]] || continue
@@ -1598,6 +1600,66 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         podman rmi "$id" >/dev/null 2>&1 && gone=$((gone + 1))
     done < <(podman ps -a --format '{{.Names}} {{.ImageID}}' 2>/dev/null)
     return 0
+}
+
+# An image an update went back from (kiwi-stack update: its container was not well on it) is not taken by an apply
+# either: where the registry still has that one, the name points at the image the container had again. Pulled only
+# with auto_update off, or when the machine lacks the image (an update with it on never leaves it so). The notes:
+# "NAME REF NEW OLD WHEN KIND WHY" (kiwi-stack's went-back part); a container kept on its new image (KIND kept) stays
+KS_WENT_BACK=${KS_WENT_BACK:-$KS_STATE_DIR/update-went-back}
+ks_went_back_stays() { # IMAGE   — just pulled
+    local name ref bad old kind now
+    [[ -s $KS_WENT_BACK ]] || return 0
+    while read -r name ref bad old _ kind _; do
+        [[ $ref == "$1" && $kind == back ]] || continue
+        if [[ $KS_STACK_RUNTIME == podman ]]; then now=$(podman image inspect -f '{{.Id}}' "$1" 2>/dev/null || true)
+        else now=$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true); fi
+        [[ ${now#sha256:} == "$bad" ]] || continue
+        if { [[ $KS_STACK_RUNTIME == podman ]] && podman tag "$old" "$1" 2>/dev/null; } \
+           || { [[ $KS_STACK_RUNTIME == docker ]] && docker tag "$old" "$1" 2>/dev/null; }; then
+            ks_say "  $1 stays at ${old:0:12}: ${bad:0:12} went back when $name was updated (kiwi-stack status)"
+        fi
+    done < "$KS_WENT_BACK"
+    return 0
+}
+
+# kiwi-stack verify after the start judges what this apply did: the stack as it was at the apply's start (a snapshot)
+# and what it restarted. A container it did not touch, or one not well already at its start (one that restarts itself
+# every few minutes), is named and does not stop the apply (the review of #84). A failure is said at once, the steps
+# after it still run (the parts kept ready, the units, the parts' own scripts), and the apply fails at its end
+KS_VERIFY_FAILED=0
+KS_VERIFY_SNAP=${KS_VERIFY_SNAP:-/run/kiwi-stack/apply-snapshot}
+ks_stack_snapshot() { # — each container of the stack now: "NAME ID STATE HEALTH" lines in KS_VERIFY_SNAP
+    local s line id st hs
+    mkdir -p "${KS_VERIFY_SNAP%/*}" 2>/dev/null || true
+    for s in "${KS_STACK_SERVICES[@]}"; do
+        if [[ $KS_STACK_RUNTIME == podman ]]; then
+            line=$(podman container inspect -f '{{.Id}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$s" 2>/dev/null || true)
+            if [[ -z $line ]]; then        # no container: its unit says whether it is between two of its restarts
+                case $(systemctl is-active "$s.service" 2>/dev/null || true) in
+                    activating) line="- restarting" ;;
+                    failed) line="- failed" ;;
+                    *) line="- absent" ;;
+                esac
+            fi
+        else
+            line=$(docker container inspect -f '{{.Id}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$s" 2>/dev/null || true)
+            [[ -n $line ]] || line="- absent"
+        fi
+        id='' st='' hs=''
+        read -r id st hs <<<"$line" || true
+        echo "$s ${id:--} ${st:-absent} ${hs:--}"
+    done > "$KS_VERIFY_SNAP" 2>/dev/null || true
+    return 0
+}
+ks_stack_verify() { # RESTARTED...   — the containers this apply restarted; "all" when it started the whole stack
+    if KS_VERIFY_SNAPSHOT=$KS_VERIFY_SNAP KS_VERIFY_RESTARTED="$*" /usr/local/bin/kiwi-stack verify; then return 0; fi
+    ks_warn "the stack is not up — the containers above are not running, or not healthy (kiwi-stack logs <name>); the apply goes on and fails at its end"
+    KS_VERIFY_FAILED=1
+    return 0
+}
+ks_stack_verified() {
+    (( ! KS_VERIFY_FAILED )) || ks_die "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)"
 }
 
 ks_or_missing() { # MESSAGE   — a step failed: with an image that could not be pulled that is expected, and the apply
@@ -1657,6 +1719,7 @@ ks_stack_pull() {
             continue
         fi
         ks_say "  $img"
+        ks_went_back_stays "$img"
     done
 }
 
@@ -1838,6 +1901,8 @@ $rt_requires
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/kiwi-stack update
+# 75: an apply had the machine for 15 minutes; the update runs again in 6 hours (not a failed unit)
+SuccessExitStatus=75
 UNIT
         ks_unit kiwi-stack-update.timer <<UNIT
 [Unit]
@@ -1860,7 +1925,8 @@ UNIT
 
 ks_stack_apply() {
     (( KS_STACK )) || ks_die "ks_stack_apply called for a role without modules"
-    local u=$KS_STACK_USER unit url step restarted=0
+    local u=$KS_STACK_USER unit url step restarted=0 touched=()
+    ks_stack_snapshot       # (the stack as it is before anything changes: what verify holds this apply to)
     ks_took "before the stack"
     ks_ensure_user "$u" 1000
     if [[ $KS_STACK_RUNTIME == podman ]]; then
@@ -1893,7 +1959,7 @@ ks_stack_apply() {
         ks_say "the stack is running: restarting what changed (${changed[*]:-nothing}), starting what is new"
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
         local failed=0
-        if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
+        if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
         (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then    # only if it runs: it runs by its permission
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
@@ -1911,8 +1977,8 @@ ks_stack_apply() {
         restarted=1
     fi
     ks_took "up, and the restarts of what changed"
-    ks_say "checking that every container is running"
-    /usr/local/bin/kiwi-stack verify || ks_or_missing "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
+    ks_say "checking that every container is running, and healthy where it has a check"
+    if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
     ks_took "kiwi-stack verify"
     for step in ks_stack_ready ks_stack_leased ks_stack_prune; do "$step"; ks_took "$step"; done
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
@@ -1923,6 +1989,7 @@ ks_stack_apply() {
     if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then
         ks_die "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?"
     fi
+    ks_stack_verified
     ks_say "stack is up in $KS_STACK_DIR — manage it with: sudo kiwi-stack start|stop|update|status|verify|logs"
     for url in "${KS_STACK_URLS[@]}"; do ks_say "  $url"; done
 }
@@ -1933,7 +2000,8 @@ ks_stack_apply() {
 # images) are the same as before and are left out: seconds instead of minutes.
 ks_stack_parts() {
     [[ -x /usr/local/bin/kiwi-stack && -f $KS_STACK_ENV ]] || { ks_say "no stack here yet: the whole role instead"; return 1; }
-    local restarted=0
+    local restarted=0 touched=()
+    ks_stack_snapshot
     ks_say "only the stack changed: its names and files, and what changed restarts"
     ks_stack_hosts
     ks_stack_unpack
@@ -1944,7 +2012,7 @@ ks_stack_parts() {
         ks_stack_names_now; changed+=("${KS_NAMES_FAILED[@]}")
         ks_say "restarting what changed (${changed[*]:-nothing}), starting what is new"
         KS_RELOADED=1 /usr/local/bin/kiwi-stack up || ks_or_missing "the stack did not start — journalctl -u kiwi-stack"
-        if ks_stack_hold "${changed[@]}"; then failed=1; fi      # (held: the list of what waits stays)
+        if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
         (( failed )) || for svc in "${changed[@]}"; do
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
@@ -1960,8 +2028,8 @@ ks_stack_parts() {
         rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)"
         restarted=1
     fi
-    ks_say "checking that every container is running"
-    /usr/local/bin/kiwi-stack verify || ks_or_missing "the stack is not up — the containers above are not running (kiwi-stack logs <name>)"
+    ks_say "checking that every container is running, and healthy where it has a check"
+    if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
     ks_stack_ready
     ks_stack_leased
     # a part's own script on the machine (its sign-in set-up, its shared folders, a gateway's routes)
@@ -1970,6 +2038,7 @@ ks_stack_parts() {
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
     (( ${KS_HELD:-0} )) || ks_stack_units_start "$restarted"
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
+    ks_stack_verified
     return 0
 }
 

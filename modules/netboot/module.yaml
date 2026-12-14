@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: netboot
   title: Netboot (PXE)
-  version: 1.0.0
+  version: 1.0.1
   description: "Installs the machines of this LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, the same one its install media carry. UEFI machines start through their operating system's signed loaders (Secure Boot on or off); a machine's own file goes over HTTPS only. Proxy DHCP: the router keeps handing out the addresses, and no other device on the LAN hears from it. Where Pi-hole is the LAN's DHCP server on this machine, Pi-hole answers instead."
   category: system
   node_types: [node]

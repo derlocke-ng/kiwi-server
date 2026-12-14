@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 
 - **Link network says what happened, in words** (backlog 97): after *Link network* the control page and Kiwi showed
   the command line's sentence, "share and from in /…/federation.yaml, then apply the master": a file and a step to

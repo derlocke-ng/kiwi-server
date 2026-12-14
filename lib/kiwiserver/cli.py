@@ -9400,6 +9400,38 @@ def device_seen(fleet, name, run=None):
     return out
 
 
+def cmd_update(args):
+    """`update [machine…]`: Update network, as the control page's button and Kiwi Server's. With a control node, its
+    update job there (its own newer release first, then the machines one after the other). Without one, here what that
+    job runs: apply --update --careful --reboot over the machines that are set up, the control node's own last."""
+    fleet, _roles, _ms = load(args, need_roles=False)
+    fleet.select(args.hosts)                    # a name that is no machine of it: said here, with a guess
+    if forward_to_control(fleet, "update", args.hosts, ""):
+        return
+    a = build_parser().parse_args(update_argv(args.fleet, fleet, args.hosts))
+    for k in ("output_dir", "cache", "toolchain", "image", "porcelain", "quiet", "verbose"):
+        setattr(a, k, getattr(args, k))
+    return cmd_apply(a)
+
+
+def update_argv(path, fleet, hosts=()):
+    """The apply that Update network is, run here: the machines as the control node's job takes them
+    (control.update_hosts, from `list --porcelain` as the node reads it)."""
+    import contextlib
+    import io
+    from . import control as controlmod
+    listed, out, quiet = build_parser().parse_args(["list", path, "--porcelain"]), io.StringIO(), util.QUIET
+    util.QUIET = True                           # (a line it says on the way is no JSON)
+    try:
+        with contextlib.redirect_stdout(out):
+            cmd_list(listed)
+    finally:
+        util.QUIET = quiet
+    names = controlmod.update_hosts(json.loads(out.getvalue()).get("hosts") or [], hosts,
+                                    control_hosts(fleet) | {os.environ.get("KIWI_CONTROL_HOST")})
+    return ["apply", path, "--update", "--careful", "--reboot"] + names
+
+
 def cmd_network(args):
     """`network use FILE`: the network a command takes when none is named; `network list`: the networks this
     computer knows, and which is the default (front.py)."""
@@ -9494,6 +9526,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server openwrt <network> --wireguard FILE [--full] | --via NODE|IP
                                                 a uci script that puts an OpenWrt router on the VPN
   kiwi-server apply <network> <machine...>      render again and run the role script on a running machine (SSH)
+  kiwi-server update <network> [machine...]     Update network: on its control node, else here (apply --update --careful --reboot)
   kiwi-server next <network> [machine] [--yes]
                                                 the next step of building the network, done: run it again until all runs
   kiwi-server adopt <network> <machine> --as USER@ADDR
@@ -9624,7 +9657,6 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server doctor                            is everything here?
 
 The same commands by what they act on (the names above keep working; kiwi-server <noun> lists its own):
-  kiwi-server update [machine...]               newest settings and versions on the machines (apply --update)
   kiwi-server machine list|show|add|adopt|remove|restart|off|wake|history ...
                                                 the machines (list, show, add, adopt, remove, power, wake, history)
   kiwi-server device add|remove [name] --this-computer
@@ -10210,6 +10242,10 @@ def build_parser():
     s.add_argument("--name", help="add: the source's name (default: the repository's); new: the example module's")
     s.add_argument("--path", help="add: a folder on this computer instead of a link (while you write a module)")
     s.add_argument("--check", action="store_true", help="list: ask each repository for its newest version")
+    s = sub("update", cmd_update); s.add_argument("fleet", metavar="network")
+    s.add_argument("hosts", nargs="*", metavar="machine",
+                   help="only these, one after the other (without: every machine that is set up, and a control node "
+                        "takes its own newer release first)")
     s = sub("network", cmd_network); s.add_argument("action", choices=["use", "list"])
     s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
@@ -10257,7 +10293,7 @@ def main(argv=None):
     first = next((w for w in words if not w.startswith("-")), None)
     if first is not None and first not in known and words and not words[0].startswith("-"):
         import difflib                          # a typo: one line and a guess, not the whole help
-        near = difflib.get_close_matches(first, sorted((set(known) - INNER) | set(frontmod.NOUNS) | {"update"}),
+        near = difflib.get_close_matches(first, sorted((set(known) - INNER) | set(frontmod.NOUNS)),
                                          n=2, cutoff=0.7)
         print("kiwi-server: there is no command %r%s; kiwi-server --help lists them"
               % (first, " (did you mean %s?)" % " or ".join(near) if near else ""), file=sys.stderr)

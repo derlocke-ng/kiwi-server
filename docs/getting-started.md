@@ -193,13 +193,21 @@ the full list, which keeps its old name:
 
 | New name | The same as |
 |---|---|
-| `kiwi-server update [machine...]` | `kiwi-server apply <fleet> --update [machine...]` |
 | `kiwi-server machine restart papaya` | `kiwi-server power <fleet> papaya restart` |
 | `kiwi-server data backup papaya` | `kiwi-server backups <fleet> papaya --now` |
 | `kiwi-server data restore papaya nextcloud` | `kiwi-server backups <fleet> papaya nextcloud --restore` |
 | `kiwi-server network backup` | `kiwi-server backup <fleet>` |
 | `kiwi-server app move vault papaya lychee` | `kiwi-server move <fleet> vault papaya lychee` |
 | `kiwi-server device add --this-computer` | `kiwi-server connect <fleet>` |
+
+`kiwi-server update` does what *Update network* does on the control page. When
+the network has a control node, the control node runs it as a job and you see
+its log: it takes a newer kiwi-server release itself first, then updates the
+machines that are set up, one after the other. Without a control node,
+`kiwi-server update` runs the same here:
+`kiwi-server apply <fleet> --update --careful --reboot` with those machines,
+the control node's own machine last. `kiwi-server update papaya` takes only the
+machines you name.
 
 ## Install a machine
 

@@ -208,9 +208,6 @@ class TestNewSpellings(Home):
             ("app list papaya", ["parts", net, "papaya"]),
             ("disk list papaya", ["disks", net, "papaya"]),
             ("disk unlock papaya --manual", ["unlock", net, "papaya", "--manual"]),
-            ("update", ["apply", net, "--update"]),
-            ("update papaya fig --careful", ["apply", net, "papaya", "fig", "--careful", "--update"]),
-            ("update /srv/b/fleet.yaml", ["apply", "/srv/b/fleet.yaml", "--update"]),
             ("device add --this-computer", ["connect", net]),
             ("device add laptop --this-computer --group family",
              ["connect", net, "--group", "family", "--name", "laptop"]),
@@ -238,7 +235,6 @@ class TestNewSpellings(Home):
                     self.assertEqual((noun, verb, old), (noun, verb, ""))
                     self.assertIn(verb, next(a for a in subs["network"]._actions if a.dest == "action").choices)
         self.assertEqual(set(front.NOUNS) & set(subs), {"network"})     # a noun is no old command (network: use, list)
-        self.assertNotIn("update", subs)
 
     def test_a_noun_alone_lists_its_words(self):
         rc, out, err = self.main("data")
@@ -261,8 +257,7 @@ class TestNewSpellings(Home):
 
     def test_help_of_a_new_name_is_the_old_commands(self):
         self.assertEqual(self.rewrite("machine", "restart", "--help"), ["power", "--help"])
-        self.assertEqual(self.rewrite("update", "-h"), ["apply", "-h"])
-        self.assertEqual(self.rewrite("help", "update"), ["apply", "--help"])
+        self.assertEqual(self.rewrite("help", "update"), ["update", "--help"])
         self.assertEqual(self.rewrite("help", "status"), ["status", "--help"])     # no network wanted for a help
 
 
@@ -387,6 +382,158 @@ class TestDefaultNetwork(Home):
         self.assertEqual(rc, 1)
         self.assertIn("no fleet file at", err)
         self.assertFalse(os.path.exists(os.path.join(self.conf, "kiwi-server", "cli.json")))
+
+
+class Page:
+    """A stand-in for the control node's API: the jobs it starts are named job1, job2 …; `meta` says what each job
+    is (GET /api/jobs/ID), `listed` what GET /api/jobs lists, `answers` answer the job-log questions in turn."""
+    def __init__(self, answers, meta=None, listed=()):
+        self.answers, self.meta, self.listed, self.asked, self.jobs = list(answers), meta or {}, list(listed), [], 0
+
+    def call(self, method, path, body=None):
+        self.asked.append((method, path.split("?")[0], body))
+        if method == "POST" and path == "/api/jobs":
+            self.jobs += 1
+            return 200, {"job": "job%d" % self.jobs}
+        if path.startswith("/api/jobs/") and "/log" not in path:
+            return 200, dict({"id": path.rsplit("/", 1)[1], "action": "update"}, **self.meta.get(path.rsplit("/", 1)[1], {}))
+        if path == "/api/jobs":
+            got = self.listed.pop(0) if self.listed else (200, {"jobs": []})
+            return got
+        return self.answers.pop(0)
+
+
+class Machine:
+    def __init__(self, name, modules=()):
+        self.name, self.modules = name, list(modules)
+
+
+class Fleet:
+    """What cmd_update reads of a network: its folder, its machines (the one with `control` runs the control node)."""
+    def __init__(self, path, names, control=""):
+        self.path, self.dir = path, os.path.dirname(path)
+        self.hosts = {n: Machine(n, ["control"] if n == control else []) for n in names}
+
+    def select(self, names):
+        for n in names:
+            if n not in self.hosts:
+                raise KiwiError("no such machine in fleet.yaml: %s" % n)
+        return [self.hosts[n] for n in names or self.hosts]
+
+
+class TestUpdateIsUpdateNetwork(Home):
+    """`update` does what the page's Update network does: its job on the control node, or here the same apply."""
+    LISTED = [{"name": "sorbet", "phase": "applied"}, {"name": "damson", "phase": "applied"},
+              {"name": "papaya", "phase": "applied"}, {"name": "quince", "phase": "install"}]
+
+    def setUp(self):
+        super().setUp()
+        self.net = self.network()
+        self.fleet = Fleet(self.net, [h["name"] for h in self.LISTED], control="damson")
+        for name, value in (("load", lambda args, need_roles=True: (self.fleet, None, None)),
+                            ("cmd_list", lambda args: print(json.dumps({"hosts": self.LISTED})))):
+            p = mock.patch.object(cli, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("KIWI_NO_FORWARD", None)
+        os.environ.pop("KIWI_CONTROL_HOST", None)
+
+    def applied(self, *words):
+        """The apply's arguments, as the parser gives them (without its handler, which is the stand-in here)."""
+        got = []
+        with mock.patch.object(cli, "cmd_apply", got.append):
+            rc, out, err = self.main(*words)
+        self.assertEqual(rc, 0, err)
+        return [{k: v for k, v in vars(a).items() if k != "fn"} for a in got]
+
+    @staticmethod
+    def parsed(argv):
+        return {k: v for k, v in parse(argv).items() if k != "fn"}
+
+    def test_without_a_control_node_the_apply_the_job_runs_here(self):
+        self.assertEqual(cli.update_argv(self.net, self.fleet),
+                         ["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "papaya", "damson"])
+        got = self.applied("update")                    # the set-up ones; the control node's own machine last
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "papaya", "damson"])])
+        got = self.applied("update", "papaya", "damson")
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "papaya", "damson"])])
+        os.environ["KIWI_NO_FORWARD"] = "1"             # a control node, kept here: the same apply
+        self.on_node_file()
+        self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--update", "--careful", "--reboot",
+                                                               "sorbet", "papaya", "damson"])])
+
+    def test_the_selection_is_the_control_nodes(self):
+        from kiwiserver import control
+        self.assertEqual(control.update_hosts(self.LISTED, (), {"damson"}), ["sorbet", "papaya", "damson"])
+        self.assertEqual(control.update_hosts(self.LISTED, ["quince", "sorbet"]), ["sorbet", "quince"])
+        with self.assertRaisesRegex(KiwiError, "no machine is set up yet"):
+            control.update_hosts([{"name": "quince", "phase": "install"}])
+
+    def test_a_name_that_is_no_machine_is_said(self):
+        rc, _out, err = self.main("update", "papya")
+        self.assertEqual(rc, 1)
+        self.assertIn("no such machine", err)
+
+    def on_node_file(self):
+        os.makedirs(os.path.join(self.fleet.dir, "control"), exist_ok=True)
+        with open(os.path.join(self.fleet.dir, "control", "remote"), "w") as f:
+            json.dump({"url": "https://control.damson.home"}, f)
+
+    def on_node(self, page):
+        self.on_node_file()
+        from kiwiserver import controlsync as cs
+        out = []
+        with mock.patch.object(cs, "api_for", lambda fleet_dir, key=None, **k: (page, "key")), \
+                mock.patch.object(cs, "push_api", lambda *a, **k: None), mock.patch.object(cs, "pull_api", lambda *a, **k: None), \
+                mock.patch.object(cs.time, "sleep", lambda s: None), mock.patch.object(cli, "cmd_apply", out.append):
+            rc, said, err = self.main(*(["update"] + page.hosts))
+        self.assertEqual(out, [])                       # nothing applied from here
+        return rc, said, err
+
+    def test_with_a_control_node_its_update_job_is_asked(self):
+        page = Page([(200, {"text": "sorbet: updated\n", "offset": 16, "state": "running"}),
+                     (200, {"text": "", "offset": 16, "state": "ok"})])
+        page.hosts = []
+        rc, said, err = self.on_node(page)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(page.asked[0], ("POST", "/api/jobs", {"action": "update", "hosts": []}))
+        self.assertIn("sorbet: updated", said)
+        self.assertIn("the control node does it", said)
+
+    def test_named_machines_narrow_the_job(self):
+        page = Page([(200, {"text": "", "offset": 0, "state": "ok"})])
+        page.hosts = ["papaya"]
+        rc, _said, err = self.on_node(page)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(page.asked[0], ("POST", "/api/jobs", {"action": "update", "hosts": ["papaya"]}))
+
+    def test_its_own_update_first_then_the_update_it_hands_over(self):
+        page = Page([(200, {"text": "control node to 2.360.0\n", "offset": 24, "state": "running"}), (502, {}),
+                     (200, {"text": "", "offset": 24, "state": "restarted"}),      # back: its restart ended that job
+                     (200, {"text": "papaya: updated\n", "offset": 16, "state": "running"}),
+                     (200, {"text": "", "offset": 16, "state": "ok"})],
+                    meta={"job1": {"action": "self-update"}},
+                    listed=[(200, {"jobs": [{"id": "job0", "action": "update"}]}), (401, {}),
+                            (200, {"jobs": [{"id": "job0", "action": "update"}, {"id": "job7", "action": "update"}]})])
+        page.hosts = []
+        rc, said, err = self.on_node(page)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("control node to 2.360.0", said)
+        self.assertIn("the network's update, as job job7", said)
+        self.assertIn("papaya: updated", said)
+        self.assertEqual([a[1] for a in page.asked if a[0] == "POST"], ["/api/jobs"])     # asked once
+
+    def test_its_own_update_that_failed_ends_it(self):
+        page = Page([(200, {"text": "", "offset": 0, "state": "failed"})], meta={"job1": {"action": "self-update"}})
+        page.hosts = []
+        rc, _said, _err = self.on_node(page)
+        self.assertEqual(rc, 1)
+
+    def test_apply_update_is_as_before(self):
+        argv = ["apply", F, "--update", "papaya"]
+        self.assertEqual(self.rewrite(*argv), argv)
+        self.assertIs(parse(argv)["fn"], cli.cmd_apply)
+        self.assertEqual(self.rewrite("update"), ["update", self.net])           # the default network, as any command
 
 
 class TestOldSpellings(Home):

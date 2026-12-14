@@ -30,10 +30,16 @@
   commands, `kiwi-server help all` every one. The network may be left out: a command takes `KIWI_FLEET`, else the one
   set with `kiwi-server network use`, else the one network this computer knows (`~/kiwi*/fleet.yaml` and the ones Kiwi
   Server opened); with two and none set it stops and asks, and a fleet file named always wins (`network list` shows
-  them). New names by what they act on, each the old command with the same arguments: `update` (`apply --update`),
-  `machine list|show|add|adopt|remove|restart|off|wake|history`, `data backup|snapshots|restore|prune`, `network
-  backup|restore|recovery|renumber`, `app move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove
-  --this-computer` (`connect`). Every old spelling works as before; bash completion knows the new ones.
+  them). `kiwi-server update [machine…]` is Update network: with a control node, its update job there (its own newer
+  release first, its log followed here); without one, `apply --update --careful --reboot` over the machines that are
+  set up, the control node's own last, chosen as the job chooses them (`control.update_hosts`). New names by what they
+  act on, each the old command with the same arguments: `machine list|show|add|adopt|remove|restart|off|wake|history`,
+  `data backup|snapshots|restore|prune`, `network backup|restore|recovery|renumber`, `app
+  move|switchover|warm-standby|list`, `disk list|unlock`, `device add|remove --this-computer` (`connect`). Every old
+  spelling works as before; bash completion knows the new ones.
+- **A job on the control node followed from a computer ends when it was stopped or cut by the node's restart**
+  (`control run`, Kiwi Server's jobs through the node): it waited for ever. `control run NETWORK update` follows the
+  network's update the node hands over after its own update.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

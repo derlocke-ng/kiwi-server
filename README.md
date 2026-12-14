@@ -62,7 +62,7 @@ kiwi-server init           # a new network: a few questions, into ~/kiwi
 kiwi-server next           # does the next step; run it again until all runs
 kiwi-server status         # how every machine is doing
 kiwi-server logins         # the address, user name and password of every service
-kiwi-server update         # the newest settings and versions on every machine
+kiwi-server update         # Update network: every machine, one after the other
 ```
 
 `kiwi-server` alone lists the everyday commands, `kiwi-server help all` every

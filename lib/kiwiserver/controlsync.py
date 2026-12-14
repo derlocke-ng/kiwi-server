@@ -1142,6 +1142,10 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
     jid = out["job"]
     util.say("on the control node, as job %s" % jid)
+    if action == "update" and not hosts:
+        jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
+        if jid is None:
+            return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
     if state is None:                           # the page is back without the job: it ended with the page
         if action == "apply" and again:
@@ -1157,10 +1161,44 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
     return state == "ok"
 
 
+def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
+    """Update network when a newer release is out: the control node takes it first, as job `self-update`, and starts
+    the network's update by itself once it runs the newer release (control.py start, selfupdate.py). (the job to
+    follow, the API to ask): `jid` itself when it is the update, else the update its own update handed over, followed
+    here too; (None, api) when its own update did not go through."""
+    status, meta = api.call("GET", "/api/jobs/%s" % jid)
+    if status != 200 or (meta or {}).get("action") != "self-update":
+        return jid, api
+    status, out = api.call("GET", "/api/jobs")
+    known = {j.get("id") for j in (out or {}).get("jobs") or []} if status == 200 else set()
+    util.say("the control node takes its newer release first; the network's update follows when it is back")
+    if follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait) in ("failed", "stopped"):
+        return None, api
+    from . import selfupdate
+    util.say("the control node updated itself: waiting for the network's update, which it starts by itself")
+    end = time.monotonic() + selfupdate.FALLBACK + PATIENCE
+    while time.monotonic() < end:
+        try:
+            status, out = api.call("GET", "/api/jobs")
+            if status == 401:                   # its restart ended the token
+                api, _key = api_for(fleet_dir, key)
+                continue
+        except KiwiError:
+            status, out = 0, {}
+        new = sorted(j["id"] for j in (out or {}).get("jobs") or [] if status == 200 and j.get("action") == "update"
+                     and j.get("id") and j["id"] not in known)
+        if new:
+            util.say("the network's update, as job %s" % new[0])
+            return new[0], api
+        time.sleep(max(wait, 5.0) if wait else 0)
+    raise KiwiError("the control node updated itself, and the network's update did not start within %d minutes: its "
+                    "Activity says why%s" % ((selfupdate.FALLBACK + PATIENCE) // 60, util.do("", " (kiwi-server control activity)")))
+
+
 def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
-    restart of the control page (waited for, PATIENCE). Its state at its end, "ok" or "failed"; None when the page
-    came back without it (its jobs live in memory)."""
+    restart of the control page (waited for, PATIENCE). Its state at its end, "ok", "failed" or "stopped"; None when
+    the page came back without it (its jobs live in memory), or says the restart ended it."""
     def say(text):
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -1199,8 +1237,10 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
-        if state in ("ok", "failed") and not out.get("text"):
+        if state in ("ok", "failed", "stopped") and not out.get("text"):
             return state
+        if state == "restarted" and not out.get("text"):
+            return None                         # the page's restart ended it (it keeps such a job since 13 Dec 2026)
         time.sleep(wait)
 
 

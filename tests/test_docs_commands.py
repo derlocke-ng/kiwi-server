@@ -37,10 +37,8 @@ def documented():
 
 
 def old_command(cmd, verb, flags):
-    """A new name (front.py: `machine restart`, `update`, `device add --this-computer`) as the old command it is,
+    """A new name (front.py: `machine restart`, `device add --this-computer`) as the old command it is,
     and the flags that command must take; (None, flags) for a new name that does not exist."""
-    if cmd == "update":
-        return front.OLD["update", None][0], flags
     if cmd in front.NOUNS:
         if (cmd, verb) in front.OLD:
             return front.OLD[cmd, verb][0], flags

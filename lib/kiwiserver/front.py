@@ -1,6 +1,6 @@
 """The short front of the command line (review of 1 December 2026, notes cli.md; the owner's yes the same day):
 the network may be left out, `kiwi-server` alone lists the eleven everyday commands, and the commands have
-new names by what they act on (`machine restart`, `data backup`, `update`). The new names are rewritten to
+new names by what they act on (`machine restart`, `data backup`). The new names are rewritten to
 the old ones before the parser sees them: one handler for both, and every old spelling goes through untouched.
 
 The network a command takes when none is named (default_network): KIWI_FLEET, else the one set with
@@ -21,7 +21,7 @@ EVERYDAY = (
     ("init", "a new network: the first-run setup"),
     ("next [machine]", "the next step of building the network, done"),
     ("status [machine...]", "what the machines report"),
-    ("update [machine...]", "newest settings and versions on the machines"),
+    ("update [machine...]", "Update network: one machine after the other"),
     ("preview [machine...]", "what an update would change and restart"),
     ("machine list|add|remove ...", "the machines of the network"),
     ("device add|remove <name>", "a phone, tablet, laptop or router on the VPN"),
@@ -97,7 +97,6 @@ OLD = {
     ("app", "list"): ("parts", (), None),
     ("disk", "list"): ("disks", (), None),
     ("disk", "unlock"): ("unlock", (), None),
-    ("update", None): ("apply", ("--update",), None),
 }
 THIS_COMPUTER = "--this-computer"       # device add|remove --this-computer: connect, connect --remove
 
@@ -355,7 +354,7 @@ def rewrite(words, parser):
             print(USAGE)
         elif what in NOUNS:
             print(noun_help(what))
-        elif what in _subs(parser) or what == "update":
+        elif what in _subs(parser):
             return rewrite([what, "--help"], parser)
         else:
             raise KiwiError("there is no command %r; kiwi-server help all lists them" % what)
@@ -374,9 +373,6 @@ def rewrite(words, parser):
             return [head] + rest
         cmd, flags, put = OLD[head, verb]
         old = [cmd] + rest[1:]
-    elif head == "update":
-        cmd, flags, put = OLD["update", None]
-        old = [cmd] + rest
     else:
         return with_network(list(words), parser)
     if helping:

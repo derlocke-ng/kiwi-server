@@ -549,10 +549,11 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
                         "host": host}
             if status != 200:
                 raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
-        except KiwiError as e:
+        except Exception as e:  # noqa: BLE001     (after a body it took, whatever broke: part of it is there)
             if not done:
                 raise
-            return {"saved": saved, "done": done, "error": str(e), "wrong": {}, "host": host}
+            return {"saved": saved, "done": done, "error": str(e) if isinstance(e, KiwiError) else "%s: %s" % (type(e).__name__, e),
+                    "wrong": {}, "host": host}
         saved += ["%s: %s" % (host, k) if host else k for k in out.get("saved") or []]
         if on_saved:
             on_saved(done + 1, list(saved))

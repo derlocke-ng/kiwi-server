@@ -203,7 +203,8 @@ def run_cli(cli, args, timeout=120, input=None):
         return r.returncode, r.stdout, split_names(app_words(r.stderr))
     except subprocess.TimeoutExpired as e:
         said = [x.decode(errors="replace") if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr)]
-        return TIMED_OUT, said[0], split_names(app_words(said[1]) + "\nno answer within %d minutes\n" % max(1, timeout // 60))
+        return TIMED_OUT, said[0], split_names(app_words(said[1]) + "\nno answer within %s\n" % (
+            "%d seconds" % timeout if timeout < 120 else "%d minutes" % (timeout // 60)))
     except OSError as e:
         return 1, "", split_names(str(e))
 
@@ -441,12 +442,13 @@ def send_changes(cli, doc, schema, targets, wait=None):
             pass
     got = said[-1] if said and isinstance(said[-1], dict) and "error" in said[-1] else None
     last = ((err or out).strip().replace("error: ", "").splitlines() or ["no answer"])[-1]
-    if got is None and rc == TIMED_OUT:
-        # stopped while it waited: the control node may have taken some of it (each body it took is said as it comes);
-        # never the whole file here then, which the next sync would push over what it holds
-        took = [x["progress"] for x in said if isinstance(x, dict) and isinstance(x.get("progress"), dict)]
+    took = [x["progress"] for x in said if isinstance(x, dict) and isinstance(x.get("progress"), dict)]
+    if got is None and (rc == TIMED_OUT or took):
+        # stopped while it waited, or broke after the control node took some of it (each body it took is said as it
+        # comes): never the whole file here then, which the next sync would push over what the node holds
         return "node", {"saved": (took[-1].get("saved") or []) if took else [], "done": (took[-1].get("done") or 0) if took else 0,
-                        "error": "No answer from the control node after that: Sync now shows what it holds" if took else
+                        "error": ("No answer from the control node after that: Sync now shows what it holds" if rc == TIMED_OUT
+                                  else "Stopped after that (%s): Sync now shows what the control node holds" % last) if took else
                                  "No answer from the control node: it may have saved it; Sync now shows",
                         "wrong": {}, "host": "", "pulled": False, "bodies": bodies}
     if got is None:
@@ -454,6 +456,21 @@ def send_changes(cli, doc, schema, targets, wait=None):
     if got["error"] and not got.get("reached", True):
         return "file", got["error"]
     return "node", dict(got, bodies=bodies)
+
+
+class SavedThere:
+    """A save's answer when the control node saved the change and this copy has not followed yet: false for what reads
+    the file next (install media, an apply: it is not current), and told apart by what only needs the change to be safe
+    (closing the window, another network)."""
+
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "SAVED_THERE"
+
+
+SAVED_THERE = SavedThere()
 
 
 def wait_for(work):
@@ -6103,8 +6120,10 @@ class ControlSetupDialog(Adw.Dialog):
         if self.ring is not None and self.ring.get_selected() > 0:
             ring, _server = self.offered[self.ring.get_selected() - 1]
             win.doc.set(host, ("unlock", "control"), ring)
-        if not win.save():
-            return self.finish(False, "The settings could not be saved.", host, "")
+        saved = win.save()
+        if not saved:
+            return self.finish(False, "the settings are saved on the control node, and this copy has not followed yet "
+                                      "(Sync now)" if saved is SAVED_THERE else "The settings could not be saved.", host, "")
         mark(0, "✓")
 
         def work():
@@ -8213,6 +8232,14 @@ class Window(Adw.ApplicationWindow):
         self.sync(after_save=True)
         return True
 
+    def save_and_apply(self, host):
+        """Save and apply: the apply runs from this copy of the settings, so only once it holds what was saved."""
+        saved = self.save()
+        if saved is SAVED_THERE:
+            self.toast("Saved on the control node; apply once this copy follows (Sync now)", "warn")
+        elif saved:
+            self.confirm_apply(host) if host else self.update_all()
+
     def note_saved(self, was):
         """After a save: a machine whose own settings changed has Apply as its call to action until applied; what the
         control node refused before is gone."""
@@ -8225,9 +8252,9 @@ class Window(Adw.ApplicationWindow):
     def save_on_node(self, said=None):
         """A save when the network has a control node (send_changes): the changes go there, checked there field by
         field, and this copy follows. ("node", True): saved there and here (`said`, or "Saved on the control node");
-        ("node", False): refused (shown on its field: show_wrong), stopped part of the way, or saved there while this
-        copy did not follow (what reads the file must wait); said. ("file", why): into the file here, as before (the
-        caller does that); `why` when the control node could not be asked."""
+        ("node", False): refused (shown on its field: show_wrong) or stopped part of the way; ("node", SAVED_THERE): saved
+        there while this copy did not follow (what reads the file must wait); said. ("file", why): into the file here,
+        as before (the caller does that); `why` when the control node could not be asked."""
         doc, path = self.doc, self.doc.path
         if not to_control_node(doc.dir):
             return "file", ""
@@ -8279,7 +8306,7 @@ class Window(Adw.ApplicationWindow):
             # Save brings the control node's copy (it changes nothing there). What reads the file waits.
             self.toast("Saved on the control node; this copy follows at the next sync." + gone, "warn",
                        "Save again, or Sync now, when the control node answers.")
-            return "node", False
+            return "node", SAVED_THERE
         doc.saved(sent if doc.data != sent else None)       # (what was typed meanwhile stays to be saved)
         self.note_saved(was)
         if pulled and not doc.dirty:
@@ -8457,7 +8484,8 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
 
         def resp(_d, r):
-            if r == "save" and not self.save():
+            saved = self.save() if r == "save" else None
+            if r == "save" and not saved and saved is not SAVED_THERE:     # (saved there: safe, it may go on)
                 return
             if r in ("save", "discard"):
                 self.doc.dirty = False
@@ -8992,7 +9020,7 @@ class Window(Adw.ApplicationWindow):
         self.undo_discard = None
         said = "%s: that warning is muted from now on (its settings bring it back)" % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
-        if where == "node" and not done:
+        if where == "node" and not done and done is not SAVED_THERE:
             return
         if where == "file":
             try:
@@ -10819,7 +10847,7 @@ class Window(Adw.ApplicationWindow):
             "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
-            "settings-apply": lambda: self.save() and (self.confirm_apply(host) if host else self.update_all()),
+            "settings-apply": lambda: self.save_and_apply(host),
             "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
                                                            "desktop": lambda: self.add_one_flow("desktop")}[rest](),
             "adopt": self.take_in_dialog, "backup-now": (lambda: self.spawn(["backups", path, host, "--now"], "Backing up %s…" % host))

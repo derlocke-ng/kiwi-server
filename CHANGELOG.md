@@ -9,8 +9,8 @@
   sent again, and a setting another role does not keep is named. What those settings cannot say (a desktop's settings,
   a machine removed before saving, a list emptied where the machine would otherwise take the defaults') and a save
   while the control node does not answer at all are saved here, as before. When the node took it and its copy did not
-  come back (three tries), or no answer came in time, the file here is left alone and the save says so. Without a
-  control node nothing changes.
+  come back (three tries), or no answer came in time, the file here is left alone and the save says so (Save and apply
+  then waits for this copy; closing the window goes on). Without a control node nothing changes.
 - **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file

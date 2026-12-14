@@ -5368,18 +5368,29 @@ def control_settings(args, fleet_dir, fleet_name, key=None):
     if not controlsync.remote_of(fleet_dir):
         raise util.NamedError("not-joined", "this network's copy belongs to no control node: its settings are saved in %s"
                               % fleet_name)
+    took = {"done": 0, "saved": []}
+
     def progress(done, saved):
+        took.update(done=done, saved=saved)
         if args.porcelain:
             print(json.dumps({"progress": {"done": done, "saved": saved}}), flush=True)
     try:
         got = dict(controlsync.settings_api(fleet_dir, bodies, key, on_saved=progress), reached=True)
-    except KiwiError as e:
-        if not args.porcelain:
+    except Exception as e:  # noqa: BLE001     (after a body the node took, whatever broke: still an answer)
+        if took["done"]:
+            got = {"saved": took["saved"], "done": took["done"], "error": "%s: %s" % (type(e).__name__, e), "wrong": {},
+                   "host": "", "reached": True}
+        elif not args.porcelain or not isinstance(e, KiwiError):
             raise
-        got = {"saved": [], "done": 0, "error": str(e), "wrong": {}, "host": "", "reached": False}
+        else:
+            got = {"saved": [], "done": 0, "error": str(e), "wrong": {}, "host": "", "reached": False}
     # this copy follows: after a change there, or when there was none to make (it may be behind the node)
-    got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key, tries=3) if got.get("done") or not got["error"] \
-        else False
+    try:
+        got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key, tries=3) if got.get("done") or not got["error"] \
+            else False
+    except Exception as e:  # noqa: BLE001     (writing the copy here broke: the node has it, the answer is still said)
+        util.warn("the control node has the change; it did not come back here yet: %s" % e)
+        got["pulled"] = False
     if args.porcelain:
         print(json.dumps(got))
     else:

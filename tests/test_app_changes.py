@@ -459,8 +459,8 @@ def window_part(name, ns):
     return ns[name]
 
 
-class TestAppSaveOnNode(unittest.TestCase):
-    """Window.save_on_node with a stand-in window: what Kiwi Server does with the control node's answer."""
+class SaveOnNodeBase(unittest.TestCase):
+    """Window.save_on_node and its callers, with a stand-in window."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-app-node-")
@@ -468,7 +468,7 @@ class TestAppSaveOnNode(unittest.TestCase):
         util.write_text(self.path, yaml.safe_dump(NET, sort_keys=False))
         util.write_text(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.x"}))
         self.answer, self.did = None, []
-        ns = gui_part("FleetDoc", "to_control_node", ns={"copy": copy, "time": __import__("time"),
+        ns = gui_part("SavedThere", "SAVED_THERE", "FleetDoc", "to_control_node", ns={"copy": copy, "time": __import__("time"),
                                                         "wait_for": lambda work: work(), "run_cli": None})
         ns["send_changes"] = lambda cli, doc, schema_, targets, wait=None: self.answer
         self.ns, self.FleetDoc = ns, ns["FleetDoc"]
@@ -502,6 +502,11 @@ class TestAppSaveOnNode(unittest.TestCase):
         change(new)
         return form.doc_changes(schema(), TARGETS, NET, new)[0]
 
+
+
+class TestAppSaveOnNode(SaveOnNodeBase):
+    """Window.save_on_node with a stand-in window: what Kiwi Server does with the control node's answer."""
+
     def test_saved_there_and_this_copy_follows(self):
         change = lambda d: d["defaults"].update(timezone="Europe/Berlin")     # noqa: E731
         win = self.window(change)
@@ -524,7 +529,8 @@ class TestAppSaveOnNode(unittest.TestCase):
         before = util.read_text(self.path)
         self.answer = ("node", {"saved": ["timezone", "notify.mail.password"], "done": 1, "error": "", "wrong": {},
                                 "host": "", "pulled": False, "bodies": bodies})
-        self.assertEqual(self.save_on_node(win), ("node", False))
+        self.assertEqual(self.save_on_node(win), ("node", self.ns["SAVED_THERE"]))   # false for what reads the file
+        self.assertFalse(self.ns["SAVED_THERE"])
         self.assertEqual(util.read_text(self.path), before)                 # not written: no password on this disk
         self.assertNotIn(("keep",), self.did)
         self.assertIn(("toast", "Saved on the control node; this copy follows at the next sync."), self.did)
@@ -538,7 +544,11 @@ class TestAppSaveOnNode(unittest.TestCase):
         """Second review of #743: the command stopped after its time (run_cli: TIMED_OUT) is no "did not answer": the
         node may have taken some of it, and a whole file written here would go over it at the next sync. What it said it
         took (a progress line per body) is said; the file stays as it is."""
+        self.ran_rc = None
+
         def run_cli(cli, args, timeout=120, input=None):
+            if self.ran_rc:
+                return self.ran_rc, self.out, util.said("Traceback …\nOSError: disk full\n")
             return 124, self.out, util.said("no answer within 10 minutes\n")
         ns = gui_part("TIMED_OUT", "FleetDoc", "to_control_node", "send_changes", ns={"run_cli": run_cli})
         change = lambda d: d["defaults"].update(timezone="Europe/Berlin") or d["hosts"]["papaya"].update(timezone="UTC")  # noqa
@@ -552,6 +562,14 @@ class TestAppSaveOnNode(unittest.TestCase):
         where, got = ns["send_changes"]("kiwi-server", doc, schema(), TARGETS)
         self.assertEqual((where, got["done"]), ("node", 0))
         self.assertIn("it may have saved it", got["error"])
+        # broken after the node took a body, not stopped after its time (a crash of the pull, say): the same, never the file
+        self.ran_rc, self.out = 1, json.dumps({"progress": {"done": 1, "saved": ["timezone"]}}) + "\n"
+        where, got2 = ns["send_changes"]("kiwi-server", doc, schema(), TARGETS)
+        self.assertEqual((where, got2["done"]), ("node", 1))
+        self.assertIn("Stopped after that (OSError: disk full)", got2["error"])
+        self.ran_rc, self.out = 1, ""
+        self.assertEqual(ns["send_changes"]("kiwi-server", doc, schema(), TARGETS), ("file", "OSError: disk full"))
+        self.ran_rc = None
         win = self.window(change)
         before = util.read_text(self.path)
         self.answer = ("node", got)
@@ -612,6 +630,82 @@ class TestAppSaveOnNode(unittest.TestCase):
         leave_out(win, "papaya", "clock")
         self.assertEqual(self.did, [("toast", "Saving on the control node…")])
         self.assertIsNone(win.doc.get("papaya", ("quiet",)))
+
+
+class TestSavedThere(SaveOnNodeBase):
+    """Third review of #743: saved on the control node while this copy did not follow is neither a failure nor a save
+    whose file can be read: closing goes on, Save and apply waits, Mute counts."""
+
+    def callers(self, saved):
+        import types
+        self.did.clear()
+        win = self.window(lambda d: None)
+        win.save = lambda: saved
+        win.confirm_apply = lambda host: self.did.append(("apply", host))
+        win.update_all = lambda: self.did.append(("update all",))
+        return win
+
+    def test_save_and_apply_waits_for_this_copy(self):
+        save_and_apply = window_part("save_and_apply", self.ns)
+        save_and_apply(self.callers(self.ns["SAVED_THERE"]), "papaya")
+        self.assertEqual(self.did, [("toast", "Saved on the control node; apply once this copy follows (Sync now)")])
+        save_and_apply(self.callers(True), "papaya")
+        self.assertEqual(self.did, [("apply", "papaya")])
+        save_and_apply(self.callers(False), "papaya")
+        self.assertEqual(self.did, [])
+
+    def test_closing_goes_on_when_it_is_safe_there(self):
+        import types
+        dialogs = []
+
+        class Dialog:
+            def __init__(self, **kw):
+                self.responses = {}
+                dialogs.append(self)
+
+            def connect(self, signal, fn):
+                self.responses[signal] = fn
+
+            def __getattr__(self, name):
+                return lambda *a, **kw: None
+        self.ns["Adw"] = types.SimpleNamespace(AlertDialog=Dialog, ResponseAppearance=types.SimpleNamespace(
+            DESTRUCTIVE=1, SUGGESTED=2))
+        confirm_discard = window_part("confirm_discard", self.ns)
+        for saved, goes_on in ((self.ns["SAVED_THERE"], True), (True, True), (False, False)):
+            win = self.callers(saved)
+            win.area_dirty, gone = {}, []
+            win.doc.dirty = True
+            self.assertFalse(confirm_discard(win, lambda: gone.append(1)))
+            dialogs[-1].responses["response"](None, "save")
+            self.assertEqual(bool(gone), goes_on, saved)
+
+    def test_a_mute_saved_there_counts(self):
+        leave_out = window_part("leave_out", self.ns)
+        win = self.window(lambda d: None)
+        win.doc.dirty, win.writing = False, lambda: ""
+        win.live = {"papaya": {"problems": [{"key": "clock", "level": "warn", "text": "its clock is off"}], "state": "warn"}}
+        win.render_current = lambda: None
+        win.save_on_node = lambda said: ("node", self.ns["SAVED_THERE"])
+        leave_out(win, "papaya", "clock")
+        self.assertEqual((win.live["papaya"]["problems"], win.live["papaya"]["state"]), ([], "ok"))
+
+
+class TestRunCli(unittest.TestCase):
+    def test_a_command_stopped_after_its_time_keeps_what_it_said(self):
+        """run_cli: TIMED_OUT, with what was said until then, and the time in words that fit it."""
+        import subprocess
+        import types
+
+        def run(*a, timeout=None, **kw):
+            raise subprocess.TimeoutExpired(a[0], timeout, output=b'{"progress": {"done": 1}}\n', stderr=b"working\n")
+        ns = gui_part("TIMED_OUT", "run_cli", ns={
+            "subprocess": types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired, DEVNULL=-3),
+            "agent_reads": lambda args: False, "agent_ask": lambda *a: None, "cli_env": lambda: {},
+            "split_names": lambda text, names=(): text, "app_words": lambda text: text})
+        for timeout, words in ((90, "90 seconds"), (60, "60 seconds"), (120, "2 minutes"), (600, "10 minutes")):
+            rc, out, err = ns["run_cli"]("kiwi-server", ["control", "settings"], timeout=timeout, input="{}")
+            self.assertEqual((rc, out), (124, '{"progress": {"done": 1}}\n'))
+            self.assertEqual(err, "working\n\nno answer within %s\n" % words)
 
 
 class TestControlSettings(unittest.TestCase):
@@ -772,6 +866,43 @@ class TestControlSettings(unittest.TestCase):
             rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}))
         self.assertEqual(rc, 1)
         self.assertIn("saved on the control node before that: timezone", out + err)
+
+    def test_whatever_breaks_after_the_node_took_a_body_is_still_an_answer(self):
+        """Third review of #743: a broken answer from the node (http.client's own errors) or a pull that cannot write here
+        (OSError) after the node took a body: the command still says what was saved, as its last line, `reached`."""
+        import http.client
+
+        class Page:
+            def __init__(self):
+                self.n = 0
+
+            def call(self, method, where, body=None):
+                self.n += 1
+                if self.n == 1:
+                    return 200, {"saved": ["timezone"]}
+                raise http.client.BadStatusLine("garbage")
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Page(), "key")):
+            got = controlsync.settings_api(self.tmp, self.BODIES)
+        self.assertEqual((got["done"], got["saved"]), (1, ["timezone"]))
+        self.assertIn("BadStatusLine", got["error"])
+
+        def node(d, bodies, key=None, on_saved=None):
+            on_saved(1, ["timezone"])
+            raise ValueError("a broken answer")
+
+        def pull(d, n, **kw):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(controlsync, "settings_api", node), mock.patch.object(controlsync, "pull_api", pull):
+            rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}), "--porcelain")
+        last = json.loads(out.splitlines()[-1])
+        self.assertEqual((rc, last["reached"], last["done"], last["saved"], last["pulled"]), (1, True, 1, ["timezone"], False))
+        self.assertIn("ValueError: a broken answer", last["error"])
+        self.assertIn("No space left on device", err)
+        ok = {"saved": ["timezone"], "done": 1, "error": "", "wrong": {}, "host": ""}
+        with mock.patch.object(controlsync, "settings_api", lambda d, bodies, key=None, on_saved=None: dict(ok)), \
+                mock.patch.object(controlsync, "pull_api", pull), mock.patch.object(controlsync.time, "sleep", lambda s: None):
+            rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES[:1]}), "--porcelain")
+        self.assertEqual((rc, json.loads(out.splitlines()[-1])["pulled"]), (0, False))
 
 
 class TestValidateNamesItsField(unittest.TestCase):

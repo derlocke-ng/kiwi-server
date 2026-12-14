@@ -7169,8 +7169,9 @@ def make_app(control: Control):
         except KiwiError as e:
             partners, cas, kw = {}, {}, dict(kw, error=kw.get("error") or str(e))
         if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
+            apply = kw.get("apply") or (control.linked_apply(partners) if kw.get("saved") else ())     # (Saved: who takes it)
             place = uimod.linked_networks(partners, cas, kw.get("card_error") or kw.get("error") or "", bool(kw.get("saved")),
-                                          kw.get("said") or (), kw.get("signed"), kw.get("apply") or ())
+                                          kw.get("said") or (), kw.get("signed"), apply)
             body = uihtml.draw(place["parts"], PageCtx(request, page_net()[0], {}, "/federation"))
             return page("ui.html", request, "/federation", adw=True, place=place, body=body, said="")
         return page("federation.html", request, "/federation", partners=partners, cas=cas, **kw)
@@ -7381,8 +7382,10 @@ def make_app(control: Control):
 
     @app.post("/api/federation")
     async def api_federation_do(request: Request):
-        """{name: {share, from, exit, internet}} -> {saved: true}: what this network opens to a linked
-        one, which of its people this network lets in, and whether it leaves to the Internet through it. Left out: as now."""
+        """{name: {share, from, exit, internet}} -> {saved: true, apply}: what this network opens to a linked
+        one, which of its people this network lets in, and whether it leaves to the Internet through it. Left out: as now.
+        `apply`: the machines whose Apply brings it to them (the master, the machines something is shared of, those
+        whose Apply waits: POST /api/jobs {action: apply, hosts}; the page's Apply beside Saved), [] else."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7405,7 +7408,11 @@ def make_app(control: Control):
             await run_in_threadpool(control.save_federation, changes, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        return {"saved": True}
+        try:
+            apply = control.linked_apply()
+        except KiwiError:
+            apply = []
+        return {"saved": True, "apply": apply}
 
     # Link a new network, as Linked networks does it: this network's link file for the other one, theirs taken here
     # (control.federation_card and control.take_card, `link --invite` and `link --accept`)

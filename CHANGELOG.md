@@ -27,6 +27,16 @@
 - **A machine whose window is every day** (`updates.days: []`) now gives its machine agent that window; it had none.
 - **The control page's Settings of a machine say its first problem**, as Kiwi Server's banner does: not a step still
   to take (not enrolled yet), not "no disk" on a machine that is installed, and never a command.
+- **Linked networks say it in words, with the way there** (backlog 100): a linked network whose link file brought no
+  CA said "link it again (kiwi-server link)" beside *CA certificate* on the control page, in Kiwi and in
+  `/api/federation`'s `ca_why`; now "Take their link file again to bring it", with *Their link file…*, which
+  leads to *Link a network* on the same place. The command line keeps its own text. After *Save* the page said
+  "Saved. Now apply the master" with no button; now it names the machines that take the change (the master, and
+  the machines something is shared of, when their apply waits) with their *Apply* beside it, as *Link network* does
+  since #754. `POST /api/federation` gives them as `apply` for Kiwi. What is wrong in a pasted link file or in a
+  change is said without a command or the path of `federation.yaml`, and a network backup with no fleet file
+  points to Kiwi Server's *Restore network* instead of `kiwi-server restore`. A test renders every place the page
+  and Kiwi draw and finds no command to type in any of them.
 
 ## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 

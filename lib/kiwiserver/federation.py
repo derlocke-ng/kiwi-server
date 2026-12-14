@@ -341,13 +341,20 @@ def read_card(path):
     return str(data["name"]), out
 
 
-def ca_offer(entry, own_domain, permitted):
+# a linked network whose link file brought no CA: what brings it, as each side says it (the owner: people get words,
+# codes or buttons; the command line keeps its command, the page and Kiwi point to Linked networks' own Link network)
+NO_CA = "its link file brought no CA"
+NO_CA_AGAIN = {"cli": "link it again (kiwi-server link) to bring it", "page": "take their link file again to bring it"}
+
+
+def ca_offer(entry, own_domain, permitted, side="cli"):
     """(may this network's devices import the partner's CA, why not). `permitted`: the domains its
     certificate may sign names under (certs.ca_permitted), None for any. Only when every one is
     the partner's own domain or below it, and none is this network's domain, above or below it
-    (a translated partner has this network's domain: its CA could sign this network's names)."""
+    (a translated partner has this network's domain: its CA could sign this network's names).
+    `side`: "cli" or "page", whose words say what brings a CA that is missing (NO_CA_AGAIN)."""
     if not entry.get("ca"):
-        return False, "its link file brought no CA: link it again (kiwi-server link) to bring it"
+        return False, "%s: %s" % (NO_CA, NO_CA_AGAIN.get(side) or NO_CA_AGAIN["cli"])
     if not permitted:
         return False, "its CA is not limited to its own names: it could sign any name"
     theirs = str(entry.get("domain") or "").strip(".").lower()

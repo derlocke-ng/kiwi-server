@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **Link network says what happened, in words** (backlog 97): after *Link network* the control page and Kiwi showed
+  the command line's sentence, "share and from in /…/federation.yaml, then apply the master": a file and a step to
+  type. Now: "kiwi2 is linked. Nothing is shared yet: set what each may reach." (or that what is shared stays, when
+  its link file is taken again), and, when the master waits for its apply, "papaya takes it with its next Apply."
+  with the master's *Apply* beside it on the page. The control node does not apply by itself after a link. Every
+  line that names a file, a folder or a command stays the command line's. POST /api/federation/accept gives the
+  master as `apply` (start it with POST /api/jobs). The command line's own output is as it was.
+- **A LAN group keeps out of every range the network uses** (backlog 98): a LAN group's subnet was checked against
+  the VPN subnet and the other LAN groups only. Now also against the VPN groups (one beside the VPN subnet too), each
+  master's VPN subnet, range of devices in no group and isolated subnet, the linked networks' VPN subnets and groups
+  as they are seen here, each machine's Docker subnet and Docker's default bridge (172.17.0.0/16), one list
+  (`config.Fleet.ranges_in_use`) with a name for each, so the refusal says what it collides with ("172.17.5.0/24
+  overlaps Docker's default bridge (172.17.0.0/16)"). `kiwi-server access` refuses a new or changed one, and with it
+  the control page's New group and Kiwi (POST /api/access runs that command); a LAN group that is a site's own LAN is
+  taken, as before. One in the fleet file from before is a warning at `validate`, and the network goes on applying.
+- **`access --new` and the LAN groups go to the control node too** (backlog 5, step 2), when the network has one: a
+  new group is made there with what it reaches and the switches named (POST /api/access takes the new group's own rules
+  in `who`), a LAN group is made or changed there (its subnet too: `subnet`), and this copy follows. Kiwi Server's
+  Access rules run the same command. A control node that does not answer: nothing is changed here; an older one: said
+  ("update it first"), never as saved. POST /api/access refuses a switch that is not true or false and a subnet for a
+  VPN group with 400 and `wrong`.
+- **`link --invite` writes the link file the control node makes** (backlog 5, step 2), when the network has one (POST
+  /api/federation/invite, *Download link file* on its page): from its data, not this copy's, and no CA is made here.
+  The file and the line said are as before; Kiwi Server's *Download link file* runs the same command.
+- **A desktop's settings go to the control node** (backlog 5, step 2): Kiwi Server's Save sends a desktop's settings
+  and how it is installed there as its page saves them (form.doc_changes, through `control settings`), instead of
+  writing its file. The new `GET`/`PUT /api/desktops/NAME/settings` (`managed`, `killswitch_mode`, `rings`: the
+  page's checks, in the audit log, a controller's token only) carries them, beside `/install`. The new `kiwi-server
+  desktop set NETWORK NAME KEY=VALUE…` does the same from the command line (a Wi-Fi's password on stdin), and without a
+  control node changes the file here with the same checks. A control node older than this API: Kiwi Server saves the
+  desktop's settings here and says so; the next sync takes them there.
 - **Kiwi shows a machine's Install media and Inspect**: Kiwi 0.1.270 draws the page's file part and fetches install media itself, so the two ⋮ entries are no longer left out for it.
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its
   own `updates.time` whose Tang servers run on machines with an overlapping maintenance window starts 30 minutes after

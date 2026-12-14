@@ -2295,16 +2295,25 @@ LINKED_INFO = ("A linked network reaches what is shared with it (a machine, mach
                "after a change.")
 
 
-def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=None):
+def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=None, apply=()):
     """Linked networks as Kiwi Server has them: how to link one (this network's link file, theirs), then each linked network
     with what is shared with it, its Allowed IPs, exit both ways and its CA certificate, one Save for all. `partners`:
     federation.yaml ({name: {share, from, exit, internet, mesh, domain, endpoint}}); `cas`: {name: {offered, why, mark}}
     where known. The fields are named as the page's own form named them (federation_changes() reads them back).
+    `said`: Link network's lines (control.link_said); `apply`: the machines whose Apply brings the link to them, their
+    Apply beside the last line, which says so.
     `signed`: {file, for, text}, the certificates this network's CA just signed for a network that has its domain
     (control.take_card), shown once: Kiwi Server's `link --accept` writes them beside the link file it opened."""
     cas, parts = cas or {}, []
     if said:
-        parts.append(group("", [row(x, icon=["emblem-ok-symbolic", "ok", ""], lines=0) for x in said], where="page"))
+        rows = []
+        for i, x in enumerate(said):
+            title, sub, rest = head(x)
+            last = i == len(said) - 1
+            rows.append(row(title, sub, icon=["emblem-ok-symbolic", "ok", ""], lines=0, info=info_of(rest) if rest else "",
+                            buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
+                                     for m in apply] if last else []))
+        parts.append(group("", rows, where="page"))
     if signed:
         them = signed["for"]
         parts.append(group("Send this back to %s" % them, [

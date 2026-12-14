@@ -200,6 +200,52 @@ def view(groups, partners, found, domain, device_addresses=None):
     return rows
 
 
+class Wrong(KiwiError):
+    """What is wrong in a request, by its field ({"kids.admin": why}): the API answers 400 with `wrong`."""
+
+    def __init__(self, wrong):
+        super().__init__(next(iter(wrong.values())))
+        self.wrong = dict(wrong)
+
+
+def api_changes(rules, who, new="", new_lan=""):
+    """POST /api/access's `who` ({name: {reach, peers, internet, admin, exit, subnet}}) as change_argv takes it, against
+    the rules as they are (`access --porcelain`): what a name leaves out stays as it is; the group `new` makes has what is
+    named for it only, as `access --new` takes it. KiwiError for a name that is none, or for what is no rule; Wrong
+    ({"NAME.KEY": why}) for a switch that is not true or false, and for a subnet a group cannot have: only a LAN group
+    has one (a new one by `new_lan`), a VPN group gets the next free range of the VPN (review of #750)."""
+    now = {x["name"]: x for x in rules["who"]}
+    changes, wrong = {}, {}
+    for name, c in (who or {}).items():
+        if name not in now and not (new and name == new):
+            raise KiwiError("no group or linked network called %s" % name)
+        if not isinstance(c, dict) or not isinstance(c.get("reach", []), list):
+            raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
+        for k in FLAGS:
+            if k in c and not isinstance(c[k], bool):
+                wrong["%s.%s" % (name, k)] = "%s: true or false" % k
+        if c.get("subnet"):
+            if name not in now and str(c["subnet"]) != str(new_lan or ""):
+                wrong["%s.subnet" % name] = ("a new LAN group's subnet at home is new_lan" if new_lan else
+                                             "only a LAN group has a subnet at home (new_lan); a VPN group gets the next "
+                                             "free range of the VPN")
+            elif name in now and now[name]["kind"] != "lan":
+                wrong["%s.subnet" % name] = "only a LAN group has a subnet at home to change"
+        if name not in now:             # the new group: what was named for it, nothing else
+            changes[name] = dict({"reach": [str(e) for e in c.get("reach") or []]},
+                                 **{k: c[k] is True for k in FLAGS if k in c})
+        else:
+            changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
+                                 **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in FLAGS})
+        if c.get("exit"):
+            changes[name]["exit"] = str(c["exit"])
+        if c.get("subnet") and name in now:
+            changes[name]["subnet"] = str(c["subnet"])
+    if wrong:
+        raise Wrong(wrong)
+    return changes
+
+
 def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
     """What `kiwi-server access` is told for changes of the Access rules ({who: {reach, peers, internet, admin, exit}},
     kiwiserver.ui.access_changes) against the rules as they are (`access --porcelain`), and a new group (its name, a
@@ -208,7 +254,11 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
 
     What it reaches changes by what was added (--add) and taken away (--remove), not the whole list again: an entry
     it keeps that names a machine no longer on the VPN would be refused when named again. The whole list where
-    that cannot be said so: everything, nothing, or such an entry taken away."""
+    that cannot be said so: everything, nothing, or such an entry taken away.
+
+    The new group's own rules in `changes` (`access NETWORK NAME --new …` on a computer): it is made with them, as that
+    command makes it (what it reaches, the switches named; `new_as` does not count then). A LAN group's `subnet` in
+    `changes`: its subnet at home, changed (`--lan`)."""
     now = {x["name"]: x for x in rules["who"]}
     in_use = list(rules.get("masters") or [rules.get("master")])
     partners = [x["name"] for x in rules["who"] if x["kind"] == "network"]
@@ -219,24 +269,43 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             return True
         except (KiwiError, ValueError):
             return False
-    todo = []
-    if new:
-        if not NAME.match(new) or new in now:
-            raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
-        # what a new group starts with: nothing, every app, or everything with the admin pages
-        if new_lan:             # a group of the home network: a subnet at home (docs/design/lans.md)
-            todo.append((new, [new, "--new", "--lan", new_lan] + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
-        else:
-            todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
-                                                 "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
-    for name, c in changes.items():
-        x = now.get(name)
-        if x is None:
-            raise KiwiError("no group or linked network called %s" % name)
+
+    def reach_of(name, c):
         reach = [str(e) for e in c.get("reach") or []]
         for e in reach:
             if not (WORD.match(e) or _address(e)) or e.startswith("-"):
                 raise KiwiError("%r is not a machine, a service like cloud.papaya or a port like papaya:22" % e)
+        return reach
+
+    def subnet_of(text):
+        if not _address(str(text)) or str(text).startswith("-"):
+            raise KiwiError("%r is not a subnet at home, like 192.168.20.0/24" % text)
+        return str(text)
+    todo = []
+    if new:
+        if not NAME.match(new) or new in now:
+            raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
+        lan = ["--lan", subnet_of(new_lan)] if new_lan else []      # a group of the home network (docs/design/lans.md)
+        if new in changes:      # its own rules, as `access --new` takes them: what it reaches, the switches named
+            c = changes[new]
+            flags = [w for k in FLAGS if k in c for w in ("--%s" % k, "yes" if c[k] else "no")]
+            way = str(c.get("exit") or "")
+            if way and way not in in_use:
+                raise KiwiError("%s: %s is not a master in use (there is: %s)" % (new, way, ", ".join(in_use)))
+            todo.append((new, [new, "--new"] + lan + reach_of(new, c) + flags + (["--exit", way] if way else [])))
+        # else what a new group starts with: nothing, every app, or everything with the admin pages
+        elif new_lan:
+            todo.append((new, [new, "--new"] + lan + {"apps": ["apps"], "all": ["all", "--admin", "yes"]}.get(new_as, [])))
+        else:
+            todo.append((new, [new, "--new"] + {"apps": ["apps", "--peers", "yes"],
+                                                 "all": ["all", "--peers", "yes", "--admin", "yes"]}.get(new_as, [])))
+    for name, c in changes.items():
+        if new and name == new:
+            continue            # (made above, with its rules)
+        x = now.get(name)
+        if x is None:
+            raise KiwiError("no group or linked network called %s" % name)
+        reach = reach_of(name, c)
         argvs = []
         if sorted(reach) != sorted(x["reach"]):
             more = [e for e in reach if e not in x["reach"]]
@@ -257,6 +326,10 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             if way not in in_use:
                 raise KiwiError("%s: %s is not a master in use (there is: %s)" % (name, way, ", ".join(in_use)))
             last = (last or [name, "--add"]) + ["--exit", way]
+        if c.get("subnet") and str(c["subnet"]) != str(x.get("range") or ""):
+            if x["kind"] != "lan":
+                raise KiwiError("%s: only a LAN group has a subnet at home to change" % name)
+            last = (last or [name, "--add"]) + ["--lan", subnet_of(c["subnet"])]
         todo += [(name, argv) for argv in argvs + ([last] if last else [])]
     return todo
 
@@ -345,8 +418,18 @@ def stack_vlans(network):
     return out
 
 
-def lan_problems(lan, mesh="", vpn_groups=()):
-    """What is wrong with the groups of the home network, in sentences."""
+def lan_problems(lan, mesh="", vpn_groups=(), ranges=()):
+    """What is wrong with the groups of the home network, in sentences. `ranges`: [(what, network)], every other range
+    the network uses (config.Fleet.ranges_in_use), the VPN subnet `mesh` among them when not named there: a LAN group
+    that overlaps one would take its addresses, said with the first it meets, the most particular ("10.112.4.0/25
+    overlaps the VPN group family (10.112.4.0/24)"). A site's own LAN is none of them: a LAN group may be all of it."""
+    uses = list(ranges)
+    try:
+        own = ipaddress.ip_network(str(mesh), strict=False) if mesh else None
+    except ValueError:
+        own = None
+    if own is not None and all(o != own for _w, o in uses):
+        uses.append(("the VPN subnet", own))
     bad, seen = [], []
     for name, g in (lan or {}).items():
         if not NAME.match(str(name)) or name in ("all", "nodes", "nothing", "apps"):
@@ -363,12 +446,9 @@ def lan_problems(lan, mesh="", vpn_groups=()):
         if net.version != 4 or not net.is_private:
             bad.append("lan.groups.%s: %s is not a private IPv4 network" % (name, net))
             continue
-        if mesh:
-            try:
-                if net.overlaps(ipaddress.ip_network(str(mesh), strict=False)):
-                    bad.append("lan.groups.%s: %s is in the VPN subnet %s" % (name, net, mesh))
-            except ValueError:
-                pass
+        hit = next(((w, o) for w, o in uses if net.overlaps(o)), None)
+        if hit:
+            bad.append("lan.groups.%s: %s overlaps %s (%s)" % (name, net, hit[0], hit[1]))
         for other, o in seen:
             if net.overlaps(o):
                 bad.append("lan.groups.%s: %s overlaps %s's" % (name, net, other))

@@ -797,7 +797,11 @@ class Fleet:
         elif lan:
             from . import access as accessmod
             mesh = ((self.defaults.get("master") or {}).get("mesh_subnet")) or ""
-            self.errors += accessmod.lan_problems(lan, mesh)
+            errs = accessmod.lan_problems(lan, mesh)
+            self.errors += errs
+            # the other ranges the network uses (backlog 98): a LAN group made or changed is refused in one (`access`);
+            # one that was there before is said, and the network goes on as it went
+            self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
 
     # what a standby does not take from its master: it is a machine of its own there
     STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock")
@@ -884,6 +888,65 @@ class Fleet:
         every = self.masters()
         groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
         return groups if isinstance(groups, dict) else {}
+
+    def ranges_in_use(self):
+        """Every address range the network uses besides its sites' LANs, each with what it is in the words a sentence
+        says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
+        (access.lan_problems): the VPN groups, each master's range of the VPN devices in no group and its isolated
+        subnet, each linked network's groups, each master's VPN subnet, each linked network's VPN subnet as it is seen
+        here, each machine's Docker subnet and Docker's default bridge. A site's LAN and a machine's VLANs are none of
+        them: a LAN group is a piece of a site's network (a guest Wi-Fi, a VLAN), and may be the whole of it."""
+        out = []
+
+        def add(what, net):
+            try:
+                n = ipaddress.ip_network(str(net), strict=False)
+            except ValueError:
+                return
+            if n.version == 4 and all(n != o for _w, o in out):
+                out.append((what, n))
+        every = self.masters()
+        whose = (lambda m: "%s's " % m.name) if len(every) > 1 else (lambda m: "the ")     # noqa: E731
+        partners = {}
+        for m in every:
+            # its VPN server's settings as resolved, the module's defaults in them (an older network's groups keep 10.8
+            # whatever its VPN subnet says), once roles.resolve_settings ran; else as the fleet file gives them
+            vs = (m.module_settings or {}).get("vpn-server") or (m.role_settings_raw or {}).get("vpn-server") or {}
+            for name, g in sorted((vs.get("groups") or {}).items()) if isinstance(vs.get("groups"), dict) else []:
+                if isinstance(g, dict) and g.get("subnet"):
+                    add("the VPN group %s" % name, g["subnet"])
+            add(whose(m) + "range of the VPN devices in no group", vs.get("wg_subnet") or "10.8.0.0/24")
+            if vs.get("isolated_subnet"):
+                add(whose(m) + "isolated VPN subnet", vs["isolated_subnet"])
+            if isinstance(vs.get("federation"), dict):
+                partners.update(vs["federation"])
+        for name, p in sorted(partners.items()):        # (federation.yaml, as it was given to the master: inject)
+            seen = (p.get("seen_as") or {}).get("mesh")
+            for g, sub in sorted((p.get("groups") or {}).items()):
+                try:            # a translated network's group: where it is seen here (federation.moved)
+                    net = ipaddress.ip_network(str(sub), strict=False)
+                    own = ipaddress.ip_network(str(p.get("mesh")), strict=False)
+                    if seen and net.subnet_of(own):
+                        to = ipaddress.ip_network(str(seen), strict=False)
+                        net = ipaddress.ip_network((int(to.network_address) + int(net.network_address) - int(own.network_address),
+                                                    net.prefixlen))
+                except (ValueError, TypeError):
+                    continue
+                add("%s's VPN group %s" % (name, g), net)
+        for m in every:
+            add(whose(m) + "VPN subnet", self.mesh_of(m))
+        for name, p in sorted(partners.items()):
+            add("the linked network %s" % name, (p.get("seen_as") or {}).get("mesh") or p.get("mesh"))
+        from kiwimodules.modules import DEFAULT_SUBNET      # (a machine's stack network when it sets none)
+        stacks = {}
+        for h in sorted(self.hosts.values(), key=lambda x: x.name):
+            if h.role and h.role != "bare" and not h.standby_of:
+                sub = (h.role_settings_raw or {}).get("docker_subnet") or DEFAULT_SUBNET["master" if h.role == "master" else "node"]
+                stacks.setdefault(str(sub), []).append(h.name)
+        for sub, names in stacks.items():
+            add("the Docker subnet of %s" % (", ".join(names) if len(names) <= 3 else "%s and %d more" % (", ".join(names[:3]), len(names) - 3)), sub)
+        add("Docker's default bridge", "172.17.0.0/16")
+        return out
 
     def exit_of(self, address):
         """The master a peer's Internet goes through (docs/design/two-masters.md): the one its group names

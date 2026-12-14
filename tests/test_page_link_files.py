@@ -47,7 +47,7 @@ class LinkedNetworksPlaceTest(unittest.TestCase):
 
     def test_the_certificates_to_send_back_are_shown_once(self):
         place = ui.linked_networks({"kiwi2": {"share": [], "domain": "kiwi2.home", "mesh": "10.77.0.0/16"}},
-                                   said=["kiwi2 is a linked network of node now"], signed=SIGNED)
+                                   said=["kiwi2 is linked. Nothing is shared yet: set what each may reach."], signed=SIGNED)
         back = next(p for p in place["parts"] if p.get("title") == "Send this back to kiwi2")
         self.assertEqual((back["where"], back["once"]), ("page", True))
         r = back["rows"][0]
@@ -104,7 +104,9 @@ class LinkFilesOnThePageTest(StoreBase):
         domain, card = self.same_domain_card()
         status, body, _c = self.page("/federation/card", {"card": card, "csrf": self.csrf()})
         self.assertEqual(status, 200, body)
-        self.assertIn("kiwi2 is a linked network of node now", body)
+        self.assertIn("kiwi2 is linked. Nothing is shared yet", body)
+        self.assertIn("kiwi2 has this network&#x27;s own domain", body)          # its alias here, in words
+        self.assertNotIn("share and from in", body)                          # (backlog 97: a file and a command)
         self.assertIn('<h2 class="heading">Send this back to kiwi2</h2>', body)
         got = re.search(r'<a class="adw-btn suggested" href="data:application/yaml;charset=utf-8,([^"]+)" '
                         r'download="node.signed-for-kiwi2.yaml">Download</a>', body)
@@ -135,6 +137,31 @@ class LinkFilesOnThePageTest(StoreBase):
         st, out, _h = self.call("POST", "/api/federation/accept", {"card": link.their_card("kiwi3", endpoint="192.0.2.4",
                                                                                            public_key=link.key(9), mesh="10.78.0.0/16")})
         self.assertEqual((st, out["signed"]), (200, None), out)
+        self.no_leftovers()
+
+    def test_link_network_offers_the_masters_apply(self):
+        """Backlog 97: after Link network the page said "share and from in /…/federation.yaml, then apply the master".
+        Now it says what happened in words, and when the master waits for its apply, its Apply is beside the line that
+        says so: the Apply every machine has on the page (/run, action apply), with its question."""
+        self.network()
+        master = next(h["name"] for h in self.c.fleet_info()["hosts"] if h.get("role") == "master")
+        real = self.c.fleet_info
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: dict(real(fresh=fresh) or {}, changed=[master])):
+            status, body, _c = self.page("/federation/card", {"card": link.their_card(), "csrf": self.csrf()})
+        self.assertEqual(status, 200, body)
+        said = body[body.rindex("<section", 0, body.index("kiwi2 is linked")):]
+        said = said[:said.index("</section>")]                    # (Link network's lines: a group of their own)
+        self.assertIn("%s takes it with its next Apply." % master, said)
+        self.assertRegex(said, r'<form class="adw-f" method="post" action="/run"[^>]*Apply to %s now\?[^>]*>'
+                               r'<input type="hidden" name="csrf" value="[^"]+"><input type="hidden" name="action" value="apply">'
+                               r'<input type="hidden" name="host" value="%s"><button class="adw-btn suggested">Apply</button></form>'
+                               % (master, master))
+        words = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', said)
+        self.assertEqual(words, ["kiwi2 is linked. Nothing is shared yet", "Set what each may reach.",
+                                 "%s takes it with its next Apply." % master])
+        self.assertEqual(link.said_cli_only(words), [])         # no file, folder or command in its lines
+        for gone in ("federation.yaml", "share and from", "apply the master", self.c.fleet_dir):
+            self.assertNotIn(gone, body)
         self.no_leftovers()
 
     def test_the_page_opens_their_link_file(self):

@@ -5432,7 +5432,8 @@ def cmd_control(args):
 
 def control_settings(args, fleet_dir, fleet_name, key=None):
     """`control settings NETWORK`: changed settings on stdin ({"changes": [{host, values, clear}]}, form.doc_changes,
-    secrets among them: never on a command line) to the control node, as its Settings saves them (the control node's
+    secrets among them: never on a command line; a desktop's as {desktop, settings} or {desktop, install}) to the
+    control node, as its Settings saves them (the control node's
     data as the truth, authority.md §1b, step 2); then this copy follows (a pull, tried three times). A refusal is said
     with the field it is about (--porcelain: {saved, done, error, wrong, host, reached, pulled}; `done`: how many of
     the changes' bodies were saved before it) and ends with exit status 1; so does a node that cannot be asked (`reached`
@@ -5444,7 +5445,8 @@ def control_settings(args, fleet_dir, fleet_name, key=None):
     except ValueError:
         raise KiwiError("control settings: the changes as JSON on stdin, {\"changes\": [{\"host\", \"values\", \"clear\"}]}")
     bodies = sent.get("changes") if isinstance(sent, dict) else sent
-    if not isinstance(bodies, list) or not all(isinstance(b, dict) and isinstance(b.get("values") or {}, dict) for b in bodies):
+    if not isinstance(bodies, list) or not all(isinstance(b, dict) and all(isinstance(b.get(k) or {}, dict) for k in (
+            "values", "settings", "install")) for b in bodies):
         raise KiwiError("control settings: the changes as JSON on stdin, {\"changes\": [{\"host\", \"values\", \"clear\"}]}")
     if not controlsync.remote_of(fleet_dir):
         raise util.NamedError("not-joined", "this network's copy belongs to no control node: its settings are saved in %s"
@@ -6550,11 +6552,102 @@ def cmd_enroll(args):
         print(qrmod.text_blocks(text))
 
 
+DESK_SET = ("managed", "killswitch_mode", "rings") + formmod.DESK_INSTALL
+
+
+def desk_values(pairs, password=None):
+    """`desktop set`'s KEY=VALUE words as a desktop's settings ({managed, killswitch_mode, rings}, as PUT
+    /api/desktops/NAME/settings takes them) and its install settings ({system, …, wifi}, as PUT …/install takes them).
+    `managed=yes|no`; `rings=home,away` (empty or none: no Tang server); `network=dhcp` or ADDRESS/PREFIX,GATEWAY[,DNS…];
+    `wifi=NAME` with its password from `password()` (never on a command line; empty keeps the one it has), `wifi=` none;
+    any other empty value puts it back to its default."""
+    settings, install = {}, {}
+    for pair in pairs:
+        k, eq, v = str(pair).partition("=")
+        k, v = k.strip().lower().replace("-", "_"), v.strip()
+        if not eq or not k:
+            raise KiwiError("%r: KEY=VALUE, like managed=yes (%s)" % (pair, ", ".join(DESK_SET)))
+        if k not in DESK_SET:
+            raise KiwiError("a desktop has no setting %s (there is: %s)" % (k, ", ".join(DESK_SET)))
+        if k in settings or k in install:
+            raise KiwiError("%s is given twice" % k)
+        if k == "managed":
+            if v not in ("yes", "no"):
+                raise KiwiError("managed=yes or managed=no")
+            settings[k] = v == "yes"
+        elif k == "killswitch_mode":
+            settings[k] = v
+        elif k == "rings":
+            settings[k] = [r for r in re.split(r"[\s,]+", v) if r and r != "none"]
+        elif k == "network" and v not in ("", "dhcp"):
+            parts = [x for x in re.split(r"[\s,]+", v) if x]
+            if len(parts) < 2:
+                raise KiwiError("network=dhcp, or a static IP address with its default gateway and DNS servers: "
+                                "network=192.168.1.40/24,192.168.1.1,192.168.1.1")
+            install[k] = {"address": parts[0], "gateway": parts[1], "dns": parts[2:]}
+        elif k == "wifi":
+            install[k] = {"ssid": v, "password": password() if password else ""} if v else None
+        else:
+            install[k] = v
+    return settings, install
+
+
+def desk_set(args, fleet, name, have):
+    """`desktop set NETWORK NAME KEY=VALUE…`: a desktop's settings and how it is installed, as its Settings on the control
+    page save them. With a control node it is saved there (PUT /api/desktops/NAME/settings and /install, the node's
+    checks, its audit log), the copy here follows; without one (or KIWI_NO_FORWARD) here, with the same checks."""
+    import yaml
+    from . import controlsync, machtable
+
+    def password():
+        if sys.stdin.isatty():
+            return getpass.getpass("the Wi-Fi's password (empty: the one it has): ")
+        return sys.stdin.readline().rstrip("\n")
+    if not args.values:
+        raise KiwiError("what? kiwi-server desktop set %s %s KEY=VALUE… (%s)" % (typed_path(args.fleet), name, ", ".join(DESK_SET)))
+    settings, install = desk_values(args.values, password)
+    keys = list(settings) + list(install)
+    if to_control_node(fleet.dir):
+        bodies = ([{"desktop": name, "settings": settings}] if settings else []) + \
+                 ([{"desktop": name, "install": install}] if install else [])
+
+        def said(got):
+            if got["saved"]:
+                util.say("%s: saved on the control node: %s" % (name, ", ".join(k.split(": ", 1)[-1] for k in got["saved"])))
+        got = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.settings_api(fleet.dir, bodies), said)
+        if got["error"]:
+            for field, why in sorted((got.get("wrong") or {}).items()):
+                util.warn("%s: %s: %s" % (name, field, why))
+            raise KiwiError(got["error"])
+        return
+    path = os.path.realpath(fleet.path)
+    before = util.read_text(path)
+    data = yaml.safe_load(before) or {}
+    block = dict(have.get(name) or {})
+    if settings:
+        block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=settings.get("managed"),
+                                        mode=settings.get("killswitch_mode"), rings=settings.get("rings"))
+    if install:
+        wifi = install.get("wifi")
+        if wifi and not wifi.get("password"):       # (its name again with no password: the one it has, as on the page)
+            had = (block.get("install") or {}).get("wifi") if isinstance(block.get("install"), dict) else None
+            if isinstance(had, dict) and had.get("ssid") == wifi["ssid"] and had.get("password"):
+                install = dict(install, wifi=dict(wifi, password=had["password"]))
+        block = machtable.desk_install(block, **{k: ({} if k == "wifi" and v is None else v) for k, v in install.items()})
+    text = fleettext.put(before, ["clients", name], block)
+    if text is None:
+        raise KiwiError("the fleet file could not be changed in place: change clients: %s by hand" % name)
+    util.write_text(path, text, 0o600)
+    util.say("%s: %s saved in %s" % (name, ", ".join(keys), shown_path(fleet.path)))
+
+
 def cmd_client(args):
     """People's computers as clients (docs/design/clients.md): listed in the fleet file, each with an
     agent that reports to the control node."""
     import yaml
     from . import clientagent, controlsync
+    if getattr(args, "values", None) and args.action != "set":
+        raise KiwiError("KEY=VALUE goes with set: kiwi-server desktop set %s NAME KEY=VALUE…" % typed_path(args.fleet))
     fleet, roles, ms = load(args, need_roles=args.action in ("policy", "iso"))
     have = clientagent.names(fleet)
     if args.action == "policy":         # its disk's clevis policy, as its profile carries it (the control node asks)
@@ -6633,6 +6726,8 @@ def cmd_client(args):
         return
     if name not in have:
         raise KiwiError("no desktop called %s (kiwi-server desktop list %s)" % (name, typed_path(args.fleet)))
+    if args.action == "set":
+        return desk_set(args, fleet, name, have)
     if args.action == "iso":            # install media: Silverblue, Bluefin or Bluefin-DX, joining at its first start
         from . import clientiso
         import base64
@@ -7447,23 +7542,55 @@ def _lan_groups(fleet):
     return dict(((fleet.defaults.get("lan") or {}).get("groups") or {}))
 
 
-def access_on_node(fleet, name, g, was, in_use, partner=False):
+def access_on_node(fleet, name, g, was, in_use, partner=False, made=None, lan=None):
     """A group's or a linked network's new rules sent to the control node (its Access rules: POST /api/access), when
     the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
-    node's data as the truth). `g`: the whole new state, worked out here as before. False: do it here."""
+    node's data as the truth). `g`: the whole new state, worked out here as before. `made`: a group made new (--new),
+    with the switches given ({flag: True/False/None}): it is made there with what it reaches and those only, as here.
+    `lan`: a LAN group, {subnet, new}: its subnet when it is made or changed (--lan; `was` its rules before). A control
+    node older than this kiwi-server drops a subnet and makes no group with rules of its own: said as such, never as
+    saved (review of #750). False: do it here."""
     from . import controlsync
     if not to_control_node(fleet.dir):
         return False
-    c = {"reach": list(g.get("reach") or [])}
-    if not partner:
+    c, body = {"reach": list(g.get("reach") or [])}, {}
+    if lan is not None:
+        flags = made if made is not None else {"admin": bool(g.get("admin", accessmod.FLAG_DEFAULT["admin"]))}
+        c.update({k: v for k, v in flags.items() if v is not None})
+        if lan.get("new"):
+            body = {"new": name, "new_lan": lan["subnet"]}
+        elif lan.get("subnet") and str(lan["subnet"]) != str((was or {}).get("subnet") or ""):
+            c["subnet"] = lan["subnet"]
+    elif made is not None:
+        c.update({k: bool(v) for k, v in made.items() if v is not None})
+        if g.get("exit"):
+            c["exit"] = g["exit"]
+        body = {"new": name}
+    elif not partner:
         c.update({k: bool(g.get(k, accessmod.FLAG_DEFAULT[k])) for k in accessmod.FLAGS})   # (a key not written: its default)
         if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
             c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
+    what = "%s (%s%s)" % (name, g["subnet"], ", LAN group" if lan is not None else "") if g.get("subnet") else name
+
+    def send():
+        try:
+            out = controlsync.access_api(fleet.dir, dict(body, who={name: c}))
+        except KiwiError as e:
+            # (an older node reads `who` before it makes the new group: it knows no such name)
+            if body.get("new") and "no group or linked network called %s" % name in str(e):
+                raise KiwiError(OLDER_NODE)
+            raise
+        if (body.get("new") or c.get("subnet")) and name not in ((out or {}).get("saved") or []):
+            raise KiwiError(OLDER_NODE)         # (it dropped the subnet it does not know, and said nothing changed)
+        return out
     # (this copy went there first: cmd_access, before it read the rules)
-    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.access_api(fleet.dir, {"who": {name: c}}),
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), send,
                         lambda _out: util.say("%s may reach: %s (saved on the control node; Apply there brings it to the "
-                                              "machines)" % (name, accessmod.words(c["reach"]))), push=False)
+                                              "machines)" % (what, accessmod.words(c["reach"]))), push=False)
     return True
+
+
+OLDER_NODE = "the control node is older than this kiwi-server: update it first (Update network)"
 
 
 def cmd_access(args):
@@ -7476,9 +7603,9 @@ def cmd_access(args):
     changing = args.who and (args.what or args.new or args.add or args.remove or any(v is not None for v in flags.values())
                              or exit_to is not None)
     fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
-    if changing and not (args.new or args.lan) and args.who not in _lan_groups(fleet) and to_control_node(fleet.dir):
-        # the change goes to the control node, worked out from what it has: this copy goes there first (a group made
-        # here with --new is known there then), and is read again
+    if changing and to_control_node(fleet.dir):
+        # the change goes to the control node, worked out from what it has: this copy goes there first, and is read
+        # again (a new group, a LAN group too: made there)
         controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
         fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
     lan = _lan_groups(fleet)
@@ -7551,7 +7678,10 @@ def cmd_access(args):
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
                                partners=list(partners), exit=exit_to, masters=in_use)
-        if not args.new and access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use):
+        made = flags if args.new and args.who not in groups else None       # (--new of a group there is: a change of it)
+        if access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use, made=made):
+            if made is not None:
+                util.say("a device is added to it with: kiwi-server device add %s <device> --group %s" % (typed_path(fleet.path), args.who))
             return
         pages = lambda m: ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]      # noqa: E731
         touched = {m["name"] for m in found if not m["master"] and
@@ -7622,6 +7752,7 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
     new = args.who not in lan
     if new and not args.lan:
         raise KiwiError("no group called %s; a new LAN group: --new --lan 192.168.20.0/24" % args.who)
+    had = dict(lan.get(args.who) or {})
     if new:
         lan = dict(lan, **{args.who: {"subnet": args.lan, "reach": []}})
     elif args.lan:
@@ -7630,9 +7761,14 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
                                add=what if args.add else (), remove=what if args.remove else (), flags={"admin": flags.get("admin")},
                                partners=list(partners))
     g = changed[args.who]
-    bad = accessmod.lan_problems(changed, mesh, list(groups))
-    if bad:
-        raise KiwiError(bad[0])
+    # every range the network uses besides its sites' LANs (backlog 98): the VPN groups, the masters' ranges, the linked
+    # networks', the Docker subnets; the same check for the control page and Kiwi (POST /api/access runs this command)
+    bad = accessmod.lan_problems(changed, mesh, list(groups), fleet.ranges_in_use())
+    if bad:                 # (of the group named here: said without its place in the fleet file)
+        raise KiwiError(re.sub(r"^lan\.groups\.%s: " % re.escape(args.who), "", bad[0]))
+    if access_on_node(fleet, args.who, g, had, [], made={"admin": flags.get("admin")} if new else None,
+                      lan={"subnet": args.lan or "", "new": new}):
+        return
     path = os.path.realpath(fleet.path)
     before = util.read_text(path)
     doc = formmod.Doc.parse(before)
@@ -8326,6 +8462,30 @@ def link_on_node(fleet, card_path, them, name):
     return str(out.get("network") or "") or them
 
 
+def invite_on_node(args):
+    """This network's link file made by the control node (POST /api/federation/invite, as Download link file on its
+    page), when the network has one and this is not it: from the node's data (its master's link key, its CA), not from
+    this copy, which makes nothing here then (no CA of its own). This copy goes there first, as before a change; nothing
+    changes there, so nothing comes back. Written where --invite says, as here. False: made here."""
+    import yaml
+    from . import controlsync
+    fleet, _roles, _ms = load(args)
+    if not to_control_node(fleet.dir):
+        return False
+    controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
+    card = controlsync.link_invite_api(fleet.dir)
+    try:
+        name = (yaml.safe_load(card) or {}).get("name")
+    except (yaml.YAMLError, AttributeError):
+        name = None
+    if not name:
+        raise KiwiError("the control node's link file could not be read")
+    util.write_text(args.invite, card if card.endswith("\n") else card + "\n", 0o644)
+    util.say("%s's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK --accept %s"
+             % (name, args.invite, os.path.basename(args.invite)))
+    return True
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -8336,6 +8496,8 @@ def cmd_federate(args):
     if args.invite or args.accept:
         if args.other:
             raise KiwiError("--invite and --accept take one fleet file: the other network is the link file")
+        if args.invite and not args.accept and invite_on_node(args):
+            return
         import yaml
         fleet, name, entry = _federation_side(args, args.fleet)
         if args.accept:
@@ -9971,9 +10133,14 @@ def build_parser():
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")
     s.add_argument("--update", action="store_true", help="afterwards, restart the containers a newer container image came for (kiwi-stack update)")
     s = sub("desktop", cmd_client, aliases=["client"])
-    s.add_argument("action", choices=["add", "invite", "install", "iso", "list", "remove", "policy"])
+    s.add_argument("action", choices=["add", "invite", "install", "iso", "list", "remove", "policy", "set"])
     s.add_argument("fleet", metavar="network")
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
+    s.add_argument("values", nargs="*", metavar="KEY=VALUE",
+                   help="set: its settings, as its Settings on the control page: managed=yes|no, killswitch_mode=full|network|off, "
+                        "rings=home,away, and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
+                        "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
+                        "an empty value puts it back to its default")
     s.add_argument("--here", action="store_true", help="install: on this computer (sudo asks for its password)")
     s.add_argument("--vpn", action="store_true", help="add: on the VPN too; its profile sets the VPN connection up")
     s.add_argument("--full", action="store_true", help="add --vpn: full tunnel, everything through the VPN (without: split tunnel, only the network)")

@@ -946,15 +946,65 @@ def _at(block, path):
     return block
 
 
+# a desktop's install settings as PUT /api/desktops/NAME/install takes them (machtable.desk_install)
+DESK_INSTALL = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key")
+
+
+def _desktop_bodies(name, a, b):
+    """One desktop's changes (its block under `clients:` as read, `a`, and as now, `b`) as its Settings on the control
+    page save them: ([{desktop, settings, paths}, {desktop, install, paths}], the keys they cannot say). `settings` as
+    PUT /api/desktops/NAME/settings takes them (managed, killswitch_mode, rings: machtable.desk_settings), `install` as
+    PUT /api/desktops/NAME/install ("" back to its default, a Wi-Fi taken away null). A settings body may be empty: the
+    node drops what no longer counts (killswitch_modes; a kill switch's mode with managed off) with any of them."""
+    a = a if isinstance(a, dict) else {}
+    b = b if isinstance(b, dict) else {}
+    settings, paths, inst, rest = {}, [], {}, []
+    managed = b.get("kind") == "managed"
+    for k in sorted(set(a) | set(b)):
+        if a.get(k) == b.get(k):
+            continue
+        if k == "kind" and b.get(k) in (None, "managed"):
+            settings["managed"] = managed
+        elif k == "killswitch_mode" and managed:
+            settings["killswitch_mode"] = str(b.get(k) or "full")
+        elif k in ("killswitch_mode", "killswitch_modes") and k not in b:
+            pass                # (gone: the node drops it too)
+        elif k == "unlock" and isinstance(b.get(k, {}), dict) and isinstance(a.get(k, {}), dict) \
+                and isinstance((b.get(k) or {}).get("rings") or [], list) \
+                and {x: y for x, y in (a.get(k) or {}).items() if x != "rings"} == {x: y for x, y in (b.get(k) or {}).items() if x != "rings"}:
+            settings["rings"] = [str(r) for r in (b.get(k) or {}).get("rings") or []]
+        elif k == "install" and isinstance(a.get(k, {}), dict) and isinstance(b.get(k, {}), dict):
+            ia, ib = a.get(k) or {}, b.get(k) or {}
+            for key in sorted(set(ia) | set(ib)):
+                if ia.get(key) == ib.get(key):
+                    continue
+                if key not in DESK_INSTALL:
+                    rest.append("install.%s" % key)
+                else:
+                    inst[key] = copy.deepcopy(ib[key]) if ib.get(key) is not None else (None if key == "wifi" else "")
+            continue
+        else:
+            rest.append(k)
+            continue
+        paths.append([k])
+    bodies = []
+    if paths:
+        bodies.append({"desktop": name, "settings": settings, "paths": paths})
+    if inst:
+        bodies.append({"desktop": name, "install": inst, "paths": [["install"]]})
+    return bodies, rest
+
+
 def doc_changes(schema, targets, old, new):
     """What a person changed in a copy of the fleet document (`old`: as it was read, `new`: as it is now) as the
     settings API takes it (POST /api/settings, the control page's Settings; authority.md §1b, step 2): ([{host, values,
-    clear, paths}], rest), the defaults first. Only what differs, field by field as the form names it: a value taken
-    away is "" (what every machine has), a secret taken away is in `clear`. `rest`: what the API cannot say ("papaya:
-    vps", "clients", "lime: added", a list emptied where the machine would otherwise inherit one); a copy with any of
-    it is written as a whole, as before."""
+    clear, paths}], rest), the defaults first, then the desktops' settings ({desktop, settings or install, paths}: their
+    own API, _desktop_bodies). Only what differs, field by field as the form names it: a value taken away is "" (what
+    every machine has), a secret taken away is in `clear`. `rest`: what the API cannot say ("papaya: vps", "lime:
+    added", "desktop desk: apps", a list emptied where the machine would otherwise inherit one); a copy with any of it
+    is written as a whole, as before."""
     old, new = copy.deepcopy(old or {}), copy.deepcopy(new or {})
-    rest = sorted(k for k in set(old) | set(new) if k not in ("defaults", "hosts") and old.get(k) != new.get(k))
+    rest = sorted(k for k in set(old) | set(new) if k not in ("defaults", "hosts", "clients") and old.get(k) != new.get(k))
     was, now = old.get("hosts") or {}, new.get("hosts") or {}
     # (a machine the app was only asked about has an empty block: nothing was added)
     rest += ["%s: added" % h for h in now if h not in was and now[h] not in (None, {})]
@@ -990,6 +1040,19 @@ def doc_changes(schema, targets, old, new):
         found = {p: v for p, v in found.items() if p not in left}
         rest += ["%s: %s" % (host or "defaults", ".".join(str(x) for x in p)) for p in left]
         bodies += _bodies(host, found, fields, before, gone)
+    ca, cb = old.get("clients"), new.get("clients")
+    if ca != cb:
+        if not isinstance(ca or {}, dict) or not isinstance(cb or {}, dict):
+            rest.append("clients")
+        else:
+            ca, cb = ca or {}, cb or {}
+            # (a desktop is added and removed by its own commands, which go to the control node themselves)
+            rest += ["desktop %s: added" % n for n in cb if n not in ca]
+            rest += ["desktop %s: removed" % n for n in ca if n not in cb]
+            for n in [n for n in cb if n in ca]:
+                got, left = _desktop_bodies(n, ca[n], cb[n])
+                bodies += got
+                rest += ["desktop %s: %s" % (n, k) for k in left]
     return bodies, rest
 
 
@@ -1000,9 +1063,16 @@ def advance(base, new, bodies, dropped=True):
     control node saved."""
     base = copy.deepcopy(base or {})
     for b in bodies:
-        scope = (base.setdefault("defaults", {}) if not b.get("host") else
-                 base.setdefault("hosts", {}).setdefault(b["host"], {}))
-        there = new.get("defaults") if not b.get("host") else (new.get("hosts") or {}).get(b["host"])
+        if b.get("desktop"):            # (a desktop's block under clients:)
+            if not isinstance(base.get("clients"), dict):
+                base["clients"] = {}
+            if not isinstance(base["clients"].get(b["desktop"]), dict):
+                base["clients"][b["desktop"]] = {}
+            scope, there = base["clients"][b["desktop"]], (new.get("clients") or {}).get(b["desktop"])
+        else:
+            scope = (base.setdefault("defaults", {}) if not b.get("host") else
+                     base.setdefault("hosts", {}).setdefault(b["host"], {}))
+            there = new.get("defaults") if not b.get("host") else (new.get("hosts") or {}).get(b["host"])
         for p in list(b.get("paths") or []) + list(b.get("dropped") or [] if dropped else []):
             value, d = _at(there, p), scope
             for k in p[:-1]:

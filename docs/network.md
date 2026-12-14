@@ -433,6 +433,12 @@ The change is in the fleet file (`vpn-server.groups`); the lines around it and
 their comments stay. It reaches the machines with the next apply: the master
 always, and a node when single services of it are named. The command says which.
 
+When the network has a control node, `access` on your computer makes the change
+there, as *Access rules* on its control page does. This also holds for a new group
+and for the LAN groups below. Your computer's copy of the network data then takes the
+change from the control node. When the control node does not answer, nothing is
+changed and the command says why.
+
 Two places enforce it. The master's firewall lets through what is given and
 drops the rest. All services of a node share one address and port, so the node's
 reverse proxy does the rest: it refuses a group the services it was not given,
@@ -498,7 +504,14 @@ the names the group was not given, and its firewall (the nftables table
 what it routes from the home LAN into the VPN. DNS, DHCP and ping stay open
 to everyone. A LAN group has the admin switch, but not the VPN group's
 *Reach other devices* or "the Internet": the home's router decides those. Apply the
-nodes after a change. On the control page and in Kiwi Server, a new group that is given
+nodes after a change.
+
+A LAN group's subnet is a piece of a site's LAN, or all of it. It may not overlap any
+other range the network uses: a VPN group, the VPN subnet of each master and its range
+for devices in no group, a linked network's VPN subnet and groups, a machine's Docker
+subnet or Docker's default bridge (172.17.0.0/16). `access`, the control page and Kiwi
+refuse such a subnet and say what it collides with ("172.17.5.0/24 overlaps Docker's
+default bridge (172.17.0.0/16)"); `validate` warns about one that was there before. On the control page and in Kiwi Server, a new group that is given
 a subnet is a LAN group. Plans for VLANs on the machines
 themselves: [design/lans.md](design/lans.md).
 
@@ -648,6 +661,9 @@ kiwi-server federate ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this fil
 kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
 kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
+
+When the network has a control node, `--invite` writes the link file that the control
+node makes from its own data, the same file as *Download link file* on its control page.
 
 A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
 node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and

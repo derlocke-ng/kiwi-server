@@ -591,6 +591,22 @@ instead of the command. `install --here` puts the machine agent on the computer 
 it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.
 
+`client set` changes what the desktop's *Settings* tab changes, with the same checks:
+
+```bash
+kiwi-server client set fleet.yaml office-1 managed=yes killswitch_mode=network rings=home
+kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
+```
+
+The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
+managed desktop only) and `rings` (its Tang servers, separated by commas; empty for none). How
+it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
+`own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
+commas), `wifi` and `admin_key`. An empty value puts a setting back to its default. `wifi=NAME`
+reads the Wi-Fi's password from standard input, or asks for it in a terminal, so that it never
+stands on a command line. With a control node, the change is saved there and your computer's
+copy takes it from there.
+
 **Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
 put there: its VPN connection, the network's CA certificate, its disk's Clevis binding to the
 Tang servers, and the machine agent itself.

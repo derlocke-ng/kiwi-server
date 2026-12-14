@@ -415,8 +415,8 @@ def with_network(words, parser, said=None):
         if os.path.isdir(named) and os.path.isfile(os.path.join(named, "fleet.yaml")):
             return words[:pos[slot]] + [os.path.join(named, "fleet.yaml")] + words[pos[slot] + 1:]
         return words
-    if optional and default_network() == (None, []) and not os.path.isfile("fleet.yaml"):
-        return words                    # build, sources: their own word on what they need
+    if optional and default_network() == (None, []):
+        return words                    # build, sources: their own word on what they need (no guess either way)
     path, why = resolve(cmd)
     print("network: %s (%s)" % (where(path), why), file=sys.stderr, flush=True)
     said = said or " ".join([cmd] + [words[i] for i in pos[:slot]])     # (secrets forget, vps install)

@@ -474,6 +474,15 @@ class TestTheDefaultIsNeverSilent(Home):
         os.chdir(os.path.dirname(default))                                      # the default's own folder: fine
         self.assertEqual(self.said("status")[0], ["status", default])
 
+    def test_build_and_sources_keep_their_own_word_in_a_networks_folder(self):
+        """With no default anywhere, `build` and `sources` say themselves what they need (build: the starter stick),
+        also in a folder that holds a fleet.yaml (tests/cli.sh): no network is put in, none is guessed."""
+        other = self.network("kiwi2")
+        os.chdir(os.path.dirname(other))
+        with mock.patch.object(front, "default_network", lambda: (None, [])):
+            self.assertEqual(self.said("build")[0], ["build"])
+            self.assertEqual(self.said("sources")[0], ["sources"])
+
     def test_an_unset_variable_in_a_script_reaches_no_machine(self):
         self.network()
         got, err = self.said("remove", "m1")                                    # kiwi-server remove $NET m1, NET unset

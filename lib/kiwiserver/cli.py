@@ -8299,6 +8299,30 @@ def link_on_node(fleet, card_path, them, name):
     return str(out.get("network") or "") or them
 
 
+def invite_on_node(args):
+    """This network's link file made by the control node (POST /api/federation/invite, as Download link file on its
+    page), when the network has one and this is not it: from the node's data (its master's link key, its CA), not from
+    this copy, which makes nothing here then (no CA of its own). This copy goes there first, as before a change; nothing
+    changes there, so nothing comes back. Written where --invite says, as here. False: made here."""
+    import yaml
+    from . import controlsync
+    fleet, _roles, _ms = load(args)
+    if not to_control_node(fleet.dir):
+        return False
+    controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
+    card = controlsync.link_invite_api(fleet.dir)
+    try:
+        name = (yaml.safe_load(card) or {}).get("name")
+    except (yaml.YAMLError, AttributeError):
+        name = None
+    if not name:
+        raise KiwiError("the control node's link file could not be read")
+    util.write_text(args.invite, card if card.endswith("\n") else card + "\n", 0o644)
+    util.say("%s's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK --accept %s"
+             % (name, args.invite, os.path.basename(args.invite)))
+    return True
+
+
 def cmd_federate(args):
     """Link two networks this computer holds both fleets of: each master's link key, address,
     mesh and DNS into the other's federation.yaml. What each shares stays empty until written.
@@ -8309,6 +8333,8 @@ def cmd_federate(args):
     if args.invite or args.accept:
         if args.other:
             raise KiwiError("--invite and --accept take one fleet file: the other network is the link file")
+        if args.invite and not args.accept and invite_on_node(args):
+            return
         import yaml
         fleet, name, entry = _federation_side(args, args.fleet)
         if args.accept:

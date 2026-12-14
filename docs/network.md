@@ -655,6 +655,9 @@ kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it;
 kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
 
+When the network has a control node, `--invite` writes the link file that the control
+node makes from its own data, the same file as *Download link file* on its control page.
+
 A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
 node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and
 on your computers alike. Once linked, the name stays: `federation.yaml` keeps it with each

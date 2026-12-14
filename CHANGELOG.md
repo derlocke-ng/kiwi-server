@@ -25,6 +25,9 @@
   new group is made there with what it reaches and the switches named (POST /api/access takes the new group's own rules
   in `who`), a LAN group is made or changed there (its subnet too: `subnet`), and this copy follows. Kiwi Server's
   Access rules run the same command. A control node that does not answer: nothing is changed here.
+- **`link --invite` writes the link file the control node makes** (backlog 5, step 2), when the network has one (POST
+  /api/federation/invite, *Download link file* on its page): from its data, not this copy's, and no CA is made here.
+  The file and the line said are as before; Kiwi Server's *Download link file* runs the same command.
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

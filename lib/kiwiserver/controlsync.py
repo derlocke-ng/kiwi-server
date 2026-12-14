@@ -372,6 +372,22 @@ def link_accept_api(fleet_dir, card, key=None):
     return out
 
 
+def link_invite_api(fleet_dir, key=None):
+    """This network's link file, made by the control node as its *Download link file* does (POST
+    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). Its text; nothing changes."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/federation/invite", {})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or download the link file on "
+                        "its control page (Linked networks)")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    card = (out or {}).get("card")
+    if not isinstance(card, str) or not card.strip():
+        raise KiwiError("the control node gave no link file")
+    return card
+
+
 def api_for(fleet_dir, key=None, timeout=None):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60)."""

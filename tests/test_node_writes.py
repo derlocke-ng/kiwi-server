@@ -16,7 +16,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_kiwiserver import Base, write  # noqa: E402
-from kiwiserver import access as accessmod, cli, controlsync, util  # noqa: E402
+from kiwiserver import access as accessmod, cli, controlsync, federation as fedmod, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 SILENT = KiwiError("the control node at control.x does not answer: timed out")
@@ -166,6 +166,45 @@ class TestAccessOnTheNode(NodeBase):
                 self.assertEqual(self.run_cli("access", self.here, *argv)[0], 0)
         self.assertEqual(self.steps, [])
         self.assertEqual(yaml.safe_load(util.read_text(self.copy)), yaml.safe_load(util.read_text(self.here)))
+
+
+class TestLinkInviteOnTheNode(NodeBase):
+    """`link --invite` writes the link file the control node makes (POST /api/federation/invite, Download link file):
+    from its data, not this copy's; the person gets the file and the line as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.network("copy")
+        self.out = os.path.join(self.tmp, "mine.card.yaml")
+        self.card = fedmod.card_text("kiwi", {"endpoint": "vpn.example.org", "public_key": "A" * 43 + "=", "mesh": "10.8.0.0/16",
+                                              "domain": "home", "dns": "10.8.0.1", "groups": {"guests": "10.8.1.0/24"}})
+
+    def test_the_link_file_comes_from_the_control_node(self):
+        before = util.read_text(self.copy)
+        with mock.patch.object(controlsync, "link_invite_api", lambda d, key=None: self.steps.append("invite") or self.card):
+            rc, out, err = self.run_cli("link", self.copy, "--invite", self.out)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(util.read_text(self.out), self.card)
+        self.assertIn("kiwi's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK "
+                      "--accept mine.card.yaml" % self.out, out + err)
+        self.assertEqual(self.steps, ["push", "invite"])          # nothing changes there: nothing to pull
+        self.assertEqual(util.read_text(self.copy), before)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.copy), "secrets", "ca")))    # no CA made here
+
+    def test_a_control_node_that_does_not_answer_writes_nothing(self):
+        with mock.patch.object(controlsync, "link_invite_api", mock.Mock(side_effect=SILENT)):
+            rc, _out, err = self.run_cli("link", self.copy, "--invite", self.out)
+        self.assertEqual(rc, 1)
+        self.assertIn("does not answer", err)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_kiwi_no_forward_makes_it_here(self):
+        os.environ["KIWI_NO_FORWARD"] = "1"
+        with mock.patch.object(controlsync, "link_invite_api", mock.Mock(side_effect=AssertionError("asked"))):
+            rc, _out, err = self.run_cli("link", self.copy, "--invite", self.out)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(yaml.safe_load(util.read_text(self.out))["federation"], 1)
+        self.assertEqual(self.steps, [])
 
 
 if __name__ == "__main__":

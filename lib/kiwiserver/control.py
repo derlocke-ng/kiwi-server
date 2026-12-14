@@ -338,10 +338,21 @@ def link_said(lines, card, partners, info, places=()):
         return kept, []
     first = ("%s is linked; what is shared with it stays." % network if (partners.get(network) or {}).get("share")
              else "%s is linked. Nothing is shared yet: set what each may reach." % network)
-    masters = [h["name"] for h in info.get("hosts") or [] if h.get("role") == "master" and not h.get("standby_of")]
-    apply = [m for m in masters if m in (info.get("changed") or [])]
+    apply = linked_apply(info, {})
     last = ["%s takes it with its next Apply." % " and ".join(apply)] if apply else []
     return [first] + kept + last, apply
+
+
+def linked_apply(info, partners):
+    """The machines whose Apply brings a change of Linked networks to them, as link_said offers the master's: the master,
+    then the machines something is shared of with a linked network (`partners`' share: a machine, machine:port or
+    service.machine), only those whose Apply waits (`info`'s changed; a machine not applied yet takes it with its
+    first). `info`: the listing (`list --porcelain`)."""
+    hosts = [h for h in info.get("hosts") or [] if not h.get("standby_of")]
+    shared = {str(e).split(":")[0].split(".")[-1] for p in (partners or {}).values() for e in (p or {}).get("share") or []}
+    waits = set(info.get("changed") or [])
+    return [h["name"] for h in hosts if h.get("role") == "master" and h["name"] in waits] + \
+        [h["name"] for h in hosts if h.get("role") != "master" and h["name"] in shared and h["name"] in waits]
 
 
 class Control:
@@ -879,7 +890,7 @@ class Control:
         if "fleet.yaml" in found:
             return "fleet.yaml"
         if len(found) != 1:
-            raise KiwiError("this network backup holds %s: `kiwi-server restore` on a computer opens it"
+            raise KiwiError("this network backup holds %s: Kiwi Server opens it on a computer (Restore network)"
                             % ("no fleet file" if not found else "%d fleet files (%s)" % (len(found), ", ".join(found))))
         return found[0]
 
@@ -2903,30 +2914,47 @@ class Control:
 
     # ---- linked networks (federation.yaml): what each may reach, and the way out -------
     def federation(self):
-        """The partners as federation.yaml has them: {name: entry}. Linking a network needs
-        both fleets, so it stays with the computer that holds them (`kiwi-server federate`)."""
+        """The partners as federation.yaml has them: {name: entry}. What is wrong in it is said of the linked networks,
+        never with the file's path (_of_links)."""
         from . import federation as fedmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        return fedmod.partners(self.fleet_dir)
+        try:
+            return fedmod.partners(self.fleet_dir)
+        except KiwiError as e:
+            raise self._of_links(e) from None
+
+    def linked_apply(self, partners=None):
+        """The machines whose Apply brings a change of Linked networks to them, those whose Apply waits (linked_apply)."""
+        return linked_apply(self.fleet_info() or {}, self.federation() if partners is None else partners)
+
+    def _of_links(self, e):
+        """A message about federation.yaml as the page and Kiwi say it: of the linked networks, not of the file they
+        are kept in (the owner: people get words, never a file to open)."""
+        from . import federation as fedmod
+        text = str(e)
+        for path in sorted({self._fleet_file(fedmod.FILE), os.path.realpath(self._fleet_file(fedmod.FILE))}, key=len, reverse=True):
+            text = text.replace(path + ": ", "")
+        return KiwiError(text)
 
     def partner_cas(self):
-        """{partner: {offered, why, mark, pem}}: whether this network's devices may import each
-        linked network's CA (federation.ca_offer); pem only when they may."""
+        """{partner: {offered, why, mark, pem, missing}}: whether this network's devices may import each
+        linked network's CA (federation.ca_offer, in the page's words); pem only when they may; missing: its link file
+        brought none (taking their link file again brings it: Linked networks offers it)."""
         from . import certs
         from . import federation as fedmod
         own = (self.fleet_info() or {}).get("domain") or ""
         out = {}
         for name, p in self.federation().items():
             try:
-                ok, why = fedmod.ca_offer(p, own, certs.ca_permitted(p["ca"]) if p.get("ca") else [])
+                ok, why = fedmod.ca_offer(p, own, certs.ca_permitted(p["ca"]) if p.get("ca") else [], side="page")
             except KiwiError as e:
                 ok, why = False, "its CA could not be read: %s" % e
             pem = str(p.get("ca") or "") if ok else ""
             # its fingerprint as an invite of that network ends with (32 hex digits, 8 from older releases): for people
             # to compare. Not what the CA is trusted by (it came over the link itself), so a reader that compares it
             # may take an older node's 8; only an invite's mark must be long (util.CA_MARK_DIGITS)
-            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem)}
+            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem), "missing": not p.get("ca")}
         return out
 
     def federation_card(self):
@@ -2941,8 +2969,9 @@ class Control:
             path = os.path.join(tmp, "card.yaml")
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
-            if r.returncode or not os.path.isfile(path):
-                raise KiwiError((r.stderr.strip().splitlines() or ["the link file could not be made"])[-1].replace("error: ", ""))
+            if r.returncode or not os.path.isfile(path):        # (in words: a command it names is the command line's)
+                raise KiwiError(util.without_command((r.stderr.strip().splitlines() or ["the link file could not be made"])[-1]
+                                                     .replace("error: ", "")))
             return util.read_text(path)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -2969,9 +2998,9 @@ class Control:
                 util.write_text(path, text if text.endswith("\n") else text + "\n", 0o600)
                 r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--accept", path], capture_output=True, text=True,
                                    stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
-                if r.returncode:        # (said of the pasted text, not of the file it was put in for the command)
-                    raise KiwiError((r.stderr.strip().splitlines() or ["the link file was not taken"])[-1]
-                                    .replace("error: ", "").replace(path + ": ", ""))
+                if r.returncode:        # (said of the pasted text, not of the file it was put in for the command; in words)
+                    raise self._of_links(util.without_command((r.stderr.strip().splitlines() or ["the link file was not taken"])[-1]
+                                                              .replace("error: ", "").replace(path + ": ", "")))
                 # a line about a file the command wrote beside the pasted one names a folder that goes now: left out
                 # (this network's own link file is Download link file's)
                 said = [x.lstrip(": ").strip() for x in r.stdout.splitlines() if x.strip() and tmp not in x]
@@ -3049,9 +3078,9 @@ class Control:
             util.write_text(path, fedmod.dump(data), 0o644)
             try:
                 fedmod.partners(self.fleet_dir)
-            except KiwiError:
+            except KiwiError as e:
                 util.write_text(path, before, 0o644)
-                raise
+                raise self._of_links(e) from None
             self.save_fleet()
         self.audit(user, "linked networks changed", partners=sorted(changes))
         self.fleet_info(fresh=True)

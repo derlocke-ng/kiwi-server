@@ -117,7 +117,7 @@ class TestInviteMark(unittest.TestCase):
         from kiwiserver import certs, control as controlmod, federation as fedmod
         node = types.SimpleNamespace(fleet_info=lambda: {"domain": "home"}, federation=lambda: {"kiwi2": {"ca": REAL}})
         with mock.patch.object(certs, "ca_permitted", lambda pem: ["kiwi2"]), \
-                mock.patch.object(fedmod, "ca_offer", lambda p, own, permitted: (True, "its names only")):
+                mock.patch.object(fedmod, "ca_offer", lambda p, own, permitted, **_kw: (True, "its names only")):
             self.assertEqual(controlmod.Control.partner_cas(node)["kiwi2"]["mark"], sha(REAL)[:32])
 
 

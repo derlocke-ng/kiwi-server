@@ -409,8 +409,9 @@ def send_changes(cli, doc, schema, targets, wait=None):
     """A save, when the network has a control node: what the person changed (doc.base -> doc.data, form.doc_changes)
     goes there as its Settings' changes (`control settings`, POST /api/settings), and this copy follows. ("file", why):
     into the file here, as without a control node (none, a change its settings cannot say, or it could not be asked;
-    the next sync takes it there). ("node", answer): {saved, error, wrong, host, pulled}; an error there is a refusal.
-    `wait(ask)`: how the window waits for the control node (wait_for); the changes are read before, on its thread."""
+    the next sync takes it there). ("node", answer): {saved, done, error, wrong, host, pulled, bodies}; an error there
+    is a refusal, or a failure after `done` of the `bodies` were saved. `wait(ask)`: how the window waits for the
+    control node (wait_for); the changes are read before, on its thread."""
     from kiwiserver import form as formmod
     if not doc.path or not to_control_node(doc.dir):
         return "file", ""
@@ -418,10 +419,11 @@ def send_changes(cli, doc, schema, targets, wait=None):
     if rest:
         return "file", "the control node's settings cannot say %s" % ", ".join(rest[:3])
     if not bodies:
-        return "node", {"saved": [], "error": "", "wrong": {}, "host": "", "pulled": False}
+        return "node", {"saved": [], "done": 0, "error": "", "wrong": {}, "host": "", "pulled": False, "bodies": []}
 
     def ask():
-        return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps({"changes": bodies}))
+        return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps(
+            {"changes": [{k: v for k, v in b.items() if k not in ("paths", "dropped")} for b in bodies]}))     # (for advance())
     rc, out, err = wait(ask) if wait else ask()
     try:
         got = json.loads(out)
@@ -431,7 +433,7 @@ def send_changes(cli, doc, schema, targets, wait=None):
         return "file", ((err or out).strip().replace("error: ", "").splitlines() or ["no answer"])[-1]
     if got["error"] and not got.get("reached", True):
         return "file", got["error"]
-    return "node", got
+    return "node", dict(got, bodies=bodies)
 
 
 def wait_for(work):
@@ -8226,10 +8228,33 @@ class Window(Adw.ApplicationWindow):
                 self.append_log("save: %s: saved here, the next sync takes it there\n" % got)
                 got = ""
             return "file", got
+        from kiwiserver import form as formmod
+        done = got.get("done") or 0
+        if done and not got.get("pulled"):
+            # the control node has it, the pull did not come: the file here gets what it saved too, on the file as it is
+            # now (a pull while this copy was changed may have brought more), for what reads it next (install media, an
+            # apply); the next sync finds both sides alike
+            try:
+                keep = FleetDoc(path)
+                keep.data = formmod.advance(keep.data, sent, got["bodies"][:done], dropped=False)
+                keep.save()
+                self.keep_passwords()
+            except (OSError, ValueError, yaml.YAMLError) as e:
+                self.append_log("save: saved on the control node, not here yet: %s\n" % e)
         if self.doc is not doc:             # (another network opened meanwhile: saved there all the same)
             return "node", True
         if got.get("error"):
-            self.toast(got["error"] if got["error"].startswith("Not saved") else "Not saved: %s" % got["error"], "bad")
+            no = got["error"] if got["error"].startswith("Not saved") else "Not saved: %s" % got["error"]
+            if done:                        # part of it is there: the next save sends only the rest
+                doc.base = formmod.advance(doc.base, sent, got["bodies"][:done])
+                doc.dirty = doc.data != doc.base
+                now = time.time()
+                for b in got["bodies"][:done]:
+                    if b.get("host"):
+                        self.saved_at[b["host"]] = now
+                self.mark_dirty()
+            self.toast("%s%s" % ("Saved on the control node: %s. " % ", ".join(got.get("saved") or []) if done and got.get("saved")
+                                 else "", no), "bad")
             if got.get("wrong"):
                 self.show_wrong(got.get("host") or "defaults", got["wrong"])
             return "node", False
@@ -8241,8 +8266,6 @@ class Window(Adw.ApplicationWindow):
             self.mark_dirty()
             self.poll()
         self.toast(said or ("Saved on the control node" if got.get("saved") else "Nothing changed"), "ok")
-        if got.get("saved") and not got.get("pulled"):
-            self.append_log("save: this copy follows the control node with the next sync\n")
         return "node", True
 
     def show_wrong(self, scope, wrong):
@@ -8936,6 +8959,9 @@ class Window(Adw.ApplicationWindow):
             return
         if self.writing():
             self.toast("The fleet file is being changed (%s). Try again when that is done." % self.writing())
+            return
+        if self.saving:
+            self.toast("Saving on the control node…")
             return
         now = list(self.doc.get(host, ("quiet",)) or [])
         if key in now:

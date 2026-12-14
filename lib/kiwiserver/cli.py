@@ -5353,8 +5353,9 @@ def control_settings(args, fleet_dir, fleet_name, key=None):
     """`control settings NETWORK`: changed settings on stdin ({"changes": [{host, values, clear}]}, form.doc_changes,
     secrets among them: never on a command line) to the control node, as its Settings saves them (the control node's
     data as the truth, authority.md §1b, step 2); then this copy follows. A refusal is said with the field it is about
-    (--porcelain: {saved, error, wrong, host, pulled}) and ends with exit status 1; so does a node that cannot be asked
-    (`reached` false: nothing was changed by this command)."""
+    (--porcelain: {saved, done, error, wrong, host, reached, pulled}; `done`: how many of the changes' bodies were
+    saved before it) and ends with exit status 1; so does a node that cannot be asked (`reached` false: nothing was
+    changed by this command)."""
     from . import controlsync
     try:
         sent = json.loads(sys.stdin.read() or "{}")
@@ -5371,13 +5372,15 @@ def control_settings(args, fleet_dir, fleet_name, key=None):
     except KiwiError as e:
         if not args.porcelain:
             raise
-        got = {"saved": [], "error": str(e), "wrong": {}, "host": "", "reached": False}
+        got = {"saved": [], "done": 0, "error": str(e), "wrong": {}, "host": "", "reached": False}
     # this copy follows: after a change there, or when there was none to make (it may be behind the node)
-    got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key) if got["saved"] or not got["error"] else False
+    got["pulled"] = controlsync.pull_after(fleet_dir, fleet_name, key=key) if got.get("done") or not got["error"] else False
     if args.porcelain:
         print(json.dumps(got))
     else:
-        if got["saved"]:
+        if got["saved"] and got["error"]:
+            util.say("saved on the control node before that: %s" % ", ".join(got["saved"]))
+        elif got["saved"]:
             util.say("saved on the control node: %s" % ", ".join(got["saved"]))
         elif not got["error"]:
             util.say("nothing changed: the control node has these settings already")

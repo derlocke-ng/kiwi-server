@@ -5,9 +5,11 @@
 - **Kiwi Server's Save sends changes to the control node, not its file** (backlog 5, step 2), when the network has one:
   what was changed since the network was read goes there field by field, as the control page's Settings saves it
   (form.doc_changes, the new `kiwi-server control settings`, POST /api/settings), and this copy follows. Muting a
-  warning goes there too. A refused setting is opened and marked with why. What those settings cannot say (a desktop's
-  settings, a machine removed before saving) and a save while the control node does not answer are saved here, as
-  before. Without a control node nothing changes.
+  warning goes there too. A refused setting is opened and marked with why; what the node took before it is said and not
+  sent again. What those settings cannot say (a desktop's settings, a machine removed before saving, a list emptied
+  where the machine would otherwise take the defaults') and a save while the control node does not answer at all are
+  saved here, as before; a save the node took while its copy did not come back is written here too. Without a control
+  node nothing changes.
 - **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file

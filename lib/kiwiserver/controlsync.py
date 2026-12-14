@@ -530,22 +530,30 @@ def access_api(fleet_dir, body, key=None):
 def settings_api(fleet_dir, bodies, key=None):
     """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
     clear}, one after the other, as form.doc_changes made them): the node's data, checked field by field, not a copy
-    (authority.md §1b, step 2). {saved: [what changed there], error, wrong: {field: why}, host}: at a refusal the rest is
-    not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the node cannot be asked."""
+    (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong: {field: why},
+    host}: at a refusal the rest is not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the
+    node cannot be asked before it took any; after that, a failure is said as `error` (part of it is saved there)."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     saved = []
-    for body in bodies:
+    for done, body in enumerate(bodies):
         host = str(body.get("host") or "")
-        status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
-                                                         "clear": list(body.get("clear") or [])})
-        if status in (404, 405) and not (out or {}).get("error"):
-            raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its control page")
-        if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
-            return {"saved": saved, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}), "host": host}
-        if status != 200:
-            raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+        try:
+            status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
+                                                             "clear": list(body.get("clear") or [])})
+            if status in (404, 405) and not (out or {}).get("error"):
+                raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
+                                "control page")
+            if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
+                return {"saved": saved, "done": done, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}),
+                        "host": host}
+            if status != 200:
+                raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+        except KiwiError as e:
+            if not done:
+                raise
+            return {"saved": saved, "done": done, "error": str(e), "wrong": {}, "host": host}
         saved += ["%s: %s" % (host, k) if host else k for k in out.get("saved") or []]
-    return {"saved": saved, "error": "", "wrong": {}, "host": ""}
+    return {"saved": saved, "done": len(bodies), "error": "", "wrong": {}, "host": ""}
 
 
 def parse_invite(link):

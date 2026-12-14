@@ -46,8 +46,9 @@ Then Kiwi Server takes the network data from the control node again. When the
 control node refuses a setting, Kiwi Server opens that setting and shows why
 beside it. Some changes are still saved on this computer and sent with the next
 sync: changes the control node's *Settings* do not cover (a desktop's settings,
-a machine removed before saving), and every save while the control node does
-not answer.
+a machine removed before saving, a list emptied on a machine that would
+otherwise take the list from *Defaults*), and every save while the control node
+does not answer.
 
 One job runs at a time. A button pressed while one runs says which job is
 still running; press it again when that one is done.

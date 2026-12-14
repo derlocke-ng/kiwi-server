@@ -854,8 +854,8 @@ def _sent(f, now):
         return now is not None
     if t == "modules":                  # back to the usual list: that list (changes() then takes the override away)
         return _as_list(now) if now is not None else list(f.get("inherited") or [])
-    if now is None:
-        return ""                       # what every machine has
+    if now is None or now in ([], {}, ""):
+        return ""                       # what every machine has (empty: nothing inherited, or it would be rest)
     if t == "object":
         return to_text(t, now)
     if isinstance(now, bool):
@@ -869,12 +869,21 @@ def _sent(f, now):
     return str(now)
 
 
-def _bodies(host, found, fields, before):
+def _says_empty(f, now):
+    """Can the settings API say this value? An empty list, map or text where the machine would otherwise take a value
+    (the defaults' Tang servers, say) means "none" in the file; sent, it would read as "what every machine has"."""
+    return not (now is not None and now in ([], {}, "") and f["type"] != "modules" and not f.get("open")
+                and not f.get("secret") and f.get("inherited") not in (None, [], {}, ""))
+
+
+def _bodies(host, found, fields, before, gone=()):
     """One scope's changes as API bodies, in the order the form needs them: what decides the form first, when more
-    comes with it (another role, or a field only the new operating system has); a preset before its list of apps (a
-    preset in the same change sets the list anew); after a changed list, the settings of an app that is on only because
-    another needs it (in the same change only the apps in the list count) and the onion services' switches."""
-    def body(paths):
+    comes with it (another role, or a field only the new operating system has); a changed preset on its own (it sets
+    the list of apps anew there, and the apps it brings have their settings only after it); after a changed list, the
+    settings of an app that is on only because another needs it (in the same change only the apps in the list count)
+    and the onion services' switches. Each body says which `paths` it carries (advance()); `gone`, the changes the new
+    role or operating system has no field for, go with the first as `dropped`."""
+    def body(paths, more=()):
         values, clear = {}, []
         for p in paths:
             f = fields[p]
@@ -884,7 +893,8 @@ def _bodies(host, found, fields, before):
                 values[f["name"]] = str(found[p])
             else:
                 values[f["name"]] = _sent(f, found[p])
-        return dict({"host": host or "", "values": values}, **({"clear": clear} if clear else {}))
+        return dict({"host": host or "", "values": values, "paths": [list(p) for p in paths]},
+                    **({"clear": clear} if clear else {}), **({"dropped": [list(p) for p in more]} if more else {}))
     paths = list(found)
     first = [p for p in paths if p in FORM_KEYS]
     others = [p for p in paths if p not in FORM_KEYS]
@@ -894,24 +904,34 @@ def _bodies(host, found, fields, before):
         stages.append(first)
         paths = others
     preset = [p for p in paths if len(p) == 2 and p[1] == "preset" and fields[p]["kind"] == "role"]
-    mods = next((p for p in paths if fields[p]["type"] == "modules"), None)
-    if preset and mods:
+    if preset and len(paths) > len(preset):
         stages.append(preset)
         paths = [p for p in paths if p not in preset]
+    mods = next((p for p in paths if fields[p]["type"] == "modules"), None)
     later = []
     if mods:            # (an onion service's switch, too: in the same change it would set the list itself)
         listed = set(_sent(fields[mods], found[mods]) or ())
         later = [p for p in paths if fields[p]["module"] and (fields[p]["module"] not in listed or fields[p].get("open") == "tor")]
     stages += [[p for p in paths if p not in later], later]
-    return [body(s) for s in stages if s]
+    stages = [st for st in stages if st]
+    return [body(st, gone if i == 0 else ()) for i, st in enumerate(stages)] or ([body([], gone)] if gone else [])
+
+
+def _at(block, path):
+    for k in path:
+        if not isinstance(block, dict) or k not in block:
+            return None
+        block = block[k]
+    return block
 
 
 def doc_changes(schema, targets, old, new):
     """What a person changed in a copy of the fleet document (`old`: as it was read, `new`: as it is now) as the
     settings API takes it (POST /api/settings, the control page's Settings; authority.md §1b, step 2): ([{host, values,
-    clear}], rest), the defaults first. Only what differs, field by field as the form names it: a value taken away is
-    "" (what every machine has), a secret taken away is in `clear`. `rest`: what no field says ("papaya: vps",
-    "clients", "lime: added"); a copy with any of it is written as a whole, as before."""
+    clear, paths}], rest), the defaults first. Only what differs, field by field as the form names it: a value taken
+    away is "" (what every machine has), a secret taken away is in `clear`. `rest`: what the API cannot say ("papaya:
+    vps", "clients", "lime: added", a list emptied where the machine would otherwise inherit one); a copy with any of
+    it is written as a whole, as before."""
     old, new = copy.deepcopy(old or {}), copy.deepcopy(new or {})
     rest = sorted(k for k in set(old) | set(new) if k not in ("defaults", "hosts") and old.get(k) != new.get(k))
     was, now = old.get("hosts") or {}, new.get("hosts") or {}
@@ -925,11 +945,47 @@ def doc_changes(schema, targets, old, new):
         if (a or {}) == (b or {}):
             continue
         before = _fields_by_path(schema, targets, old, host)
+        after = _fields_by_path(schema, targets, new, host)
         fields = dict(before)
-        fields.update(_fields_by_path(schema, targets, new, host))
+        fields.update(after)
         under = {p[:i] for p in fields for i in range(1, len(p))}
         found, left = {}, []
         _walk(a or {}, b or {}, (), fields, under, found, left)
+        gone = []
+        if any(p in found for p in FORM_KEYS):
+            # another role or operating system: what its form has no field for is dropped, as the page's changes() drops
+            # it (the old role's settings), or the node would refuse the rest as "no such setting"
+            gone = [p for p in found if p not in after]
+            for p in gone:
+                del found[p]
+        for p in [p for p in found if len(p) == 2 and p[1] == "preset" and fields[p]["kind"] == "role"]:
+            mods = (p[0], "modules")    # (a preset sets the list anew there: the list this copy keeps goes again)
+            if mods in after and _at(b, mods) is not None:
+                found[mods] = _at(b, mods)
+        left += [p for p in found if not _says_empty(fields[p], found[p])]
+        found = {p: v for p, v in found.items() if p not in left}
         rest += ["%s: %s" % (host or "defaults", ".".join(str(x) for x in p)) for p in left]
-        bodies += _bodies(host, found, fields, before)
+        bodies += _bodies(host, found, fields, before, gone)
     return bodies, rest
+
+
+def advance(base, new, bodies, dropped=True):
+    """`base` with what these bodies carried (their `paths`, and what they `dropped`) as `new` has it: after a save that
+    stopped part of the way, the next one sends only the rest. dropped=False: only what the control node saved (for
+    this computer's copy of its data)."""
+    base = copy.deepcopy(base or {})
+    for b in bodies:
+        scope = (base.setdefault("defaults", {}) if not b.get("host") else
+                 base.setdefault("hosts", {}).setdefault(b["host"], {}))
+        there = new.get("defaults") if not b.get("host") else (new.get("hosts") or {}).get(b["host"])
+        for p in list(b.get("paths") or []) + list(b.get("dropped") or [] if dropped else []):
+            value, d = _at(there, p), scope
+            for k in p[:-1]:
+                if not isinstance(d.get(k), dict):
+                    d[k] = {}
+                d = d[k]
+            if value is None:
+                d.pop(p[-1], None)
+            else:
+                d[p[-1]] = copy.deepcopy(value)
+    return base

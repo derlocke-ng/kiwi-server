@@ -73,11 +73,12 @@ class TestDocChanges(unittest.TestCase):
     of a form says."""
 
     def changed(self, change, old=None):
+        """(old, new, the bodies as the API takes them, rest); with what each carries (`paths`, `dropped`) in self.raw."""
         old = copy.deepcopy(old or NET)
         new = copy.deepcopy(old)
         change(new)
-        bodies, rest = form.doc_changes(schema(), TARGETS, old, new)
-        return old, new, bodies, rest
+        self.raw, rest = form.doc_changes(schema(), TARGETS, old, new)
+        return old, new, [{k: v for k, v in b.items() if k not in ("paths", "dropped")} for b in self.raw], rest
 
     def sends(self, change, old=None):
         """The bodies, and that the control node makes of them what the app has (the same document)."""
@@ -158,8 +159,26 @@ class TestDocChanges(unittest.TestCase):
         was = copy.deepcopy(NET)
         was["hosts"]["papaya"]["quiet"] = ["clock"]
         old, _new, bodies, _rest = self.changed(lambda d: d["hosts"]["papaya"].update(quiet=[]), was)   # emptied: none
-        self.assertEqual(bodies, [{"host": "papaya", "values": {"quiet": []}}])
+        self.assertEqual(bodies, [{"host": "papaya", "values": {"quiet": ""}}])     # nothing to inherit: the same
         self.assertNotIn("quiet", on_node(old, bodies)["hosts"]["papaya"])
+
+    def test_an_emptied_list_that_would_inherit_one_is_written_here(self):
+        """Review of #743: every Tang server switched off on a machine with a list of its own is `rings: []`, "none"; sent,
+        "" would put the machine back on the defaults' rings, the ones the person switched off. The API cannot say it:
+        the copy is written as a whole. Where nothing is inherited, empty is sent as what every machine has."""
+        was = copy.deepcopy(NET)
+        was["defaults"]["unlock"] = {"rings": ["home"]}
+        was["hosts"]["papaya"]["unlock"] = {"rings": ["away"]}
+        old, new, bodies, rest = self.changed(lambda d: d["hosts"]["papaya"]["unlock"].update(rings=[]), was)
+        self.assertEqual((bodies, rest), ([], ["papaya: unlock.rings"]))
+        self.assertEqual(config.deep_merge(new["defaults"], new["hosts"]["papaya"])["unlock"]["rings"], [])   # what it means
+        _old, _new, bodies, rest = self.changed(lambda d: d["hosts"]["papaya"]["unlock"].update(rings=["home"]), was)
+        self.assertEqual((bodies, rest), ([{"host": "papaya", "values": {"unlock.rings": ["home"]}}], []))
+        del was["defaults"]["unlock"]
+        old, new, bodies, rest = self.changed(lambda d: d["hosts"]["papaya"]["unlock"].update(rings=[]), was)
+        self.assertEqual((bodies, rest), ([{"host": "papaya", "values": {"unlock.rings": ""}}], []))
+        self.assertEqual(config.deep_merge(on_node(old, bodies)["defaults"], on_node(old, bodies)["hosts"]["papaya"]).get(
+            "unlock", {}).get("rings") or [], [])
 
     def test_an_onion_service_by_its_switch(self):
         """On or off is the page's switch (Open to: Tor); its clients change the services as a whole."""
@@ -214,6 +233,62 @@ class TestDocChanges(unittest.TestCase):
             d["hosts"]["papaya"]["node"]["reverse-proxy"] = {"public": True}
         self.assertEqual(self.sends(needed, old), [{"host": "papaya", "values": {"node.modules": ["git"]}},
                                                    {"host": "papaya", "values": {"node.reverse-proxy.public": True}}])
+
+    def test_a_preset_goes_on_its_own_then_the_list_and_the_settings(self):
+        """Review of #743: another preset sets the list of apps anew on the node, and the apps it brings have their settings
+        only after it. In one change the node dropped the list this copy keeps (git off at the next apply) and the
+        settings of an app only the new preset brings (the pulled copy lost them)."""
+        olive = {"defaults": {"domain": "home"}, "hosts": {"olive": {"role": "node", "node": {"preset": "minimal"}}}}
+
+        def vault(d):
+            d["hosts"]["olive"]["node"]["preset"] = "cloud"
+            d["hosts"]["olive"]["node"]["vault"] = {"signups_allowed": True}
+        self.assertEqual(self.sends(vault, olive), [{"host": "olive", "values": {"node.preset": "cloud"}},
+                                                    {"host": "olive", "values": {"node.vault.signups_allowed": True}}])
+        listed = copy.deepcopy(olive)
+        listed["hosts"]["olive"]["node"]["modules"] = ["vpn-client", "reverse-proxy", "git"]
+        self.assertEqual(self.sends(lambda d: d["hosts"]["olive"]["node"].update(preset="cloud"), listed), [
+            {"host": "olive", "values": {"node.preset": "cloud"}},
+            {"host": "olive", "values": {"node.modules": ["vpn-client", "reverse-proxy", "git"]}}])     # kept, sent again
+        self.assertEqual(self.sends(lambda d: d["hosts"]["olive"]["node"].update(preset="cloud"), olive),
+                         [{"host": "olive", "values": {"node.preset": "cloud"}}])                       # alone: one
+
+    def test_another_role_drops_the_old_ones_settings_as_the_page_does(self):
+        """Review of #743: a setting of the old role changed in the same save has no field after the role changed: sent,
+        the node refused it ("no such setting") at every save. It is dropped, as the page's changes() drops it, and goes
+        with the role's body, so that a save which stops after it does not send it again."""
+        was = {"defaults": {"domain": "home"}, "hosts": {"olive": {"role": "node", "node": {
+            "preset": "minimal", "modules": ["vpn-client", "reverse-proxy", "paste"], "paste": {"title": "A"}}}}}
+
+        def bare(d):
+            d["hosts"]["olive"]["node"]["paste"]["title"] = "B"
+            d["hosts"]["olive"]["role"] = "bare"
+        old, new, bodies, rest = self.changed(bare, was)
+        self.assertEqual((bodies, rest), ([{"host": "olive", "values": {"role": "bare"}}], []))
+        self.assertEqual((self.raw[0]["paths"], self.raw[0]["dropped"]), ([["role"]], [["node", "paste", "title"]]))
+        got = on_node(old, bodies)
+        self.assertEqual(form.Doc(got).value("olive", ("role",), "bare"), "bare")
+        self.assertEqual(got["hosts"]["olive"]["node"]["paste"]["title"], "A")          # as the page leaves it
+        self.assertEqual(form.doc_changes(schema(), TARGETS, form.advance(old, new, self.raw), new), ([], []))
+        here = form.advance(old, new, self.raw, dropped=False)             # this copy of what the node holds
+        self.assertEqual((here["hosts"]["olive"]["role"], here["hosts"]["olive"]["node"]["paste"]["title"]), ("bare", "A"))
+
+    def test_a_save_that_stopped_part_of_the_way_sends_the_rest(self):
+        """Review of #743: the bodies the node took before a refusal (or a cut connection) are saved there: `advance` moves
+        what this copy was read as by them, and the next save sends only the rest, which the node then takes."""
+        def change(d):
+            d["defaults"]["timezone"] = "Europe/Berlin"
+            d["hosts"]["papaya"]["admin"] = {"ssh_port": 2222}
+            d["hosts"]["gate"]["timezone"] = "Asia/Tokyo"
+        old, new, bodies, rest = self.changed(change)
+        self.assertEqual([b["host"] for b in bodies], ["", "gate", "papaya"])
+        there = on_node(old, bodies[:2])                        # the third was refused, say: what is there now
+        base = form.advance(old, new, self.raw[:2])
+        again, rest = form.doc_changes(schema(), TARGETS, base, new)
+        self.assertEqual(([{k: v for k, v in b.items() if k != "paths"} for b in again], rest),
+                         ([{"host": "papaya", "values": {"admin.ssh_port": "2222"}}], []))
+        self.assertEqual(pruned(on_node(there, again)), pruned(new))
+        self.assertEqual(form.advance(old, new, []), old)
 
     def test_what_no_settings_field_says(self):
         """The desktops, a machine added or removed, a key no form has: the whole copy is written, as before. A machine
@@ -331,6 +406,123 @@ class TestAppSave(unittest.TestCase):
         self.assertEqual(yaml.safe_load(util.read_text(self.path))["hosts"]["papaya"]["locale"], "de_DE.UTF-8")
 
 
+def window_part(name, ns):
+    """A method of Kiwi Server's Window, out of its source without GTK, to call with a stand-in for the window."""
+    src = util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui"))
+    cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "Window")
+    node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
+    return ns[name]
+
+
+class TestAppSaveOnNode(unittest.TestCase):
+    """Window.save_on_node with a stand-in window: what Kiwi Server does with the control node's answer."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-app-node-")
+        self.path = os.path.join(self.tmp, "fleet.yaml")
+        util.write_text(self.path, yaml.safe_dump(NET, sort_keys=False))
+        util.write_text(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.x"}))
+        self.answer, self.did = None, []
+        ns = gui_part("FleetDoc", "to_control_node", ns={"copy": copy, "time": __import__("time"),
+                                                        "wait_for": lambda work: work(), "run_cli": None})
+        ns["send_changes"] = lambda cli, doc, schema_, targets, wait=None: self.answer
+        self.ns, self.FleetDoc = ns, ns["FleetDoc"]
+        self.save_on_node = window_part("save_on_node", ns)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("KIWI_NO_FORWARD", "KIWI_CONTROL_HOST"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def window(self, change):
+        doc = self.FleetDoc(self.path)
+        change(doc.data)
+        doc.dirty = True
+        did = self.did
+        import types
+        return types.SimpleNamespace(
+            doc=doc, roles=schema()["roles"], module_schemas={m["name"]: m for m in schema()["modules"]}, targets=TARGETS,
+            cli="kiwi-server", saving=False, saved_at={},
+            toast=lambda text, kind=None, hint="": did.append(("toast", text)),
+            append_log=lambda text: did.append(("log", text)), open_path=lambda p, sync=True: did.append(("open", p)),
+            mark_dirty=lambda: did.append(("dirty",)), poll=lambda: None, note_saved=lambda was: did.append(("noted",)),
+            show_wrong=lambda scope, wrong: did.append(("wrong", scope, wrong)),
+            keep_passwords=lambda: did.append(("keep",)))
+
+    def bodies(self, change):
+        new = copy.deepcopy(NET)
+        change(new)
+        return form.doc_changes(schema(), TARGETS, NET, new)[0]
+
+    def test_saved_there_and_this_copy_follows(self):
+        change = lambda d: d["defaults"].update(timezone="Europe/Berlin")     # noqa: E731
+        win = self.window(change)
+        before = util.read_text(self.path)
+        self.answer = ("node", {"saved": ["timezone"], "done": 1, "error": "", "wrong": {}, "host": "", "pulled": True,
+                                "bodies": self.bodies(change)})
+        self.assertEqual(self.save_on_node(win), ("node", True))
+        self.assertIn(("open", self.path), self.did)                        # the pulled copy, read again
+        self.assertEqual(util.read_text(self.path), before)                 # (the stand-in pulled nothing)
+        self.assertFalse(win.doc.dirty)
+
+    def test_saved_there_and_the_pull_did_not_come(self):
+        """Review of #743: the control node has it and the pull failed: the file here gets it too (what reads it next,
+        install media or an apply, reads what was saved), the same as the node holds."""
+        change = lambda d: d["defaults"].update(timezone="Europe/Berlin")     # noqa: E731
+        win = self.window(change)
+        bodies = self.bodies(change)
+        # meanwhile a sync brought another controller's change into the file (it pulls while this copy is changed)
+        there = copy.deepcopy(NET)
+        there["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "vpn2.example.org"
+        util.write_text(self.path, yaml.safe_dump(there, sort_keys=False))
+        self.answer = ("node", {"saved": ["timezone"], "done": 1, "error": "", "wrong": {}, "host": "", "pulled": False,
+                                "bodies": bodies})
+        self.assertEqual(self.save_on_node(win), ("node", True))
+        self.assertNotIn(("open", self.path), self.did)
+        self.assertIn(("keep",), self.did)
+        here = yaml.safe_load(util.read_text(self.path))
+        self.assertEqual(pruned(here), pruned(on_node(there, bodies)))          # what the node holds: both changes
+        self.assertEqual(here["defaults"]["timezone"], "Europe/Berlin")
+        self.assertFalse(win.doc.dirty)
+
+    def test_a_save_that_stopped_part_of_the_way(self):
+        """Review of #743: the node took the defaults, then refused papaya's port. Said with what was saved; what this
+        copy was read as moves by what was saved, so the next save sends only papaya's."""
+        def change(d):
+            d["defaults"]["timezone"] = "Europe/Berlin"
+            d["hosts"]["papaya"]["admin"] = {"ssh_port": "x"}
+        win = self.window(change)
+        bodies = self.bodies(change)
+        wrong = {"admin.ssh_port": "SSH port: a whole number is needed, like 22"}
+        self.answer = ("node", {"saved": ["timezone"], "done": 1, "error": "Not saved: " + wrong["admin.ssh_port"],
+                                "wrong": wrong, "host": "papaya", "pulled": True, "bodies": bodies})
+        self.assertEqual(self.save_on_node(win), ("node", False))
+        self.assertIn(("toast", "Saved on the control node: timezone. Not saved: SSH port: a whole number is needed, like 22"),
+                      self.did)
+        self.assertIn(("wrong", "papaya", wrong), self.did)
+        self.assertTrue(win.doc.dirty)
+        self.assertEqual(win.doc.base["defaults"]["timezone"], "Europe/Berlin")
+        again = form.doc_changes(schema(), TARGETS, win.doc.base, win.doc.data)[0]
+        self.assertEqual([(b["host"], b["values"]) for b in again], [("papaya", {"admin.ssh_port": "x"})])
+        there = on_node(NET, bodies[:1])                    # what the node holds now: the defaults as the app has them
+        self.assertEqual(pruned(there)["defaults"], pruned(win.doc.data)["defaults"])
+        with self.assertRaises(AssertionError):             # and the port is still refused, until it is changed
+            on_node(there, again)
+
+    def test_a_mute_waits_for_a_save_under_way(self):
+        """Review of #743: a Mute during the wait for the control node started a second save."""
+        leave_out = window_part("leave_out", self.ns)
+        win = self.window(lambda d: None)
+        win.doc.dirty, win.saving, win.writing = False, True, lambda: ""
+        leave_out(win, "papaya", "clock")
+        self.assertEqual(self.did, [("toast", "Saving on the control node…")])
+        self.assertIsNone(win.doc.get("papaya", ("quiet",)))
+
+
 class TestControlSettings(unittest.TestCase):
     """`kiwi-server control settings NETWORK`: the bodies on stdin to the control node, then this copy follows."""
 
@@ -361,11 +553,11 @@ class TestControlSettings(unittest.TestCase):
     def test_the_changes_go_there_and_the_copy_follows(self):
         sent = []
         with mock.patch.object(controlsync, "settings_api", lambda d, bodies, key=None: sent.append(bodies) or
-                               {"saved": ["timezone", "papaya: quiet"], "error": "", "wrong": {}, "host": ""}):
+                               {"saved": ["timezone", "papaya: quiet"], "done": 2, "error": "", "wrong": {}, "host": ""}):
             rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}), "--porcelain")
             self.assertEqual(rc, 0, err)
-            self.assertEqual(json.loads(out), {"saved": ["timezone", "papaya: quiet"], "error": "", "wrong": {}, "host": "",
-                                               "reached": True, "pulled": True})
+            self.assertEqual(json.loads(out), {"saved": ["timezone", "papaya: quiet"], "done": 2, "error": "", "wrong": {},
+                                               "host": "", "reached": True, "pulled": True})
             rc, out, err = self.run_cli(json.dumps(self.BODIES))
             self.assertEqual(rc, 0, err)
             self.assertIn("saved on the control node: timezone, papaya: quiet", out + err)
@@ -373,7 +565,7 @@ class TestControlSettings(unittest.TestCase):
         self.assertEqual(self.pulled, ["fleet.yaml", "fleet.yaml"])
 
     def test_a_refusal_is_said_with_its_field(self):
-        no = {"saved": [], "error": "Not saved: SSH port: a whole number is needed, like 22",
+        no = {"saved": [], "done": 0, "error": "Not saved: SSH port: a whole number is needed, like 22",
               "wrong": {"admin.ssh_port": "SSH port: a whole number is needed, like 22"}, "host": "papaya"}
         with mock.patch.object(controlsync, "settings_api", lambda d, bodies, key=None: dict(no)):
             rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}), "--porcelain")
@@ -416,12 +608,13 @@ class TestControlSettings(unittest.TestCase):
         page = Page([(200, {"saved": ["timezone"], "job": None}), (200, {"saved": ["quiet"], "job": None})])
         with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (page, "key")):
             got = controlsync.settings_api(self.tmp, self.BODIES)
-            self.assertEqual(got, {"saved": ["timezone", "papaya: quiet"], "error": "", "wrong": {}, "host": ""})
+            self.assertEqual(got, {"saved": ["timezone", "papaya: quiet"], "done": 2, "error": "", "wrong": {}, "host": ""})
             self.assertEqual(page.calls, [("POST", "/api/settings", {"host": "", "values": {"timezone": "Europe/Berlin"}, "clear": []}),
                                           ("POST", "/api/settings", {"host": "papaya", "values": {"quiet": ["clock"]}, "clear": []})])
             page = Page([(200, {"saved": ["timezone"]}), (400, {"error": "Not saved: x", "wrong": {"quiet": "why"}})])
             got = controlsync.settings_api(self.tmp, self.BODIES + [{"host": "gate", "values": {"timezone": "UTC"}}])
-            self.assertEqual(got, {"saved": ["timezone"], "error": "Not saved: x", "wrong": {"quiet": "why"}, "host": "papaya"})
+            self.assertEqual(got, {"saved": ["timezone"], "done": 1, "error": "Not saved: x", "wrong": {"quiet": "why"},
+                                   "host": "papaya"})
             self.assertEqual(len(page.calls), 2)
             page = Page([(404, {"error": "no such machine: papaya"})])
             self.assertEqual(controlsync.settings_api(self.tmp, self.BODIES[1:])["error"], "no such machine: papaya")
@@ -432,6 +625,32 @@ class TestControlSettings(unittest.TestCase):
             page = Page([(409, {"error": "the secret store is closed: log in"})])
             with self.assertRaises(KiwiError):
                 controlsync.settings_api(self.tmp, self.BODIES)
+
+    def test_a_cut_after_the_node_took_part_of_it(self):
+        """Review of #743: the connection lost after the node took a body is no "did not answer": part of it is saved
+        there, so Kiwi Server must not write its whole file and push it. It is said as an error, with what was saved, and
+        this copy follows."""
+        class Page:
+            def __init__(self):
+                self.n = 0
+
+            def call(self, method, where, body=None):
+                self.n += 1
+                if self.n == 1:
+                    return 200, {"saved": ["timezone"]}
+                raise util.NamedError("control-node-silent", "the control node at control.x does not answer: reset")
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Page(), "key")):
+            got = controlsync.settings_api(self.tmp, self.BODIES)
+            self.assertEqual((got["saved"], got["done"], got["host"]), (["timezone"], 1, "papaya"))
+            self.assertIn("does not answer", got["error"])
+            rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}), "--porcelain")
+        said = json.loads(out)
+        self.assertEqual((rc, said["reached"], said["done"], said["pulled"]), (1, True, 1, True))
+        self.assertEqual(self.pulled, ["fleet.yaml"])
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Page(), "key")):
+            rc, out, err = self.run_cli(json.dumps({"changes": self.BODIES}))
+        self.assertEqual(rc, 1)
+        self.assertIn("saved on the control node before that: timezone", out + err)
 
 
 class TestValidateNamesItsField(unittest.TestCase):

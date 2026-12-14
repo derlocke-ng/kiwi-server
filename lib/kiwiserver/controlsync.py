@@ -545,18 +545,26 @@ def access_api(fleet_dir, body, key=None):
 
 def settings_api(fleet_dir, bodies, key=None, on_saved=None):
     """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
-    clear}, one after the other, as form.doc_changes made them): the node's data, checked field by field, not a copy
-    (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong: {field: why},
-    host}: at a refusal the rest is not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the
-    node cannot be asked before it took any; after that, a failure is said as `error` (part of it is saved there).
-    `on_saved(done, saved)` after each body the node took."""
+    clear}, one after the other, as form.doc_changes made them; a desktop's {desktop, settings} or {desktop, install}:
+    PUT /api/desktops/NAME/settings or /install, as its Settings save them): the node's data, checked field by field,
+    not a copy (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong:
+    {field: why}, host}: at a refusal the rest is not sent, and `host` ("" for the defaults; a desktop's name) is whose
+    field it is. KiwiError when the node cannot be asked before it took any; after that, a failure is said as `error`
+    (part of it is saved there). `on_saved(done, saved)` after each body the node took."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     saved = []
     for done, body in enumerate(bodies):
-        host = str(body.get("host") or "")
+        desk = str(body.get("desktop") or "")
+        host = desk or str(body.get("host") or "")
+        what = ("settings" if "settings" in body else "install") if desk else ""
         try:
-            status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
-                                                             "clear": list(body.get("clear") or [])})
+            if desk:
+                status, out = api.call("PUT", "/api/desktops/%s/%s" % (urllib.parse.quote(desk, safe=""), what),
+                                       dict(body.get(what) or {}))
+                out = dict(out or {}, saved=list(body.get(what) or {})) if status == 200 and isinstance(out, dict) else out
+            else:
+                status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
+                                                                 "clear": list(body.get("clear") or [])})
             if status in (404, 405) and not (out or {}).get("error"):
                 raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
                                 "control page")

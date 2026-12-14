@@ -3,6 +3,7 @@ its own rules and a LAN group's subnet (POST /api/access: `access --new`, `acces
 (GET and PUT /api/desktops/NAME/settings: `desktop set`, and Kiwi Server's Save as form.doc_changes makes its bodies).
 The commands behind them run for real, on a network made by the page's first run in a folder of the test's own (as
 tests/test_api_link.py). The computer's side: tests/test_node_writes.py."""
+import copy
 import json
 import os
 import sys
@@ -17,7 +18,8 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_kiwiserver import ROOT, StoreBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import control as controlmod, fleettext, util  # noqa: E402
+from test_app_changes import TARGETS, schema  # noqa: E402
+from kiwiserver import control as controlmod, fleettext, form, machtable, util  # noqa: E402
 
 PW = "a long enough password"
 WITH_MASTER = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
@@ -125,6 +127,81 @@ class TestAccessApi(NodeApi):
         self.assertIn("only a LAN group has a subnet", out["error"])
         st, out = self.call("POST", "/api/access", {"who": {"lab": {"subnet": "--all"}}})
         self.assertEqual(st, 400)
+
+
+class TestDesktopSettingsApi(NodeApi):
+    """GET and PUT /api/desktops/NAME/settings: a desktop's settings as its Settings on the page show and save them
+    (control.set_computer: machtable.desk_settings' checks, the audit log under the controller)."""
+
+    def setUp(self):
+        super().setUp()
+        self.put_fleet(["clients"], {"annas-laptop": {}, "office": {"kind": "managed"}})
+
+    def test_who_may(self):
+        for method, body in (("GET", None), ("PUT", {"managed": True})):
+            self.assertEqual(self.call(method, "/api/desktops/office/settings", body, token=None)[0], 401)
+            self.assertEqual(self.call(method, "/api/desktops/office/settings", body, token="nope")[0], 401)
+        self.assertEqual(self.call("GET", "/api/desktops/office/settings", token=None, cookie=True)[0], 200)   # the page reads
+        self.assertEqual(self.call("PUT", "/api/desktops/office/settings", {}, token=None, cookie=True)[0], 401)
+        self.assertEqual(self.call("GET", "/api/desktops/nobody/settings")[0], 404)
+        self.assertEqual(self.call("PUT", "/api/desktops/mango/settings", {})[0], 404)           # a machine is no desktop
+
+    def test_as_its_settings_show_them(self):
+        st, out = self.call("GET", "/api/desktops/office/settings")
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": []},
+                               "rings": machtable.rings_of(self.fleet_file())})
+        self.assertEqual(self.call("GET", "/api/desktops/annas-laptop/settings")[1]["settings"],
+                         {"managed": False, "killswitch_mode": "", "rings": []})
+
+    def test_saved_as_its_settings_save_them(self):
+        st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", {"managed": True, "killswitch_mode": "network"})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": []})
+        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "killswitch_mode": "network"})
+        self.assertEqual(self.audit(), [("phone", "changed the settings of the desktop annas-laptop")])
+        self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/settings", {"killswitch_mode": "full"})[1]["settings"]
+                         ["killswitch_mode"], "full")
+        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed"})
+        before = self.fleet_file()
+        for body, field, why in (({"colour": "red"}, "colour", "There is no such setting."),
+                                 ({"managed": "yes"}, "managed", "true or false"),
+                                 ({"rings": "infra"}, "rings", "a list"),
+                                 ({"managed": False, "killswitch_mode": "off"}, "killswitch_mode", "the kill switch of an unmanaged desktop"),
+                                 ({"killswitch_mode": "half"}, "killswitch_mode", "full (full tunnel), network"),
+                                 ({"rings": ["away"]}, "rings", "no Tang server called away")):
+            st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", body)
+            self.assertEqual((st, list(out["wrong"])), (400, [field]), body)
+            self.assertIn(why, out["wrong"][field])
+        self.assertEqual(self.fleet_file(), before)
+
+    def test_kiwi_servers_save_comes_out_as_its_page_saves_it(self):
+        """Kiwi Server changes a desktop with the page's own functions and sends what changed (form.doc_changes): the
+        node's copy is then what Kiwi Server has."""
+        old = self.fleet_file()
+        rings = machtable.rings_of(old)
+        new = copy.deepcopy(old)
+        new["clients"]["annas-laptop"] = machtable.desk_install(machtable.desk_settings(
+            new["clients"]["annas-laptop"], managed=True, mode="off", rings=rings[:1], network_rings=rings),
+            keymap="de", wifi={"ssid": "Home", "password": "a wifi password"}, network={"address": "192.168.1.40/24",
+                                                                                        "gateway": "192.168.1.1"})
+        new["clients"]["office"] = machtable.desk_settings(new["clients"]["office"], managed=False, network_rings=rings)
+        bodies, rest = form.doc_changes(schema(), TARGETS, old, new)
+        self.assertEqual(rest, [])
+        self.assertEqual([(b["desktop"], "settings" in b) for b in bodies], [("annas-laptop", True), ("annas-laptop", False),
+                                                                             ("office", True)])
+        for b in bodies:
+            what = "settings" if "settings" in b else "install"
+            st, out = self.call("PUT", "/api/desktops/%s/%s" % (b["desktop"], what), b[what])
+            self.assertEqual(st, 200, out)
+        self.assertEqual(self.fleet_file()["clients"], new["clients"])
+        # and back: a Wi-Fi taken away is null, a setting taken away "", there as here
+        back = copy.deepcopy(new)
+        back["clients"]["annas-laptop"] = machtable.desk_install(back["clients"]["annas-laptop"], keymap="", wifi={}, network="")
+        bodies, rest = form.doc_changes(schema(), TARGETS, new, back)
+        self.assertEqual(bodies[0]["install"], {"keymap": "", "network": "", "wifi": None})
+        self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/install", bodies[0]["install"])[0], 200)
+        self.assertEqual(self.fleet_file()["clients"], back["clients"])
 
 
 if __name__ == "__main__":

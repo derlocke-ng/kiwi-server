@@ -416,7 +416,8 @@ def to_control_node(fleet_dir):
 
 def send_changes(cli, doc, schema, targets, wait=None):
     """A save, when the network has a control node: what the person changed (doc.base -> doc.data, form.doc_changes)
-    goes there as its Settings' changes (`control settings`, POST /api/settings), and this copy follows. ("file", why):
+    goes there as its Settings' changes (`control settings`, POST /api/settings; a desktop's settings as its page saves
+    them, PUT /api/desktops/NAME/settings and /install), and this copy follows. ("file", why):
     into the file here, as without a control node (none, a change its settings cannot say, or it could not be asked;
     the next sync takes it there). ("node", answer): {saved, done, error, wrong, host, pulled, bodies}; an error there
     is a refusal, or a failure after `done` of the `bodies` were saved. `wait(ask)`: how the window waits for the
@@ -432,7 +433,8 @@ def send_changes(cli, doc, schema, targets, wait=None):
 
     def ask():          # (only what the API takes: the rest of a body is for advance() and for the person)
         return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps(
-            {"changes": [{k: b[k] for k in ("host", "values", "clear") if k in b} for b in bodies]}))
+            {"changes": [{k: b[k] for k in ("host", "values", "clear", "desktop", "settings", "install") if k in b}
+                         for b in bodies]}))
     rc, out, err = wait(ask) if wait else ask()
     said = []
     for line in out.splitlines():

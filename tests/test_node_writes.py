@@ -207,5 +207,122 @@ class TestLinkInviteOnTheNode(NodeBase):
         self.assertEqual(self.steps, [])
 
 
+class TestDesktopSet(NodeBase):
+    """`desktop set NETWORK NAME KEY=VALUE…`: a desktop's settings and how it is installed, as its Settings on the control
+    page; with a control node saved there (PUT /api/desktops/NAME/settings and /install, through the bodies Kiwi Server
+    sends too), here with the same checks without one."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.network("copy", clients={"desk": {}, "office": {"kind": "managed"}})
+        self.sent = []
+
+    def clients(self, path=None):
+        return yaml.safe_load(util.read_text(path or self.copy))["clients"]
+
+    def node(self, answer=None):
+        def call(d, bodies, key=None, on_saved=None):
+            self.steps.append("settings")
+            self.sent.extend(json.loads(json.dumps(bodies)))
+            return answer or {"saved": ["%s: %s" % (b["desktop"], k) for b in bodies for k in b.get("settings") or b.get("install")],
+                              "done": len(bodies), "error": "", "wrong": {}, "host": ""}
+        return call
+
+    def test_sent_as_its_settings_save_them(self):
+        before = util.read_text(self.copy)
+        with mock.patch.object(controlsync, "settings_api", self.node()):
+            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "managed=yes", "killswitch_mode=network",
+                                        "rings=", "keymap=de", "network=192.168.1.40/24,192.168.1.1,192.168.1.2",
+                                        "wifi=Home", stdin="a wifi password\n")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.sent, [
+            {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "network", "rings": []}},
+            {"desktop": "office", "install": {"keymap": "de", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
+                                                                         "dns": ["192.168.1.2"]},
+                                              "wifi": {"ssid": "Home", "password": "a wifi password"}}}])
+        self.assertIn("office: saved on the control node: managed, killswitch_mode, rings, keymap, network, wifi", out + err)
+        self.assertNotIn("a wifi password", out + err)
+        self.assertEqual(self.steps, ["push", "settings", "pull"])
+        self.assertEqual(util.read_text(self.copy), before)
+
+    def test_a_refusal_there_is_said_with_its_field(self):
+        no = "the kill switch of an unmanaged desktop is its person's: the network sets it on a managed desktop"
+        with mock.patch.object(controlsync, "settings_api", self.node({"saved": [], "done": 0, "error": no,
+                                                                       "wrong": {"killswitch_mode": no}, "host": "desk"})):
+            rc, _out, err = self.run_cli("desktop", "set", self.copy, "desk", "killswitch_mode=off")
+        self.assertEqual(rc, 1)
+        self.assertIn("desk: killswitch_mode: the kill switch of an unmanaged desktop", err)
+
+    def test_a_control_node_that_does_not_answer_changes_nothing_here(self):
+        before = util.read_text(self.copy)
+        with mock.patch.object(controlsync, "settings_api", mock.Mock(side_effect=SILENT)):
+            rc, _out, err = self.run_cli("desktop", "set", self.copy, "desk", "managed=yes")
+        self.assertEqual(rc, 1)
+        self.assertIn("does not answer", err)
+        self.assertEqual(util.read_text(self.copy), before)
+
+    def test_kiwi_no_forward_keeps_it_here_with_the_same_checks(self):
+        os.environ["KIWI_NO_FORWARD"] = "1"
+        with mock.patch.object(controlsync, "settings_api", mock.Mock(side_effect=AssertionError("sent"))):
+            rc, out, err = self.run_cli("desktop", "set", self.copy, "office", "killswitch_mode=off", "keymap=de", "wifi=Home",
+                                        stdin="first password\n")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(self.clients()["office"], {"kind": "managed", "killswitch_mode": "off", "install": {
+                "keymap": "de", "wifi": {"ssid": "Home", "password": "first password"}}})
+            self.assertIn("office: killswitch_mode, keymap, wifi saved in", out + err)
+            # its name again without a password: the one it has, as on the page; then none, and back to the defaults
+            self.assertEqual(self.run_cli("desktop", "set", self.copy, "office", "wifi=Home", stdin="\n")[0], 0)
+            self.assertEqual(self.clients()["office"]["install"]["wifi"], {"ssid": "Home", "password": "first password"})
+            self.assertEqual(self.run_cli("desktop", "set", self.copy, "office", "wifi=", "keymap=", "managed=no")[0], 0)
+            self.assertEqual(self.clients()["office"], {})
+            before = util.read_text(self.copy)
+            for argv, why in ((("desk", "killswitch_mode=off"), "the kill switch of an unmanaged desktop is its person's"),
+                              (("desk", "rings=away"), "no Tang server called away"),
+                              (("desk", "keymap=DE!"), "its keyboard is a layout's short name"),
+                              (("desk", "managed=maybe"), "managed=yes or managed=no"),
+                              (("desk", "colour=red"), "a desktop has no setting colour"),
+                              (("desk", "keymap"), "KEY=VALUE"),
+                              (("desk",), "what?"),
+                              (("nobody", "managed=yes"), "no desktop called nobody")):
+                rc, _out, err = self.run_cli("desktop", "set", self.copy, *argv)
+                self.assertEqual(rc, 1, argv)
+                self.assertIn(why, err)
+            self.assertEqual(util.read_text(self.copy), before)
+        self.assertEqual(self.steps, [])
+
+    def test_the_bodies_go_to_the_desktops_api(self):
+        """controlsync.settings_api, which `desktop set` and Kiwi Server's Save (`control settings`) use: a desktop's
+        bodies are PUT to its settings and install, a machine's POSTed to the settings API, one after the other."""
+        calls, answers = [], []
+
+        class Api:
+            def call(self, method, path, body=None, timeout=None):
+                calls.append((method, path, body))
+                return answers.pop(0)
+        bodies = [{"host": "papaya", "values": {"timezone": "UTC"}}, {"desktop": "office", "settings": {"managed": False}},
+                  {"desktop": "office", "install": {"keymap": "de", "wifi": None}}]
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Api(), "k")):
+            answers[:] = [(200, {"saved": ["timezone"]}), (200, {"desktop": "office"}), (200, {"desktop": "office"})]
+            got = controlsync.settings_api(os.path.dirname(self.copy), bodies)
+            self.assertEqual(calls, [("POST", "/api/settings", {"host": "papaya", "values": {"timezone": "UTC"}, "clear": []}),
+                                     ("PUT", "/api/desktops/office/settings", {"managed": False}),
+                                     ("PUT", "/api/desktops/office/install", {"keymap": "de", "wifi": None})])
+            self.assertEqual(got, {"saved": ["papaya: timezone", "office: managed", "office: keymap", "office: wifi"], "done": 3,
+                                   "error": "", "wrong": {}, "host": ""})
+            no = "its keyboard is a layout's short name, like us, de or fr"
+            answers[:] = [(200, {"saved": ["timezone"]}), (200, {}), (400, {"error": no, "wrong": {"keymap": no}})]
+            got = controlsync.settings_api(os.path.dirname(self.copy), bodies)
+            self.assertEqual((got["done"], got["host"], got["wrong"]), (2, "office", {"keymap": no}))
+            answers[:] = [(404, {"detail": "Not Found"})]          # a control node from before this release
+            with self.assertRaisesRegex(KiwiError, "older than this kiwi-server"):
+                controlsync.settings_api(os.path.dirname(self.copy), bodies[1:])
+
+    def test_key_value_goes_with_set_only(self):
+        rc, _out, err = self.run_cli("desktop", "remove", self.copy, "desk", "managed=yes")
+        self.assertEqual(rc, 1)
+        self.assertIn("KEY=VALUE goes with set", err)
+        self.assertIn("desk", self.clients())
+
+
 if __name__ == "__main__":
     unittest.main()

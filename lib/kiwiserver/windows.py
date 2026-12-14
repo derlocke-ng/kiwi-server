@@ -14,13 +14,21 @@ first. Machines that unlock each other's disks (a cycle) keep their times, with 
 (coreos-ram) has no window of its own (the boot from a new ISO is its update); one with `encryption: false` has no
 disk to unlock.
 
+The machines on the way to a Tang server count the same (backlog 99): the master whose Tang port forward passes a
+Tang server at home on to a machine at another site (unlock.relays: no unlock.via, not one LAN; or unlock.via to the
+master's public address, as kiwi-server fills it in), and the control node where it opens the way to a Tang server
+forwarded into the machine's initramfs (unlock.via to 127.0.0.1) and the Tang server's own machine does not
+(unlock.openers). Such a Tang server answers only while its machine and the one on the way are up.
+
 Which machine runs a Tang server is read from the fleet file's settings (the tang module and its rings), not from
 resolved modules: unlock.ring_servers resolves every machine, too much for every Host.updates().
 """
 import datetime
 import functools
+import ipaddress
 import json
 import re
+import urllib.parse
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")      # (pieces.DAYS, as validate checks updates.days)
 DAY = 24 * 60
@@ -93,29 +101,83 @@ def parse(u):
 def _facts(h):
     """What the plan reads of a machine: its window as set, whether the time is its own, its time zone, whether it
     runs in RAM, the Tang servers that unlock its disk at boot (unlock.rings, how many of them must answer, and its
-    switch; only where it opens by itself and has a disk to unlock) and the ones it runs."""
+    switch; only where it opens by itself and has a disk to unlock), the way to them (unlock.via, unlock.openers), the
+    ones it runs, and what makes it a machine on the way: its LAN and site, a master's public address, the control
+    node."""
     cfg = getattr(h, "cfg", None) or {}
     u = cfg.get("updates") if isinstance(cfg.get("updates"), dict) else {}
     over = getattr(h, "overrides", None) or {}
     own = isinstance(over.get("updates"), dict) and over["updates"].get("time") is not None
     un = cfg.get("unlock") if isinstance(cfg.get("unlock"), dict) else {}
-    rings, need, switch = [], 0, ""
+    rings, need, switch, via, openers = [], 0, "", {}, None
     if isinstance(un.get("rings"), list) and un["rings"] and un.get("opens", "by-itself") != "by-a-person" \
             and cfg.get("encryption", True) is not False:
         rings = [str(r) for r in un["rings"]]
         t = un.get("threshold", 1)
         need = t if isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= len(rings) else len(rings)
         switch = str(un["switch"]) if isinstance(un.get("switch"), str) and un["switch"] else ""
+        via = {str(r): str(v) for r, v in (un.get("via") or {}).items() if v} if isinstance(un.get("via"), dict) else {}
+        openers = [str(x) for x in un["openers"]] if isinstance(un.get("openers"), list) else None
     raw = getattr(h, "role_settings_raw", None) or {}
     mods = raw.get("modules") if isinstance(raw, dict) else None
-    mods = mods.split() if isinstance(mods, str) else mods if isinstance(mods, list) else []
-    serves = []
-    if "tang" in [str(m) for m in mods]:
+    mods = [str(m) for m in (mods.split() if isinstance(mods, str) else mods if isinstance(mods, list) else [])]
+    serves, opens_way = [], False
+    if "tang" in mods:
         tang = raw.get("tang") if isinstance(raw.get("tang"), dict) else {}
         got = tang.get("rings") if isinstance(tang.get("rings"), dict) else None
         serves = [str(r) for r in (got or {"infra": "7500"})]       # (the tang module's own default)
+        # an opener for its own Tang servers only with an encrypted disk (its key lies there: unlock.openers)
+        from . import unlock
+        try:
+            opens_way = unlock._encrypted(h)
+        except (AttributeError, KeyError, TypeError):
+            opens_way = False
+    net = cfg.get("network") if isinstance(cfg.get("network"), dict) else {}
+    master = getattr(h, "role", "") == "master" and not getattr(h, "standby_of", None)
+    vs = raw.get("vpn-server") if isinstance(raw.get("vpn-server"), dict) else {}
     return {"updates": dict(u), "own": own, "tz": str(cfg.get("timezone") or "UTC"), "ram": str(cfg.get("target")) == "coreos-ram",
-            "rings": rings, "need": need, "switch": switch, "serves": serves}
+            "rings": rings, "need": need, "switch": switch, "serves": serves, "via": via, "openers": openers,
+            "opener": opens_way, "lan": "" if net.get("dhcp", True) else str(net.get("address") or ""),
+            "site": str(net.get("site") or "home"), "master": master, "standby": bool(getattr(h, "standby_of", None)),
+            "public": str(vs.get("wg_host") or "").lower() if master else "", "control": "control" in mods}
+
+
+def _one_lan(a, b):
+    """Do machines `a` and `b` (their facts) reach each other on their LAN at boot: fixed addresses, one site
+    (unlock.one_lan)?"""
+    try:
+        mine, theirs = ipaddress.ip_interface(a["lan"]), ipaddress.ip_interface(b["lan"])
+    except ValueError:
+        return False
+    return theirs.ip in mine.network and a["site"] == b["site"]
+
+
+def _ways(facts, holder):
+    """{machine: {Tang server: (the machine on the way to it, "forward" or "opener")}}: the master whose Tang port
+    forward passes it on (unlock.relays), the control node that opens the way where the Tang server's own machine
+    does not (unlock.openers, recovery.start_alone). The first master is the one that forwards (cli's scan)."""
+    masters = [n for n, x in facts.items() if x["master"]]
+    relay = masters[0] if masters and facts[masters[0]]["public"] else ""
+    public = {facts[m]["public"]: m for m in masters if facts[m]["public"]}
+    control = next((n for n, x in facts.items() if x["control"]), "")
+    out = {}
+    for name, x in facts.items():
+        got = {}
+        for ring in x["rings"] + ([x["switch"]] if x["switch"] else []):
+            m, via, by = holder.get(ring), x["via"].get(ring, ""), None
+            if not m or m == name:
+                continue
+            if via.startswith("http://127.0.0.1:"):         # forwarded into its initramfs: by whom
+                if ring in x["rings"] and not (facts[m]["opener"] and (x["openers"] is None or m in x["openers"])):
+                    by = (control, "opener")
+            elif via:                                       # written down: the master whose public address it is
+                by = (public.get((urllib.parse.urlsplit(via).hostname or "").lower(), ""), "forward")
+            elif ring in x["rings"] and not x["standby"] and not facts[m]["master"] and not _one_lan(x, facts[m]):
+                by = (relay, "forward")                     # filled in by kiwi-server (unlock.relays)
+            if by and by[0] and by[0] not in (name, m):
+                got[ring] = by
+        out[name] = got
+    return out
 
 
 def _intervals(rings, tz):
@@ -204,7 +266,8 @@ def _moved(u, delta):
 
 def plan(hosts):
     """{name: {updates (the window it keeps), after (the machines it starts after, when moved), warnings, rings
-    ({machine: [its Tang servers there]}), kept ("full" when no later time is free)}} for machines (Host or alike)."""
+    ({machine: [its Tang servers there]}), ways ({machine: [(Tang server, "forward" or "opener")]}: the machines on
+    the way to them), kept ("full" when no later time is free)}} for machines (Host or alike)."""
     facts = {name: _facts(h) for name, h in hosts.items()}
     holder = {}
     for name, x in facts.items():
@@ -218,25 +281,35 @@ def plan(hosts):
             if m and m != name and ring not in on.get(m, []):
                 on.setdefault(m, []).append(ring)
         ring_on[name] = on
-    # a machine in RAM restarts in no window: as a Tang server's machine it is never in the way either
+    by = _ways(facts, holder)           # name -> {ring: (the machine on the way, kind)}
+    way_on = {name: {} for name in facts}
+    for name, got in by.items():
+        for ring, (m, kind) in got.items():
+            way_on[name].setdefault(m, []).append((ring, kind))
+    # every machine whose restart may keep its disk locked: its Tang servers' and the ones on the way to them
+    near = {name: list(dict.fromkeys(list(ring_on[name]) + list(way_on[name]))) for name in facts}
+    # a machine in RAM restarts in no window: as a Tang server's machine (or one on the way) it is never in the way
     window = {name: None if x["ram"] else parse(x["updates"]) for name, x in facts.items()}
-    movable = {name for name, x in facts.items() if not x["own"] and window[name] is not None and ring_on[name]}
+    movable = {name for name, x in facts.items() if not x["own"] and window[name] is not None and near[name]}
 
     def opens(name):
-        """Does its disk open while the machines `down` restart? Enough of its Tang servers (a ring no machine of
-        the network runs answers as ever), and its switch."""
-        x = facts[name]
+        """Does its disk open while the machines `down` restart? Enough of its Tang servers, each with its machine
+        and the one on the way to it up (a ring no machine of the network runs answers as ever), and its switch."""
+        x, way = facts[name], by[name]
+
+        def answers(r, down):
+            return (holder.get(r) == name or holder.get(r) not in down) and (r not in way or way[r][0] not in down)
 
         def check(down):
-            up = [r for r in x["rings"] if holder.get(r) == name or holder.get(r) not in down]
-            return len(up) >= x["need"] and not (x["switch"] and holder.get(x["switch"]) in down - {name})
+            up = [r for r in x["rings"] if answers(r, down)]
+            return len(up) >= x["need"] and not (x["switch"] and not answers(x["switch"], down - {name}))
         return check
 
     def reaches(start, goal):
         seen, todo = set(), [start]
         while todo:
             n = todo.pop()
-            for m in ring_on.get(n, {}):
+            for m in near.get(n, []):
                 if m == goal:
                     return True
                 if m in movable and m not in seen:
@@ -247,13 +320,14 @@ def plan(hosts):
     out, done = {}, {}
 
     def ring_windows(name, pick):
-        return [(m, None if facts[m]["ram"] else parse(pick(m)["updates"]), facts[m]["tz"]) for m in ring_on[name]]
+        return [(m, None if facts[m]["ram"] else parse(pick(m)["updates"]), facts[m]["tz"]) for m in near[name]]
 
     def resolve(name):
         if name in done:
             return done[name]
         x = facts[name]
-        e = {"updates": dict(x["updates"]), "after": [], "warnings": [], "rings": ring_on[name], "kept": ""}
+        e = {"updates": dict(x["updates"]), "after": [], "warnings": [], "rings": ring_on[name], "ways": way_on[name],
+             "kept": ""}
         done[name] = e
         if name not in movable or name in cyclic:
             return e
@@ -268,7 +342,7 @@ def plan(hosts):
     # a window kept as set (its own time, machines that unlock each other's disks, no time free) where too few of
     # its Tang servers are up
     for name, e in out.items():
-        if e["after"] or window[name] is None or not ring_on[name]:
+        if e["after"] or window[name] is None or not near[name]:
             continue
         bad = _blocked(window[name], 0, _intervals(ring_windows(name, lambda m: out[m]), facts[name]["tz"]), opens(name))
         who = []
@@ -276,14 +350,28 @@ def plan(hosts):
             who += [m for m in names if m not in who]
         if who:
             kind = "cycle" if name in cyclic else e["kept"] or "own"
-            e["warnings"].append(clash_words(who, ring_on[name], kind))
+            e["warnings"].append(clash_words(who, ring_on[name], kind, way_on[name]))
     return out
 
 
-def clash_words(machines, ring_on, kind="own"):
-    """The warning of a machine whose window stays where a Tang server's machine may be restarting."""
+def _things(machines, ring_on, ways, named):
+    """What runs on those machines for this one, in words: its Tang servers, the Tang port forward to them, the
+    opener of them (`named`: with the Tang servers' names); and "runs" or "run"."""
     rings = [r for m in machines for r in ring_on.get(m, [])]
-    where = ("where its Tang server %s runs" if len(rings) == 1 else "where its Tang servers %s run") % _and(rings)
+    out = []
+    if rings:
+        out.append(("its Tang server" if len(rings) == 1 else "its Tang servers") + (" " + _and(rings) if named else ""))
+    for kind, words in (("forward", "the Tang port forward to %s"), ("opener", "the opener of %s")):
+        got = list(dict.fromkeys(r for m in machines for r, k in (ways or {}).get(m, []) if k == kind))
+        if got:
+            out.append(words % (("its Tang server" if len(got) == 1 else "its Tang servers") + (" " + _and(got) if named else "")))
+    return _and(out), "run" if len(out) > 1 or len(rings) > 1 else "runs"
+
+
+def clash_words(machines, ring_on, kind="own", ways=None):
+    """The warning of a machine whose window stays where a Tang server's machine (or one on the way to it, `ways`)
+    may be restarting."""
+    where = "where %s %s" % _things(machines, ring_on, ways, True)
     tail = {"own": "their maintenance windows overlap (updates.time)",
             "cycle": "their maintenance windows overlap, and they unlock each other's disks (updates.time on one of them)",
             "full": "their maintenance windows overlap, and no later time is free (updates.time)"}[kind]
@@ -300,8 +388,7 @@ def why(entry):
     after = (entry or {}).get("after") or []
     if not after:
         return ""
-    count = sum(len((entry.get("rings") or {}).get(m) or []) for m in after)
-    servers = "its Tang server runs there" if count == 1 else "its Tang servers run there"
+    servers = "%s %s there" % _things(after, entry.get("rings") or {}, entry.get("ways") or {}, False)
     if len(after) == 1:
         return "After %s's maintenance window: %s" % (after[0], servers)
     return "After the maintenance windows of %s: %s" % (_and(after), servers)
@@ -327,7 +414,7 @@ def of(host):
             except AttributeError:
                 pass
     return kept[1].get(host.name) or {"updates": dict((getattr(host, "cfg", None) or {}).get("updates") or {}),
-                                      "after": [], "warnings": [], "rings": {}, "kept": ""}
+                                      "after": [], "warnings": [], "rings": {}, "ways": {}, "kept": ""}
 
 
 def from_data(data):
@@ -351,6 +438,17 @@ def from_data(data):
         return plan(hosts)
     except Exception:           # noqa: BLE001 -- a form still opens with settings nobody can read
         return {}
+
+
+def without_own_time(data, host):
+    """A machine's entry of the plan as it would be without an updates.time of its own (from_data), or None. Moved
+    (`after`), the time Defaults have typed on that machine is a choice of its own, kept (form.Kept, backlog 99)."""
+    import copy
+    data = copy.deepcopy(data) if isinstance(data, dict) else {}
+    block = (data.get("hosts") or {}).get(host)
+    if isinstance(block, dict) and isinstance(block.get("updates"), dict):
+        block["updates"].pop("time", None)
+    return from_data(data).get(host)
 
 
 def words(updates):

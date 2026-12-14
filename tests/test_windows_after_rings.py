@@ -15,7 +15,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
-from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
+from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, unlock, windows  # noqa: E402
 from kiwiserver.targets import coreos  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
@@ -185,6 +185,77 @@ class TestWindowsAfterRings(unittest.TestCase):
                         "papaya": tang("home"), "plain": opened_by("home", encryption=False)})
         self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))), ("Sun@03:30+90", ""))
         self.assertEqual(self.window(f, "plain"), "Sun@03:30+90")
+
+    def test_the_master_whose_tang_port_forward_it_needs_counts_too(self):
+        # lime reaches papaya's Tang server at home only through gate's Tang port forward (no shared LAN): papaya
+        # restarts on Saturday, gate on Sunday
+        gate = {"role": "master", "master": {"vpn-server": {"wg_host": "vpn.example.org"}}}
+        papaya = tang("home", updates={"days": ["Sat"]})
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])),
+                         "After gate's maintenance window: the Tang port forward to its Tang server runs there")
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+        # what windows counts is what kiwi-server sets up (unlock.relays), and the unlock.via it fills in counts the same
+        roles = rolesmod.discover()
+        servers = unlock.ring_servers(f, lambda x: rolesmod.resolve_settings(roles[x.role], x, None))
+        self.assertEqual([c.name for c in unlock.relays(f, servers, lambda s: "10.8.0.5")["home"]["clients"]], ["lime"])
+        self.assertEqual(windows.of(f.hosts["lime"])["ways"], {"gate": [("home", "forward")]})
+        via = {"home": "http://vpn.example.org:7612"}
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": {"unlock": {"rings": ["home"], "threshold": 1, "via": via}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # on one LAN at one site, fixed addresses: no Tang port forward
+        lan = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"gate": gate, "papaya": dict(papaya, network=dict(lan, address="192.168.1.30/24")),
+                        "lime": opened_by("home", network=dict(lan, address="192.168.1.31/24"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f = self.fleet({"gate": gate, "papaya": dict(papaya, network=dict(lan, address="192.168.1.30/24")),
+                        "lime": opened_by("home", network=dict(lan, address="192.168.1.31/24", site="away"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # its Clevis binding: one of two is enough, and quince's Tang server is on its LAN
+        quince = tang("lan", updates={"days": ["Sat"]}, network=dict(lan, address="192.168.1.30/24"))
+        f = self.fleet({"gate": gate, "papaya": papaya, "quince": quince,
+                        "lime": opened_by("home", "lan", network=dict(lan, address="192.168.1.31/24"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f.hosts["lime"].cfg["unlock"]["threshold"] = 2
+        f._windows = None
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # a master in RAM restarts in no window; its own time is kept, with the warning
+        f = self.fleet({"gate": dict(gate, target="coreos-ram"), "papaya": papaya, "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": opened_by("home", updates={"time": "04:00"})})
+        self.assertEqual(self.warnings(f, "lime"), ["restarts while gate may restart, where the Tang port forward to its Tang "
+                                                    "server home runs: their maintenance windows overlap (updates.time)"])
+        # each needs the other: both keep their times, with the warning
+        f = self.fleet({"gate": dict(gate, unlock={"rings": ["lime"], "threshold": 1}), "papaya": papaya,
+                        "lime": tang("lime", unlock={"rings": ["home"], "threshold": 1})})
+        self.assertEqual((self.window(f, "gate"), self.window(f, "lime")), ("Sun@03:30+90", "Sun@03:30+90"))
+        self.assertIn("they unlock each other's disks", self.warnings(f, "lime")[0])
+        # both papaya's and gate's on Sunday: after both, and why names both
+        f = self.fleet({"gate": gate, "papaya": tang("home"), "lime": opened_by("home")})
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])), "After the maintenance windows of papaya and gate: its Tang "
+                                                                   "server and the Tang port forward to its Tang server run there")
+
+    def test_the_control_node_that_opens_the_way_counts_too(self):
+        # gate at a hoster reaches papaya's Tang server through a tunnel into its initramfs (unlock.via to 127.0.0.1);
+        # papaya's disk is not encrypted, so it is no opener: the control node, kiwi2, opens the way
+        gate = {"role": "master", "master": {"vpn-server": {"wg_host": "vpn.example.org"}},
+                "unlock": {"rings": ["home"], "threshold": 1, "via": {"home": "http://127.0.0.1:7500"}}}
+        kiwi2 = {"node": {"modules": ["control"]}}
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]}), "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["gate"])),
+                         "After kiwi2's maintenance window: the opener of its Tang server runs there")
+        # papaya's disk encrypted: papaya opens the way itself
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]}, debian={"encrypt": True}), "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+        # ... unless unlock.openers leaves it out
+        f = self.fleet({"gate": dict(gate, unlock=dict(gate["unlock"], openers=[])), "kiwi2": kiwi2,
+                        "papaya": tang("home", updates={"days": ["Sat"]}, debian={"encrypt": True})})
+        self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        # no control node: nothing more to wait for
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]})})
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
 
     def test_time_zones_are_compared_every_week_and_a_skipped_hour_is_stepped_over(self):
         # New York's clocks change three weeks before Berlin's in spring and a week after in autumn: then its 03:30

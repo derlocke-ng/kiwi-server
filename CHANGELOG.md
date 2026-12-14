@@ -27,6 +27,17 @@
 - **A machine whose window is every day** (`updates.days: []`) now gives its machine agent that window; it had none.
 - **The control page's Settings of a machine say its first problem**, as Kiwi Server's banner does: not a step still
   to take (not enrolled yet), not "no disk" on a machine that is installed, and never a command.
+- **The machines on the way to a Tang server count for the maintenance window too** (backlog 99): a machine that
+  reaches its Tang server through the master's Tang port forward (another site, no shared LAN, or `unlock.via` to the
+  master's public address) starts after the master's window as well, and a machine whose Tang server the control node
+  opens the tunnel for (`unlock.via` to 127.0.0.1, the Tang server's own machine no opener) after the control node's.
+  The same rules as for the Tang servers' machines: only as many as its Clevis binding needs, a master in RAM is never
+  in the way, a time of its own is kept with the warning, machines that need each other keep their times.
+- **A maintenance window kept at the time Defaults have** (backlog 99): Defaults' `updates.time` typed on a machine
+  whose window would move after its Tang servers' machines' is saved on the machine (the page's Settings, the control
+  node's API for Kiwi Server). Before, a value equal to Defaults' was always dropped, and only an edit of the fleet
+  file kept it. The field says "Kept at 03:30 on purpose". Every other value equal to Defaults' still means "as
+  Defaults".
 
 ## 2.361.0 — more changes go to the control node, Kiwi shows Inspect
 

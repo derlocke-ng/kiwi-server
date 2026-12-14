@@ -147,10 +147,18 @@ What keeps a reboot from taking a machine away:
   into the next day. A machine that runs a Tang server and whose own disk other
   Tang servers unlock is placed after those first. The machine's page and Kiwi
   Server show the window it keeps, and its ⓘ names the machine it waits for.
+  The machines on the way to a Tang server count the same. One is the master
+  whose Tang port forward passes the Tang port on to a Tang server at home, for
+  a machine at another site ([security](security.md)). The other is the control
+  node, where it opens the tunnel to a Tang server for a machine and the Tang
+  server's own machine does not (`unlock.openers`).
   An `updates.time` set on the machine itself is kept as it is. When that window
   overlaps, `kiwi-server validate`, the machine's Settings and Kiwi Server warn.
   Two machines that unlock each other's disks keep their times, with the same
-  warning; an `updates.time` of its own for one of them settles it.
+  warning; an `updates.time` of its own for one of them settles it. To keep a
+  machine at the time Defaults have (03:30, say) when its window would move,
+  type that time in its Settings: it is saved on the machine, and the field
+  says "Kept at 03:30 on purpose".
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
   the window's end at the latest. Then the machine's page says which job held

@@ -750,7 +750,7 @@ class Fleet:
         if not isinstance(hosts, dict) or not hosts:
             raise KiwiError("%s: hosts: must be a mapping with at least one machine" % path)
         # False: a missing seed is an error instead of being made (what only reads the fleet, compliance.py)
-        self.make_seed = True
+        self.make_seed = not os.environ.get("KIWI_COMPLETING")     # bash completion writes nothing
         self.hosts = {}
         for name, over in hosts.items():
             if not _LABEL.match(str(name)):

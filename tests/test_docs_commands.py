@@ -10,7 +10,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli  # noqa: E402
+from kiwiserver import cli, front  # noqa: E402
 
 
 def documented():
@@ -32,7 +32,20 @@ def documented():
                 except ValueError:
                     continue
                 if len(words) > 1 and not words[1].startswith("-"):
-                    yield os.path.relpath(doc, ROOT), words[1], [w.split("=")[0] for w in words[2:] if w.startswith("--")]
+                    yield (os.path.relpath(doc, ROOT), words[1], [w.split("=")[0] for w in words[2:] if w.startswith("--")],
+                           words[2] if len(words) > 2 else None)
+
+
+def old_command(cmd, verb, flags):
+    """A new name (front.py: `machine restart`, `device add --this-computer`) as the old command it is,
+    and the flags that command must take; (None, flags) for a new name that does not exist."""
+    if cmd in front.NOUNS:
+        if (cmd, verb) in front.OLD:
+            return front.OLD[cmd, verb][0], flags
+        return (cmd if any(v == verb for v, _a, _w, _o in front.NOUNS[cmd]) else None), flags
+    if cmd == "device" and front.THIS_COMPUTER in flags:
+        return "connect", [f for f in flags if f != front.THIS_COMPUTER]
+    return cmd, flags
 
 
 def options(parser):
@@ -53,9 +66,11 @@ class TestDocsCommands(unittest.TestCase):
         found = list(documented())
         self.assertGreater(len(found), 20)
         wrong = []
-        for doc, cmd, flags in found:
+        for doc, cmd, flags, verb in found:
+            said = cmd
+            cmd, flags = old_command(cmd, verb, flags)
             if cmd not in subs:
-                wrong.append("%s: kiwi-server %s (no such command)" % (doc, cmd))
+                wrong.append("%s: kiwi-server %s (no such command)" % (doc, said if cmd is None else cmd))
                 continue
             known = options(subs[cmd])
             wrong += ["%s: kiwi-server %s %s (no such flag)" % (doc, cmd, f) for f in flags if f not in known]

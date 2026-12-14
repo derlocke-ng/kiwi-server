@@ -58,12 +58,16 @@ machine after the other.
 | only a phone or a Windows PC | the [starter stick](docs/getting-started.md#without-a-linux-computer-the-starter-stick): a machine started from it shows a page that asks the same questions |
 
 ```bash
-kiwi-server init                             # a new network: a few questions, into ~/kiwi
-kiwi-server next ~/kiwi/fleet.yaml           # does the next step; run it again until all runs
-kiwi-server status ~/kiwi/fleet.yaml         # how every machine is doing
-kiwi-server logins ~/kiwi/fleet.yaml         # the address, user name and password of every service
+kiwi-server init           # a new network: a few questions, into ~/kiwi
+kiwi-server next           # does the next step; run it again until all runs
+kiwi-server status         # how every machine is doing
+kiwi-server logins         # the address, user name and password of every service
+kiwi-server update         # Update network: every machine, one after the other
 ```
 
+`kiwi-server` alone lists the everyday commands, `kiwi-server help all` every
+one. With one network on your computer you can leave out its fleet file
+([how the network is chosen](docs/getting-started.md#commands-without-the-fleet-file)).
 What the machines need, and each step: [docs/getting-started.md](docs/getting-started.md).
 
 ## Documentation

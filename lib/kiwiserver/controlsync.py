@@ -543,6 +543,9 @@ def access_api(fleet_dir, body, key=None):
     return out
 
 
+OLDER_DESKTOPS = "the control node is older than this kiwi-server: it takes no desktop's settings yet (Update network)"
+
+
 def settings_api(fleet_dir, bodies, key=None, on_saved=None):
     """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
     clear}, one after the other, as form.doc_changes made them; a desktop's {desktop, settings} or {desktop, install}:
@@ -550,7 +553,8 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
     not a copy (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong:
     {field: why}, host}: at a refusal the rest is not sent, and `host` ("" for the defaults; a desktop's name) is whose
     field it is. KiwiError when the node cannot be asked before it took any; after that, a failure is said as `error`
-    (part of it is saved there). `on_saved(done, saved)` after each body the node took."""
+    (part of it is saved there). A node older than the desktops' API: `older` true, the rest not sent (Kiwi Server keeps
+    those desktops' settings in its file then: review of #750). `on_saved(done, saved)` after each body the node took."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     saved = []
     for done, body in enumerate(bodies):
@@ -566,6 +570,8 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
                 status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
                                                                  "clear": list(body.get("clear") or [])})
             if status in (404, 405) and not (out or {}).get("error"):
+                if desk:            # (said, not raised: what came before is saved there, and the desktops can wait here)
+                    return {"saved": saved, "done": done, "error": OLDER_DESKTOPS, "wrong": {}, "host": desk, "older": True}
                 raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
                                 "control page")
             if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)

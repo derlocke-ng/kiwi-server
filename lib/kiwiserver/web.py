@@ -7340,11 +7340,12 @@ def make_app(control: Control):
         try:
             from . import access as accessmod
             made = str(body.get("new") or "").strip().lower()
-            changes = accessmod.api_changes(control.access(), body.get("who") or {}, made)
-            done = await run_in_threadpool(control.save_access, changes, made,
-                                           str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
+            new_lan = str(body.get("new_lan") or "").strip()
+            changes = accessmod.api_changes(control.access(), body.get("who") or {}, made, new_lan)
+            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse(dict({"error": str(e)}, **({"wrong": e.wrong} if getattr(e, "wrong", None) else {})),
+                                status_code=400)
         return {"saved": list(done or [])}
 
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")

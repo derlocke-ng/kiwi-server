@@ -7539,7 +7539,9 @@ def access_on_node(fleet, name, g, was, in_use, partner=False, made=None, lan=No
     the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
     node's data as the truth). `g`: the whole new state, worked out here as before. `made`: a group made new (--new),
     with the switches given ({flag: True/False/None}): it is made there with what it reaches and those only, as here.
-    `lan`: a LAN group, {subnet, new}: its subnet when it is made or changed (--lan). False: do it here."""
+    `lan`: a LAN group, {subnet, new}: its subnet when it is made or changed (--lan; `was` its rules before). A control
+    node older than this kiwi-server drops a subnet and makes no group with rules of its own: said as such, never as
+    saved (review of #750). False: do it here."""
     from . import controlsync
     if not to_control_node(fleet.dir):
         return False
@@ -7549,7 +7551,7 @@ def access_on_node(fleet, name, g, was, in_use, partner=False, made=None, lan=No
         c.update({k: v for k, v in flags.items() if v is not None})
         if lan.get("new"):
             body = {"new": name, "new_lan": lan["subnet"]}
-        elif lan.get("subnet"):
+        elif lan.get("subnet") and str(lan["subnet"]) != str((was or {}).get("subnet") or ""):
             c["subnet"] = lan["subnet"]
     elif made is not None:
         c.update({k: bool(v) for k, v in made.items() if v is not None})
@@ -7561,11 +7563,26 @@ def access_on_node(fleet, name, g, was, in_use, partner=False, made=None, lan=No
         if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
             c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
     what = "%s (%s%s)" % (name, g["subnet"], ", LAN group" if lan is not None else "") if g.get("subnet") else name
+
+    def send():
+        try:
+            out = controlsync.access_api(fleet.dir, dict(body, who={name: c}))
+        except KiwiError as e:
+            # (an older node reads `who` before it makes the new group: it knows no such name)
+            if body.get("new") and "no group or linked network called %s" % name in str(e):
+                raise KiwiError(OLDER_NODE)
+            raise
+        if (body.get("new") or c.get("subnet")) and name not in ((out or {}).get("saved") or []):
+            raise KiwiError(OLDER_NODE)         # (it dropped the subnet it does not know, and said nothing changed)
+        return out
     # (this copy went there first: cmd_access, before it read the rules)
-    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.access_api(fleet.dir, dict(body, who={name: c})),
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), send,
                         lambda _out: util.say("%s may reach: %s (saved on the control node; Apply there brings it to the "
                                               "machines)" % (what, accessmod.words(c["reach"]))), push=False)
     return True
+
+
+OLDER_NODE = "the control node is older than this kiwi-server: update it first (Update network)"
 
 
 def cmd_access(args):
@@ -7727,6 +7744,7 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
     new = args.who not in lan
     if new and not args.lan:
         raise KiwiError("no group called %s; a new LAN group: --new --lan 192.168.20.0/24" % args.who)
+    had = dict(lan.get(args.who) or {})
     if new:
         lan = dict(lan, **{args.who: {"subnet": args.lan, "reach": []}})
     elif args.lan:
@@ -7738,7 +7756,7 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
     bad = accessmod.lan_problems(changed, mesh, list(groups))
     if bad:
         raise KiwiError(bad[0])
-    if access_on_node(fleet, args.who, g, None, [], made={"admin": flags.get("admin")} if new else None,
+    if access_on_node(fleet, args.who, g, had, [], made={"admin": flags.get("admin")} if new else None,
                       lan={"subnet": args.lan or "", "new": new}):
         return
     path = os.path.realpath(fleet.path)

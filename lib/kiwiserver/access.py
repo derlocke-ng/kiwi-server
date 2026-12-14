@@ -200,17 +200,37 @@ def view(groups, partners, found, domain, device_addresses=None):
     return rows
 
 
-def api_changes(rules, who, new=""):
+class Wrong(KiwiError):
+    """What is wrong in a request, by its field ({"kids.admin": why}): the API answers 400 with `wrong`."""
+
+    def __init__(self, wrong):
+        super().__init__(next(iter(wrong.values())))
+        self.wrong = dict(wrong)
+
+
+def api_changes(rules, who, new="", new_lan=""):
     """POST /api/access's `who` ({name: {reach, peers, internet, admin, exit, subnet}}) as change_argv takes it, against
     the rules as they are (`access --porcelain`): what a name leaves out stays as it is; the group `new` makes has what is
-    named for it only, as `access --new` takes it. KiwiError for a name that is none, or for what is no rule."""
+    named for it only, as `access --new` takes it. KiwiError for a name that is none, or for what is no rule; Wrong
+    ({"NAME.KEY": why}) for a switch that is not true or false, and for a subnet a group cannot have: only a LAN group
+    has one (a new one by `new_lan`), a VPN group gets the next free range of the VPN (review of #750)."""
     now = {x["name"]: x for x in rules["who"]}
-    changes = {}
+    changes, wrong = {}, {}
     for name, c in (who or {}).items():
         if name not in now and not (new and name == new):
             raise KiwiError("no group or linked network called %s" % name)
         if not isinstance(c, dict) or not isinstance(c.get("reach", []), list):
             raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
+        for k in FLAGS:
+            if k in c and not isinstance(c[k], bool):
+                wrong["%s.%s" % (name, k)] = "%s: true or false" % k
+        if c.get("subnet"):
+            if name not in now and str(c["subnet"]) != str(new_lan or ""):
+                wrong["%s.subnet" % name] = ("a new LAN group's subnet at home is new_lan" if new_lan else
+                                             "only a LAN group has a subnet at home (new_lan); a VPN group gets the next "
+                                             "free range of the VPN")
+            elif name in now and now[name]["kind"] != "lan":
+                wrong["%s.subnet" % name] = "only a LAN group has a subnet at home to change"
         if name not in now:             # the new group: what was named for it, nothing else
             changes[name] = dict({"reach": [str(e) for e in c.get("reach") or []]},
                                  **{k: c[k] is True for k in FLAGS if k in c})
@@ -219,8 +239,10 @@ def api_changes(rules, who, new=""):
                                  **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in FLAGS})
         if c.get("exit"):
             changes[name]["exit"] = str(c["exit"])
-        if c.get("subnet"):
+        if c.get("subnet") and name in now:
             changes[name]["subnet"] = str(c["subnet"])
+    if wrong:
+        raise Wrong(wrong)
     return changes
 
 

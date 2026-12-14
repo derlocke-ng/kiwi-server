@@ -113,6 +113,24 @@ class TestAccessApi(NodeApi):
         self.assertEqual(st, 400)
         self.assertIn("no group or linked network called nobody", out["error"])
 
+    def test_what_is_no_rule_is_refused_with_its_field(self):
+        """Review of #750: a switch that is not true or false, and a subnet for a VPN group, were taken as false and as
+        nothing (200, a VPN range). 400 with `wrong` now, and nothing is changed."""
+        before = self.rules()
+        vpn = next(n for n, x in before.items() if x["kind"] == "group")
+        for body, field in (({"new": "x2", "who": {"x2": {"reach": ["all"], "admin": "yes"}}}, "x2.admin"),
+                            ({"who": {vpn: {"peers": 1}}}, "%s.peers" % vpn),
+                            ({"new": "kids", "who": {"kids": {"reach": ["apps"], "subnet": "192.168.50.0/24"}}}, "kids.subnet"),
+                            ({"new": "lab", "new_lan": "192.168.30.0/24", "who": {"lab": {"subnet": "192.168.31.0/24"}}},
+                             "lab.subnet"),
+                            ({"who": {vpn: {"subnet": "192.168.40.0/24"}}}, "%s.subnet" % vpn)):
+            st, out = self.call("POST", "/api/access", body)
+            self.assertEqual((st, list(out.get("wrong") or {})), (400, [field]), body)
+        self.assertEqual(self.rules(), before)
+        st, out = self.call("POST", "/api/access", {"new": "lab", "new_lan": "192.168.30.0/24",       # its own, again: fine
+                                                    "who": {"lab": {"subnet": "192.168.30.0/24"}}})
+        self.assertEqual((st, out), (200, {"saved": ["lab"]}))
+
     def test_a_lan_group_and_its_subnet(self):
         st, out = self.call("POST", "/api/access", {"new": "lab", "new_lan": "192.168.30.0/24",
                                                     "who": {"lab": {"reach": ["nothing"], "admin": True}}})
@@ -121,10 +139,6 @@ class TestAccessApi(NodeApi):
         self.assertEqual((lab["kind"], lab["range"], lab["admin"]), ("lan", "192.168.30.0/24", True))
         self.assertEqual(self.call("POST", "/api/access", {"who": {"lab": {"subnet": "192.168.31.0/24"}}}), (200, {"saved": ["lab"]}))
         self.assertEqual(self.fleet_file()["defaults"]["lan"]["groups"]["lab"]["subnet"], "192.168.31.0/24")
-        vpn = next(n for n, x in self.rules().items() if x["kind"] == "group")
-        st, out = self.call("POST", "/api/access", {"who": {vpn: {"subnet": "192.168.40.0/24"}}})
-        self.assertEqual(st, 400)
-        self.assertIn("only a LAN group has a subnet", out["error"])
         st, out = self.call("POST", "/api/access", {"who": {"lab": {"subnet": "--all"}}})
         self.assertEqual(st, 400)
 

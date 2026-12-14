@@ -139,6 +139,25 @@ class TestAccessOnTheNode(NodeBase):
         self.assertEqual(lan["iot"]["subnet"], "192.168.21.0/24")
         self.assertEqual(self.steps, ["push", "access", "pull"] * 3)
 
+    def test_an_older_control_node_is_said(self):
+        """Review of #750: a control node older than this kiwi-server drops a LAN group's subnet (it answers that nothing
+        changed) and knows no group it should make with rules of its own: said as such, not as saved. A subnet as it is
+        is no change, and not sent."""
+        before = util.read_text(self.copy)
+        with mock.patch.object(controlsync, "access_api", lambda d, body, key=None: {"saved": []}):
+            rc, out, err = self.run_cli("access", self.copy, "iot", "--add", "--lan", "192.168.21.0/24")
+        self.assertEqual(rc, 1)
+        self.assertIn("the control node is older than this kiwi-server: update it first", err)
+        self.assertNotIn("saved on the control node", out + err)
+        old = KiwiError("no group or linked network called kids")
+        with mock.patch.object(controlsync, "access_api", mock.Mock(side_effect=old)):
+            rc, _out, err = self.run_cli("access", self.copy, "kids", "--new", "apps")
+        self.assertEqual(rc, 1)
+        self.assertIn("the control node is older than this kiwi-server: update it first", err)
+        self.assertEqual(util.read_text(self.copy), before)
+        self.same_as_here("iot", "--add", "--lan", "192.168.20.0/24")          # (the one it has)
+        self.assertEqual(self.sent[-1], {"who": {"iot": {"reach": ["cloud.papaya"], "admin": False}}})
+
     def test_what_is_wrong_is_said_here_before_anything_is_sent(self):
         rc, _out, err = self.run_cli("access", self.copy, "lab", "--new", "--lan", "192.168.30.0/24", "--peers", "yes")
         self.assertIn("the router of its site decides those", err)
@@ -313,9 +332,13 @@ class TestDesktopSet(NodeBase):
             answers[:] = [(200, {"saved": ["timezone"]}), (200, {}), (400, {"error": no, "wrong": {"keymap": no}})]
             got = controlsync.settings_api(os.path.dirname(self.copy), bodies)
             self.assertEqual((got["done"], got["host"], got["wrong"]), (2, "office", {"keymap": no}))
-            answers[:] = [(404, {"detail": "Not Found"})]          # a control node from before this release
+            answers[:] = [(200, {"saved": ["timezone"]}), (404, {"detail": "Not Found"})]     # a node from before this release
+            got = controlsync.settings_api(os.path.dirname(self.copy), bodies)
+            self.assertEqual((got["done"], got["host"], got["older"]), (1, "office", True))      # (said: Kiwi Server keeps them)
+            self.assertIn("older than this kiwi-server", got["error"])
+            answers[:] = [(404, {"detail": "Not Found"})]
             with self.assertRaisesRegex(KiwiError, "older than this kiwi-server"):
-                controlsync.settings_api(os.path.dirname(self.copy), bodies[1:])
+                controlsync.settings_api(os.path.dirname(self.copy), bodies[:1])          # (a machine's: as before)
 
     def test_key_value_goes_with_set_only(self):
         rc, _out, err = self.run_cli("desktop", "remove", self.copy, "desk", "managed=yes")

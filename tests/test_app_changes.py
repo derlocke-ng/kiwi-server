@@ -485,7 +485,8 @@ class TestAppSave(unittest.TestCase):
         def run_cli(cli, args, timeout=120, input=None):
             self.ran.append((list(args), json.loads(input) if input else None))
             return self.answer
-        self.ns = gui_part("TIMED_OUT", "FleetDoc", "to_control_node", "send_changes", ns={"run_cli": run_cli})
+        self.ns = gui_part("TIMED_OUT", "FleetDoc", "to_control_node", "send_changes", "OLDER_HERE", "keep_desktops",
+                           ns={"run_cli": run_cli, "copy": copy})
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -541,6 +542,35 @@ class TestAppSave(unittest.TestCase):
             {"desktop": "desk", "settings": {"managed": True}},
             {"desktop": "desk", "install": {"wifi": {"ssid": "Home", "password": "a wifi password"}}}]})])
         self.assertEqual(util.read_text(self.path), before)
+
+    def test_an_older_control_node_and_a_desktops_settings(self):
+        """Review of #750: a control node older than the desktops' API took the machines' settings and answers 404 for the
+        desktop's: those go into the file here at once, onto the copy it pulled, and the sync takes them there. With only
+        a desktop's settings to send: the file here, as what its settings cannot say, with why."""
+        util.write_text(self.path, yaml.safe_dump(dict(NET, clients={"desk": {}}), sort_keys=False))
+        self.joined()
+        older = "the control node is older than this kiwi-server: it takes no desktop's settings yet (Update network)"
+        self.answer = (1, json.dumps({"saved": [], "done": 0, "error": older, "wrong": {}, "host": "desk", "older": True,
+                                      "reached": True, "pulled": False}), "")
+        doc = self.ns["FleetDoc"](self.path)
+        doc.data["clients"]["desk"] = {"kind": "managed"}
+        self.assertEqual(self.send(doc), ("file", self.ns["OLDER_HERE"]))
+
+        def pulled(cli, args, timeout=120, input=None):         # the node took the machine's, then said 404; the pull
+            self.ran.append(args)
+            there = dict(copy.deepcopy(NET), clients={"desk": {}, "other": {"kind": "managed"}})
+            there["hosts"]["gate"]["timezone"] = "Asia/Tokyo"                   # (another controller's, meanwhile)
+            there["defaults"]["timezone"] = "Europe/Berlin"
+            util.write_text(self.path, yaml.safe_dump(there, sort_keys=False))
+            return 1, json.dumps({"saved": ["timezone"], "done": 1, "error": older, "wrong": {}, "host": "desk",
+                                  "older": True, "reached": True, "pulled": True}), ""
+        self.ns["run_cli"] = pulled
+        doc = self.doc(lambda d: d.data["clients"].update(desk={"kind": "managed", "install": {"keymap": "de"}}))
+        where, got = self.send(doc)
+        self.assertEqual((where, got["error"], got["kept_here"]), ("node", "", ["desk"]))
+        now = yaml.safe_load(util.read_text(self.path))
+        self.assertEqual(now["clients"], {"desk": {"kind": "managed", "install": {"keymap": "de"}}, "other": {"kind": "managed"}})
+        self.assertEqual((now["defaults"]["timezone"], now["hosts"]["gate"]["timezone"]), ("Europe/Berlin", "Asia/Tokyo"))
 
     def test_a_refusal_comes_back_with_its_field(self):
         self.joined()
@@ -642,6 +672,19 @@ class TestAppSaveOnNode(SaveOnNodeBase):
         self.assertIn(("open", self.path), self.did)                        # the pulled copy, read again
         self.assertEqual(util.read_text(self.path), before)                 # (the stand-in pulled nothing)
         self.assertFalse(win.doc.dirty)
+
+    def test_desktops_kept_here_for_an_older_control_node(self):
+        """Review of #750: the machines' settings saved there, the desktops' kept in the file here (send_changes): said,
+        and the sync takes them there."""
+        change = lambda d: d["defaults"].update(timezone="Europe/Berlin")     # noqa: E731
+        win = self.window(change)
+        win.sync = lambda after_save=False: self.did.append(("sync", after_save))
+        self.answer = ("node", {"saved": ["timezone"], "done": 1, "error": "", "wrong": {}, "host": "desk", "pulled": True,
+                                "kept_here": ["desk"], "bodies": self.bodies(change)})
+        self.assertEqual(self.save_on_node(win), ("node", True))
+        self.assertIn(("toast", "Saved on the control node. The control node is older: the desktop's settings were saved "
+                                "here and go with the next sync."), self.did)
+        self.assertEqual(self.did[-1], ("sync", True))
 
     def test_saved_there_and_the_pull_did_not_come(self):
         """Second review of #743: the control node has it, and this copy did not follow (the command line tried three

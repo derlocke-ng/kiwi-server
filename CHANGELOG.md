@@ -59,7 +59,9 @@
 - **`access --new` and the LAN groups go to the control node too** (backlog 5, step 2), when the network has one: a
   new group is made there with what it reaches and the switches named (POST /api/access takes the new group's own rules
   in `who`), a LAN group is made or changed there (its subnet too: `subnet`), and this copy follows. Kiwi Server's
-  Access rules run the same command. A control node that does not answer: nothing is changed here.
+  Access rules run the same command. A control node that does not answer: nothing is changed here; an older one: said
+  ("update it first"), never as saved. POST /api/access refuses a switch that is not true or false and a subnet for a
+  VPN group with 400 and `wrong`.
 - **`link --invite` writes the link file the control node makes** (backlog 5, step 2), when the network has one (POST
   /api/federation/invite, *Download link file* on its page): from its data, not this copy's, and no CA is made here.
   The file and the line said are as before; Kiwi Server's *Download link file* runs the same command.
@@ -68,7 +70,8 @@
   writing its file. The new `GET`/`PUT /api/desktops/NAME/settings` (`managed`, `killswitch_mode`, `rings`: the
   page's checks, in the audit log, a controller's token only) carries them, beside `/install`. The new `kiwi-server
   desktop set NETWORK NAME KEY=VALUE…` does the same from the command line (a Wi-Fi's password on stdin), and without a
-  control node changes the file here with the same checks.
+  control node changes the file here with the same checks. A control node older than this API: Kiwi Server saves the
+  desktop's settings here and says so; the next sync takes them there.
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

@@ -49,7 +49,8 @@ as the desktop's *Settings* on the control page save them. Some changes are stil
 saved on this computer and sent with the next sync: changes the control node's
 *Settings* do not cover (a desktop's apps and GNOME settings, a machine removed
 before saving, a list emptied on a machine that would otherwise take the list
-from *Defaults*), and every save while the control node does not answer. If the control node saved your change but Kiwi Server could
+from *Defaults*), a desktop's settings while the control node runs an older
+kiwi-server, and every save while the control node does not answer. If the control node saved your change but Kiwi Server could
 not fetch the network data afterwards, the file on this computer stays as it
 was and Kiwi Server says so; *Save* again or *Sync now* fetches it later.
 

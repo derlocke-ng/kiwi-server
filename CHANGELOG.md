@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **`access --new` and the LAN groups go to the control node too** (backlog 5, step 2), when the network has one: a
+  new group is made there with what it reaches and the switches named (POST /api/access takes the new group's own rules
+  in `who`), a LAN group is made or changed there (its subnet too: `subnet`), and this copy follows. Kiwi Server's
+  Access rules run the same command. A control node that does not answer: nothing is changed here; an older one: said
+  ("update it first"), never as saved. POST /api/access refuses a switch that is not true or false and a subnet for a
+  VPN group with 400 and `wrong`.
+- **`link --invite` writes the link file the control node makes** (backlog 5, step 2), when the network has one (POST
+  /api/federation/invite, *Download link file* on its page): from its data, not this copy's, and no CA is made here.
+  The file and the line said are as before; Kiwi Server's *Download link file* runs the same command.
+- **A desktop's settings go to the control node** (backlog 5, step 2): Kiwi Server's Save sends a desktop's settings
+  and how it is installed there as its page saves them (form.doc_changes, through `control settings`), instead of
+  writing its file. The new `GET`/`PUT /api/desktops/NAME/settings` (`managed`, `killswitch_mode`, `rings`: the
+  page's checks, in the audit log, a controller's token only) carries them, beside `/install`. The new `kiwi-server
+  desktop set NETWORK NAME KEY=VALUE…` does the same from the command line (a Wi-Fi's password on stdin), and without a
+  control node changes the file here with the same checks. A control node older than this API: Kiwi Server saves the
+  desktop's settings here and says so; the next sync takes them there.
+
+## 2.360.0 — saves as changes, a short command line, Inspect on the page
+
 - **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,
   page parity): *Their link file* has *Open…* beside *Link network*, as Kiwi Server has it; the browser reads the file
   into the field. When the other network has this network's domain (translated at the link), *Link network* now shows,
@@ -57,28 +76,12 @@
   what was changed since the network was read goes there field by field, as the control page's Settings saves it
   (form.doc_changes, the new `kiwi-server control settings`, POST /api/settings), and this copy follows. Muting a
   warning goes there too. A refused setting is opened and marked with why; what the node took before it is said and not
-  sent again, and a setting another role does not keep is named. What those settings cannot say (a desktop's apps,
+  sent again, and a setting another role does not keep is named. What those settings cannot say (a desktop's settings,
   a machine removed before saving, a list emptied where the machine would otherwise take the defaults') and a save
   while the control node does not answer at all are saved here, as before. When the node took it and its copy did not
   come back (three tries), or no answer came in time, the file here is left alone and the save says so (Save and apply
   then waits for this copy; closing the window goes on). Without a control node nothing changes.
 - **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
-- **`access --new` and the LAN groups go to the control node too** (backlog 5, step 2), when the network has one: a
-  new group is made there with what it reaches and the switches named (POST /api/access takes the new group's own rules
-  in `who`), a LAN group is made or changed there (its subnet too: `subnet`), and this copy follows. Kiwi Server's
-  Access rules run the same command. A control node that does not answer: nothing is changed here; an older one: said
-  ("update it first"), never as saved. POST /api/access refuses a switch that is not true or false and a subnet for a
-  VPN group with 400 and `wrong`.
-- **`link --invite` writes the link file the control node makes** (backlog 5, step 2), when the network has one (POST
-  /api/federation/invite, *Download link file* on its page): from its data, not this copy's, and no CA is made here.
-  The file and the line said are as before; Kiwi Server's *Download link file* runs the same command.
-- **A desktop's settings go to the control node** (backlog 5, step 2): Kiwi Server's Save sends a desktop's settings
-  and how it is installed there as its page saves them (form.doc_changes, through `control settings`), instead of
-  writing its file. The new `GET`/`PUT /api/desktops/NAME/settings` (`managed`, `killswitch_mode`, `rings`: the
-  page's checks, in the audit log, a controller's token only) carries them, beside `/install`. The new `kiwi-server
-  desktop set NETWORK NAME KEY=VALUE…` does the same from the command line (a Wi-Fi's password on stdin), and without a
-  control node changes the file here with the same checks. A control node older than this API: Kiwi Server saves the
-  desktop's settings here and says so; the next sync takes them there.
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

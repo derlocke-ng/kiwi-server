@@ -3332,7 +3332,7 @@ class ActivityDialog(Area):
              "rotate-seed": "Rotated the service secrets", "tell-test": "Sent a test notification",
              "start-new": "Backed up without restoring", "prune": "Removed old snapshots on",
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
-             "service": "Restarted, stopped or started a container on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
+             "service": "Restarted, stopped or started a container, or chose its image, on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "rotate-ring": "Rotated the keys of a Tang server"}
@@ -10919,8 +10919,12 @@ class Window(Adw.ApplicationWindow):
                                          "Switching %s over…" % rest.split(":")[0]),
             "container": lambda: (ServiceLogDialog(self, host, rest.split(":")[1]).present(self) if rest.startswith("logs:") else
                                   self.spawn(["service", path, host, rest.split(":")[1], rest.split(":")[0]],
-                                             "%s %s on %s…" % ({"restart": "Restarting", "stop": "Stopping", "start": "Starting"}.get(
-                                                 rest.split(":")[0], "Asking"), rest.split(":")[1], host))),
+                                             {"restart": "Restarting %s on %s…", "stop": "Stopping %s on %s…",
+                                              "start": "Starting %s on %s…",
+                                              # (what its update found: facts.ACTIONS, Go back… and Keep the new one…)
+                                              "go-back": "%s on %s goes back to its earlier image…",
+                                              "forget": "%s on %s: its next update takes the newest image…"}.get(
+                                                 rest.split(":")[0], "Asking %s on %s…") % (rest.split(":")[1], host))),
             "move-plan": lambda: host in self.doc.hosts() and MoveDialog(self, host).present(self),
             # (a sheet's Save: the area's, as the window's bar for changes does it)
             "access-save": lambda: self.area_do("access", lambda a: a.save()),

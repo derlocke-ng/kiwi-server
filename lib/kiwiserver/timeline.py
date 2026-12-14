@@ -20,7 +20,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
          "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "prune": "Removed old snapshots",
-         "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container",
+         "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-ring": "Rotated the Tang keys of a Tang server",

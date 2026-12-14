@@ -41,7 +41,8 @@ defaults:
 - A LAN group's subnet keeps out of every other range the network uses
   (`config.Fleet.ranges_in_use`, each named in the refusal): the VPN groups, each master's VPN
   subnet, range of devices in no group and isolated subnet, the linked networks' VPN subnets
-  and groups as they are seen here, each machine's Docker subnet and Docker's default bridge.
+  and groups as they are seen here, each machine's Docker subnet, Docker's default bridge and
+  podman's default network (10.88.0.0/16, 14 Dec 2026).
   A site's LAN and a machine's VLANs are not in that list: a LAN group may be the whole LAN.
   `access` refuses a new or changed one (the control page and Kiwi run it); one in the fleet
   file from before is a warning, so the network goes on applying (backlog 98, 14 Dec 2026).

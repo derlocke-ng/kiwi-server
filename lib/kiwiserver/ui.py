@@ -302,8 +302,9 @@ def problem_actions(host, p):
     for a in p.get("actions") or []:
         if a.get("do"):
             do = a["do"].format(host=host, target=p.get("target") or "")
-            ask = ASKS.get(do.split(":")[0])
-            buttons.append(button(a["label"], do, "", [x.format(host=host) for x in ask] if ask else None))
+            ask = a.get("ask") or ASKS.get(do.split(":")[0])        # (its own question: Go back…, of facts.ACTIONS)
+            buttons.append(button(a["label"], do, "", [x.format(host=host, target=p.get("target") or "") for x in ask]
+                                  if ask else None))
         elif a.get("run") == "firmware":
             buttons.append(button(a["label"] + "…", "firmware:%s" % host))
         elif a.get("run"):

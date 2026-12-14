@@ -32,7 +32,8 @@ COLLIDES = (("10.112.4.0/24", "the VPN group family (10.112.4.0/24)"),          
             ("10.94.6.0/24", "kiwi3's VPN group phones (10.94.6.0/24)"),       # a translated one: where it is seen here
             ("10.94.1.0/24", "the linked network kiwi3 (10.94.0.0/16)"),
             ("172.20.0.0/25", "the Docker subnet of papaya (172.20.0.0/24)"),
-            ("172.17.3.0/24", "Docker's default bridge (172.17.0.0/16)"))
+            ("172.17.3.0/24", "Docker's default bridge (172.17.0.0/16)"),
+            ("10.88.4.0/24", "podman's default network (10.88.0.0/16)"))         # (a container run outside the stack)
 
 
 class LanRangesTest(Base):
@@ -65,7 +66,7 @@ class LanRangesTest(Base):
             ("the VPN subnet", "10.8.0.0/16"), ("the linked network kiwi2", "10.77.0.0/16"),
             ("the linked network kiwi3", "10.94.0.0/16"),
             ("the Docker subnet of gate", "172.64.0.0/24"), ("the Docker subnet of papaya", "172.20.0.0/24"),
-            ("Docker's default bridge", "172.17.0.0/16")])
+            ("Docker's default bridge", "172.17.0.0/16"), ("podman's default network", "10.88.0.0/16")])
         self.assertNotIn("192.168.1.0/24", [str(n) for _w, n in got])          # a site's LAN is none of them
 
     def test_two_masters_each_with_its_ranges(self):

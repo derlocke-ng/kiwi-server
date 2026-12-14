@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a
+  container that went back to its earlier image, one not well on its new image whose earlier image it keeps, and one
+  that starts its earlier image at its next start; `status`, the control page and Kiwi Server now read those notes
+  (at most 20, names and image names of plain characters only, the reason cut short) and show each as a problem of
+  the machine with its buttons: *Try the new one again…*, *Go back…* and *Keep the new one…* (each asked first),
+  *Restart*. They run `kiwi-server container NETWORK MACHINE NAME go-back` or `forget` (new), which calls
+  `kiwi-stack update --go-back` or `--forget` on the machine; from the control page as a job in its audit log.
+- **podman's default network (10.88.0.0/16) is a range a LAN group keeps out of**, beside Docker's default bridge:
+  `access`, the control page and Kiwi refuse a LAN group in it, and `validate` warns about one there from before.
+
 ## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its

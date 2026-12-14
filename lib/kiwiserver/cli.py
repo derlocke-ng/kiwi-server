@@ -22,7 +22,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import front as frontmod
+from . import front as frontmod, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -1801,7 +1801,9 @@ def cmd_list(args):
                      "logins": [] if errs else loginsmod.listed(h, roles, ms),     # without the passwords
                      "games": [] if errs else game_servers(h),      # the game page lists them
                      "status": o.status(), "dir": o.dir, "iso": o.iso,
-                     "updates": h.cfg.get("updates") or {},
+                     # its maintenance window as it keeps it (after its Tang servers' machines', windows.py), and why
+                     # when it is not as set: the ⓘ beside it
+                     "updates": h.updates(), "updates_why": windowsmod.why(windowsmod.of(h)),
                      "errors": errs, "warnings": h.warnings})
     # what each machine's stop does to its parts (policy.py): the page and the app show the sentence
     from . import policy as policymod
@@ -2596,9 +2598,11 @@ def cmd_show(args):
     cfg["debian"]["passphrase"] = mask(cfg["debian"].get("passphrase"))
     for r in roles:
         cfg.pop(r, None)
+    cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)
     data = {"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role,
             "modules": list(h.modules), "config": cfg, "role_settings": role_settings,
-            "module_settings": module_settings, "errors": errs, "warnings": h.warnings}
+            "module_settings": module_settings, "errors": errs, "warnings": h.warnings,
+            "maintenance_window": {"window": windowsmod.words(h.updates()), "why": windowsmod.why(windowsmod.of(h))}}
     if args.porcelain:
         print(json.dumps(data, indent=2))
     else:

@@ -534,7 +534,10 @@ class Host:
         return str(v.get("provider") or ("netcup" if v.get("server") else ""))
 
     def updates(self):
-        u = dict(self.cfg["updates"])
+        """Its maintenance window as it keeps it: as set, or after the windows of the machines that run its Tang
+        servers when it has no updates.time of its own (windows.py)."""
+        from . import windows
+        u = dict(windows.of(self)["updates"])
         u["days"] = [str(d) for d in (u.get("days") or [])]
         return u
 
@@ -647,6 +650,8 @@ class Host:
                 raise ValueError
         except (TypeError, ValueError):
             errs.append("updates.length_minutes must be a positive integer")
+        from . import windows
+        self.warnings += windows.of(self)["warnings"]       # a window kept where a Tang server's machine restarts
         try:
             mounts_of(self.cfg)
         except KiwiError as e:

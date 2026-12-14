@@ -12145,9 +12145,12 @@ class Window(Adw.ApplicationWindow):
         built = st.get("status") or {}
         g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
         up = st.get("updates") or {}
-        if up:
-            g.add(info_row("Automatic OS updates", "off" if not up.get("enabled", True) else
-                           "on, maintenance window %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?"))))
+        if up:          # (its window as it keeps it: after its Tang servers' machines', windows.py, with why)
+            row = info_row("Automatic OS updates", "off" if not up.get("enabled", True) else
+                           "on, maintenance window %s at %s" % ("/".join(up.get("days") or []) or "any day", up.get("time", "?")))
+            if up.get("enabled", True) and st.get("updates_why"):
+                row.add_suffix(info_button(st["updates_why"]))
+            g.add(row)
         return g
 
     # ---- the secret store ----

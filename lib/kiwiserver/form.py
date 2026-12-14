@@ -598,6 +598,16 @@ def groups(schema, targets, data, host=None):
         for f in g["fields"]:       # the network's Tang servers, each to switch on in sight (a Clevis binding)
             if tuple(f["path"]) in (("unlock", "rings"), ("unlock", "control")):
                 f["picks"] = [{"value": r, "label": r, "on": m} for r, m in rings.items()]
+    if host is not None:            # its maintenance window: after its Tang servers' machines' (windows.py), or why not
+        from . import windows
+        e = windows.from_data(doc.data).get(host)
+        for g in out:
+            for f in g["fields"]:
+                if e and tuple(f["path"]) == ("updates", "time"):
+                    if e["after"] and not f["set"]:
+                        f["help"] = "%s. Its window now: %s. %s" % (f["help"], windows.words(e["updates"]), windows.why(e))
+                    elif e["warnings"]:
+                        f["help"] = "%s. It %s" % (f["help"], e["warnings"][0])
     for g in out:
         for f in g["fields"]:       # what is set stays in the list: a form sent back untouched must not drop it
             if f["type"] == "enum" and f["value"] is not None and str(f["value"]) not in [o["value"] for o in f["options"]]:

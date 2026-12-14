@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its
+  own `updates.time` whose Tang servers run on machines with an overlapping maintenance window starts 30 minutes after
+  the latest of those windows ends (past midnight on the next day). With the usual Sunday 03:30 for 90 minutes the
+  machines a Tang server unlocks now reboot from 05:30; before, a Tang server's machine that took longer than the
+  30 minutes its Tang servers are asked for sent them to the next week. Chains are placed in order; machines that
+  unlock each other's disks keep their times. An `updates.time` of its own is kept as it is; `validate`, the
+  machine's Settings (page and Kiwi Server) warn when it overlaps. Timers, Zincati and the machine agent follow the
+  window the machine keeps; the page's Details (new: *Maintenance window*), Kiwi Server and `show` show it, with an
+  ⓘ that names the machine it waits for. A machine whose window moves gets it with its next pieces or Apply.
+
 ## 2.360.0 — saves as changes, a short command line, Inspect on the page
 
 - **Linked networks on the control page: their link file from a file, and the certificates to send back** (backlog 24,

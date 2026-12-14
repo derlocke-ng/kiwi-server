@@ -3210,11 +3210,17 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
     return {"key": "settings", "title": "Settings of %s" % host if here else "Defaults", "sub": "", "parts": [pages]}
 
 
-def settings_saved(host, saved, running, error=""):
+def settings_saved(host, saved, running, error="", warning=""):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
-    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits)."""
+    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
+    warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
+    restarts, say)."""
     if error:
         return [group("", [row(error, icon=["dialog-warning-symbolic", "bad", ""], lines=0)], where="page")]
+    if warning and saved not in ("0", "1"):
+        title, sub, more = head(capital(warning))
+        sub, rest = lines_in([sub])
+        return [group("", [row(title, sub, info=info_of(more, *rest), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
     if saved == "0":
         return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
     if saved != "1":

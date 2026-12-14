@@ -169,7 +169,15 @@ Backups and Audit log (what was done to it and how it ended). Overview's *Action
 updates* while fwupd, the firmware updater, offers one on the machine
 ([Firmware updates](machines.md#firmware-updates)). The ⋮ at the top right holds
 the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Measure the MTU*
-(a node), *Apply again…*, *Rebuild…* and *Remove…*. A machine whose name does not
+(a node), *Apply again…*, *Rebuild…* and *Remove…*. Above *Rebuild…*, as in Kiwi Server's menu,
+*Install media* and *Inspect* open a place of their own each:
+
+| Entry | What it has |
+|---|---|
+| Install media | *Make its install media…* (a job on the control node; asks first, the media wipe the disk they are told to), then the file to *Fetch* and *Remove* from here. Kept in the control node's memory, gone after its restart |
+| Inspect | *Full status*: the machine's last answer as the control node knows it, as `kiwi-server status` prints it, and its facts. *Compose file* and *Role script*: rendered now from its settings, every secret shown as `••••` and the name of its setting |
+
+A machine whose name does not
 resolve on the control node gets a field for its IP address and *Apply over IP address*
 (`apply --ssh`).
 
@@ -350,6 +358,20 @@ the link, in memory while the secret store is open, and is written nowhere. It
 holds the machine's secrets, so keep it to yourself. The *Audit log* records that
 it was shown. In Kiwi Server: *Role script* in the machine's menu; in a terminal:
 `kiwi-server script FLEET HOST`.
+
+To read it without its secrets, take *Inspect*, *Role script* in the machine's ⋮: every secret is
+`••••` with the name of its setting, and a file the script carries, and its post script, show only
+their size. *Compose file* there does the same for its Compose file. Every value of role variables,
+of an app's extra environment and of a game server's env counts as a secret; a password is masked
+from 3 characters, as a word of its own. Inspect makes nothing: what a render would make
+(the seed, the CA, a machine's certificate) is made in a copy that is thrown away, and its first line
+names what is not made yet. With the secret store closed it shows nothing. The audit log records each
+as shown with its secrets masked. In a terminal:
+
+```bash
+kiwi-server script ~/kiwi/fleet.yaml papaya --masked
+kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
+```
 
 ### The password is forgotten
 

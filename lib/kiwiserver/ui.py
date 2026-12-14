@@ -556,7 +556,10 @@ def machine_place(net, name, tab="overview"):
             "story": "" if locked else story(m), "pending": "" if locked else m["pending"],
             "chips": [] if locked else chips(m)}
     place = {"key": "machine", "title": name, "sub": m["hostname"], "back": {"to": "/machines", "label": "Machines"},
-             "menu": [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
+             # Install media and Inspect first in their section, as Kiwi Server's submenus: a place of their own each (›)
+             "menu": [{"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec, "more": True}
+                      for key, label, line, sec, _entries in areas.MACHINE_SUBMENUS] +
+                     [dict({"label": label, "line": line, "do": "machine:%s:%s" % (key, name), "section": sec},
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
                       if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
@@ -1418,6 +1421,92 @@ def server_place(name, server, shown=None):
                            secret="/api/hosts/%s/rescue-password" % name))
     return {"key": "server", "title": "Server snapshots", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts}
+
+
+# ---- what is made of a machine's settings: its ⋮, Install media and Inspect (areas.MACHINE_SUBMENUS) ----
+def submenu(key):
+    """(name, line, {entry: its words}) of one of Kiwi Server's two submenus under a machine's ⋮."""
+    _k, name, line, _sec, entries = next(e for e in areas.MACHINE_SUBMENUS if e[0] == key)
+    return name, line, dict(entries)
+
+
+def media_place(name, media, disk="", target="", job=""):
+    """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
+    here. `media`: control.media_state ({state: none, building or ready, size, file}); `disk`, `target`: its
+    settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
+    that makes them now. Kiwi Server makes them on the computer and opens their folder instead."""
+    title, _line, words = submenu("media")
+    state = media.get("state") or "none"
+    rows = []
+    if state == "building":
+        rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
+    elif state == "ready":
+        rows.append(row(media.get("file") or name, "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+                        buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
+    if state != "building":
+        wipes = target not in ("armbian", "coreos-ram")
+        if wipes and not disk:
+            rows.append(row(words["build"], "No disk in its settings: set one first", off=True))
+        else:
+            ask = ["Make install media for %s?" % name,
+                   ("They install without asking and wipe %s. " % disk if wipes else "") +
+                   "They carry the base system only: Apply brings its role afterwards.", "Make them"]
+            rows.append(row(words["build"], "%s is wiped when it starts from them" % disk if wipes else
+                            "A disk image for its board" if target == "armbian" else "It starts from them every time",
+                            buttons=[button("Make again" if state == "ready" else "Make", "run:build:%s" % name, ask=ask)]))
+    return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+            "parts": [group("", rows), {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
+
+
+INSPECT_VIEWS = ("status", "stack", "script")       # the page's order: how it is now, then what it is made of
+
+
+def status_text(o):
+    """A machine's last answer as `kiwi-server status` prints it: its report, then its problems and notes."""
+    head = "== %s (%s)%s" % (o.get("host") or "?", o.get("target") or "?", "" if o.get("ok") else
+                             " — waiting for unlock" if o.get("locked") else " — unreachable")
+    lines = [head, "   " + str(o.get("output") or "").rstrip().replace("\n", "\n   ")]
+    if not o.get("ok") and o.get("story"):
+        lines.append("   ! %s" % o["story"])
+    lines += ["   ! %s" % p["text"] for p in o.get("problems") or [] if p.get("text")]
+    lines += ["   - %s" % n for n in o.get("notes") or [] if n]
+    return "\n".join(lines) + "\n"
+
+
+def inspect_place(name, show, said, now=None):
+    """What kiwi-server makes of a machine's settings (its ⋮, Inspect), as Kiwi Server's submenu has it: Full status
+    (its last answer as this node knows it, control.full_status), its Compose file and its role script (rendered now,
+    every secret as •••• and its setting's name: masking.py). `said`: {status (the row), code (the file), error,
+    locked (the secret store is closed: nothing is shown)}."""
+    title, _line, words = submenu("inspect")
+    show = show if show in INSPECT_VIEWS else "status"
+    now = now or time.time()
+    parts = [{"kind": "filters", "items": [{"label": words[k], "do": "/hosts/%s/inspect?show=%s" % (name, k), "on": k == show}
+                                           for k in INSPECT_VIEWS]}]
+    if said.get("locked"):          # (never shown by patterns alone: without the store no secret is known)
+        parts.append({"kind": "status", "icon": "changes-prevent-symbolic", "title": "Unlock the page first",
+                      "desc": "Its secret store is closed: log in to open it."})
+    elif said.get("error"):
+        shown, rest = fit(said["error"], TEXT_LIMITS["desc"])
+        parts.append({"kind": "status", "icon": "dialog-warning-symbolic", "title": "Not rendered", "desc": shown})
+        if rest:
+            parts.append({"kind": "code", "title": "", "code": said["error"]})
+    elif show == "status":
+        o = said.get("status")
+        if not o:
+            parts.append({"kind": "status", "icon": "view-refresh-symbolic", "title": "Nothing heard yet",
+                          "desc": "Check now asks it.", "buttons": [button("Check now", "check:%s" % name, "suggested")]})
+        else:
+            parts.append({"kind": "code", "title": words["status"], "code": status_text(o),
+                          "desc": "Last look %s ago" % short(now - o["seen"]) if o.get("seen") else ""})
+            if o.get("facts"):
+                parts.append({"kind": "fold", "title": "Facts", "parts": [{"kind": "code", "title": "", "code": o["facts"]}]})
+    else:
+        parts.append({"kind": "code", "title": "docker-compose.yml" if show == "stack" else "%s.role.sh" % name,
+                      "desc": "Rendered now from its settings", "code": said.get("code") or ""})
+        parts.append({"kind": "note", "text": "Each secret shows as •••• and its setting's name."})
+    return {"key": "inspect", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
+
 
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then

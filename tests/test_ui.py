@@ -267,6 +267,11 @@ def places():
         for tab in ("services", "backups"):
             yield ui.machine_place(made_up_tabs(net, m["name"]), m["name"], tab), ("app", "page")
     yield ui.backups(net), ("app", "page")
+    # a machine's Install media and Inspect: the page's places (Kiwi Server has them as its submenus)
+    yield ui.media_place("quince", {"state": "ready", "size": 900 << 20, "file": "quince.iso"}, disk="/dev/sda", target="ucore"), ("page",)
+    yield ui.inspect_place("quince", "status", {"status": {"host": "quince", "target": "10.8.0.5", "ok": True, "output": "uptime: 3 days",
+                                                         "problems": [], "notes": [], "facts": "os: Fedora", "seen": 1}}), ("page",)
+    yield ui.inspect_place("quince", "script", {"code": "#!/usr/bin/env bash\n"}), ("page",)
     yield ui.services(dict(net, onion={"cloud.papaya": {"address": "abc.onion", "clients": []}})), ("app", "page")
     yield made_up_settings(None, extras={"status": "/status", "games": "https://games.example/play/"}), ("app", "page")
     yield made_up_settings("quince"), ("app", "page")

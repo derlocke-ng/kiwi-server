@@ -3054,6 +3054,14 @@ def warn_offline(hosts, what):
 
 
 def cmd_script(args):
+    masked = getattr(args, "masked", False)
+    if (getattr(args, "compose", False) or getattr(args, "stdin", False)) and not masked:
+        raise KiwiError("--compose and --stdin go with --masked: the Compose file as it is lies in the output folder after render")
+    if masked:          # the whole role with every secret as •••• and its setting's name (the control page's Inspect)
+        from . import masking
+        with masking.private_copy(args.fleet) as made:      # (changes nothing: what it makes goes with the copy)
+            sys.stdout.write(_masked_script(args, made))
+        return
     fleet, roles, ms = load(args)
     h = fleet.select([args.host])[0]
     if not args.offline:
@@ -3067,6 +3075,37 @@ def cmd_script(args):
     if args.offline:
         warn_offline([h], "script")
     sys.stdout.write(script)
+
+
+def _masked_script(args, made):
+    """What Inspect shows (`script --masked`), rendered in a copy of secrets/ (masking.private_copy): the role script, its
+    Compose file (--compose: masked as data, then written), or what comes on stdin as JSON with every string masked
+    (--stdin: a machine's status, said by the machine). Each with this machine's secrets as masking.known has them."""
+    import yaml
+    from . import masking
+    fleet, roles, ms = load(args)
+    h = fleet.select([args.host])[0]
+    script = bundle = None
+    try:
+        check(fleet, roles, ms, [h])
+        util.QUIET = True   # stdout is what is shown; the CA / certificate notes would end up inside it
+        script, bundle = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(h)
+    except KiwiError:
+        if not args.stdin:
+            raise           # (a status is masked with what its settings say without a render too)
+    secrets = masking._ordered(masking.known(fleet, h, ms))
+    if args.stdin:
+        return json.dumps(masking.mask_data(json.loads(sys.stdin.read() or "null"), secrets), ensure_ascii=False)
+    if args.compose:
+        if bundle is None or getattr(bundle, "compose", None) is None:
+            raise KiwiError("%s runs no apps: it has no Compose file" % h.name)
+        text = bundle.files["docker-compose.yml"][0]
+        text = text.decode("utf-8", "replace") if isinstance(text, bytes) else text
+        head = "".join(line for line in text.splitlines(True)[:5] if line.startswith("#"))
+        body = yaml.safe_dump(masking.mask_data(bundle.compose, secrets), sort_keys=False, default_flow_style=False,
+                              width=1000, allow_unicode=True)
+        return masking.made_note(made()) + masking.mask(head + body, secrets)
+    return masking.made_note(made()) + masking.script(script, secrets)
 
 
 def vps_server(client, fleet, name, override):
@@ -9844,6 +9883,10 @@ def build_parser():
     s = sub("script", cmd_script); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--self-contained", "--offline", dest="offline", action="store_true",
                    help="the whole role and its secrets, not only the base system; --offline is its old name")
+    s.add_argument("--masked", action="store_true",
+                   help="the whole role with every secret as •••• and its setting's name (the control page's Inspect)")
+    s.add_argument("--compose", action="store_true", help="with --masked: its Compose file instead of its role script")
+    s.add_argument("--stdin", action="store_true", help="with --masked: mask what comes on stdin (JSON) instead")
     sub("ca", cmd_ca).add_argument("fleet", metavar="network")
     s = sub("secrets", cmd_secrets); s.add_argument("action", choices=["show", "init", "open", "close", "unlock", "lock", "status", "join", "add", "remove", "copy-key",
                                       "recovery", "autolock", "screen-watch", "password", "admin-password", "keep", "forget",

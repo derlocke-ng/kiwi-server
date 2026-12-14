@@ -692,3 +692,13 @@ class RemoveAgainTest(StoreBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJobReasonNeverEmpty(unittest.TestCase):
+    def test_a_reason_that_was_only_a_command_still_says_something(self):
+        """A job's one-line reason loses a command it names (the page's words); a line that was nothing but a command
+        says where to look instead of leaving the row as "failed" with nothing after it (review of #762)."""
+        from kiwiserver import jobsummary
+        self.assertEqual(jobsummary._one_line("kiwi-server apply fleet.yaml sorbet"), "its log says why")
+        self.assertEqual(jobsummary._one_line(""), "")
+        self.assertEqual(jobsummary._one_line("sorbet did not answer"), "sorbet did not answer")

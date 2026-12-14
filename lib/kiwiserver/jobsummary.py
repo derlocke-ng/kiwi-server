@@ -102,7 +102,8 @@ def _last_error(lines):
 def _one_line(text, most=160):
     """A reason in one line, as the page and Kiwi show it: in words (the log keeps the command a line of it may name;
     a kiwi-server of now says it in words by itself when the control node runs it, util.Worded)."""
-    text = " ".join(util.without_command(text).split())
+    words = " ".join(util.without_command(text).split())
+    text = words or ("its log says why" if (text or "").strip() else "")    # a line that was only a command: not empty
     return text if len(text) <= most else text[:most - 1] + "…"
 
 

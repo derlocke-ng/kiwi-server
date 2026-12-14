@@ -279,7 +279,7 @@ def window_timer(host):
     server someone forwards in must not restart unasked (unlock.bind, the same condition)."""
     from . import unlock
     from .targets import window_files
-    timer = next((unit for _p, _t, _m, unit in window_files(host) if unit.endswith(".timer")), "")
+    timer = next((unit for _p, _t, _m, unit, _b in window_files(host) if unit.endswith(".timer")), "")
     if not host.updates()["enabled"]:
         return timer, "0"
     try:
@@ -291,13 +291,16 @@ def window_timer(host):
 
 def window_file_lines(host):
     """Its maintenance window's files (targets.window_files) as the window step reads them, one line each:
-    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT'; and its reboot timer, on or off (window_timer).
+    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT BESIDE', the order they are written in
+    (KS_WINDOW_ORDER: a script before the unit that runs it); and its reboot timer, on or off (window_timer).
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small
     step, not the whole role."""
     from .targets import window_files
-    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()"]
-    for path, text, mode, unit in window_files(host):
-        out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s" % (mode, unit or "-"))))
+    files = window_files(host)
+    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()",
+           "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
+    for path, text, mode, unit, beside in files:
+        out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s %s" % (mode, unit or "-", beside or "-"))))
         out.append("KS_WINDOW_FILES[%s]=%s" % (path, _ansi_c(text)))
     timer, on = window_timer(host)
     out += ["KS_WINDOW_TIMER=%s" % _q(timer), "KS_WINDOW_ON=%s" % _q(on)]
@@ -308,21 +311,28 @@ def window_lines():
     """The role script's part for its maintenance window (fleet.yaml updates; windows.py): the files of its window's
     restart, or Zincati's strategy, as its install media write them (KS_WINDOW_FILES), written anew where they are
     there and differ; then systemd reads them again and the timer, or Zincati, takes the new time (try-restart: one
-    that is off stays off). A file that is not there is left: a machine set up another way. Its own small step: it
+    that is off stays off). A file that is not there is left: a machine set up another way. Only the script of its
+    restart is written where the unit that runs it is (KS_WINDOW_HOW's BESIDE), before that unit: a machine installed
+    before 2.338.0 restarted at once, in one line of its unit, with no script (targets.window_files). A file that
+    could not be written stops the step (the next run tries again). Nothing is started: the restart's own unit is
+    never restarted, a timer only when it changed. Its own small step: it
     runs after every apply, the stack's steps alone too (the end of the script), and the machine agent runs it with
     `--window` after a stack of its pieces. Its reboot timer is switched off while its updates are, and on again
     (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT: another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit f reload=0 units=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() u",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
-            '    for path in "${!KS_WINDOW_FILES[@]}"; do',
-            '        read -r mode unit <<< "${KS_WINDOW_HOW[$path]:-0644 -}"',
+            '    for path in "${KS_WINDOW_ORDER[@]}"; do',
+            '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
             "        f=$root$path",
-            "        [[ -f $f ]] || continue",
-            '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; continue; }',
-            '        if [[ $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
-            '        { chmod "$mode" "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; continue; }',
+            '        [[ -f $f || ( $beside != - && -f $root$beside ) ]] || continue',
+            "        # one that could not be written: the rest waits for the next run (a unit never runs a script that is not there)",
+            '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; break; }',
+            '        if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            "        # on the disk before it takes the old one's place: a power cut must not leave an empty unit",
+            '        { chmod "$mode" "$f.kiwi-new" && { sync "$f.kiwi-new" 2>/dev/null || sync; } && mv -f "$f.kiwi-new" "$f"; } \\',
+            '            || { rm -f "$f.kiwi-new"; break; }',
             '        ks_say "its maintenance window as the network sets it now: ${path##*/}"',
             "        [[ $path != /etc/systemd/system/* ]] || reload=1",
             '        [[ $unit == - ]] || units+=("$unit")',

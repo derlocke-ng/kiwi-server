@@ -2293,7 +2293,7 @@ def _same_as_told(script, told):
 _STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=).*$\n?", re.M)
 # and the lines of its maintenance window: their own small step after every apply (roles.window_lines), so a
 # window moved after its Tang servers' machines' (windows.py) runs that step, not the whole role
-_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW)\[|KS_WINDOW_(?:TIMER|ON)=).*$\n?", re.M)
+_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW)\[|KS_WINDOW_(?:TIMER|ON|ORDER)=).*$\n?", re.M)
 
 
 def _system_print(script):

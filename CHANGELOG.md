@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Older machines get the current maintenance-window reboot** (backlog 108): Debian and Armbian machines installed
+  before 2.338.0 still rebooted at once in their window, from one line in their unit, without the window script: no
+  wait for fwupd or backups, no stop at the window's end, no last check of their Tang servers. The window step of the
+  next apply (and the machine agent's) writes the script, then the unit, as install media and `adopt` write them. The
+  Tang-server and LUKS-password guards are drop-ins and stay. Nothing starts: the unit does not run, and the timer
+  stays on or off as it was. A machine without the unit gets nothing. uCore and Fedora CoreOS had no such gap.
+
 ## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its

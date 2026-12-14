@@ -125,23 +125,32 @@ def window_restart_sh(host):
                              "skipped": SKIPPED_FILE}
 
 
+REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"
+
+
 def window_files(host):
-    """[(path, text, mode, unit)]: its maintenance window on the machine, as its install media write it: the timer
-    and script of its window's restart (Debian, Armbian, uCore) or Zincati's strategy (CoreOS), and the unit that
-    takes a new one (try-restart). The role's window step (roles.window_lines) writes them anew where they are
-    there and differ: until then only install media wrote them, and a new time never reached a running machine.
-    None in RAM (coreos-ram): the boot from a new ISO is its update."""
+    """[(path, text, mode, unit, beside)]: its maintenance window on the machine, as its install media write it, in
+    the order they are written: the timer and script of its window's restart (Debian, Armbian, uCore; on Debian and
+    Armbian the unit that runs the script too) or Zincati's strategy (CoreOS), and the unit that takes a new one
+    (try-restart; never the restart's own unit: that would restart the machine now). The role's window step
+    (roles.window_lines) writes them anew where they are there and differ: until then only install media wrote them,
+    and a new time never reached a running machine. `beside`: one that is not there is written where that file is.
+    A Debian or Armbian machine installed before 2.338.0 has a unit that restarts at once, in one line, and no
+    script (two of kiwi2's, 14 Dec 2026): it gets the script, then the unit that runs it. Its guards are the
+    unit's drop-ins (unlock.py's rings and key-only), which stay. None in RAM (coreos-ram): the boot from a new ISO
+    is its update."""
     from . import coreos, debian
     if host.target in ("debian", "armbian"):
-        return [("/etc/systemd/system/kiwi-reboot-if-required.timer", debian.reboot_units(host)[1], 0o644,
-                 "kiwi-reboot-if-required.timer"),
-                (WINDOW_SCRIPT, window_restart_sh(host), 0o755, "")]
+        svc, timer = debian.reboot_units(host)
+        return [(WINDOW_SCRIPT, window_restart_sh(host), 0o755, "", REBOOT_UNIT),
+                (REBOOT_UNIT, svc, 0o644, "", ""),
+                ("/etc/systemd/system/kiwi-reboot-if-required.timer", timer, 0o644, "kiwi-reboot-if-required.timer", "")]
     if host.target == "ucore":
         timer = next(u["contents"] for u in coreos.staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
-        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer"),
-                (coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "")]
+        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
+                (coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "", "")]
     if host.target == "coreos":
-        return [("/etc/zincati/config.d/55-updates-strategy.toml", coreos.zincati_config(host), 0o644, "zincati.service")]
+        return [("/etc/zincati/config.d/55-updates-strategy.toml", coreos.zincati_config(host), 0o644, "zincati.service", "")]
     return []
 
 

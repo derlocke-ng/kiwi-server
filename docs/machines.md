@@ -128,7 +128,8 @@ machines).
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
 timer is off while updates are. A machine whose disk waits at boot for a Tang
-server someone forwards keeps its timer off either way.
+server someone forwards keeps its timer off either way. An older machine gets
+the current reboot rules below on its next apply.
 
 What keeps a reboot from taking a machine away:
 

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
 from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
-from kiwiserver.targets import coreos  # noqa: E402
+from kiwiserver.targets import coreos, debian as debian_t  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
 
@@ -238,7 +238,8 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
     def step(self, script, root):
         """The step as the script has it: its files' lines and its function, run in bash."""
         lines = script.splitlines()
-        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW["))]
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW[",
+                                                      "KS_WINDOW_ORDER="))]
         fn = script[script.index("ks_update_window() {"):]
         fn = fn[:fn.index("\n}\n") + 3]
         sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +
@@ -294,6 +295,84 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         _h, text = self.script("debian")
         self.assertEqual(self.step(text, empty), "")
         self.assertFalse(os.path.exists(empty))
+
+    # the unit of a Debian or Armbian machine installed before 2.338.0, as two of kiwi2's still had it (14 Dec 2026)
+    OLD_UNIT = ("[Unit]\nDescription=Kiwi Server: reboot if an update requires it\n\n"
+                "[Service]\nType=oneshot\n"
+                "ExecStart=/bin/sh -c 'if [ -e /var/run/reboot-required ]; then "
+                "echo \"reboot required by an update, rebooting\"; systemctl reboot; "
+                "else echo \"no reboot required\"; fi'\n")
+    RINGS = "[Service]\nExecCondition=/usr/local/sbin/kiwi-rings-answer 1800\n"
+
+    def test_an_older_machine_gets_the_restart_its_install_media_write_now(self):
+        unit, timer = targets.REBOOT_UNIT, "/etc/systemd/system/kiwi-reboot-if-required.timer"
+        dropin = unit + ".d/rings.conf"
+        for target in ("debian", "armbian"):
+            root = os.path.join(self.tmp, "old-" + target)
+            h, text = self.script(target, moved=False)
+            media = debian_t.iso_files(h, "")                       # what its install media write (adopt the same)
+            self.put(root, unit, self.OLD_UNIT)
+            self.put(root, timer, media["kiwi-reboot-if-required.timer"][0])
+            self.put(root, dropin, self.RINGS)                      # unlock.bind's guard: a drop-in, it stays
+            os.makedirs(root + targets.ROLE_DIR)                    # (its role.sh is there while it applies)
+            said = self.step(text, root).splitlines()
+            # the script first, then the unit that runs it; systemd reads them again, nothing is started
+            self.assertEqual(said, ["say its maintenance window as the network sets it now: window-restart.sh",
+                                    "say its maintenance window as the network sets it now: kiwi-reboot-if-required.service",
+                                    "systemctl daemon-reload"], target)
+            self.assertEqual(self.read(root, targets.WINDOW_SCRIPT), media["window-restart.sh"][0])
+            self.assertEqual(self.read(root, unit), media["kiwi-reboot-if-required.service"][0])
+            self.assertEqual(self.read(root, timer), media["kiwi-reboot-if-required.timer"][0])
+            self.assertEqual(os.stat(root + targets.WINDOW_SCRIPT).st_mode & 0o777, 0o755)
+            self.assertEqual(os.stat(root + unit).st_mode & 0o777, 0o644)
+            self.assertEqual(self.read(root, dropin), self.RINGS)
+            self.assertIn("ExecStart=/bin/sh %s kiwi-reboot-if-required" % targets.WINDOW_SCRIPT, self.read(root, unit))
+            self.assertEqual([n for n in os.listdir(root + "/etc/systemd/system") if n.endswith(".kiwi-new")], [])
+            # current now: nothing written, systemd not asked
+            self.assertEqual(self.step(text, root), "", target)
+            # a moved window on an older machine: its timer too, the timer alone taking the new time
+            os.remove(root + targets.WINDOW_SCRIPT)
+            self.put(root, unit, self.OLD_UNIT)
+            _h, moved = self.script(target)
+            said = [x for x in self.step(moved, root).splitlines() if x.startswith("systemctl")]
+            self.assertEqual(said, ["systemctl daemon-reload", "systemctl try-restart kiwi-reboot-if-required.timer"])
+            self.assertIn("OnCalendar=Sun *-*-* 05:30:00", self.read(root, timer))
+
+    def test_the_older_machines_timer_stays_on_or_off_as_it_was(self):
+        root = os.path.join(self.tmp, "old-held")
+        unit, timer = targets.REBOOT_UNIT, "kiwi-reboot-if-required.timer"
+        # its disk waits at boot for a Tang server someone forwards in: unlock switched its timer off, it stays off
+        _h, held = self.script("debian", moved=False, unlock={"rings": ["home"], "threshold": 1,
+                                                              "via": {"home": "http://127.0.0.1:7500"}})
+        self.put(root, "/etc/systemd/system/" + timer)
+        self.put(root, unit, self.OLD_UNIT)
+        os.makedirs(root + targets.ROLE_DIR)
+        self.assertEqual(self.timer_step(held, root, False), [])
+        self.assertEqual(self.read(root, targets.WINDOW_SCRIPT)[:9], "#!/bin/sh")
+        # updates on and its timer on: asked, left on
+        self.put(root, unit, self.OLD_UNIT)
+        _h, on = self.script("debian", moved=False)
+        self.assertEqual(self.timer_step(on, root, True), ["systemctl is-enabled -q %s" % timer])
+
+    def test_a_script_that_cannot_be_written_leaves_its_unit_as_it_was(self):
+        root = os.path.join(self.tmp, "no-room")
+        self.put(root, targets.REBOOT_UNIT, self.OLD_UNIT)        # (no folder for the script: it cannot be written)
+        _h, text = self.script("debian", moved=False)
+        self.assertEqual(self.step(text, root), "")                 # nothing written, systemd not asked
+        self.assertEqual(self.read(root, targets.REBOOT_UNIT), self.OLD_UNIT)
+        self.assertFalse(os.path.exists(root + targets.WINDOW_SCRIPT))
+
+    def test_a_machine_without_the_unit_gets_no_script(self):
+        root = os.path.join(self.tmp, "no-unit")
+        self.put(root, "/etc/systemd/system/kiwi-reboot-if-required.timer")    # a timer, no unit: set up another way
+        _h, text = self.script("debian", moved=False)
+        self.step(text, root)
+        self.assertFalse(os.path.exists(root + targets.WINDOW_SCRIPT))
+        self.assertFalse(os.path.exists(root + targets.REBOOT_UNIT))
+        # uCore and CoreOS: their units have run their script, or Zincati, since 2.0.0; nothing is written beside them
+        for target in ("ucore", "coreos"):
+            h, _text = self.script(target, moved=False)
+            self.assertEqual([p for p, _t, _m, _u, beside in targets.window_files(h) if beside], [], target)
 
     def timer_step(self, script, root, enabled):
         """The step with a systemctl that knows whether the timer is enabled; what it was asked."""

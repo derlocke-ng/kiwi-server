@@ -126,7 +126,9 @@ machines).
 
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
-Zincati's settings) and the script that reboots it are written anew.
+Zincati's settings) and the script that reboots it are written anew, and the
+timer is off while updates are. A machine whose disk waits at boot for a Tang
+server someone forwards keeps its timer off either way.
 
 What keeps a reboot from taking a machine away:
 
@@ -151,7 +153,9 @@ What keeps a reboot from taking a machine away:
   warning; an `updates.time` of its own for one of them settles it.
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
-  the window's end at the latest; then it waits for the next window.
+  the window's end at the latest. Then the machine's page says which job held
+  it, and the next window reboots it without waiting for backups: an offsite
+  copy goes on where it stopped, a backup and a restore test try again later.
 - **A power cut.** When the power comes back every machine starts at once, and a
   machine whose disk is unlocked by a Tang server may start before the machine that
   runs the Tang server. It waits and asks again every few seconds, for as long as it

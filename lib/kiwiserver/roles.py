@@ -273,15 +273,34 @@ def _ansi_c(text):
         .replace("\r", "\\r") + "'"
 
 
+def window_timer(host):
+    """(its reboot timer, whether the window step turns it on: "1", off: "0", or leaves it as it is: "-"). Off when its
+    updates are; on when they are, unless unlock switched it off on purpose: a disk that waits at boot for a Tang
+    server someone forwards in must not restart unasked (unlock.bind, the same condition)."""
+    from . import unlock
+    from .targets import window_files
+    timer = next((unit for _p, _t, _m, unit in window_files(host) if unit.endswith(".timer")), "")
+    if not host.updates()["enabled"]:
+        return timer, "0"
+    try:
+        held = unlock.wanted(host) and unlock.forwarded(host)
+    except (KeyError, TypeError, ValueError):
+        held = True             # (settings nobody can read: validate says so; the timer is left as it is)
+    return timer, "-" if held else "1"
+
+
 def window_file_lines(host):
     """Its maintenance window's files (targets.window_files) as the window step reads them, one line each:
-    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT'. Left out of the role's own fingerprint
-    (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small step, not the whole role."""
+    KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT'; and its reboot timer, on or off (window_timer).
+    Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small
+    step, not the whole role."""
     from .targets import window_files
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()"]
     for path, text, mode, unit in window_files(host):
         out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s" % (mode, unit or "-"))))
         out.append("KS_WINDOW_FILES[%s]=%s" % (path, _ansi_c(text)))
+    timer, on = window_timer(host)
+    out += ["KS_WINDOW_TIMER=%s" % _q(timer), "KS_WINDOW_ON=%s" % _q(on)]
     return out
 
 
@@ -291,7 +310,8 @@ def window_lines():
     there and differ; then systemd reads them again and the timer, or Zincati, takes the new time (try-restart: one
     that is off stays off). A file that is not there is left: a machine set up another way. Its own small step: it
     runs after every apply, the stack's steps alone too (the end of the script), and the machine agent runs it with
-    `--window` after a stack of its pieces. KS_WINDOW_ROOT: another root, for the tests."""
+    `--window` after a stack of its pieces. Its reboot timer is switched off while its updates are, and on again
+    (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT: another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
             "    local root=${KS_WINDOW_ROOT:-} path mode unit f reload=0 units=() u",
@@ -308,6 +328,15 @@ def window_lines():
             '        [[ $unit == - ]] || units+=("$unit")',
             "    done",
             "    (( reload == 0 )) || systemctl daemon-reload || true",
+            '    if [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
+            '        if [[ ${KS_WINDOW_ON:-} == 0 ]] && systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
+            '            systemctl disable --now "$KS_WINDOW_TIMER" || true',
+            '            ks_say "its updates are off: its maintenance window reboots it no more"',
+            '        elif [[ ${KS_WINDOW_ON:-} == 1 ]] && ! systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
+            '            systemctl enable --now "$KS_WINDOW_TIMER" || true',
+            '            ks_say "its updates are on: its maintenance window reboots it again"',
+            "        fi",
+            "    fi",
             '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
             "}", ""]
 

@@ -101,7 +101,7 @@ fi
 # its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
 [ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"
 [ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
-# its update window's restart was held back to the window's end by fwupd's lock: when, and whose (targets.HELD_FILE)
+# its update window's restart was held back to the window's end by fwupd's lock or a backup job: when, and whose (targets.HELD_FILE)
 if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
 # (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
@@ -612,6 +612,7 @@ HINTS = {
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
+    "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
@@ -661,6 +662,7 @@ ACTIONS = {
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS], "update-missed": [],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
@@ -693,6 +695,8 @@ QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A da
 
 
 CRASH_LOOP = 3       # restarts in ten minutes that make a crash loop
+# the backup jobs a window's restart waits for (targets.BACKUP_JOBS), as a person says them
+BACKUP_JOBS = {"kn-backup.service": "its backup", "kn-backup-test.service": "its restore test", "offsite": "its offsite copy"}
 
 
 def assess(f, quiet=(), now=None):
@@ -782,7 +786,11 @@ def assess(f, quiet=(), now=None):
         notes.append("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                      "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
     held = f.get("restart_held")
-    if held and f.get("reboot"):        # never silent: who held its window's restart back, while the update still waits
+    job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", str((held or {}).get("who") or "")))
+    if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
+        problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
+                             "restart-held-backup"))
+    elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:

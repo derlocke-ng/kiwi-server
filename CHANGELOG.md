@@ -17,10 +17,13 @@
   Zincati's strategy were written only by install media (and `adopt`), so a changed `updates.time` never reached a
   machine that runs. Every apply now writes them anew where they differ (a step of its own: a window moved alone runs
   it after the stack's steps, on the machine agent too, not the whole role), and the timer or Zincati takes the new
-  time.
+  time. `updates.enabled: false` now switches a running machine's reboot timer off, and `true` on again, except where
+  unlock keeps it off (a disk that waits for a forwarded Tang server).
 - **The window's restart waits for the machine's backups**: while its nightly backup, its restore test or a backup
-  server's offsite copy runs, the restart waits, until the window's end at most (then the next window), as it does
-  for fwupd. A backup that waits to try again holds nothing back.
+  server's offsite copy runs, the restart waits, until the window's end at most, as it does for fwupd. A backup that
+  waits to try again holds nothing back. One that runs through the window is a problem on the machine's page ("held
+  back: its offsite copy ran through the window"), and the next window does not wait for backups, so a job that
+  always runs long cannot hold an update back for good.
 - **A machine whose window is every day** (`updates.days: []`) now gives its machine agent that window; it had none.
 - **The control page's Settings of a machine say its first problem**, as Kiwi Server's banner does: not a step still
   to take (not enrolled yet), not "no disk" on a machine that is installed, and never a command.

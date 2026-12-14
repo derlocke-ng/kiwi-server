@@ -15,7 +15,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
-from kiwiserver import VERSION, cli, config, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
+from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
 from kiwiserver.targets import coreos  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
@@ -295,6 +295,41 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         self.assertEqual(self.step(text, empty), "")
         self.assertFalse(os.path.exists(empty))
 
+    def timer_step(self, script, root, enabled):
+        """The step with a systemctl that knows whether the timer is enabled; what it was asked."""
+        lines = script.splitlines()
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_"))]
+        fn = script[script.index("ks_update_window() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        stub = 'systemctl() { echo "systemctl $*"; [[ $1 != is-enabled ]] || %s; }' % ("true" if enabled else "false")
+        sh = ("set -euo pipefail\n" + stub + "\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) + "\n" + fn +
+              "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [x for x in r.stdout.splitlines() if x.startswith("systemctl") and "able" in x]
+
+    def test_updates_off_switch_the_reboot_timer_off_and_on_again(self):
+        for target, timer in (("debian", "kiwi-reboot-if-required.timer"), ("ucore", "kiwi-staged-reboot.timer")):
+            root = os.path.join(self.tmp, "timer-" + target)
+            self.put(root, "/etc/systemd/system/" + timer)
+            _h, off = self.script(target, moved=False, updates={"enabled": False})
+            self.assertEqual(self.timer_step(off, root, True), ["systemctl is-enabled -q %s" % timer,
+                                                                 "systemctl disable --now %s" % timer])
+            self.assertEqual(self.timer_step(off, root, False), ["systemctl is-enabled -q %s" % timer])   # off already
+            _h, on = self.script(target, moved=False)
+            self.assertEqual(self.timer_step(on, root, False), ["systemctl is-enabled -q %s" % timer,
+                                                                "systemctl enable --now %s" % timer])
+            self.assertEqual(self.timer_step(on, root, True), ["systemctl is-enabled -q %s" % timer])     # on already
+        # a disk that waits at boot for a Tang server someone forwards in: unlock switched its timer off; left so
+        _h, held = self.script("debian", moved=False, unlock={"rings": ["home"], "threshold": 1,
+                                                              "via": {"home": "http://127.0.0.1:7500"}})
+        self.assertIn("KS_WINDOW_ON='-'", held)
+        self.assertEqual(self.timer_step(held, os.path.join(self.tmp, "timer-debian"), False), [])
+        # CoreOS: Zincati's strategy says it (enabled = false), no timer of its own
+        h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
+        self.assertIn("KS_WINDOW_TIMER=''", zincati)
+        self.assertIn("enabled = false", coreos.zincati_config(h))
+
     def test_a_moved_window_is_its_own_small_step_not_the_whole_role(self):
         _h, moved = self.script("debian")
         _h, plain = self.script("debian", moved=False)
@@ -323,8 +358,9 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(os.path.join(self.tmp, "run", "kiwi-server"))
+        os.makedirs(os.path.join(self.tmp, "lib"))
         os.makedirs(self.bin)
-        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo"):
+        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo", "cut"):
             if shutil.which(tool):
                 os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
         open(os.path.join(self.tmp, "run", "reboot-required"), "w").close()
@@ -338,19 +374,26 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         with open(os.path.join(self.tmp, "now")) as fh:
             return int(fh.read())
 
-    def run_window(self, job, until):
-        """`job` (list-units' line) runs until `until` seconds after the window's beginning; the restart is asked
-        two minutes in. What it said, and whether it restarted."""
+    def file(self, *path):
+        try:
+            with open(os.path.join(self.tmp, *path)) as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def run_window(self, job, until, begin=BEGIN):
+        """`job` (list-units' line) runs until `until` seconds after the window's beginning (`begin`); the restart is
+        asked two minutes in. What it said, and whether it restarted."""
         t = self.tmp
         with open(os.path.join(t, "now"), "w") as fh:
-            fh.write(str(self.BEGIN + 120))
-        self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (self.BEGIN, t))
+            fh.write(str(begin + 120))
+        self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (begin, t))
         self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
         self.fake("busctl", "")
         self.fake("rpm-ostree", "echo '{}'")
         self.fake("systemctl", 'case "$1" in\nshow) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
-                               'list-units) [ "$(cat %s/now)" -lt %d ] && echo "%s" ;;\nesac\nexit 0' % (t, self.BEGIN + until, job))
-        text = targets.window_restart_sh(self.HOST).replace("/run/", t + "/run/")
+                               'list-units) [ "$(cat %s/now)" -lt %d ] && echo "%s" ;;\nesac\nexit 0' % (t, begin + until, job))
+        text = targets.window_restart_sh(self.HOST).replace("/run/", t + "/run/").replace("/var/lib/kiwi-server", t + "/lib")
         out = subprocess.run(["sh", "-c", "set -- kiwi-reboot-if-required\n" + text], capture_output=True, text=True,
                              env={"PATH": self.bin, "HOME": t}).stdout
         with open(os.path.join(t, "systemctl.log")) as fh:
@@ -366,11 +409,33 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         said, restarted = self.run_window("kn-backup.service loaded activating auto-restart Backup of lime", 3600)
         self.assertTrue(restarted, said)
         self.assertEqual(self.now(), self.BEGIN + 120)              # not a second waited
-        # a backup server's offsite copy that runs past the window's end: the next window
-        said, restarted = self.run_window("kn-backup-offsite.service loaded activating start Offsite copy", 3 * 3600)
+
+    def test_a_backup_that_runs_through_a_window_is_said_and_not_waited_for_in_the_next(self):
+        offsite = "kn-backup-offsite.service loaded activating start Offsite copy"
+        said, restarted = self.run_window(offsite, 3 * 3600)
         self.assertFalse(restarted)
-        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window", said)
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "run", "kiwi-server", "restart-held")))
+        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window, which does not wait "
+                      "for it", said)
+        at, who = self.file("run", "kiwi-server", "restart-held").split(" ", 1)
+        self.assertEqual((who, self.file("lib", "window-skipped")), ("kn-backup-offsite.service\n",
+                                                                     "%d kn-backup-offsite.service\n" % self.BEGIN))
+        # the machine's page says so, never silent
+        f = facts.parse("now=1000\napplied=x\nclock=yes\nuptime=99999\nreboot=yes\nrestart_held=900 %s" % who, local_now=1000)
+        p = next(x for x in facts.assess(f, now=1000)[1] if x["key"] == "restart-held-backup")
+        self.assertEqual((p["text"], p["hint"]), ("its reboot in the maintenance window was held back: its offsite copy ran "
+                                                  "through the window", facts.HINTS["restart-held-backup"]))
+        # the same window asked again: it still waits
+        said, restarted = self.run_window(offsite, 3 * 3600)
+        self.assertFalse(restarted)
+        # the next week's window: the copy runs again, and the restart goes ahead at once (rclone resumes it)
+        said, restarted = self.run_window(offsite, 3 * 3600, begin=self.BEGIN + 7 * 86400)
+        self.assertTrue(restarted, said)
+        self.assertEqual(self.now(), self.BEGIN + 7 * 86400 + 120)
+        self.assertEqual((self.file("lib", "window-skipped"), self.file("run", "kiwi-server", "restart-held")), (None, None))
+        # and the week after it waits for its backups again
+        said, restarted = self.run_window("kn-backup.service loaded activating start Backup", 600, begin=self.BEGIN + 14 * 86400)
+        self.assertTrue(restarted)
+        self.assertGreaterEqual(self.now(), self.BEGIN + 14 * 86400 + 600)
 
 
 if __name__ == "__main__":

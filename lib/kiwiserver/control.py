@@ -224,6 +224,22 @@ def _ask_starter(address, body, timeout=30):
 EVERY = "every machine"         # Control._busy while a job works on all of them
 
 
+def update_hosts(listed, hosts=(), last=()):
+    """The machines Update network takes, in its order (the page's button, Kiwi Server's, `kiwi-server update`): the
+    ones named (Update for the ticked ones, a failed update's Retry and Skip: they ran the whole network, 13 Dec 2026),
+    else every one that is set up (one not installed yet stopped every update before it began); the ones in `last`
+    (the control node's own machine: its apply may restart its page) at the end. `listed`: `list --porcelain`'s hosts."""
+    if not listed:
+        raise KiwiError("there are no machines yet")
+    if hosts:
+        names = [h["name"] for h in listed if h["name"] in set(hosts)]
+    else:
+        names = [h["name"] for h in listed if h.get("phase") == "applied"]
+    if not names:
+        raise KiwiError("no machine is set up yet: there is nothing to update")
+    return [n for n in names if n not in last] + [n for n in names if n in last]
+
+
 class Gate:
     """The control node's lock (the owner, 20 Nov 2026: one lock for everything is not how a network
     of many machines works). `with gate:` is alone, as a plain lock was: what changes the fleet's
@@ -2335,17 +2351,8 @@ class Control:
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
-            listed = (self.fleet_info() or {}).get("hosts") or []
-            if not listed:
-                raise KiwiError("there are no machines yet")
-            if hosts:       # the machines named: Update for the ticked ones, a failed update's Retry and Skip (they
-                names = [h["name"] for h in listed if h["name"] in set(hosts)]       # ran the whole network, 13 Dec 2026)
-            else:           # the machines that are set up: one not installed yet stopped every update before it began
-                names = [h["name"] for h in listed if h.get("phase") == "applied"]
-            if not names:
-                raise KiwiError("no machine is set up yet: there is nothing to update")
-            me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
-            names = [n for n in names if n != me] + [n for n in names if n == me]
+            names = update_hosts((self.fleet_info() or {}).get("hosts") or [], hosts,
+                                 {os.environ.get("KIWI_CONTROL_HOST")})    # this node last: its own apply may restart this page
             # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)

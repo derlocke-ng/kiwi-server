@@ -19477,6 +19477,11 @@ if args[0] == "enroll":
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.length_minutes": "ninety"}})
             self.assertEqual(code, 400)
             self.assertIn("updates.length_minutes", out["wrong"])
+            # a refusal of `validate` names its field too, so that Kiwi Server shows it there (form.named)
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"admin.user": "Not Valid"}})
+            self.assertEqual((code, list(out["wrong"])), (400, ["admin.user"]), out)
+            self.assertIn("not a valid unix user name", out["wrong"]["admin.user"])
+            self.assertNotIn("Not Valid", yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"].get("admin", {}).get("user", ""))
             self.assertEqual(api("POST", "/api/settings", "tok", ["a"])[0], 400)
             # a JSON list for a list, a JSON object for a map: their items (kiwi2, 13 Dec 2026: ["away"] was kept as
             # one ring called "['away']"); the wrong kind is refused

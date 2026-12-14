@@ -5417,6 +5417,7 @@ def make_app(control: Control):
             done["saved"] = control.save_settings(host, changes, u)
         except KiwiError as e:
             done["error"] = "Not saved: %s" % e
+            done["field"] = getattr(e, "field", "") or ""       # (the field a refusal of `validate` names)
             return done
         if apply:
             # this machine (or, for the defaults, every one) and every other machine the change
@@ -5579,42 +5580,15 @@ def make_app(control: Control):
             groups = control.settings(host)["groups"]
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
-        fields = {f["name"]: f for g in groups for f in g["fields"]}
-        values = body.get("values") or {}
-        unknown = [k for k in list(values) + list(body.get("clear") or []) if k not in fields]
-        if unknown:
-            return JSONResponse({"error": "no such setting: %s" % unknown[0], "wrong": {k: "no such setting" for k in unknown}},
-                                status_code=400)
-        typed, secrets = {}, {}
-        for k, v in values.items():
-            f = fields[k]
-            if f["type"] == "modules":
-                typed[k] = [str(x) for x in v] if isinstance(v, list) else None
-                if typed[k] is None:
-                    return JSONResponse({"error": "%s: a list of module names" % k, "wrong": {k: "a list"}}, status_code=400)
-            elif f["secret"]:
-                if str(v or "").strip():
-                    secrets[k] = str(v)
-            elif isinstance(v, bool):
-                typed[k] = "yes" if v else "no"
-            elif isinstance(v, list) and f["type"] in ("list", "lines"):
-                # a JSON list for a list: its items, as the form's text would hold them (a list was kept as one item,
-                # "['away']": kiwi2, 13 Dec 2026)
-                typed[k] = ("\n" if f["type"] == "lines" else " ").join(str(x) for x in v)
-            elif isinstance(v, dict) and f["type"] == "map":
-                typed[k] = "\n".join("%s=%s" % (a, b) for a, b in v.items())
-            elif isinstance(v, (list, dict)):
-                return JSONResponse({"error": "%s: %s, not a %s" % (k, f["type"], type(v).__name__), "wrong": {k: "of another kind"}},
-                                    status_code=400)
-            else:
-                typed[k] = "" if v is None else str(v)
-        for k in body.get("clear") or []:
-            if fields[k]["secret"]:
-                secrets[k] = None
+        typed, secrets, error, wrong = formmod.posted(groups, body.get("values") or {}, body.get("clear") or [])
+        if wrong:
+            return JSONResponse({"error": error, "wrong": wrong}, status_code=400)
         done = await run_in_threadpool(settings_change, host, groups, typed, secrets, who, body.get("apply") is True)
         if done["wrong"] or (done["error"] and not done["saved"]):
+            # a refusal of `validate` on the field it names (form.named), so that a controller shows it there
+            wrong = done["wrong"] or ({done["field"]: done["error"].replace("Not saved: ", "", 1)} if done.get("field") else {})
             return JSONResponse({"error": done["error"] or "Not saved: %s" % next(iter(done["wrong"].values())),
-                                 "wrong": done["wrong"]}, status_code=400)
+                                 "wrong": wrong}, status_code=400)
         return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None}
 
     def quiet_warning(name, key, u):

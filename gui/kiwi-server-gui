@@ -15,6 +15,7 @@ the CLI's --porcelain JSON; it is not a second implementation of anything, and
 what counts as a problem on a machine is decided there too.
 Comments in a fleet file are not kept when the GUI saves it.
 """
+import copy
 import json
 import os
 import re
@@ -293,9 +294,11 @@ def ago_words(t):
 
 
 class FleetDoc:
-    """fleet.yaml as a dict, with get/set by path for either scope."""
+    """fleet.yaml as a dict, with get/set by path for either scope. `base`: the data as it was read (or last saved),
+    against which a save says what the person changed (form.doc_changes)."""
 
     def __init__(self, path=None):
+        import copy
         self.path = path
         self.data = {"defaults": {}, "hosts": {}}
         self.dirty = False
@@ -311,6 +314,7 @@ class FleetDoc:
             if data["hosts"] is None:
                 data["hosts"] = {}
             self.data = data
+        self.base = copy.deepcopy(self.data)
 
     @property
     def dir(self):
@@ -384,7 +388,72 @@ class FleetDoc:
             f.write(text)
         os.chmod(tmp, mode)
         os.replace(tmp, self.path)
-        self.dirty = False
+        self.saved()
+
+    def saved(self, data=None):
+        """What is saved (here, or on the control node) is what the next save is told against."""
+        import copy
+        self.base = copy.deepcopy(self.data if data is None else data)
+        self.dirty = self.data != self.base
+
+
+def to_control_node(fleet_dir):
+    """Does a change made here go to the network's control node (its data as the truth, authority.md §1b, step 2)? When
+    this copy belongs to one (control/remote, controlsync.remote_of) and KIWI_NO_FORWARD does not keep it here: as the
+    command line decides (cli.to_control_node)."""
+    return bool(fleet_dir) and os.path.isfile(os.path.join(fleet_dir, "control", "remote")) and not (
+        os.environ.get("KIWI_NO_FORWARD") or os.environ.get("KIWI_CONTROL_HOST"))
+
+
+def send_changes(cli, doc, schema, targets, wait=None):
+    """A save, when the network has a control node: what the person changed (doc.base -> doc.data, form.doc_changes)
+    goes there as its Settings' changes (`control settings`, POST /api/settings), and this copy follows. ("file", why):
+    into the file here, as without a control node (none, a change its settings cannot say, or it could not be asked;
+    the next sync takes it there). ("node", answer): {saved, error, wrong, host, pulled}; an error there is a refusal.
+    `wait(ask)`: how the window waits for the control node (wait_for); the changes are read before, on its thread."""
+    from kiwiserver import form as formmod
+    if not doc.path or not to_control_node(doc.dir):
+        return "file", ""
+    bodies, rest = formmod.doc_changes(schema, targets, doc.base, doc.data)
+    if rest:
+        return "file", "the control node's settings cannot say %s" % ", ".join(rest[:3])
+    if not bodies:
+        return "node", {"saved": [], "error": "", "wrong": {}, "host": "", "pulled": False}
+
+    def ask():
+        return run_cli(cli, ["control", "settings", doc.path, "--porcelain"], timeout=600, input=json.dumps({"changes": bodies}))
+    rc, out, err = wait(ask) if wait else ask()
+    try:
+        got = json.loads(out)
+    except ValueError:
+        got = None
+    if not isinstance(got, dict) or "error" not in got:
+        return "file", ((err or out).strip().replace("error: ", "").splitlines() or ["no answer"])[-1]
+    if got["error"] and not got.get("reached", True):
+        return "file", got["error"]
+    return "node", got
+
+
+def wait_for(work):
+    """work() in a thread while the window goes on drawing and answering, and what it returned: a save that goes to the
+    control node takes a few seconds, and what comes after a save reads what it saved."""
+    box, done = [], threading.Event()
+
+    def run():
+        try:
+            box.append(work())
+        except Exception as e:  # noqa: BLE001
+            box.append(e)
+        finally:
+            done.set()
+            GLib.idle_add(lambda: False)        # (wakes the loop below)
+    threading.Thread(target=run, daemon=True).start()
+    ctx = GLib.MainContext.default()
+    while not done.is_set():
+        ctx.iteration(True)
+    if isinstance(box[0], Exception):
+        raise box[0]
+    return box[0]
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +635,8 @@ class Form:
     def write(self, field, value):
         if self.loading:
             return
+        if getattr(self, "wrong_rows", None):       # (changed: what the control node said about it is old now)
+            self.unmark_wrong(".".join(field["path"]))
         if field["path"] == ("admin", "password") and value:
             # the console password: only its hash goes into the fleet file (no secret in the clear on a disk)
             import secrets as pysecrets
@@ -1003,7 +1074,11 @@ class Form:
         control = self.win.control_host()
         status = "https://control.%s/status" % ((self.win.status.get(control) or {}).get("hostname") or control) if control else ""
         play = ((getattr(self.win, "fleet_info", None) or {}).get("play") or {}).get("site")
-        place = uimod.settings(found, host, extras={"status": status, "games": "https://%s/play/" % play if play else ""})
+        # what the control node refused, on its field and with its section open, as the page shows it (show_wrong)
+        self.wrong = dict((getattr(self.win, "settings_wrong", None) or {}).get(self.scope) or {})
+        self.wrong_rows = {}
+        place = uimod.settings(found, host, wrong=self.wrong,
+                               extras={"status": status, "games": "https://%s/play/" % play if play else ""})
         for it in place["parts"][0]["items"]:
             if it.get("heading"):
                 self.heading(it["heading"])
@@ -1014,8 +1089,25 @@ class Form:
             if it.get("tip"):
                 row.set_tooltip_text(it["tip"])
         self.loading = False
-        self.select(getattr(self.win, "settings_section", None))
+        self.select(place["parts"][0].get("at") or getattr(self.win, "settings_section", None))
         self.show_only()
+
+    def mark_wrong(self, row, name, why):
+        """A field the control node refused: marked, with why beside it (all of it in its tooltip), until it is changed."""
+        row.add_css_class("error")
+        if isinstance(row, Adw.ExpanderRow):
+            row.set_expanded(True)
+        said = Gtk.Label(label=why, ellipsize=3, max_width_chars=28, valign=Gtk.Align.CENTER, tooltip_text=why,
+                         css_classes=["error", "caption"])
+        row.add_suffix(said)
+        self.wrong_rows[name] = (row, said)
+
+    def unmark_wrong(self, name):
+        row, said = self.wrong_rows.pop(name, (None, None))
+        (self.win.settings_wrong.get(self.scope) or {}).pop(name, None)
+        if row is not None:
+            row.remove_css_class("error")
+            said.set_visible(False)
 
     def model_groups(self, parts, module=None):
         """The widgets of a section's parts (ui.settings)."""
@@ -1050,12 +1142,18 @@ class Form:
             doc = f.get("doc") or ("modules/%s/module.yaml" % path[1] if len(path) == 3 and path[0] == self.role_name()
                                    else "roles/%s/role.yaml" % path[0] if len(path) == 2 and path[0] == self.role_name()
                                    else "docs/fleet.md")
-            return self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
-                                     options=list(f.get("choices") or []), default=f.get("default"),
-                                     placeholder=f.get("placeholder") or "", doc=doc))
+            w = self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
+                                  options=list(f.get("choices") or []), default=f.get("default"),
+                                  placeholder=f.get("placeholder") or "", doc=doc))
+            if f.get("error"):
+                self.mark_wrong(w, f["name"], f["error"])
+            return w
         if r.get("expand"):
-            return self.folded(r["title"], r.get("sub") or "", [w for w in (self.model_row(x) for x in r["expand"]) if w is not None],
+            fold = self.folded(r["title"], r.get("sub") or "", [w for w in (self.model_row(x) for x in r["expand"]) if w is not None],
                                settings=True)
+            if any((x.get("field") or {}).get("error") for x in r["expand"]):
+                fold.set_expanded(True)         # (what the control node refused is in sight)
+            return fold
         if r.get("button_row"):
             go = r.get("go") or ""
             if go == "tell-test":
@@ -2821,12 +2919,13 @@ class SourcesDialog(Area):
                         now = FleetDoc(path).data.get("module_sources")
                     except Exception:   # noqa: BLE001
                         now = self.win.doc.data.get("module_sources")
-                    data = self.win.doc.data
-                    data.pop("module_sources", None)
-                    if now:     # (before hosts:, as `sources` writes it: a machine is added at the file's end)
-                        rest = {k: data.pop(k) for k in list(data) if k == "hosts"}
-                        data["module_sources"] = now
-                        data.update(rest)
+                    # (in what was read too: it is no change of the person's, which a save sends)
+                    for data in (self.win.doc.data, self.win.doc.base):
+                        data.pop("module_sources", None)
+                        if now:     # (before hosts:, as `sources` writes it: a machine is added at the file's end)
+                            rest = {k: data.pop(k) for k in list(data) if k == "hosts"}
+                            data["module_sources"] = copy.deepcopy(now)
+                            data.update(rest)
                     self.win.load_schema()
                     self.win.sync(False, True)
                     said = text + ("" if args[0] == "remove" or told(err, text, "source-unchanged", " already") else
@@ -6475,15 +6574,17 @@ class DeviceDialog(Area):
                 written = has != had
                 if written and win.doc.path == path:
                     if win.doc.dirty:
-                        now = dict(win.doc.data.get("clients") or {}) if isinstance(win.doc.data.get("clients"), dict) else {}
-                        if added:
-                            now[name] = {}
-                        else:
-                            now.pop(name, None)
-                        if now:
-                            win.doc.data["clients"] = now
-                        else:
-                            win.doc.data.pop("clients", None)
+                        # (in what was read too: it is no change of the person's, which a save sends)
+                        for data in (win.doc.data, win.doc.base):
+                            now = dict(data.get("clients") or {}) if isinstance(data.get("clients"), dict) else {}
+                            if added:
+                                now[name] = {}
+                            else:
+                                now.pop(name, None)
+                            if now:
+                                data["clients"] = now
+                            else:
+                                data.pop("clients", None)
                         if win.area_bins["devices"].get_child() is self:
                             self.fill_people()
                     else:
@@ -7259,6 +7360,8 @@ class Window(Adw.ApplicationWindow):
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.busy = False
+        self.saving = False       # a save on its way to the control node (save_on_node)
+        self.settings_wrong = {}  # scope -> {field: why}: what the control node refused, shown on its field
         self._pulse = None
         self.current_scope = None
         self.form_scope = None
@@ -7991,7 +8094,7 @@ class Window(Adw.ApplicationWindow):
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
             # made in it (Devices after a computer was added) kept the gap: no "Who is it for?"
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
-            self.saved_at = {}
+            self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
             self.checked = None
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
@@ -8060,7 +8163,13 @@ class Window(Adw.ApplicationWindow):
         if self.writing():
             self.toast("The fleet file is being changed (%s). Save again when that is done." % self.writing())
             return False
+        if self.saving:
+            self.toast("Saving on the control node…")
+            return False
         self.undo_discard = None        # (what was saved now would be undone with it)
+        where, done = self.save_on_node()
+        if where == "node":
+            return done
         try:
             with open(self.doc.path, encoding="utf-8") as fh:
                 was = (yaml.safe_load(fh) or {}).get("hosts") or {}
@@ -8071,16 +8180,89 @@ class Window(Adw.ApplicationWindow):
         except OSError as e:
             self.alert("Save failed", str(e))
             return False
-        now = time.time()           # a machine whose own settings changed: Apply is its call to action until applied
-        for h, block in (self.doc.data.get("hosts") or {}).items():
-            if block != (was.get(h) if isinstance(was, dict) else None):
-                self.saved_at[h] = now
+        self.note_saved(was)
         self.mark_dirty()
         self.poll()
-        self.toast("Saved %s" % os.path.basename(self.doc.path))
+        if done:            # (the control node could not be asked: the next sync takes it there, as before)
+            self.toast("Saved here: the control node did not answer", "warn", "%s. The next sync takes it there." % done.rstrip("."))
+        else:
+            self.toast("Saved %s" % os.path.basename(self.doc.path))
         self.keep_passwords()
         self.sync(after_save=True)
         return True
+
+    def note_saved(self, was):
+        """After a save: a machine whose own settings changed has Apply as its call to action until applied; what the
+        control node refused before is gone."""
+        now = time.time()
+        for h, block in (self.doc.data.get("hosts") or {}).items():
+            if block != (was.get(h) if isinstance(was, dict) else None):
+                self.saved_at[h] = now
+        self.settings_wrong = {}
+
+    def save_on_node(self, said=None):
+        """A save when the network has a control node (send_changes): the changes go there, checked there field by
+        field, and this copy follows. ("node", True): saved there (`said`, or "Saved on the control node");
+        ("node", False): refused, shown on its field (show_wrong) and said. ("file", why): into the file here, as before
+        (the caller does that); `why` when the control node could not be asked."""
+        doc, path = self.doc, self.doc.path
+        if not to_control_node(doc.dir):
+            return "file", ""
+        schema = {"roles": self.roles, "modules": list(self.module_schemas.values())}
+        sent, was = copy.deepcopy(doc.data), (doc.base or {}).get("hosts") or {}
+        self.saving = True
+
+        def wait(ask):
+            self.toast("Saving on the control node…")
+            return wait_for(ask)
+        try:
+            where, got = send_changes(self.cli, doc, schema, list(self.targets), wait=wait)
+        except Exception as e:  # noqa: BLE001         (whatever it was: saved here, as before)
+            where, got = "file", str(e)
+        finally:
+            self.saving = False
+        if where == "file":
+            if got.startswith("the control node's settings cannot say"):
+                self.append_log("save: %s: saved here, the next sync takes it there\n" % got)
+                got = ""
+            return "file", got
+        if self.doc is not doc:             # (another network opened meanwhile: saved there all the same)
+            return "node", True
+        if got.get("error"):
+            self.toast(got["error"] if got["error"].startswith("Not saved") else "Not saved: %s" % got["error"], "bad")
+            if got.get("wrong"):
+                self.show_wrong(got.get("host") or "defaults", got["wrong"])
+            return "node", False
+        doc.saved(sent if doc.data != sent else None)       # (what was typed meanwhile stays to be saved)
+        self.note_saved(was)
+        if got.get("pulled") and not doc.dirty:
+            self.open_path(path, sync=False)        # this copy as the control node has it now
+        else:
+            self.mark_dirty()
+            self.poll()
+        self.toast(said or ("Saved on the control node" if got.get("saved") else "Nothing changed"), "ok")
+        if got.get("saved") and not got.get("pulled"):
+            self.append_log("save: this copy follows the control node with the next sync\n")
+        return "node", True
+
+    def show_wrong(self, scope, wrong):
+        """The control node's refusal on its field: the settings of that machine (or the defaults) drawn again, open at the
+        section that holds it, the field marked with why (Form.model_row), as the page shows it."""
+        self.settings_wrong = {scope: dict(wrong)}
+        if scope != "defaults" and scope not in self.doc.hosts():
+            return
+        self.form_scope = None
+        if scope == "defaults":
+            if self.current_scope == "defaults":
+                self.show_scope("defaults")
+            else:
+                self.select_scope("defaults")
+            return
+        self.select_scope(scope)
+        if self.host_stack.get_visible_child_name() != "settings":
+            self.host_stack.set_visible_child_name("settings")
+        if self.form_scope is None:
+            self.on_host_tab()
 
     def save_all(self):
         """Ctrl+S: all that is not saved. The settings first, then each area with changes of its own
@@ -8178,6 +8360,7 @@ class Window(Adw.ApplicationWindow):
         was = self.doc
         self.doc = FleetDoc(path)
         self.form_scope = None
+        self.settings_wrong = {}
         self.mark_dirty()
         if self.current_scope is not None:
             self.show_scope(self.current_scope)
@@ -8759,11 +8942,16 @@ class Window(Adw.ApplicationWindow):
             return
         self.doc.set(host, ("quiet",), now + [key])
         self.undo_discard = None
-        try:
-            self.doc.save()
-        except OSError as e:
-            self.alert("Save failed", str(e))
+        said = "%s: that warning is muted from now on (its settings bring it back)" % host
+        where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
+        if where == "node" and not done:
             return
+        if where == "file":
+            try:
+                self.doc.save()
+            except OSError as e:
+                self.alert("Save failed", str(e))
+                return
         live = self.live.get(host)
         if live:
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
@@ -8773,8 +8961,9 @@ class Window(Adw.ApplicationWindow):
             live["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         self.mark_dirty()
         self.render_current()
-        self.toast("%s: that warning is muted from now on (its settings bring it back)" % host, "ok")
-        self.sync(after_save=True)
+        if where == "file":
+            self.toast(said, "ok")
+            self.sync(after_save=True)
 
     def emergency_group(self):
         """The emergencies the control node told (a machine the network needs is gone): each with

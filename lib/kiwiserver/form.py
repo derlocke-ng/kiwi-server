@@ -6,6 +6,7 @@ The app (gui/kiwi-server-gui) still carries its own copy of BASE_GROUPS, SECTION
 to_text and from_text. A test (TestForm) holds the two copies of the data equal until the app
 reads them from `kiwi-server roles --porcelain` ("base") instead.
 """
+import copy
 import re
 import yaml
 
@@ -729,9 +730,8 @@ def changes(found, posted):
     return out, errors
 
 
-def plain(error, found, host=None):
-    """One of `validate`'s errors for a person at the page: without the machine's own name in
-    front, and with the field's label where the message names a path of the fleet file."""
+def _named(error, found, host=None):
+    """(the error without the machine's own name in front, the field it names, its label, the words it is named by)."""
     if host and error.startswith(host + ": "):
         error = error[len(host) + 2:]
     names = sorted(((f["name"], f["label"]) for g in found for f in g["fields"]), key=lambda x: -len(x[0]))
@@ -739,5 +739,197 @@ def plain(error, found, host=None):
         # a role's or module's setting is named without the role in front (immich.library_dir)
         for key in (name, name.split(".", 1)[-1]):
             if "." in key and key in error:
-                return error.replace(key, "“%s”" % label.rstrip(" *"), 1)
-    return error
+                return error, name, label, key
+    return error, "", "", ""
+
+
+def plain(error, found, host=None):
+    """One of `validate`'s errors for a person at the page: without the machine's own name in
+    front, and with the field's label where the message names a path of the fleet file."""
+    error, _name, label, key = _named(error, found, host)
+    return error.replace(key, "“%s”" % label.rstrip(" *"), 1) if key else error
+
+
+def named(error, found, host=None):
+    """The field one of `validate`'s errors is about (the one plain() names by its label), or "": a controller shows the
+    refusal on it."""
+    return _named(error, found, host)[1]
+
+
+def posted(found, values, clear=()):
+    """What a controller sends (POST /api/settings: {field: value}, and the secret fields to `clear`) as the text a
+    posted form holds, for changes(): (typed, secrets, error, wrong). A module list is a list of names, a list setting
+    may be a JSON list, a map a JSON object, a bool yes or no; another kind is wrong, and so is a field the form has not.
+    `wrong` says the first of them: {field: why}."""
+    fields = {f["name"]: f for g in found for f in g["fields"]}
+    unknown = [k for k in list(values) + list(clear or ()) if k not in fields]
+    if unknown:
+        return {}, {}, "no such setting: %s" % unknown[0], {k: "no such setting" for k in unknown}
+    typed, secrets = {}, {}
+    for k, v in values.items():
+        f = fields[k]
+        if f["type"] == "modules":
+            if not isinstance(v, list):
+                return {}, {}, "%s: a list of module names" % k, {k: "a list"}
+            typed[k] = [str(x) for x in v]
+        elif f["secret"]:
+            if str(v or "").strip():
+                secrets[k] = str(v)
+        elif isinstance(v, bool):
+            typed[k] = "yes" if v else "no"
+        elif isinstance(v, list) and f["type"] in ("list", "lines"):
+            # a JSON list for a list: its items, as the form's text would hold them (a list was kept as one item,
+            # "['away']": kiwi2, 13 Dec 2026)
+            typed[k] = ("\n" if f["type"] == "lines" else " ").join(str(x) for x in v)
+        elif isinstance(v, dict) and f["type"] == "map":
+            typed[k] = "\n".join("%s=%s" % (a, b) for a, b in v.items())
+        elif isinstance(v, (list, dict)):
+            return {}, {}, "%s: %s, not a %s" % (k, f["type"], type(v).__name__), {k: "of another kind"}
+        else:
+            typed[k] = "" if v is None else str(v)
+    for k in clear or ():
+        if fields[k]["secret"]:
+            secrets[k] = None
+    return typed, secrets, "", {}
+
+
+# ---------------------------------------------------------------------------
+# what a person changed in a copy of the document, as a controller sends it
+# ---------------------------------------------------------------------------
+# the settings that decide which fields a machine's form has: sent first, on their own, when something comes with them
+# that the form has only after them (another role drops the old one's settings in the same change)
+FORM_KEYS = (("target",), ("role",))
+
+
+def _fields_by_path(schema, targets, data, host):
+    """{path: field} of one form (groups()), with the module each field belongs to. A public name ("Open to") is a
+    module's own setting already, which is what is sent for it."""
+    try:
+        found = groups(schema, targets, data, host)
+    except (KiwiError, AttributeError, KeyError, TypeError, ValueError):
+        return {}           # (a document the form cannot read: nothing of it is a field)
+    out, public = {}, {}
+    for g in found:
+        for f in g["fields"]:
+            into = public if f.get("open") == "public" else out
+            into.setdefault(tuple(f["path"]), dict(f, module=g.get("module") or "", kind=g["kind"]))
+    for path, f in public.items():
+        out.setdefault(path, f)
+    return out
+
+
+def _carries(f, was, now):
+    """Does this field say all of a change at its path? An onion service's switch says only that it is there or not."""
+    if f.get("open") == "tor":
+        return (was is None) != (now is None) and now in (None, {})
+    return True
+
+
+def _walk(was, now, path, fields, under, out, rest):
+    """The changes between two blocks, each at the finest field that says it ({path: new value or None}); `rest`: the
+    paths no field says."""
+    if was == now:
+        return
+    f = fields.get(path) if path else None
+    a, b = ({} if was is None else was), ({} if now is None else now)
+    if (not path or path in under) and isinstance(a, dict) and isinstance(b, dict):
+        found, left = {}, []
+        for k in list(a) + [k for k in b if k not in a]:
+            _walk(a.get(k), b.get(k), path + (k,), fields, under, found, left)
+        if not left or f is None:
+            out.update(found)
+            rest.extend(left)
+            return
+        # (finer fields cannot say all of it, an onion service's clients: the field here says it whole)
+    if f is not None and _carries(f, was, now):
+        out[path] = now
+    else:
+        rest.append(path)
+
+
+def _sent(f, now):
+    """A field's new value as the settings API takes it (posted() reads it back)."""
+    t = f["type"]
+    if f.get("open") == "tor":
+        return now is not None
+    if t == "modules":                  # back to the usual list: that list (changes() then takes the override away)
+        return _as_list(now) if now is not None else list(f.get("inherited") or [])
+    if now is None:
+        return ""                       # what every machine has
+    if t == "object":
+        return to_text(t, now)
+    if isinstance(now, bool):
+        return now
+    if t in ("list", "lines") and isinstance(now, list):
+        return [str(x) for x in now]
+    if t == "map" and isinstance(now, dict):
+        return {str(k): str(v) for k, v in now.items()}
+    if isinstance(now, (list, dict)):
+        return to_text(t, now)
+    return str(now)
+
+
+def _bodies(host, found, fields, before):
+    """One scope's changes as API bodies, in the order the form needs them: what decides the form first, when more
+    comes with it (another role, or a field only the new operating system has); a preset before its list of apps (a
+    preset in the same change sets the list anew); after a changed list, the settings of an app that is on only because
+    another needs it (in the same change only the apps in the list count) and the onion services' switches."""
+    def body(paths):
+        values, clear = {}, []
+        for p in paths:
+            f = fields[p]
+            if f.get("secret") and found[p] is None:
+                clear.append(f["name"])
+            elif f.get("secret"):
+                values[f["name"]] = str(found[p])
+            else:
+                values[f["name"]] = _sent(f, found[p])
+        return dict({"host": host or "", "values": values}, **({"clear": clear} if clear else {}))
+    paths = list(found)
+    first = [p for p in paths if p in FORM_KEYS]
+    others = [p for p in paths if p not in FORM_KEYS]
+    stages = []
+    if first and others and ((("role",) in first and any(fields[p]["kind"] != "base" for p in others))
+                             or any(p not in before for p in others)):
+        stages.append(first)
+        paths = others
+    preset = [p for p in paths if len(p) == 2 and p[1] == "preset" and fields[p]["kind"] == "role"]
+    mods = next((p for p in paths if fields[p]["type"] == "modules"), None)
+    if preset and mods:
+        stages.append(preset)
+        paths = [p for p in paths if p not in preset]
+    later = []
+    if mods:            # (an onion service's switch, too: in the same change it would set the list itself)
+        listed = set(_sent(fields[mods], found[mods]) or ())
+        later = [p for p in paths if fields[p]["module"] and (fields[p]["module"] not in listed or fields[p].get("open") == "tor")]
+    stages += [[p for p in paths if p not in later], later]
+    return [body(s) for s in stages if s]
+
+
+def doc_changes(schema, targets, old, new):
+    """What a person changed in a copy of the fleet document (`old`: as it was read, `new`: as it is now) as the
+    settings API takes it (POST /api/settings, the control page's Settings; authority.md §1b, step 2): ([{host, values,
+    clear}], rest), the defaults first. Only what differs, field by field as the form names it: a value taken away is
+    "" (what every machine has), a secret taken away is in `clear`. `rest`: what no field says ("papaya: vps",
+    "clients", "lime: added"); a copy with any of it is written as a whole, as before."""
+    old, new = copy.deepcopy(old or {}), copy.deepcopy(new or {})
+    rest = sorted(k for k in set(old) | set(new) if k not in ("defaults", "hosts") and old.get(k) != new.get(k))
+    was, now = old.get("hosts") or {}, new.get("hosts") or {}
+    # (a machine the app was only asked about has an empty block: nothing was added)
+    rest += ["%s: added" % h for h in now if h not in was and now[h] not in (None, {})]
+    rest += ["%s: removed" % h for h in was if h not in now]
+    bodies = []
+    for host in [None] + [h for h in now if h in was]:
+        a = old.get("defaults") if host is None else was[host]
+        b = new.get("defaults") if host is None else now[host]
+        if (a or {}) == (b or {}):
+            continue
+        before = _fields_by_path(schema, targets, old, host)
+        fields = dict(before)
+        fields.update(_fields_by_path(schema, targets, new, host))
+        under = {p[:i] for p in fields for i in range(1, len(p))}
+        found, left = {}, []
+        _walk(a or {}, b or {}, (), fields, under, found, left)
+        rest += ["%s: %s" % (host or "defaults", ".".join(str(x) for x in p)) for p in left]
+        bodies += _bodies(host, found, fields, before)
+    return bodies, rest

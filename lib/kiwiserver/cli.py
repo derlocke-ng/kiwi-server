@@ -6318,7 +6318,8 @@ def cmd_enroll(args):
             if still:
                 raise util.NamedError("vpn-place-kept", "%s is still on %s: kiwi-server device remove %s %s again takes it "
                                                         "off there" % (args.name, ", ".join(still), typed_path(fleet.path), args.name),
-                                      page="%s is still on %s: Remove again takes it off there" % (args.name, ", ".join(still)))
+                                      page="%s is still on %s: Remove again takes it off there"
+                                           % (args.name, ", ".join(map(util.without_command, still))))
             if not gone:
                 raise KiwiError("there is no device called %s" % args.name)
             return

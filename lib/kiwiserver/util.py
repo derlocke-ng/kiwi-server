@@ -47,7 +47,6 @@ class Worded(NamedError):
         super().__init__(name, message, page)
 
 
-
 # the secret store, as the apps say it where the command line names `secrets open` or `secrets init` (Worded)
 STORE_CLOSED = "the secret store is closed: open it first"
 NO_STORE = "this network has no secret store yet"

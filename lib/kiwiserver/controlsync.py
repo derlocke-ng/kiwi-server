@@ -527,6 +527,39 @@ def access_api(fleet_dir, body, key=None):
     return out
 
 
+def settings_api(fleet_dir, bodies, key=None, on_saved=None):
+    """Settings changed on the control node as its page's Settings changes them (POST /api/settings: {host, values,
+    clear}, one after the other, as form.doc_changes made them): the node's data, checked field by field, not a copy
+    (authority.md §1b, step 2). {saved: [what changed there], done: how many bodies it took, error, wrong: {field: why},
+    host}: at a refusal the rest is not sent, and `host` ("" for the defaults) is whose field it is. KiwiError when the
+    node cannot be asked before it took any; after that, a failure is said as `error` (part of it is saved there).
+    `on_saved(done, saved)` after each body the node took."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    saved = []
+    for done, body in enumerate(bodies):
+        host = str(body.get("host") or "")
+        try:
+            status, out = api.call("POST", "/api/settings", {"host": host, "values": body.get("values") or {},
+                                                             "clear": list(body.get("clear") or [])})
+            if status in (404, 405) and not (out or {}).get("error"):
+                raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
+                                "control page")
+            if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
+                return {"saved": saved, "done": done, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}),
+                        "host": host}
+            if status != 200:
+                raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+        except Exception as e:  # noqa: BLE001     (after a body it took, whatever broke: part of it is there)
+            if not done:
+                raise
+            return {"saved": saved, "done": done, "error": str(e) if isinstance(e, KiwiError) else "%s: %s" % (type(e).__name__, e),
+                    "wrong": {}, "host": host}
+        saved += ["%s: %s" % (host, k) if host else k for k in out.get("saved") or []]
+        if on_saved:
+            on_saved(done + 1, list(saved))
+    return {"saved": saved, "done": len(bodies), "error": "", "wrong": {}, "host": ""}
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()
@@ -1142,6 +1175,10 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
     jid = out["job"]
     util.say("on the control node, as job %s" % jid)
+    if action == "update" and not hosts:
+        jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
+        if jid is None:
+            return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
     if state is None:                           # the page is back without the job: it ended with the page
         if action == "apply" and again:
@@ -1157,10 +1194,44 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
     return state == "ok"
 
 
+def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
+    """Update network when a newer release is out: the control node takes it first, as job `self-update`, and starts
+    the network's update by itself once it runs the newer release (control.py start, selfupdate.py). (the job to
+    follow, the API to ask): `jid` itself when it is the update, else the update its own update handed over, followed
+    here too; (None, api) when its own update did not go through."""
+    status, meta = api.call("GET", "/api/jobs/%s" % jid)
+    if status != 200 or (meta or {}).get("action") != "self-update":
+        return jid, api
+    status, out = api.call("GET", "/api/jobs")
+    known = {j.get("id") for j in (out or {}).get("jobs") or []} if status == 200 else set()
+    util.say("the control node takes its newer release first; the network's update follows when it is back")
+    if follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait) in ("failed", "stopped"):
+        return None, api
+    from . import selfupdate
+    util.say("the control node updated itself: waiting for the network's update, which it starts by itself")
+    end = time.monotonic() + selfupdate.FALLBACK + PATIENCE
+    while time.monotonic() < end:
+        try:
+            status, out = api.call("GET", "/api/jobs")
+            if status == 401:                   # its restart ended the token
+                api, _key = api_for(fleet_dir, key)
+                continue
+        except KiwiError:
+            status, out = 0, {}
+        new = sorted(j["id"] for j in (out or {}).get("jobs") or [] if status == 200 and j.get("action") == "update"
+                     and j.get("id") and j["id"] not in known)
+        if new:
+            util.say("the network's update, as job %s" % new[0])
+            return new[0], api
+        time.sleep(max(wait, 5.0) if wait else 0)
+    raise KiwiError("the control node updated itself, and the network's update did not start within %d minutes: its "
+                    "Activity says why%s" % ((selfupdate.FALLBACK + PATIENCE) // 60, util.do("", " (kiwi-server control activity)")))
+
+
 def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
-    restart of the control page (waited for, PATIENCE). Its state at its end, "ok" or "failed"; None when the page
-    came back without it (its jobs live in memory)."""
+    restart of the control page (waited for, PATIENCE). Its state at its end, "ok", "failed" or "stopped"; None when
+    the page came back without it (its jobs live in memory), or says the restart ended it."""
     def say(text):
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -1199,8 +1270,10 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
-        if state in ("ok", "failed") and not out.get("text"):
+        if state in ("ok", "failed", "stopped") and not out.get("text"):
             return state
+        if state == "restarted" and not out.get("text"):
+            return None                         # the page's restart ended it (it keeps such a job since 13 Dec 2026)
         time.sleep(wait)
 
 
@@ -1219,16 +1292,21 @@ def on_node(fleet_dir, fleet_name, call, said=None, push=True, key=None):
     return out
 
 
-def pull_after(fleet_dir, fleet_name, key=None):
+def pull_after(fleet_dir, fleet_name, key=None, tries=1, pause=2.0):
     """This copy follows a change the control node made for it (an add, a removal, a rule). A pull that fails is
-    said, not an error: the node has the change already, and the next sync brings it. True when it came."""
-    try:
-        pull_api(fleet_dir, fleet_name, key=key)
-        return True
-    except KiwiError as e:
-        util.warn("the control node has the change; it did not come back here yet: %s (%s)"
-                  % (e, util.do("Sync now", "kiwi-server control pull")))
-        return False
+    said, not an error: the node has the change already, and the next sync brings it. `tries`: so many, `pause` seconds
+    more before each next one. True when it came."""
+    for n in range(1, max(1, tries) + 1):
+        try:
+            pull_api(fleet_dir, fleet_name, key=key)
+            return True
+        except KiwiError as e:
+            if n < tries:
+                time.sleep(pause * n)
+                continue
+            util.warn("the control node has the change; it did not come back here yet: %s (%s)"
+                      % (e, util.do("Sync now", "kiwi-server control pull")))
+    return False
 
 
 def one_sync(fleet_dir):

@@ -4,6 +4,7 @@
 #   kiwi-stack held               restart now what a change left for the update window
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
+#   kiwi-stack names [ZONE]       a master's or a site gateway's view of the network's zone, for its Pi-hole (when its bundle says so)
 #   kiwi-stack backup|snapshots|restore MODULE...   this machine's data (the backup module)
 #   kiwi-stack apply DIR          a rendered stack bundle, without a role script
 #   kiwi-stack address [ADDRESS/PREFIX GATEWAY [DNS...]]   this machine's fixed address at home
@@ -186,6 +187,73 @@ lease() {     # VERB [CONTAINER...]: those of the leased ones, or all of them
 }
 if [[ ${1:-} == lease ]]; then
     lease "${2:-list}" "${@:3}"
+    exit $?
+fi
+# The network's names as this machine answers them (kiwi-server's docs/design/names.md): its view of the network's
+# zone, which kiwi-server's machine agent keeps (zone.py there has its format), as "ADDRESS NAME" lines in a file
+# of the names folder dnsmasq reads (hostsdir: read again within a second, nothing restarts). Only when its bundle
+# says how it answers (KS_STACK_NAMES_VIEW, STACK_NAMES_VIEW here):
+#   master NAME          a master: the addresses in master NAME's range (a standby names the master it stands by for)
+#   gateway SITE LAN     a site's gateway: the LAN address of a machine at SITE when it is inside LAN (not for a name
+#                        that answers on the mesh only), else the first master's (one that answers now: to come)
+# Without it nothing, and a view written before goes: dnsmasq never has the zone's address and another for a name.
+NAMES_ZONE=${KS_NAMES_ZONE:-/var/lib/kiwi-server/engine/names/zone.tsv}
+names_view() {  # ZONE AS SITE LAN: the view, sorted; fails on a zone of another format
+    awk -F'\t' -v as="$2" -v site="$3" -v lan="$4" '
+        function quad(a,   p, i) {             # an IPv4 address as a number; -1 for anything else
+            if (split(a, p, ".") != 4) return -1
+            for (i = 1; i <= 4; i++) if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) return -1
+            return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4]
+        }
+        BEGIN { if (lan != "") { split(lan, l, "/"); net = quad(l[1]); size = 2 ^ (32 - l[2]) } }
+        NR == 1 {                               # kiwi-zone FORMAT DOMAIN MASTER...: the column of master AS
+            if ($1 != "kiwi-zone" || $2 != "1") { bad = 1; exit }
+            col = 6
+            for (i = 4; i <= NF; i++) if ($i == as) { col = i + 2; break }
+            next
+        }
+        $1 != "A" { next }                      # A NAME LAN SITE FLAGS ADDRESS...
+        {
+            addr = $col
+            if (lan != "" && $3 != "-" && $4 == site && ("," $5 ",") !~ /,mesh-only,/) {
+                a = quad($3)
+                if (a >= 0 && net >= 0 && int(a / size) == int(net / size)) addr = $3
+            }
+            if (addr ~ /^[0-9A-Fa-f:.]+$/ && $2 ~ /^[A-Za-z0-9_.-]+$/) print addr " " $2
+        }
+        END { if (bad || NR == 0) exit 1 }
+    ' "$1" | LC_ALL=C sort
+}
+names() {       # [ZONE]
+    local zone=${1:-$NAMES_ZONE} dir=$STACK_DIR/${STACK_PREFIX}-pihole/names kind='' a='' b='' as='' site='' lan='' view n
+    local out=$dir/zone.hosts tmp=$dir/.zone.hosts.new        # (a dotfile: dnsmasq reads every other file of its folder)
+    read -r kind a b _ <<<"${STACK_NAMES_VIEW:-}" || true
+    case $kind in
+        '')      if [[ -e $out ]]; then rm -f "$out"; echo "the network's names: this machine no longer answers from the zone"; fi
+                 return 0 ;;
+        master)  as=$a ;;
+        gateway) site=$a lan=$b ;;
+    esac
+    if ! [[ ($kind == master && $as =~ ^[A-Za-z0-9][A-Za-z0-9-]*$) || ($kind == gateway && $site =~ ^[A-Za-z0-9._-]+$ \
+            && $lan =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$) ]]; then
+        echo "kiwi-stack: STACK_NAMES_VIEW is not one this kiwi-stack knows: ${STACK_NAMES_VIEW:-}" >&2; return 1
+    fi
+    [[ -d $dir ]] || { echo "kiwi-stack: this machine has no names folder of a dns part ($dir)" >&2; return 1; }
+    [[ -s $zone ]] || { echo "kiwi-stack: no zone on this machine yet ($zone)" >&2; return 1; }
+    view=$(names_view "$zone" "$as" "$site" "$lan") || { echo "kiwi-stack: $zone is not a zone this kiwi-stack reads" >&2; return 1; }
+    {
+        echo "# kiwi-stack names: this machine's view of the network's zone"
+        if [[ -n $view ]]; then printf '%s\n' "$view"; fi
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    if cmp -s "$tmp" "$out"; then rm -f "$tmp"; return 0; fi
+    sync -- "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$out"
+    n=$(printf '%s\n' "$view" | grep -c . || true)
+    echo "the network's names: $n answered here from the zone"
+}
+if [[ ${1:-} == names ]]; then
+    names "${@:2}"
     exit $?
 fi
 # The host units (kn-gateway.service …) are ordered After=kiwi-stack.service,
@@ -490,7 +558,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 else
     case "${1:-}" in
@@ -507,6 +575,6 @@ else
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
     esac
 fi

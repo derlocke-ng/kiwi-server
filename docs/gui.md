@@ -40,6 +40,18 @@ line; Ctrl+S saves all of them at once. After *Discard* of changed settings,
 a job runs; *Apply* waits for it. NBDE's switches, the idle timeout and Kiwi
 Server's Preferences take effect at once.
 
+When the network has a control node, *Save* sends the settings you changed to
+the control node, which checks and saves them as its own *Settings* page does.
+Then Kiwi Server takes the network data from the control node again. When the
+control node refuses a setting, Kiwi Server opens that setting and shows why
+beside it. Some changes are still saved on this computer and sent with the next
+sync: changes the control node's *Settings* do not cover (a desktop's settings,
+a machine removed before saving, a list emptied on a machine that would
+otherwise take the list from *Defaults*), and every save while the control node
+does not answer. If the control node saved your change but Kiwi Server could
+not fetch the network data afterwards, the file on this computer stays as it
+was and Kiwi Server says so; *Save* again or *Sync now* fetches it later.
+
 One job runs at a time. A button pressed while one runs says which job is
 still running; press it again when that one is done.
 

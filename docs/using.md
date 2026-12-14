@@ -73,12 +73,15 @@ make the admin account, and in Vaultwarden everyone makes their own.
 
 | What | Where |
 |---|---|
-| Is everything running? | Home in Kiwi Server and on the control page, `kiwi-server status <fleet>` |
-| Changed a setting | *Apply* on the machine (Kiwi Server, control page), `kiwi-server apply <fleet> <machine>` |
-| Newer versions of the apps | *Update network* on the control page, `kiwi-server apply <fleet> <machine> --update` |
-| Does every name answer after an update? | The name check, `kiwi-server check <fleet>`: every name of the network from the master (the services of a machine without the VPN on that machine itself), and every public name from your controller as a stranger reaches it, its certificate checked |
-| A network backup (the network's settings and keys in one encrypted file) | *Download network backup* in the Backups area, `kiwi-server backup <fleet>`; keep it away from your machines, with the recovery key |
+| Is everything running? | Home in Kiwi Server and on the control page, `kiwi-server status` |
+| Changed a setting | *Apply* on the machine (Kiwi Server, control page), `kiwi-server apply <machine>` |
+| Newer versions of the apps | *Update network* on the control page, `kiwi-server update [machine...]` |
+| Does every name answer after an update? | The name check, `kiwi-server check`: every name of the network from the master (the services of a machine without the VPN on that machine itself), and every public name from your controller as a stranger reaches it, its certificate checked |
+| A network backup (the network's settings and keys in one encrypted file) | *Download network backup* in the Backups area, `kiwi-server network backup`; keep it away from your machines, with the recovery key |
 | Restore data | *Restore…* in Kiwi Server, *Restore* on the control page; [Backups](backups.md) |
+
+The commands take the network on this computer by themselves; with several,
+name its fleet file ([Commands without the fleet file](getting-started.md#commands-without-the-fleet-file)).
 
 The recovery key you wrote down at the start and a network backup are what
 restore everything when the controller or the control node is lost.

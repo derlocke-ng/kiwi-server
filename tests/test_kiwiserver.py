@@ -11404,21 +11404,13 @@ class TestManage(Base):
     def test_two_masters_a_gateways_moving_address_holds_while_any_master_answers(self):
         """The moving address of a gateway pair checks that the master answers through it (vip.check_ping). With the
         mesh app and two masters, the first one's alone failed on both gateways while it was down: each master's own
-        address, where the vip app takes a list. The vip app of kiwi-modules 0.176.0 takes one: the first master's."""
+        address, where the vip app takes a list (kiwi-modules 0.177.0: vip 1.1.0, any address that answers holds it)."""
         f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         h = f.hosts["sh3"]
         b = r.bundle(h, r.prepare(h))
-        self.assertEqual(h.module_settings["vip"]["check_ping"], "10.8.0.1")
-        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
-        # a vip app whose check_ping is a list: both masters, the first one first
-        setting = next(s for s in self.ms.get("vip").settings if s.key == "check_ping")
-        setting.type, setting.default = "list", []
-        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
-        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
-        h = f.hosts["sh3"]
-        r.bundle(h, r.prepare(h))
         self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1", "10.9.0.1"])
+        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1 10.9.0.1")
         # with vpn-client the gateway reaches the first master only: its address alone
         f = self.two_masters_gateway(["vpn-client", "gateway", "vip"], vip=True)
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
@@ -16373,7 +16365,7 @@ class TestControl(StoreBase):
                           ("does not open this network backup", (c.setup_code(), new, copy, store.keygen()[0])),
                           ("not a network backup", (c.setup_code(), new, b"hello", recovery)),
                           ("not a network backup", (c.setup_code(), new, b"", recovery)),
-                          ("kiwi-server restore", (c.setup_code(), new, backup.encrypt(b"x", "pw"), recovery))):
+                          ("its backup passphrase opens it, not the recovery key", (c.setup_code(), new, backup.encrypt(b"x", "pw"), recovery))):
             with self.assertRaisesRegex(KiwiError, why):
                 c.restore_run(*args, address=why)
             nothing_there()
@@ -16389,9 +16381,11 @@ class TestControl(StoreBase):
                           address="forged", unsigned=True)
         nothing_there()
         other = controlmod.Control(os.path.join(self.tmp, "node2", "fleet.yaml"), kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram3"))
-        self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True))
+        self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True)[1])
         self.assertIn("from a network backup without a signature", json.dumps(other.audit_tail(5)))
-        self.assertTrue(c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9"))
+        got = c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9")
+        self.assertIsNone(got[0])                   # (a copy with its store keeps its recovery key: no new one)
+        self.assertTrue(got[1])
         self.assertFalse(c.fresh())
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
@@ -19670,6 +19664,11 @@ if args[0] == "enroll":
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.length_minutes": "ninety"}})
             self.assertEqual(code, 400)
             self.assertIn("updates.length_minutes", out["wrong"])
+            # a refusal of `validate` names its field too, so that Kiwi Server shows it there (form.named)
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"admin.user": "Not Valid"}})
+            self.assertEqual((code, list(out["wrong"])), (400, ["admin.user"]), out)
+            self.assertIn("not a valid unix user name", out["wrong"]["admin.user"])
+            self.assertNotIn("Not Valid", yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"].get("admin", {}).get("user", ""))
             self.assertEqual(api("POST", "/api/settings", "tok", ["a"])[0], 400)
             # a JSON list for a list, a JSON object for a map: their items (kiwi2, 13 Dec 2026: ["away"] was kept as
             # one ring called "['away']"); the wrong kind is refused

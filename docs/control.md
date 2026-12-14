@@ -385,8 +385,8 @@ node is gone: **Restore network…**, above the questions. It asks for five thin
 
 | Field | What to give |
 |---|---|
-| Network backup | a file named `fleet-….tar`: from *Download network backup* in the Backups area, from `kiwi-server backup --local`, or from one of your machines (`/var/lib/kiwi-server/backups`) |
-| Recovery key | the one shown when the network was made; it starts with `AGE-SECRET-KEY-` |
+| Network backup | a file named `fleet-….tar`: from *Download network backup* in the Backups area, from `kiwi-server backup --local`, or from one of your machines (`/var/lib/kiwi-server/backups`). An older `fleet-….tar.enc` is taken too |
+| Recovery key | the one shown when the network was made; it starts with `AGE-SECRET-KEY-`. For a `fleet-….tar.enc`, the field asks for its backup passphrase instead |
 | Setup code | from `podman logs kn-control`, as for a new network |
 | A new password, twice | 12 characters at least |
 
@@ -409,9 +409,19 @@ browser left open at a computer nobody watches does not stay logged in.
   computer's keyring that the secret store listed as `desktop`: a node has no keyring.
 - A recovery key that does not open the network backup, or a wrong setup code, restores
   nothing. Five wrong tries from one address and the page waits ten minutes.
-- A network backup larger than 64 MB is refused.
-- A network backup of the older kind, `fleet-….tar.enc` with a backup passphrase, is not
-  taken here. `kiwi-server restore` on a computer opens it.
+- A network backup larger than 64 MB is refused, and so is one of the older kind that
+  unpacks to more than 32 MB. The page takes one network backup at a time: one sent while
+  another is still arriving is refused. An upload that takes longer than three minutes, or
+  breaks off after a while, counts as five wrong tries: that address waits ten minutes.
+- A restore that stops half way, on a full disk for example, removes what it wrote. After
+  a power cut in the middle of it, the control node does so when it starts again. The
+  machine then waits for a restore or a new network again.
+- A network backup of the older kind, `fleet-….tar.enc`, opens with its backup passphrase.
+  Such a network had no secret store. The control node makes one from the network
+  backup's `secrets/`, in memory, and shows its new recovery key once. Write it down: from
+  then on it opens the secret store and the network backups, and the backup passphrase
+  is no longer used. A wrong backup passphrase counts as a wrong try, as a wrong recovery
+  key does.
 - Files that `backup.extra` added to the network backup are left out, because a control
   node keeps the secret store and the fleet file only. The audit log says how many.
 

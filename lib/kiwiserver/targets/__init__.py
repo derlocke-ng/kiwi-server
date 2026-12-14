@@ -154,6 +154,19 @@ def window_files(host):
     return []
 
 
+def os_updates(host):
+    """(how its OS updates are installed, [(path, text)]) as the role keeps them on a running machine (roles.os_updates
+    step): "apt", unattended-upgrades and its apt settings (Debian, Armbian: debian.update_files); "rpm-ostree", its
+    timer that stages them (uCore); "", nothing (CoreOS: Zincati's strategy is a window file; in RAM: a new ISO). Its
+    install media set them once (late_script, adopt, Ignition); this brings a later change of updates.enabled."""
+    from . import debian
+    if host.target in ("debian", "armbian"):
+        return "apt", debian.update_files(host)
+    if host.target == "ucore":
+        return "rpm-ostree", []
+    return "", []
+
+
 def on_calendar(days, time_hhmm):
     """systemd OnCalendar= for 'these weekdays at HH:MM' (local time)."""
     days = [d for d in (days or []) if d]

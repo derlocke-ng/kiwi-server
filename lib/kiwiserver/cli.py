@@ -2291,9 +2291,10 @@ def _same_as_told(script, told):
 # the lines of a role script that only the stack's own steps act on (kiwi-stack --stack-only): its
 # files, its quadlets, the fleet's names in /etc/hosts. Every other line is the machine's own.
 _STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=).*$\n?", re.M)
-# and the lines of its maintenance window: their own small step after every apply (roles.window_lines), so a
-# window moved after its Tang servers' machines' (windows.py) runs that step, not the whole role
-_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW)\[|KS_WINDOW_(?:TIMER|ON|ORDER)=).*$\n?", re.M)
+# and the lines of its maintenance window and its OS updates: their own small steps after every apply
+# (roles.window_lines, os_updates_lines), so a window moved after its Tang servers' machines' (windows.py), or updates
+# switched on or off, runs those steps, not the whole role
+_WINDOW_LINES = re.compile(r"^(KS_UPDATES_[A-Z]+=|KS_WINDOW_(?:FILES|HOW|APT)\[|KS_WINDOW_(?:TIMER|ON|UPDATES|ORDER)=).*$\n?", re.M)
 
 
 def _system_print(script):

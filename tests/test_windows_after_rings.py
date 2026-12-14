@@ -15,8 +15,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
 
-from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, windows  # noqa: E402
-from kiwiserver.targets import coreos, debian as debian_t  # noqa: E402
+from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, unlock, windows  # noqa: E402
+from kiwiserver.targets import coreos, debian  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
 
@@ -186,6 +186,77 @@ class TestWindowsAfterRings(unittest.TestCase):
         self.assertEqual((self.window(f, "lime"), windows.why(windows.of(f.hosts["lime"]))), ("Sun@03:30+90", ""))
         self.assertEqual(self.window(f, "plain"), "Sun@03:30+90")
 
+    def test_the_master_whose_tang_port_forward_it_needs_counts_too(self):
+        # lime reaches papaya's Tang server at home only through gate's Tang port forward (no shared LAN): papaya
+        # restarts on Saturday, gate on Sunday
+        gate = {"role": "master", "master": {"vpn-server": {"wg_host": "vpn.example.org"}}}
+        papaya = tang("home", updates={"days": ["Sat"]})
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])),
+                         "After gate's maintenance window: the Tang port forward to its Tang server runs there")
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+        # what windows counts is what kiwi-server sets up (unlock.relays), and the unlock.via it fills in counts the same
+        roles = rolesmod.discover()
+        servers = unlock.ring_servers(f, lambda x: rolesmod.resolve_settings(roles[x.role], x, None))
+        self.assertEqual([c.name for c in unlock.relays(f, servers, lambda s: "10.8.0.5")["home"]["clients"]], ["lime"])
+        self.assertEqual(windows.of(f.hosts["lime"])["ways"], {"gate": [("home", "forward")]})
+        via = {"home": "http://vpn.example.org:7612"}
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": {"unlock": {"rings": ["home"], "threshold": 1, "via": via}}})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # on one LAN at one site, fixed addresses: no Tang port forward
+        lan = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"gate": gate, "papaya": dict(papaya, network=dict(lan, address="192.168.1.30/24")),
+                        "lime": opened_by("home", network=dict(lan, address="192.168.1.31/24"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f = self.fleet({"gate": gate, "papaya": dict(papaya, network=dict(lan, address="192.168.1.30/24")),
+                        "lime": opened_by("home", network=dict(lan, address="192.168.1.31/24", site="away"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # its Clevis binding: one of two is enough, and quince's Tang server is on its LAN
+        quince = tang("lan", updates={"days": ["Sat"]}, network=dict(lan, address="192.168.1.30/24"))
+        f = self.fleet({"gate": gate, "papaya": papaya, "quince": quince,
+                        "lime": opened_by("home", "lan", network=dict(lan, address="192.168.1.31/24"))})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f.hosts["lime"].cfg["unlock"]["threshold"] = 2
+        f._windows = None
+        self.assertEqual(self.window(f, "lime"), "Sun@05:30+90")
+        # a master in RAM restarts in no window; its own time is kept, with the warning
+        f = self.fleet({"gate": dict(gate, target="coreos-ram"), "papaya": papaya, "lime": opened_by("home")})
+        self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
+        f = self.fleet({"gate": gate, "papaya": papaya, "lime": opened_by("home", updates={"time": "04:00"})})
+        self.assertEqual(self.warnings(f, "lime"), ["restarts while gate may restart, where the Tang port forward to its Tang "
+                                                    "server home runs: their maintenance windows overlap (updates.time)"])
+        # each needs the other: both keep their times, with the warning
+        f = self.fleet({"gate": dict(gate, unlock={"rings": ["lime"], "threshold": 1}), "papaya": papaya,
+                        "lime": tang("lime", unlock={"rings": ["home"], "threshold": 1})})
+        self.assertEqual((self.window(f, "gate"), self.window(f, "lime")), ("Sun@03:30+90", "Sun@03:30+90"))
+        self.assertIn("they unlock each other's disks", self.warnings(f, "lime")[0])
+        # both papaya's and gate's on Sunday: after both, and why names both
+        f = self.fleet({"gate": gate, "papaya": tang("home"), "lime": opened_by("home")})
+        self.assertEqual(windows.why(windows.of(f.hosts["lime"])), "After the maintenance windows of papaya and gate: its Tang "
+                                                                   "server and the Tang port forward to its Tang server run there")
+
+    def test_the_control_node_that_opens_the_way_counts_too(self):
+        # gate at a hoster reaches papaya's Tang server through a tunnel into its initramfs (unlock.via to 127.0.0.1);
+        # papaya's disk is not encrypted, so it is no opener: the control node, kiwi2, opens the way
+        gate = {"role": "master", "master": {"vpn-server": {"wg_host": "vpn.example.org"}},
+                "unlock": {"rings": ["home"], "threshold": 1, "via": {"home": "http://127.0.0.1:7500"}}}
+        kiwi2 = {"node": {"modules": ["control"]}}
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]}), "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        self.assertEqual(windows.why(windows.of(f.hosts["gate"])),
+                         "After kiwi2's maintenance window: the opener of its Tang server runs there")
+        # papaya's disk encrypted: papaya opens the way itself
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]}, debian={"encrypt": True}), "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+        # ... unless unlock.openers leaves it out
+        f = self.fleet({"gate": dict(gate, unlock=dict(gate["unlock"], openers=[])), "kiwi2": kiwi2,
+                        "papaya": tang("home", updates={"days": ["Sat"]}, debian={"encrypt": True})})
+        self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        # no control node: nothing more to wait for
+        f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]})})
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+
     def test_time_zones_are_compared_every_week_and_a_skipped_hour_is_stepped_over(self):
         # New York's clocks change three weeks before Berlin's in spring and a week after in autumn: then its 03:30
         # is 08:30 here, else 09:30. Two dates a year (winter, summer) saw only 09:30
@@ -310,7 +381,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         for target in ("debian", "armbian"):
             root = os.path.join(self.tmp, "old-" + target)
             h, text = self.script(target, moved=False)
-            media = debian_t.iso_files(h, "")                       # what its install media write (adopt the same)
+            media = debian.iso_files(h, "")                       # what its install media write (adopt the same)
             self.put(root, unit, self.OLD_UNIT)
             self.put(root, timer, media["kiwi-reboot-if-required.timer"][0])
             self.put(root, dropin, self.RINGS)                      # unlock.bind's guard: a drop-in, it stays
@@ -353,6 +424,48 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         self.put(root, unit, self.OLD_UNIT)
         _h, on = self.script("debian", moved=False)
         self.assertEqual(self.timer_step(on, root, True), ["systemctl is-enabled -q %s" % timer])
+
+    def test_the_whole_role_with_window_brings_an_older_machine_up_to_date(self):
+        """`role.sh --window` as the machine agent runs it, the whole rendered script, systemctl and dpkg-query stood in
+        for: the window's files, then its OS updates."""
+        root, bin_ = os.path.join(self.tmp, "whole"), os.path.join(self.tmp, "whole-bin")
+        os.makedirs(bin_)
+        for name, body in (("systemctl", '[ "$1" != is-enabled ] || exit 0'), ("dpkg-query", "echo 'install ok installed'")):
+            with open(os.path.join(bin_, name), "w") as fh:
+                fh.write('#!/bin/sh\necho "%s $*" >> "$LOG"\n%s\n' % (name, body))
+            os.chmod(os.path.join(bin_, name), 0o755)
+        unit, timer = targets.REBOOT_UNIT, "/etc/systemd/system/kiwi-reboot-if-required.timer"
+        self.put(root, unit, self.OLD_UNIT)
+        self.put(root, timer)                                       # an older time
+        os.makedirs(root + targets.ROLE_DIR)
+        os.makedirs(root + "/etc/apt/apt.conf.d")
+        h, text = self.script("debian", moved=False)
+        with open(os.path.join(self.tmp, "role.sh"), "w") as fh:
+            fh.write(text)
+        log = os.path.join(self.tmp, "calls.log")
+
+        def run():
+            open(log, "w").close()
+            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], LOG=log, KS_WINDOW_ROOT=root)
+            r = subprocess.run(["bash", os.path.join(self.tmp, "role.sh"), "--window"], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(log) as fh:
+                return [x.rsplit(": ", 1)[-1] for x in r.stdout.splitlines()], fh.read().splitlines()
+
+        said, calls = run()
+        self.assertEqual(said, ["window-restart.sh", "kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer",
+                                "20auto-upgrades", "52kiwi-updates"])
+        self.assertEqual(calls, ["systemctl daemon-reload", "systemctl is-enabled -q kiwi-reboot-if-required.timer",
+                                 "systemctl try-restart kiwi-reboot-if-required.timer",
+                                 "dpkg-query -W -f ${Status} unattended-upgrades"])
+        media = debian.iso_files(h, "")
+        for path, name in ((targets.WINDOW_SCRIPT, "window-restart.sh"), (unit, "kiwi-reboot-if-required.service"),
+                           (timer, "kiwi-reboot-if-required.timer"), ("/etc/apt/apt.conf.d/20auto-upgrades", "20auto-upgrades"),
+                           ("/etc/apt/apt.conf.d/52kiwi-updates", "52kiwi-updates")):
+            self.assertEqual(self.read(root, path), media[name][0], name)
+        # current now: nothing written, nothing reloaded or restarted
+        self.assertEqual(run(), ([], ["systemctl is-enabled -q kiwi-reboot-if-required.timer",
+                                      "dpkg-query -W -f ${Status} unattended-upgrades"]))
 
     def test_a_script_that_cannot_be_written_leaves_its_unit_as_it_was(self):
         root = os.path.join(self.tmp, "no-room")
@@ -418,11 +531,87 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         # ... and what the network says for the machine is not: it is applied
         self.assertNotEqual(rolesmod.data_print_of(moved), rolesmod.data_print_of(plain))
         # the step runs after every apply (the stack's steps alone too), alone with --window, and the agent asks so
-        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi\nks_main "$@"\n'
-                                       'ks_update_window\n'))
+        self.assertTrue(moved.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; exit 0; fi\n'
+                                       'ks_main "$@"\nks_update_window\nks_os_updates\n'))
         self.assertIn('"$1/role.sh" --window', machineagent.SCRIPT)
         r = subprocess.run(["bash", "-n"], input=moved, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # updates switched on or off: the same small steps (os_updates_lines)
+        _h, off = self.script("debian", moved=False, updates={"enabled": False})
+        self.assertEqual(cli._system_print(off), cli._system_print(plain))
+        self.assertNotEqual(rolesmod.data_print_of(off), rolesmod.data_print_of(plain))
+
+    def os_step(self, script, root, installed=True, enabled=True, apt_ok=True):
+        """The OS updates' step as the script has it (roles.os_updates_lines), with systemctl, dpkg-query and ks_apt
+        stood in for: what it asked and said, in order (the apt files sorted: bash keeps no order of them)."""
+        lines = script.splitlines()
+        values = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_", "KS_UPDATES_ENABLED="))]
+        fn = script[script.index("ks_os_updates() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        stubs = ('systemctl() { echo "systemctl $*"; [[ $1 != is-enabled ]] || %s; }\n' % ("true" if enabled else "false") +
+                 "dpkg-query() { %s; }\n" % ("echo 'install ok installed'" if installed else "return 1") +
+                 'ks_apt() { echo "ks_apt $*"; %s; }\n' % ("true" if apt_ok else "return 1") +
+                 'ks_say() { echo "say $*"; }\nks_warn() { echo "warn $*"; }\nKS_OS=debian\n')
+        sh = "set -euo pipefail\n" + stubs + "\n".join(values) + "\n" + fn + "KS_WINDOW_ROOT=%s\nks_os_updates\n" % shlex.quote(root)
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = r.stdout.splitlines()
+        files = sorted(x for x in said if x.startswith("say its OS updates as the network sets them now"))
+        return [x for x in said if x not in files] + files
+
+    def test_updates_switched_on_later_bring_unattended_upgrades_and_off_let_it_rest(self):
+        apt = "/etc/apt/apt.conf.d/"
+        now = "say its OS updates as the network sets them now: "
+        for target in ("debian", "armbian"):
+            root = os.path.join(self.tmp, "apt-" + target)
+            os.makedirs(root + apt)
+            h, on = self.script(target, moved=False)
+            _h, off = self.script(target, moved=False, updates={"enabled": False})
+            # installed with updates off: no unattended-upgrades, no settings; off, nothing is done
+            self.assertEqual(self.os_step(off, root, installed=False), [], target)
+            self.assertEqual(os.listdir(root + apt), [])
+            # switched on: the package (never when off), then the settings its install media write with updates on
+            self.assertEqual(self.os_step(on, root, installed=False, apt_ok=False),
+                             ["ks_apt unattended-upgrades", "warn unattended-upgrades did not install: the next apply tries again"])
+            self.assertEqual(os.listdir(root + apt), [])
+            self.assertEqual(self.os_step(on, root, installed=False), [
+                "ks_apt unattended-upgrades", "say its updates are on: unattended-upgrades installs them",
+                now + "20auto-upgrades", now + "52kiwi-updates"], target)
+            media = debian.iso_files(h, "")
+            for name in ("20auto-upgrades", "52kiwi-updates"):
+                self.assertEqual(self.read(root, apt + name), media[name][0], name)
+                self.assertEqual(os.stat(root + apt + name).st_mode & 0o777, 0o644)
+            self.assertEqual(self.os_step(on, root), [], target)            # as it is: nothing done
+            # switched off: unattended-upgrades stays installed and runs no more; on again
+            self.assertEqual(self.os_step(off, root), [now + "20auto-upgrades"], target)
+            self.assertIn('APT::Periodic::Unattended-Upgrade "0";', self.read(root, apt + "20auto-upgrades"))
+            self.assertEqual(self.read(root, apt + "52kiwi-updates"), media["52kiwi-updates"][0])
+            self.assertEqual(self.os_step(off, root), [], target)
+            self.assertEqual(self.os_step(on, root), [now + "20auto-upgrades"], target)
+            # a machine set up another way (no apt settings): left as it is
+            self.assertEqual(self.os_step(on, os.path.join(self.tmp, "elsewhere-" + target), installed=False), [])
+
+    def test_ucores_timer_that_stages_updates_follows_updates_on_and_off(self):
+        t = "rpm-ostreed-automatic.timer"
+        root = os.path.join(self.tmp, "ucore-os")
+        self.put(root, "/usr/lib/systemd/system/" + t)
+        h, on = self.script("ucore", moved=False)
+        hoff, off = self.script("ucore", moved=False, updates={"enabled": False})
+        self.assertEqual(self.os_step(on, root, enabled=False), ["systemctl is-enabled -q " + t, "systemctl enable --now " + t,
+                                                                 "say its updates are on: rpm-ostree fetches and stages them again"])
+        self.assertEqual(self.os_step(on, root, enabled=True), ["systemctl is-enabled -q " + t])        # as it is
+        self.assertEqual(self.os_step(off, root, enabled=True), ["systemctl is-enabled -q " + t, "systemctl disable --now " + t,
+                                                                 "say its updates are off: rpm-ostree fetches none"])
+        self.assertEqual(self.os_step(off, root, enabled=False), ["systemctl is-enabled -q " + t])
+        # as its install media: off disables it (Ignition), on leaves uCore's own (enabled)
+        units = coreos.build_butane(hoff, "")["systemd"]["units"]
+        self.assertIn({"name": t, "enabled": False}, units)
+        self.assertNotIn(t, [u["name"] for u in coreos.build_butane(h, "")["systemd"]["units"]])
+        # no such timer there (set up another way), and CoreOS (Zincati's strategy, a window file): nothing
+        self.assertEqual(self.os_step(on, os.path.join(self.tmp, "no-timer"), enabled=False), [])
+        _h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
+        self.assertIn("KS_WINDOW_UPDATES=''", zincati)
+        self.assertEqual(self.os_step(zincati, root), [])
 
 
 @unittest.skipUnless(shutil.which("awk") and shutil.which("sh"), "awk or sh missing")

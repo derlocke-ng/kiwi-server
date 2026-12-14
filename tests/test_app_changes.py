@@ -350,6 +350,49 @@ class TestDocChanges(unittest.TestCase):
         self.assertEqual(bodies, [])
         self.assertEqual(sorted(rest), ["papaya: role", "papaya: timezone"])
 
+    def test_a_maintenance_window_kept_at_the_time_defaults_have(self):
+        """Backlog 99: lime's window moves after papaya's, where its Tang server runs. Defaults' time typed on lime is a
+        choice of its own and stays (form.Kept), on the control node as in this copy, and the form says so; on a machine
+        whose window would not move it still means "as Defaults", as every other field."""
+        was = copy.deepcopy(NET)
+        was["defaults"]["updates"] = {"time": "03:30"}         # (written down: Doc.set compares with it)
+        was["hosts"]["papaya"]["node"]["modules"].append("tang")
+        was["hosts"]["lime"] = {"role": "node", "unlock": {"rings": ["infra"]},
+                                "network": {"dhcp": False, "address": "192.168.1.31/24"}}      # (on papaya's LAN)
+
+        def time_field(data, host):
+            return next(f for g in form.groups(schema(), TARGETS, data, host) for f in g["fields"] if f["name"] == "updates.time")
+        self.assertEqual(time_field(was, "lime")["help"], "HH:MM local time. Its window now: Sunday from 05:30. After "
+                                                          "papaya's maintenance window: its Tang server runs there")
+        # Kiwi Server's save: the node keeps it
+        bodies = self.sends(lambda d: d["hosts"]["lime"].update(updates={"time": "03:30"}), was)
+        self.assertEqual(bodies, [{"host": "lime", "values": {"updates.time": "03:30"}}])
+        pinned = on_node(was, bodies)
+        self.assertEqual(pinned["hosts"]["lime"]["updates"], {"time": "03:30"})
+        self.assertIs(type(pinned["hosts"]["lime"]["updates"]["time"]), str)        # (plain in the file)
+        self.assertTrue(time_field(pinned, "lime")["help"].startswith(
+            "HH:MM local time. Kept at 03:30 on purpose. It restarts while papaya may restart, where its Tang server infra runs"))
+        # the page's Save: the same, and sent back untouched it stays; taken away, lime follows its Tang server again
+        found = form.groups(schema(), TARGETS, was, "lime")
+        self.assertEqual(form.changes(found, {"updates.time": "03:30"})[0], {("updates", "time"): "03:30"})
+        found = form.groups(schema(), TARGETS, pinned, "lime")
+        self.assertEqual(form.changes(found, {"updates.time": "03:30"}), ({}, {}))
+        self.assertEqual(form.changes(found, {"updates.time": ""})[0], {("updates", "time"): None})
+        # from a time of its own back to Defaults' time: kept too
+        own = form.Doc(copy.deepcopy(pinned))
+        own.set("lime", ("updates", "time"), "04:00")
+        found = form.groups(schema(), TARGETS, own, "lime")
+        changes = form.changes(found, {"updates.time": "03:30"})[0]
+        own.apply("lime", changes)
+        self.assertEqual(own.get("lime", ("updates", "time")), "03:30")
+        # a machine whose window does not move: Defaults' time is "as Defaults", nothing written
+        found = form.groups(schema(), TARGETS, was, "papaya")
+        self.assertEqual(form.changes(found, {"updates.time": "03:30"}), ({}, {}))
+        doc = form.Doc(copy.deepcopy(was))
+        doc.set("papaya", ("updates", "time"), "03:30")
+        self.assertIsNone(doc.get("papaya", ("updates",)))
+        self.assertNotIn("Kept at", time_field(was, "papaya")["help"])
+
     def test_what_no_settings_field_says(self):
         """The desktops, a machine added or removed, a key no form has: the whole copy is written, as before. A machine
         the app only asked about (an empty block) is no change."""

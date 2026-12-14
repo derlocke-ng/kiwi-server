@@ -293,17 +293,21 @@ def window_file_lines(host):
     """Its maintenance window's files (targets.window_files) as the window step reads them, one line each:
     KS_WINDOW_FILES[path]=$'its text', KS_WINDOW_HOW[path]='MODE UNIT BESIDE', the order they are written in
     (KS_WINDOW_ORDER: a script before the unit that runs it); and its reboot timer, on or off (window_timer).
-    Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone runs this small
-    step, not the whole role."""
-    from .targets import window_files
+    Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
+    Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
+    switched on or off, runs these small steps, not the whole role."""
+    from .targets import os_updates, window_files
     files = window_files(host)
-    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=()",
+    out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
         out.append("KS_WINDOW_HOW[%s]=%s" % (path, _q("%04o %s %s" % (mode, unit or "-", beside or "-"))))
         out.append("KS_WINDOW_FILES[%s]=%s" % (path, _ansi_c(text)))
     timer, on = window_timer(host)
     out += ["KS_WINDOW_TIMER=%s" % _q(timer), "KS_WINDOW_ON=%s" % _q(on)]
+    how, files = os_updates(host)       # (its OS updates themselves: os_updates_lines)
+    out.append("KS_WINDOW_UPDATES=%s" % _q(how))
+    out += ["KS_WINDOW_APT[%s]=%s" % (path, _ansi_c(text)) for path, text in files]
     return out
 
 
@@ -348,6 +352,47 @@ def window_lines():
             "        fi",
             "    fi",
             '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
+            "}", ""]
+
+
+def os_updates_lines():
+    """The role script's step for its OS updates themselves (fleet.yaml updates.enabled; targets.os_updates), beside
+    the window's and run with it: what its install media did, for updates switched on or off after the install.
+    Debian, Armbian: on, unattended-upgrades is installed (ks_apt: the LAN's package cache, the lock timeout) and its
+    apt settings written where they differ; off, 20auto-upgrades says it runs no more where the file is there (the
+    package stays installed). uCore: rpm-ostreed-automatic.timer, which stages them, enabled or disabled. Nothing
+    restarts here: unattended-upgrades never reboots (52kiwi-updates) and rpm-ostree only stages, so the condition that
+    holds the reboot timer back (window_timer) has nothing to hold. A machine set up another way (no apt settings
+    folder, no such timer) is left as it is. KS_WINDOW_ROOT: another root, for the tests."""
+    return ["ks_os_updates() {",
+            "    local root=${KS_WINDOW_ROOT:-} on=${KS_UPDATES_ENABLED:-0} path f t=rpm-ostreed-automatic.timer",
+            "    [[ -n $root || $EUID -eq 0 ]] || return 0",
+            "    if [[ ${KS_WINDOW_UPDATES:-} == apt && -d $root/etc/apt/apt.conf.d ]]; then",
+            "        if [[ $on == 1 && $(dpkg-query -W -f '${Status}' unattended-upgrades 2>/dev/null) != *'ok installed' ]]; then",
+            "            [[ ${KS_OS:-other} != other ]] || KS_OS=$(ks_detect_os)",
+            "            if ! (ks_apt unattended-upgrades); then",
+            '                ks_warn "unattended-upgrades did not install: the next apply tries again"',
+            "                return 0",
+            "            fi",
+            '            ks_say "its updates are on: unattended-upgrades installs them"',
+            "        fi",
+            '        for path in "${!KS_WINDOW_APT[@]}"; do',
+            "            f=$root$path",
+            "            [[ $on == 1 || -f $f ]] || continue        # off: only a file that is there",
+            '            printf %s "${KS_WINDOW_APT[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; continue; }',
+            '            if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            '            { chmod 0644 "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; continue; }',
+            '            ks_say "its OS updates as the network sets them now: ${path##*/}"',
+            "        done",
+            "    elif [[ ${KS_WINDOW_UPDATES:-} == rpm-ostree && ( -f $root/usr/lib/systemd/system/$t || -f $root/etc/systemd/system/$t ) ]]; then",
+            '        if [[ $on == 1 ]] && ! systemctl is-enabled -q "$t" 2>/dev/null; then',
+            '            systemctl enable --now "$t" || true',
+            '            ks_say "its updates are on: rpm-ostree fetches and stages them again"',
+            '        elif [[ $on != 1 ]] && systemctl is-enabled -q "$t" 2>/dev/null; then',
+            '            systemctl disable --now "$t" || true',
+            '            ks_say "its updates are off: rpm-ostree fetches none"',
+            "        fi",
+            "    fi",
             "}", ""]
 
 
@@ -478,6 +523,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += journal_lines()
     lines += motd_lines()
     lines += window_lines()
+    lines += os_updates_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
@@ -491,9 +537,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     post = (host.cfg.get("post_script") or "").rstrip("\n")
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
-    # its maintenance window: alone (the machine agent, after a stack of its pieces), and after every apply
-    lines += ["}", "", "if [[ ${1:-} == --window ]]; then ks_update_window; exit 0; fi",
-              "ks_main \"$@\"", "ks_update_window", ""]
+    # its maintenance window and its OS updates: alone (the machine agent, after a stack of its pieces), and after every
+    # apply
+    lines += ["}", "", "if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; exit 0; fi",
+              "ks_main \"$@\"", "ks_update_window", "ks_os_updates", ""]
     data.append("post %s" % post)
     out = "\n".join(lines)
     # each part as one JSON string: a value with a line break in it stays one part

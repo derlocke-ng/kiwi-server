@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Kiwi shows a machine's Install media and Inspect**: Kiwi 0.1.270 draws the page's file part and fetches install media itself, so the two ⋮ entries are no longer left out for it.
 - **A machine reboots after its Tang servers' machines, not in the same hour** (backlog 75): a machine without its
   own `updates.time` whose Tang servers run on machines with an overlapping maintenance window starts 30 minutes after
   the latest of those windows ends (past midnight on the next day). With the usual Sunday 03:30 for 90 minutes the

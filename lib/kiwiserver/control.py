@@ -652,13 +652,18 @@ class Control:
         return token
 
     # ---- a network that was lost, back from its copy ---------------------------------
-    # The other thing a machine with nothing on it can do: take a copy of a network (backup.py,
-    # the kind a store's keys encrypt) and the recovery key that opens it. The same guard as
-    # the first run, and the same rule: it is opened in RAM and reaches the disk encrypted only.
-    def restore_run(self, code, password, archive, recovery, address="?", unsigned=False):
-        """A network from its copy, with a new password for this page. Returns a session token.
-        `unsigned`: a copy without a signature is opened too (an older copy of one's own, on
-        purpose); a wrong signature never is."""
+    # The other thing a machine with nothing on it can do: take a copy of a network (backup.py)
+    # and what opens it: the recovery key, or for the older kind its backup passphrase. The same
+    # guard as the first run, and the same rule: it is opened in RAM and reaches the disk encrypted only.
+    UNPACKED_MAX = 256 << 20        # what a network backup of the older kind may unpack to here, in RAM
+
+    def restore_run(self, code, password, archive, key, address="?", unsigned=False):
+        """A network from its copy, with a new password for this page. Returns (recovery key, session token).
+        `key` opens the copy: the recovery key, or for the older kind (backup.kind "passphrase") its backup
+        passphrase. That kind has no secret store: this node makes one from its secrets/, as a first run does,
+        and the recovery key returned is the new store's, shown once; None for a copy that has its store.
+        `unsigned`: a copy without a signature is opened too (an older copy of one's own, on purpose); a wrong
+        signature never is."""
         from . import backup as backupmod
         with self.lock:
             if not self.fresh():
@@ -670,66 +675,159 @@ class Control:
             password = (password or "").strip()
             if len(password) < MIN_PASSWORD:
                 raise KiwiError("the password needs %d characters at least: it guards every secret of the network" % MIN_PASSWORD)
-            recovery = "".join((recovery or "").split()).upper()
-            if not recovery.startswith("AGE-SECRET-KEY-"):
-                raise KiwiError("a recovery key starts with AGE-SECRET-KEY-")
             kind = backupmod.kind(archive or b"")
-            if kind == "passphrase":
-                raise KiwiError("this network backup is of the older kind, encrypted with a backup passphrase: "
-                                "`kiwi-server restore` on a controller restores it")
-            if kind != "store":
+            if kind is None:
                 raise KiwiError("that file is not a network backup")
-            try:
-                fleet_name, plain, kept = backupmod.open_copy(archive, recovery, unsigned_ok=bool(unsigned))
-            except KiwiError as e:
-                if util.named(e, "unsigned-copy", "no signature"):     # a choice, made on purpose: the form has a tick for it
-                    raise util.NamedError("unsigned-copy", "this network backup has no signature, so nobody can tell whether it was changed. Network "
-                                    "backups carry one since 2.170.0. If it is an older network backup of yours, tick \"Open it without a "
-                                    "signature\" and send it again")
-                if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
-                    self.failures.setdefault(address, []).append(self.clock())
-                    self.audit("admin", "a network backup was not restored: the recovery key does not open it", address=address)
-                    raise util.NamedError("copy-key-wrong", "that recovery key does not open this network backup")
-                raise
-            names = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
-            state_name = os.path.join(os.path.dirname(fleet_name), ".kiwi-state.json").lstrip("/")
-            left = sorted(n for n in plain if n not in names and n != state_name)
-            tmp = os.path.join(self.run, "restore-run")     # in RAM
-            shutil.rmtree(tmp, ignore_errors=True)
-            os.makedirs(tmp, mode=0o700)
-            st, opened = storemod.Store(tmp), False
-            try:
-                util.write_bytes(st.file, kept[storemod.FILE], 0o600)
-                util.write_bytes(st.recipients, kept[storemod.RECIPIENTS], 0o644)
-                util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
-                opened = True
-                st.unlock(recovery)
-                made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
-                made.set_password(password)     # in place of an older page's password
-                if any(name == "desktop" for name, _key in st.ways()):
-                    st.remove("desktop")        # a keyring's way: there is no keyring on a node
-                st.lock()
-                blobs = {names[n] + ".age": storemod.encrypt_bytes(st.recipients, plain[n]) for n in names if n in plain}
-                for name in (storemod.RECIPIENTS, storemod.FILE):
-                    shutil.copyfile(os.path.join(tmp, name), os.path.join(self.fleet_dir, name))
-                os.chmod(os.path.join(self.fleet_dir, storemod.FILE), 0o600)
-                for name, blob in blobs.items():
-                    util.write_bytes(self._fleet_file(name[:-4]) + ".age", blob, 0o600)
-                shutil.copyfile(made.salt_file, self.salt_file)
-                os.chmod(self.salt_file, 0o600)
-                if state_name in plain:         # what was set up and applied (names and times): moves and Rebuild need it
-                    util.write_bytes(os.path.join(self.fleet_dir, ".kiwi-state.json"), plain[state_name], 0o600)
-                util.write_text(os.path.join(self.dir, self.RESTORED), json.dumps({"at": int(self.clock())}) + "\n", 0o600)
-            finally:
-                if opened:                      # whatever went wrong: nothing of it stays open in RAM
-                    shutil.rmtree(st.runtime(), ignore_errors=True)
-                shutil.rmtree(tmp, ignore_errors=True)
+            if kind == "passphrase":
+                recovery, left = self._restore_older(archive, key or "", password, address)
+            else:
+                recovery, left = None, self._restore_copy(archive, key, password, address, unsigned)
             self.store = storemod.Store(self.fleet_dir)
             self._setup_code = None
+        how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
+               if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
         self.audit("admin", "the network was restored from a network backup%s on this machine's page%s" % (
-            " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "",
-            "; %d of its files have no place on a control node and were left out" % len(left) if left else ""), address=address)
-        return self.login(password, address)
+            how, "; %d of its files have no place on a control node and were left out" % len(left) if left else ""), address=address)
+        if recovery is None:
+            return None, self.login(password, address)
+        session = None
+        try:            # the network is back: whatever fails now, the new recovery key goes back (it is shown only this once)
+            session = self.login(password, address)
+        except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
+            util.warn("restore: the network is back, but %s" % e)
+        return recovery, session
+
+    def _restore_copy(self, archive, recovery, password, address, unsigned):
+        """restore_run for a copy with its secret store, opened with the recovery key. The names left out."""
+        from . import backup as backupmod
+        recovery = "".join((recovery or "").split()).upper()
+        if not recovery.startswith("AGE-SECRET-KEY-"):
+            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+        try:
+            fleet_name, plain, kept = backupmod.open_copy(archive, recovery, unsigned_ok=bool(unsigned))
+        except KiwiError as e:
+            if util.named(e, "unsigned-copy", "no signature"):     # a choice, made on purpose: the form has a tick for it
+                raise util.NamedError("unsigned-copy", "this network backup has no signature, so nobody can tell whether it was changed. Network "
+                                "backups carry one since 2.170.0. If it is an older network backup of yours, tick \"Open it without a "
+                                "signature\" and send it again")
+            if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
+                self.failures.setdefault(address, []).append(self.clock())
+                self.audit("admin", "a network backup was not restored: the recovery key does not open it", address=address)
+                raise util.NamedError("copy-key-wrong", "that recovery key does not open this network backup")
+            raise
+        names = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
+        state_name = os.path.join(os.path.dirname(fleet_name), ".kiwi-state.json").lstrip("/")
+        left = sorted(n for n in plain if n not in names and n != state_name)
+        tmp = os.path.join(self.run, "restore-run")     # in RAM
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, mode=0o700)
+        st, opened = storemod.Store(tmp), False
+        try:
+            util.write_bytes(st.file, kept[storemod.FILE], 0o600)
+            util.write_bytes(st.recipients, kept[storemod.RECIPIENTS], 0o644)
+            util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain[fleet_name], 0o600)
+            opened = True
+            st.unlock(recovery)
+            self._keep_restored(tmp, st, password, {names[n]: plain[n] for n in names if n in plain}, plain.get(state_name))
+        finally:
+            if opened:                      # whatever went wrong: nothing of it stays open in RAM
+                shutil.rmtree(st.runtime(), ignore_errors=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+        return left
+
+    def _restore_older(self, archive, passphrase, password, address):
+        """restore_run for a network backup of the older kind: a gzipped tar of the fleet file and secrets/ in the clear,
+        encrypted with a backup passphrase (backup.create). Unpacked in RAM; its secrets/ becomes a new secret store
+        (Store.init, as in first_run), the rest goes as from a copy. (The new recovery key, the names left out.)"""
+        from . import backup as backupmod, setup as setupmod
+        if storemod.is_identity("".join(passphrase.split()).upper()):    # a mix-up, not a guess: not counted
+            raise util.NamedError("copy-needs-passphrase", "this network backup is of the older kind: its backup passphrase "
+                                                           "opens it, not the recovery key")
+        if not passphrase.strip():
+            raise KiwiError("this network backup is of the older kind: type its backup passphrase")
+        tmp = os.path.join(self.run, "restore-run")     # in RAM
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp, mode=0o700)
+        unpacked = os.path.join(tmp, "copy")
+        st, made = storemod.Store(tmp), False
+        try:
+            names = None
+            for pw in dict.fromkeys((passphrase, passphrase.strip())):     # as typed; then without the spaces a file loses
+                try:
+                    names = backupmod.restore(archive, pw, unpacked, most=self.UNPACKED_MAX)
+                    break
+                except KiwiError as e:
+                    shutil.rmtree(unpacked, ignore_errors=True)
+                    if not util.named(e, "passphrase-wrong"):
+                        raise
+            if names is None:                   # guessed passphrases wait as guessed passwords do
+                self.failures.setdefault(address, []).append(self.clock())
+                self.audit("admin", "a network backup was not restored: the backup passphrase does not open it", address=address)
+                raise util.NamedError("passphrase-wrong", "that backup passphrase does not open this network backup")
+            fleet_name = self._older_fleet_file(unpacked, names)
+            keep = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
+            state_name = ".kiwi-state.json"
+            left = sorted(n for n in names if n not in keep and n != state_name and n.split("/")[0] != "secrets")
+            plain = {keep[n]: util.read_bytes(os.path.join(unpacked, n)) for n in keep if n in names}
+            state = util.read_bytes(os.path.join(unpacked, state_name)) if state_name in names else None
+            secrets = os.path.join(unpacked, "secrets")
+            if os.path.lexists(secrets) and not os.path.isdir(secrets):
+                raise KiwiError("this network backup's secrets/ is no folder")
+            os.makedirs(secrets, mode=0o700, exist_ok=True)
+            os.rename(secrets, st.link)
+            shutil.rmtree(unpacked)
+            util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain["fleet.yaml"], 0o600)
+            made = True
+            recovery, _saved = st.init(combined=setupmod.store_keys_default() == "combined")
+            self._keep_restored(tmp, st, password, plain, state)
+        finally:
+            if made:                            # whatever went wrong: nothing of it stays open in RAM
+                try:
+                    shutil.rmtree(st.runtime(), ignore_errors=True)
+                except OSError:
+                    pass                        # (no store was made: nothing was opened)
+            shutil.rmtree(tmp, ignore_errors=True)
+        return recovery, left
+
+    @staticmethod
+    def _older_fleet_file(unpacked, names):
+        """The fleet file of an unpacked network backup of the older kind: fleet.yaml, or the one YAML file
+        beside secrets/ that is a fleet file (an older kind of backup has no list that names it)."""
+        def fleetlike(name):
+            try:
+                data = yaml.safe_load(util.read_text(os.path.join(unpacked, name)))
+            except (OSError, ValueError, yaml.YAMLError):
+                return False
+            return isinstance(data, dict) and ("hosts" in data or "defaults" in data)
+        found = [n for n in names if "/" not in n and n.endswith((".yaml", ".yml")) and n != "federation.yaml" and fleetlike(n)]
+        if "fleet.yaml" in found:
+            return "fleet.yaml"
+        if len(found) != 1:
+            raise KiwiError("this network backup holds %s: `kiwi-server restore` on a computer opens it"
+                            % ("no fleet file" if not found else "%d fleet files (%s)" % (len(found), ", ".join(found))))
+        return found[0]
+
+    def _keep_restored(self, tmp, st, password, plain, state=None):
+        """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
+        the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
+        "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json. Nothing reaches the machines until
+        a person publishes it (restored)."""
+        made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
+        made.set_password(password)     # in place of an older page's password
+        if any(name == "desktop" for name, _key in st.ways()):
+            st.remove("desktop")        # a keyring's way: there is no keyring on a node
+        st.lock()
+        blobs = {name + ".age": storemod.encrypt_bytes(st.recipients, blob) for name, blob in plain.items()}
+        for name in (storemod.RECIPIENTS, storemod.FILE):
+            shutil.copyfile(os.path.join(tmp, name), os.path.join(self.fleet_dir, name))
+        os.chmod(os.path.join(self.fleet_dir, storemod.FILE), 0o600)
+        for name, blob in blobs.items():
+            util.write_bytes(self._fleet_file(name[:-4]) + ".age", blob, 0o600)
+        shutil.copyfile(made.salt_file, self.salt_file)
+        os.chmod(self.salt_file, 0o600)
+        if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
+            util.write_bytes(os.path.join(self.fleet_dir, ".kiwi-state.json"), state, 0o600)
+        util.write_text(os.path.join(self.dir, self.RESTORED), json.dumps({"at": int(self.clock())}) + "\n", 0o600)
 
     def network_copy(self, user="admin"):
         """(file name, bytes) of a copy of the network as it is now: the store and the fleet

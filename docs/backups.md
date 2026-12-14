@@ -161,8 +161,11 @@ from a backup passphrase. The backup passphrase comes from `backup.passphrase_fi
 variable `KIWI_BACKUP_PASS`, from `--passphrase-file` or from a prompt.
 Without one of the first two, a render or build warns and sends nothing.
 
-`kiwi-server restore` opens both kinds and tells them apart by itself. This
-opens the older kind without kiwi-server:
+`kiwi-server restore` opens both kinds and tells them apart by itself. So does
+the first page of a new control node: it makes a secret store from the network
+backup's `secrets/` and shows the new recovery key once
+([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).
+This opens the older kind without kiwi-server:
 
 ```bash
 openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in FILE | tar xz

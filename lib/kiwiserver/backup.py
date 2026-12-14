@@ -67,8 +67,10 @@ def encrypt(data, passphrase):
 def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
-    except KiwiError:
-        raise KiwiError("the backup passphrase does not open this network backup")
+    except KiwiError as e:
+        if "openssl is required" in str(e):
+            raise
+        raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
 
 def _walk(path):
@@ -124,8 +126,9 @@ def create(fleet, passphrase):
     return encrypt(buf.getvalue(), passphrase)
 
 
-def restore(data, passphrase, into):
-    """Unpack an archive into a directory (created 0700); every file 0600."""
+def restore(data, passphrase, into, most=None):
+    """Unpack an archive into a directory (created 0700); every file 0600. `most`: the bytes its
+    files may unpack to (a control node unpacks it in RAM)."""
     raw = decrypt(data, passphrase)
     # a wrong passphrase gets past openssl's padding check about once in 256 tries: what comes
     # out is then noise, which gzip or tar refuse in their own words (it once failed CI so)
@@ -133,7 +136,11 @@ def restore(data, passphrase, into):
         tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
         members = tar.getmembers()
     except (tarfile.TarError, OSError, EOFError, zlib.error):
-        raise KiwiError("the backup passphrase does not open this network backup, or it is not a kiwi-server network backup")
+        raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
+                              "or it is not a kiwi-server network backup")
+    if most is not None and sum(m.size for m in members) > most:
+        tar.close()
+        raise KiwiError("this network backup unpacks to more than %d MB: too large here" % (most >> 20))
     os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}

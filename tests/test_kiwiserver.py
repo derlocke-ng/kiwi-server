@@ -16373,7 +16373,7 @@ class TestControl(StoreBase):
                           ("does not open this network backup", (c.setup_code(), new, copy, store.keygen()[0])),
                           ("not a network backup", (c.setup_code(), new, b"hello", recovery)),
                           ("not a network backup", (c.setup_code(), new, b"", recovery)),
-                          ("kiwi-server restore", (c.setup_code(), new, backup.encrypt(b"x", "pw"), recovery))):
+                          ("its backup passphrase opens it, not the recovery key", (c.setup_code(), new, backup.encrypt(b"x", "pw"), recovery))):
             with self.assertRaisesRegex(KiwiError, why):
                 c.restore_run(*args, address=why)
             nothing_there()
@@ -16389,9 +16389,11 @@ class TestControl(StoreBase):
                           address="forged", unsigned=True)
         nothing_there()
         other = controlmod.Control(os.path.join(self.tmp, "node2", "fleet.yaml"), kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram3"))
-        self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True))
+        self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True)[1])
         self.assertIn("from a network backup without a signature", json.dumps(other.audit_tail(5)))
-        self.assertTrue(c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9"))
+        got = c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9")
+        self.assertIsNone(got[0])                   # (a copy with its store keeps its recovery key: no new one)
+        self.assertTrue(got[1])
         self.assertFalse(c.fresh())
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
                          [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])

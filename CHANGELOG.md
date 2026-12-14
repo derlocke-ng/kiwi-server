@@ -26,6 +26,11 @@
 - **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
   masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
   one, the first master's, as before.
+- **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
+  with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
+  unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
+  wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
+  kept by no browser (`Cache-Control: no-store`), after a first run too.
 
 ## 2.358.0 — changes go to the control node; a person's data as one file
 

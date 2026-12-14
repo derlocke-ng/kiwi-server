@@ -524,11 +524,27 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <p>For a network whose controller or control node is gone. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Download network backup</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
+<p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
+This machine then makes a new recovery key.</p>
 {% if back_error %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/restore" enctype="multipart/form-data" autocomplete="off">
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
-<label for="b-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
+<label for="b-key" id="b-key-l">Recovery key</label><p class="muted" id="b-key-h" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="b-key" name="recovery" autocomplete="off" required>
+<script>
+(function () {     // the older kind (openssl's "Salted__" in front, backup.kind) opens with its backup passphrase
+  var copy = document.getElementById("b-copy"), key = document.getElementById("b-key");
+  copy.addEventListener("change", function () {
+    if (!copy.files[0]) return;
+    copy.files[0].slice(0, 8).text().then(function (head) {
+      var old = head === "Salted__";
+      document.getElementById("b-key-l").textContent = old ? "Backup passphrase" : "Recovery key";
+      document.getElementById("b-key-h").textContent = old ? "The one the network backup was made with." : "It starts with AGE-SECRET-KEY-.";
+      key.type = old ? "password" : "text";
+    });
+  });
+})();
+</script>
 <label for="b-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
 <input id="b-code" name="code" value="{{ back_code }}" required>
 <label for="b-pw">New control page password</label><p class="muted" style="margin:0 0 4px">12 characters at least.
@@ -657,13 +673,16 @@ the secret store after every reboot of this machine.</p>
   shown();
 })();
 </script>{% endblock %}""",
-    "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is made"} %}{% block main %}
-<div class="card"><p><strong>Your recovery key. Write it down now</strong>, on paper or in a password manager.
+    "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
+<div class="card"><p><strong>Your {{ "new " if restored else "" }}recovery key. Write it down now</strong>, on paper or in a password manager.
 It is shown once. If you forget the control page password, it is the only way back into the secret store.</p>
+{% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
+backups, not the backup passphrase.</p>{% endif %}
 <pre style="font-size:1.05rem">{{ recovery }}</pre>
 <div class="actions"><a class="btn primary" href="/">I have written it down</a></div></div>
+{% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
 <p class="muted">Next, on the page that follows: the machines, one after the other{% if not alone %}. The master first, then the
-nodes, then your phone{% endif %}.</p>{% endblock %}""",
+nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
     "recover.html": """{% extends "base.html" %}{% set bar = {"title": "A new password with the recovery key", "back": "/login", "to": "Log in"} %}{% block main %}
 <form method="post" action="/recover" class="card" autocomplete="off">
 <label for="rk">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -2901,8 +2920,8 @@ def make_app(control: Control):
         # where the header bar's Check now comes back to: this page, or its area after a form was sent
         kw.setdefault("here", here(request, nav))
         frame =({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state()) if nav else None
-        # a page with a private key, an invite or a join code in it is kept by no browser and no proxy
-        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "key", "luks_password"))
+        # a page with a private key, a recovery key, an invite or a join code in it is kept by no browser and no proxy
+        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "key", "luks_password", "recovery"))
         return HTMLResponse(env.get_template(template).render(tok=tok, nav=nav, shell=frame, **kw),
                             headers={"Cache-Control": "no-store"} if secret else None)
 
@@ -3866,7 +3885,7 @@ def make_app(control: Control):
         fields, files = got
         code, pw = fields.get("code", "").strip(), fields.get("password", "").strip()
         if not files.get("copy"):
-            return await again("Choose the network backup: a file named fleet-….tar.", code)
+            return await again("Choose the network backup: a file named fleet-….tar or fleet-….tar.enc.", code)
         if len(files["copy"]) > COPY_MAX:
             return await again(large, code, 413)
         if len(pw) < 12:
@@ -3876,19 +3895,21 @@ def make_app(control: Control):
         if not control.setup_code_ok(code, address(request)):
             await asyncio.sleep(1)
             return await again("That is not the setup code. After five wrong tries, wait ten minutes.", code)
-        try:
-            token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
-                                            address(request), fields.get("unsigned") == "1")
+        try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
+            recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
+                                                      address(request), fields.get("unsigned") == "1")
         except KiwiError as e:
             await asyncio.sleep(1)
             said = str(e)
             return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code)
-        if not token:
+        if not token and not recovery:
             return login_page()
-        control.look()
-        r = RedirectResponse("/", status_code=303)
-        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
-        r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        # an older network backup had no secret store: this machine made one, and its recovery key is shown once
+        r = page("recovery.html", recovery=recovery, restored=True) if recovery else RedirectResponse("/", status_code=303)
+        if token:
+            control.look()
+            secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+            r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
 
     @app.get("/login")

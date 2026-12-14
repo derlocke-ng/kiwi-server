@@ -11295,6 +11295,118 @@ class TestManage(Base):
         g.hosts["ctl"].role_settings_raw["vpn"] = True
         self.assertEqual([m.name for m in g.control_on_one(g.hosts["ctl"])[1]], ["gate-b"])
 
+    def two_masters_gateway(self, gw_modules, lan=None, vip=False):
+        """A network with two masters in use (gate 10.8, gate-b 10.9), a gateway sh3 and a node papaya, both with a
+        place on each master (NAME.conf, NAME@gate-b.conf)."""
+        sec = os.path.join(self.tmp, "secrets")
+        for stem, addr in (("sh3.kiwi", "10.8.0.2"), ("sh3.kiwi@gate-b", "10.9.0.2"),
+                           ("papaya.kiwi", "10.8.0.25"), ("papaya.kiwi@gate-b", "10.9.0.25")):
+            write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\n"
+                  "AllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n" % (addr, addr))
+            os.chmod(os.path.join(sec, stem + ".conf"), 0o600)
+        node = {"modules": list(gw_modules), "pub_iface": "eth0"}
+        if "vpn-client" in gw_modules:
+            node["vpn-client"] = {"wireguard_config": "secrets/sh3.kiwi.conf"}
+        if vip:
+            node["vip"] = {"address": "192.168.2.70/16"}
+        defaults = dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"})
+        if lan:
+            defaults["lan"] = {"groups": lan}
+        return self.fleet({"defaults": defaults, "hosts": {
+            "gate": {"role": "master", "master": self.master()},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+            "sh3": {"role": "node", "node": node},
+            "papaya": {"role": "node", "node": {"modules": ["vpn-client", "reverse-proxy"],
+                                                "vpn-client": {"wireguard_config": "secrets/papaya.kiwi.conf"}}}}})
+
+    def test_two_masters_a_gateway_with_mesh_gives_the_home_groups_both_masters_addresses(self):
+        """kiwi-modules 0.176.0: a gateway with the mesh app sends its LAN to each master's VPN subnet through its own
+        interface, and its LAN groups' rules are checked for both (gw.sh: RANGE[b]). What a group may reach is given at
+        each machine's address on both masters; a master at its own. With vpn-client, or one master: as before."""
+        lan = {"iot": {"subnet": "192.168.20.0/24", "reach": ["cloud.papaya", "papaya:22", "gate:53"]},
+               "cams": {"subnet": "192.168.40.0/24", "reach": ["nodes"]}}
+        f = self.two_masters_gateway(["mesh", "gateway"], lan)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        b = r.bundle(h, r.prepare(h))
+        got = h.module_settings["gateway"]["lan_groups"]
+        for rule in ("192.168.20.0/24 to 10.8.0.25 tcp:443,tcp:80,tcp:22", "192.168.20.0/24 to 10.9.0.25 tcp:443,tcp:80,tcp:22",
+                     "192.168.20.0/24 to 10.8.0.1 tcp:53", "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.9.0.25 any",
+                     "192.168.40.0/24 to 10.9.0.2 any"):
+            self.assertIn(rule, got)
+        self.assertNotIn("10.9.0.1", " ".join(r for r in got if r.startswith("192.168.20.0/24")))   # gate-b not named
+        self.assertEqual(got[-1], "192.168.40.0/24 drop")
+        gw = b.files["kiwi/gw.sh"][0]
+        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.9.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -d "${RANGE[b]}" -j KIWI_GW_LAN', gw)
+        self.assertIn('[b]="10.9.0.0/16"', gw)
+        # the same gateway with vpn-client: the first master's addresses alone
+        f = self.two_masters_gateway(["vpn-client", "gateway"], lan)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertNotIn("10.9.0.25", " ".join(h.module_settings["gateway"]["lan_groups"]))
+        self.assertIn("192.168.40.0/24 to 10.8.0.25 any", h.module_settings["gateway"]["lan_groups"])
+
+    def test_two_masters_a_gateways_moving_address_holds_while_any_master_answers(self):
+        """The moving address of a gateway pair checks that the master answers through it (vip.check_ping). With the
+        mesh app and two masters, the first one's alone failed on both gateways while it was down: each master's own
+        address, where the vip app takes a list. The vip app of kiwi-modules 0.176.0 takes one: the first master's."""
+        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        b = r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], "10.8.0.1")
+        self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
+        # a vip app whose check_ping is a list: both masters, the first one first
+        setting = next(s for s in self.ms.get("vip").settings if s.key == "check_ping")
+        setting.type, setting.default = "list", []
+        f = self.two_masters_gateway(["mesh", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1", "10.9.0.1"])
+        # with vpn-client the gateway reaches the first master only: its address alone
+        f = self.two_masters_gateway(["vpn-client", "gateway", "vip"], vip=True)
+        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
+        h = f.hosts["sh3"]
+        r.bundle(h, r.prepare(h))
+        self.assertEqual(h.module_settings["vip"]["check_ping"], ["10.8.0.1"])
+
+    def test_two_masters_a_gateway_with_vpn_client_is_warned(self):
+        """With two masters in use a gateway runs with the mesh app: vpn-client reaches the first master only. `validate`
+        and the listing (the app's Settings) say so; nothing is refused. With mesh, with one master or vpn: false: nothing.
+        A gateway with neither is refused with the gateway app's own sentence (the page's Save says it)."""
+        said = ("with two masters in use, a gateway runs with `mesh`: `vpn-client` reaches the first master (gate) only. "
+                "Give it `mesh` instead of `vpn-client`")
+
+        def warned(f):
+            rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+            self.assertEqual(rc, 0, out + err)
+            return [w for w in json.loads(out)["warnings"] if "a gateway runs with" in w]
+        f = self.two_masters_gateway(["vpn-client", "gateway"])
+        self.assertEqual(warned(f), ["sh3: " + said])
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(said, {h["name"]: h for h in json.loads(out)["hosts"]}["sh3"]["warnings"])
+        self.assertEqual(warned(self.two_masters_gateway(["mesh", "gateway"])), [])
+        self.assertEqual(warned(self.two_masters_gateway(["vpn-client", "mesh", "gateway"])), [])
+        g = self.two_masters_gateway(["vpn-client", "gateway"])
+        h = g.hosts["sh3"]
+        h.modules = ["vpn-client", "gateway"]
+        h.role_settings_raw["vpn"] = False                    # a VPN provider's tunnel: no master at all
+        self.assertIsNone(g.gateway_on_one(h))
+        h.role_settings_raw["vpn"] = True
+        self.assertEqual(g.gateway_on_one(h).name, "gate")
+        one = yaml.safe_load(util.read_text(self.two_masters_gateway(["vpn-client", "gateway"]).path))
+        del one["hosts"]["gate-b"]
+        self.assertEqual(warned(self.fleet(one)), [])
+        # neither: refused, in the gateway app's words
+        f = self.two_masters_gateway(["gateway", "reverse-proxy"])
+        rc, out, err = self.run_cli("validate", f.path, "--porcelain")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", out)
+
     def test_enroll_a_node_then_devices(self):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)

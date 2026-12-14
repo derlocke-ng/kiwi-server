@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A gateway with the `mesh` app and two masters in use gives its LAN groups both masters' addresses** (backlog 89):
+  what a group of the home network may reach is given at each machine's address on the first master and on the
+  second, as the gateway checks both VPN subnets (kiwi-modules 0.176.0). With `vpn-client` or one master: as before.
+- **`validate` warns about a gateway with `vpn-client` while two masters are in use**: `vpn-client` reaches the first
+  master only; with two a gateway runs with `mesh`. Kiwi Server shows it on the machine's Settings. Nothing is refused.
+- **A gateway's moving address can check every master in use** (`vip.check_ping`): with the `mesh` app and two
+  masters, each master's address, where the vip app takes a list of them; the vip app of kiwi-modules 0.176.0 takes
+  one, the first master's, as before.
+
 ## 2.358.0 — changes go to the control node; a person's data as one file
 
 - **`client add`, `client remove`, `add`, `access`, `onion`, `sources` and `link --accept` send this copy to the

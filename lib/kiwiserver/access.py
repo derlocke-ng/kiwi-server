@@ -405,7 +405,8 @@ def lan_ports(lan, name, hostname):
 def gateway_lan(lan, machines):
     """The gateway module's lan_groups: what each group of the home network may reach in the mesh
     through a gateway (the machines it reaches only there: masters, machines at another site,
-    nodes by their mesh address). machines: [{name, hostname, ip, master}]."""
+    nodes by their mesh address). machines: [{name, hostname, ip, master, also}]; `also`: a machine's
+    addresses on the other masters in use (docs/design/two-masters.md), given the same as `ip`."""
     out = []
     for g in (lan or {}).values():
         g = g or {}
@@ -417,11 +418,12 @@ def gateway_lan(lan, machines):
             out.append("%s all" % net)
             continue
         for m in machines:
-            if not m.get("ip"):
+            ips = [a for a in [m.get("ip")] + list(m.get("also") or []) if a]
+            if not ips:
                 continue
             mine = {m["name"], m["hostname"]}
             if not m.get("master") and ("nodes" in reach or mine & set(reach)):
-                out.append("%s to %s any" % (net, m["ip"]))
+                out += ["%s to %s any" % (net, ip) for ip in ips]
                 continue
             ports = []
             if not m.get("master") and ("apps" in reach or any(":" not in e and e.rsplit(".", 1)[-1] in mine for e in reach)
@@ -429,7 +431,7 @@ def gateway_lan(lan, machines):
                 ports += ["tcp:443", "tcp:80"]
             ports += ["tcp:" + e.partition(":")[2] for e in reach if ":" in e and e.partition(":")[0] in mine]
             if ports:
-                out.append("%s to %s %s" % (net, m["ip"], ",".join(dict.fromkeys(ports))))
+                out += ["%s to %s %s" % (net, ip, ",".join(dict.fromkeys(ports))) for ip in ips]
         out.append("%s drop" % net)
     return out
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
+  with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
+  unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
+  wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
+  kept by no browser (`Cache-Control: no-store`), after a first run too. The restore form takes one network backup at a
+  time, and none from an address locked out after five wrong tries (it was read whole before its setup code was
+  checked); an upload that takes over three minutes, or breaks off after a while, makes its address wait ten minutes. A
+  restore that stops half way removes what it wrote, after a power cut when the control node starts again, so the
+  machine is fresh again.
 - **Kiwi Server's Save sends changes to the control node, not its file** (backlog 5, step 2), when the network has one:
   what was changed since the network was read goes there field by field, as the control page's Settings saves it
   (form.doc_changes, the new `kiwi-server control settings`, POST /api/settings), and this copy follows. Muting a
@@ -12,15 +21,6 @@
   come back (three tries), or no answer came in time, the file here is left alone and the save says so (Save and apply
   then waits for this copy; closing the window goes on). Without a control node nothing changes.
 - **The settings API names the field of a refusal by `validate`** too (`wrong`), not only of a mistyped value.
-- **The control page restores an older network backup too** (`fleet-….tar.enc`, backlog 20): *Restore network…* takes it
-  with its backup passphrase in the recovery key's field (the field asks for it once such a file is chosen). It is
-  unpacked in memory, its `secrets/` becomes the node's secret store, and the page shows the new recovery key once. A
-  wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
-  kept by no browser (`Cache-Control: no-store`), after a first run too. The restore form takes one network backup at a
-  time, and none from an address locked out after five wrong tries (it was read whole before its setup code was
-  checked); an upload that takes over three minutes, or breaks off after a while, makes its address wait ten minutes. A
-  restore that stops half way removes what it wrote, after a power cut when the control node starts again, so the
-  machine is fresh again.
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

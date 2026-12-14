@@ -310,7 +310,8 @@ class TestDefaultNetwork(Home):
         self.assertEqual(self.rewrite("status", "papaya", "--porcelain"), ["status", net, "papaya", "--porcelain"])
         self.assertEqual(self.rewrite("secrets", "open"), ["secrets", "open", net])
         self.assertEqual(self.rewrite("secrets", "show", "papaya"), ["secrets", "show", net, "papaya"])
-        self.assertEqual(self.rewrite("control", "run", "apply", "papaya"), ["control", "run", net, "apply", "papaya"])
+        with mock.patch.object(front, "ask", lambda question: True):         # a job on the node: asked
+            self.assertEqual(self.rewrite("control", "run", "apply", "papaya"), ["control", "run", net, "apply", "papaya"])
         self.assertEqual(self.rewrite("ai", "models", "lemon"), ["ai", "models", net, "lemon"])
         self.assertEqual(self.rewrite("device", "add", "phone"), ["device", "add", net, "phone"])
         self.assertEqual(self.rewrite("access", "family", "nodes"), ["access", net, "family", "nodes"])
@@ -437,7 +438,7 @@ class TestTheDefaultIsNeverSilent(Home):
         net = self.network()
         for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],
                       ["secrets", "forget", "papaya", "wg_password"], ["prune"], ["wake", "papaya"],
-                      ["vps", "revert", "sorbet", "--name", "x"]):
+                      ["vps", "revert", "sorbet", "--name", "x"], ["control", "run", "remove", "papaya"]):
             with self.subTest(words):
                 got, err = self.said(*words)                                    # nobody at a terminal
                 self.assertIsInstance(got, KiwiError)

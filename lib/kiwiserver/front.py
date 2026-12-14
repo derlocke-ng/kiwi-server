@@ -249,6 +249,8 @@ def danger(cmd, given, dests):
         return "yes" if first == "erase" else "ask"
     if cmd == "prune" and not dests & {"dry_run", "every"}:
         return "ask"
+    if cmd == "control" and first == "run":
+        return "ask"                    # a job on the control node: any of the above, done there
     return None
 
 

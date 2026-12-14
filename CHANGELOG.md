@@ -18,8 +18,9 @@
   wrong backup passphrase counts as a wrong try, as a wrong recovery key does. The page with a recovery key on it is
   kept by no browser (`Cache-Control: no-store`), after a first run too. The restore form takes one network backup at a
   time, and none from an address locked out after five wrong tries (it was read whole before its setup code was
-  checked); an upload that takes over three minutes or breaks off counts as a wrong try. A restore that stops half way
-  removes what it wrote, so the machine is fresh again.
+  checked); an upload that takes over three minutes, or breaks off after a while, makes its address wait ten minutes. A
+  restore that stops half way removes what it wrote, after a power cut when the control node starts again, so the
+  machine is fresh again.
 
 ## 2.359.0 — a gateway with two masters, the names zone on the machines
 

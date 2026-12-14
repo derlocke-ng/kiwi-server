@@ -366,6 +366,13 @@ class Control:
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
+        self._held_out = {}                   # address -> until when it may not send the setup code (lock_out)
+        try:
+            if self._staging_left():          # a restore a power cut stopped half way: undone, the node is fresh again
+                self.audit("admin", "a restore that stopped half way (a power cut?) was undone: this machine waits for a "
+                                    "network again")
+        except Exception as e:      # noqa: BLE001 - said; the page starts anyway
+            util.warn("a restore that stopped half way could not be undone: %s" % e)
 
     # ---- the password and the store ----------------------------------------------------
     @property
@@ -416,6 +423,11 @@ class Control:
         recent = sorted(self.failures.get(address, []))
         every = sorted(t for v in self.failures.values() for t in v)
         until = [t[-n] + 600 for t, n in ((recent, 5), (every, 50)) if len(t) >= n]
+        for a, t in list(self._held_out.items()):
+            if t <= now:
+                del self._held_out[a]
+        if address in self._held_out:
+            until.append(self._held_out[address])
         return max(until) if until else None
 
     def setup_code_ok(self, code, address="?", mac=None):
@@ -436,8 +448,14 @@ class Control:
 
     def wrong_try(self, address="?"):
         """A try from `address` that counts as a wrong setup code (setup_code_locked): an upload to the first page that
-        timed out or broke off, which held the one place for uploads meanwhile."""
+        broke off at once."""
         self.failures.setdefault(address, []).append(self.clock())
+
+    def lock_out(self, address="?"):
+        """`address` waits ten minutes, as after five wrong tries (setup_code_locked): its upload held the first page's
+        one place for uploads until it timed out, or a while before it broke off. Not added to the count of guesses over
+        all addresses: that one is for guessing."""
+        self._held_out[address] = self.clock() + 600
 
     # ---- a starter that joins a network that exists ---------------------------------------
     # A second machine started from the starter stick shows the same first-run page and setup
@@ -675,6 +693,7 @@ class Control:
         signature never is."""
         from . import backup as backupmod
         with self.lock:
+            self._staging_left()                # (a restore before this one that a power cut stopped)
             if not self.fresh():
                 raise KiwiError("this machine has a network already")
             if self.joined():
@@ -830,6 +849,37 @@ class Control:
                             % (large[0], max(1, self.FLEET_FILE_MAX >> 20)))
 
     STAGING = ".restore-staging"    # in the fleet folder: what a restore writes, before it is moved into place
+    MOVING = "moving.json"          # in it, before the first move: where each file goes, and its sha256
+
+    def _staging_left(self):
+        """A restore stopped while it wrote or moved its files (a power cut, or a failure _keep_restored undoes with
+        this): the files its list says it moved into place go again, each only while it is that same file (its sha256),
+        then the staging folder, then the restored marker when nothing of the network is left. True when there was one.
+        Without a list it stopped before the first move, or after the last (the list goes first): the files stay."""
+        staging = os.path.join(self.fleet_dir, self.STAGING)
+        if not os.path.lexists(staging):
+            return False
+        try:
+            moves = json.loads(util.read_text(os.path.join(staging, self.MOVING)))["moves"]
+        except (OSError, ValueError, KeyError, TypeError):
+            moves = []
+        root = os.path.realpath(self.fleet_dir)
+        for m in moves if isinstance(moves, list) else []:
+            try:
+                path = os.path.join(root, str(m["place"]))
+                if os.path.commonpath([root, os.path.realpath(path)]) != root or os.path.islink(path):
+                    continue                    # (never outside the fleet folder)
+                if hashlib.sha256(util.read_bytes(path)).hexdigest() == m["sha256"]:
+                    os.remove(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                            # not there, or not that file: it stays
+        if os.path.islink(staging):
+            os.remove(staging)
+        shutil.rmtree(staging, ignore_errors=True)
+        if self.fresh():                        # nothing of the network is left on the disk: a first run is not paused
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(self.dir, self.RESTORED))
+        return True
 
     def _keep_restored(self, tmp, st, password, plain, state=None):
         """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
@@ -837,7 +887,7 @@ class Control:
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json. Nothing reaches the machines until
         a person publishes it (restored)."""
         marker = os.path.join(self.dir, self.RESTORED)
-        staging, moved = os.path.join(self.fleet_dir, self.STAGING), []
+        staging = os.path.join(self.fleet_dir, self.STAGING)
         # first: should even the undoing below fail, what is left is paused (fails closed)
         util.write_text(marker, json.dumps({"at": int(self.clock())}) + "\n", 0o600)
         try:
@@ -864,19 +914,24 @@ class Control:
                 places.append((name, os.path.join(self.fleet_dir, name)))
             for name, _place in places:
                 os.chmod(os.path.join(staging, name), 0o644 if name == storemod.RECIPIENTS else 0o600)
+            # the list first: a power cut between two moves is undone at the next start by it (_staging_left)
+            util.write_text(os.path.join(staging, self.MOVING), json.dumps({"moves": [
+                {"place": os.path.relpath(place, self.fleet_dir),
+                 "sha256": hashlib.sha256(util.read_bytes(os.path.join(staging, name))).hexdigest()}
+                for name, place in places]}) + "\n", 0o600)
             for name, place in places:
                 util.settle(os.path.join(staging, name), place)
-                moved.append(place)
-            os.rmdir(staging)
+            os.remove(os.path.join(staging, self.MOVING))       # all in place: from here on the restore is whole
         except BaseException:
-            for place in reversed(moved):   # what was moved in goes again: the node is as fresh as before
-                with contextlib.suppress(OSError):
-                    os.remove(place)
-            shutil.rmtree(staging, ignore_errors=True)
-            if self.fresh():                # nothing of the network is left on the disk: a first run after this is not paused
-                with contextlib.suppress(OSError):
-                    os.remove(marker)
+            self._staging_left()            # what was moved in goes again: the node is as fresh as before
             raise
+        with contextlib.suppress(OSError):  # (the list's going on the disk first; an empty folder left goes at the next start)
+            fd = os.open(staging, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rmdir(staging)
 
     def network_copy(self, user="admin"):
         """(file name, bytes) of a copy of the network as it is now: the store and the fleet

@@ -39,6 +39,7 @@ from .util import KiwiError
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
+RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
 # the kiwi icon (data/icons), inline: the pages answer under many names, a path of its own might not pass
 FAVICON = '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0iIzhCNjEwMCIvPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjUxIiBmaWxsPSIjRTdCNjQzIi8+PGcgZmlsbD0iIzQ3MkQwMCI+PGVsbGlwc2UgY3g9IjY0IiBjeT0iMzMiIHJ4PSI0IiByeT0iNS42Ii8+PGVsbGlwc2UgY3g9IjkwLjgiIGN5PSI0OC41IiByeD0iNCIgcnk9IjUuNiIgdHJhbnNmb3JtPSJyb3RhdGUoNjAgOTAuOCA0OC41KSIvPjxlbGxpcHNlIGN4PSI5MC44IiBjeT0iNzkuNSIgcng9IjQiIHJ5PSI1LjYiIHRyYW5zZm9ybT0icm90YXRlKDEyMCA5MC44IDc5LjUpIi8+PGVsbGlwc2UgY3g9IjY0IiBjeT0iOTUiIHJ4PSI0IiByeT0iNS42Ii8+PGVsbGlwc2UgY3g9IjM3LjIiIGN5PSI3OS41IiByeD0iNCIgcnk9IjUuNiIgdHJhbnNmb3JtPSJyb3RhdGUoNjAgMzcuMiA3OS41KSIvPjxlbGxpcHNlIGN4PSIzNy4yIiBjeT0iNDguNSIgcng9IjQiIHJ5PSI1LjYiIHRyYW5zZm9ybT0icm90YXRlKDEyMCAzNy4yIDQ4LjUpIi8+PC9nPjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjIxIiBmaWxsPSIjRkVGNERGIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNjQgNjQpIHNjYWxlKDAuOTUpIHRyYW5zbGF0ZSgtNjQgLTY0KSI+PHBhdGggZD0iTTU2IDU0LjVINzJhMiAyIDAgMCAxIDIgMnYzYTIgMiAwIDAgMS0yIDJINTZhMiAyIDAgMCAxLTItMnYtM2EyIDIgMCAwIDEgMi0yWk01NiA2Ni41SDcyYTIgMiAwIDAgMSAyIDJ2M2EyIDIgMCAwIDEtMiAySDU2YTIgMiAwIDAgMS0yLTJ2LTNhMiAyIDAgMCAxIDItMloiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzQ3MkQwMCIgc3Ryb2tlLXdpZHRoPSIzLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz48L3N2Zz4=">'
@@ -3892,22 +3893,34 @@ def make_app(control: Control):
             r = await run_in_threadpool(setup_page, None, None, None, host, why, code)
             r.status_code = status
             return r
+        large = "That file is too large to be a network backup (%d MB at most)." % (COPY_MAX >> 20)
         if control.setup_code_locked(address(request)) is not None:     # five wrong tries: nothing of it is kept
             await drained(request)
             return await again(wrong_code, status=429)
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > COPY_MAX + 65536:     # said before a byte of it: refused without taking the one place for uploads
+            await drained(request)
+            return await again(large, status=413)
         if restoring.locked():
             await drained(request)
             return await again("Another network backup is being sent to this machine. Send yours again in a minute.", status=429)
         async with restoring:
-            return await restore_sent(request, again, wrong_code)
+            return await restore_sent(request, again, wrong_code, large)
 
-    async def restore_sent(request, again, wrong_code):
-        large = "That file is too large to be a network backup (%d MB at most)." % (COPY_MAX >> 20)
+    async def restore_sent(request, again, wrong_code, large):
+        started = time.monotonic()
         try:
             got = await asyncio.wait_for(upload(request, COPY_MAX + 65536), RESTORE_SEND_MAX)   # (the other fields, the form's lines)
         except asyncio.TimeoutError:
             got = "slow"
-        if got in ("slow", "broken"):       # it held the one place for uploads: a wrong try, so that five lock it out
+        # one that held the one place for uploads, until it timed out or a while before it failed, locks its address out at
+        # once (five tries at 180 s each would never add up within ten minutes); one that broke off at once is a wrong try
+        if got == "slow" or (got in ("broken", "large") and time.monotonic() - started >= RESTORE_HELD_LONG):
+            control.lock_out(address(request))
+        elif got == "broken":
             control.wrong_try(address(request))
         if got == "slow":
             return await again("The network backup took too long to arrive. Send it again.", status=408)

@@ -390,8 +390,9 @@ browser left open at a computer nobody watches does not stay logged in.
 - A network backup larger than 64 MB is refused, and so is one of the older kind that
   unpacks to more than 32 MB. The page takes one network backup at a time: one sent while
   another is still arriving is refused. An upload that takes longer than three minutes, or
-  breaks off, counts as a wrong try.
-- A restore that stops half way, on a full disk for example, removes what it wrote. The
+  breaks off after a while, counts as five wrong tries: that address waits ten minutes.
+- A restore that stops half way, on a full disk for example, removes what it wrote. After
+  a power cut in the middle of it, the control node does so when it starts again. The
   machine then waits for a restore or a new network again.
 - A network backup of the older kind, `fleet-….tar.enc`, opens with its backup passphrase.
   Such a network had no secret store. The control node makes one from the network

@@ -288,6 +288,69 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
+    def test_a_power_cut_while_the_files_move_in_is_undone_at_the_next_start(self):
+        """Third look at #747 (halfway3.py): a power cut between the moves into place leaves part of the network on the
+        disk and the store in the staging folder: neither a login nor a restore works there. The next start (a new
+        Control on the folder) moves out what that restore moved in, by the list it wrote first, and the node is fresh."""
+        data, _fleet_file = self.older_copy()
+
+        class PowerCut(BaseException):
+            pass
+        real_settle, real_remove = util.settle, os.remove
+        for k in range(5):                  # moves done before the power goes: salt, fleet.yaml.age, recipients, store; all
+            c, folder = self.node("cut%d" % k)
+            done = [0]
+
+            def settle(tmp, path, k=k):
+                if os.path.basename(os.path.dirname(tmp)) == controlmod.Control.STAGING and \
+                        os.path.basename(os.path.dirname(path)) != controlmod.Control.STAGING:
+                    if done[0] == k:
+                        raise PowerCut()
+                    done[0] += 1
+                return real_settle(tmp, path)
+
+            def remove(path, *a, **kw):         # (all four moved, the list not yet gone)
+                if str(path).endswith(controlmod.Control.MOVING):
+                    raise PowerCut()
+                return real_remove(path, *a, **kw)
+            with mock.patch.object(util, "settle", settle), mock.patch.object(os, "remove", remove), \
+                    mock.patch.object(controlmod.Control, "_staging_left", lambda self: False), self.assertRaises(PowerCut):
+                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)    # (the cut: nothing of the undoing runs)
+            self.assertTrue(os.path.isdir(os.path.join(folder, controlmod.Control.STAGING)))
+            if k >= 2:                      # (the salt alone leaves it fresh; from the fleet file on, not)
+                self.assertFalse(c.fresh())
+            started = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "cut%d-ram2" % k),
+                                         kiwi_cmd=[sys.executable, "-c", "print('ran')"])
+            self.assertTrue(started.fresh(), k)
+            self.assertIsNone(started.restored())
+            self.assertEqual(sorted(os.listdir(folder)), ["control"])
+            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), [])
+            recovery, token = started.restore_run(started.setup_code(), NEW, data, PASSPHRASE)
+            self.assertTrue(recovery and token)
+        # the cut after the last move, before the staging folder went: the restore is whole, and stays (paused)
+        c, folder = self.node("whole")
+        real_rmdir = os.rmdir
+        with mock.patch.object(os, "rmdir", lambda p, *a, **kw: None if p.endswith(controlmod.Control.STAGING) else real_rmdir(p, *a, **kw)):
+            recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        self.assertTrue(os.path.isdir(os.path.join(folder, controlmod.Control.STAGING)))
+        started = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "whole-ram2"),
+                                     kiwi_cmd=[sys.executable, "-c", "print('ran')"])
+        self.assertFalse(started.fresh())
+        self.assertIsNotNone(started.restored())
+        self.assertNotIn(controlmod.Control.STAGING, os.listdir(folder))
+        self.assertTrue(started.login(NEW, "10.0.0.14"))
+        # a list that names a file which is not the one that restore moved there: that file stays
+        c, folder = self.node("other")
+        staging = os.path.join(folder, controlmod.Control.STAGING)
+        os.makedirs(staging)
+        write(os.path.join(folder, "secrets.recipients"), "# not this restore's\n")
+        write(os.path.join(staging, controlmod.Control.MOVING), json.dumps(
+            {"moves": [{"place": "secrets.recipients", "sha256": "0" * 64}, {"place": "../outside", "sha256": "0" * 64}]}))
+        controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "other-ram2"),
+                           kiwi_cmd=[sys.executable, "-c", "print('ran')"])
+        self.assertEqual(util.read_text(os.path.join(folder, "secrets.recipients")), "# not this restore's\n")
+        self.assertFalse(os.path.exists(staging))
+
     def test_long_names_and_pax_headers_count_against_the_cap(self):
         """Recheck of #747 (bomb2.py): a GNU long name or a PAX header is read whole by tarfile, and is neither a
         member's size nor a member: what is unpacked is capped before tarfile sees it."""
@@ -430,26 +493,72 @@ class TestOlderKindThroughTheForm(OlderKindBase):
             self.assertEqual(r.status, 200)
             self.assertNotIn("Restore network…", r.read().decode())
 
-    def test_an_upload_that_times_out_or_breaks_is_a_wrong_try(self):
-        """Recheck of #747: whoever holds the one upload until it times out, or breaks it off, again and again, is
-        locked out after five, as with wrong setup codes."""
+    def test_an_upload_that_breaks_off_at_once_is_a_wrong_try(self):
+        """Recheck of #747: an upload that breaks off counts, so that five lock its address out, as wrong setup codes
+        do (one that held the one place a while locks it out at once: the test below)."""
         from kiwiserver import web
         self.assertLessEqual(web.RESTORE_SEND_MAX, 180)
-        port = int(self.url.rsplit(":", 1)[1])
-        with mock.patch.object(web, "RESTORE_SEND_MAX", 1):
-            slow = socket.create_connection(("127.0.0.1", port))
-            try:
-                slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
-                             b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
-                slow.settimeout(20)
-                self.assertIn(b" 408 ", slow.recv(4096))
-            finally:
-                slow.close()
-        self.assertEqual(len(self.c.failures.get("127.0.0.1", [])), 1)
         req = urllib.request.Request(self.url + "/setup/restore", data=b"code=x", method="POST")   # no file part: broken
         with urllib.request.urlopen(req) as r:
             self.assertIn("did not arrive whole", r.read().decode())
-        self.assertEqual(len(self.c.failures["127.0.0.1"]), 2)
+        self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)
+        self.assertIsNone(self.c.setup_code_locked("127.0.0.1"))
+
+    def test_who_holds_the_one_upload_place_until_it_times_out_waits_ten_minutes(self):
+        """Third look at #747: with 180 s per timed-out upload and ten minutes for five tries, one address could hold the
+        one place for ever. An upload that timed out, or held the place a while and then broke off, locks its address
+        out at once (the others' count of guesses is not touched); a file said to be too large never takes the place."""
+        from kiwiserver import web
+        data, _fleet_file = self.older_copy()
+        fields = {"recovery": PASSPHRASE, "code": self.c.setup_code(), "password": NEW, "again": NEW}
+        copy = {"copy": ("fleet-fleet.tar.enc", data)}
+        port = int(self.url.rsplit(":", 1)[1])
+        head = (b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n"
+                b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
+
+        def slow(length=1000000):
+            sock = socket.create_connection(("127.0.0.1", port))
+            sock.sendall(head % length)
+            sock.settimeout(20)
+            return sock
+        with mock.patch.object(web, "RESTORE_SEND_MAX", 1):
+            sock = slow()
+            try:
+                self.assertIn(b" 408 ", sock.recv(4096))
+            finally:
+                sock.close()
+        status, body, _h, _cookie = self.send(fields, copy)
+        self.assertEqual(status, 429)
+        self.assertIn("After five wrong tries, wait ten minutes.", body)
+        self.assertLessEqual(len(self.c.failures.get("127.0.0.1", [])), 1)       # (not five guesses: the cap over all stays)
+        self.c._held_out.clear()
+        self.c.failures.clear()
+        # held a while, then broken off: the same
+        with mock.patch.object(web, "RESTORE_HELD_LONG", 0.3):
+            sock = slow()
+            time.sleep(1)
+            sock.close()
+            for _ in range(50):
+                if self.c.setup_code_locked("127.0.0.1"):
+                    break
+                time.sleep(0.1)
+        self.assertIsNotNone(self.c.setup_code_locked("127.0.0.1"))
+        self.c._held_out.clear()
+        self.c.failures.clear()
+        # a file said to be too large is refused before it takes the place: not a 429 while another one arrives
+        holder = slow()
+        try:
+            time.sleep(0.5)
+            with mock.patch.object(web, "COPY_MAX", 1000):
+                big = socket.create_connection(("127.0.0.1", port))
+                try:
+                    big.sendall(head % 200000 + b"x" * (200000 - 5))
+                    big.settimeout(20)
+                    self.assertIn(b" 413 ", big.recv(4096))
+                finally:
+                    big.close()
+        finally:
+            holder.close()
 
     def test_one_network_backup_is_sent_at_a_time_and_a_locked_out_address_sends_none(self):
         """The security review of #747: the setup code is in the form, so each body is read before it is checked. One

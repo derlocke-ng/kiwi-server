@@ -433,6 +433,12 @@ The change is in the fleet file (`vpn-server.groups`); the lines around it and
 their comments stay. It reaches the machines with the next apply: the master
 always, and a node when single services of it are named. The command says which.
 
+When the network has a control node, `access` on your computer makes the change
+there, as *Access rules* on its control page does. This also holds for a new group
+and for the LAN groups below. Your computer's copy of the network data then takes the
+change from the control node. When the control node does not answer, nothing is
+changed and the command says why.
+
 Two places enforce it. The master's firewall lets through what is given and
 drops the rest. All services of a node share one address and port, so the node's
 reverse proxy does the rest: it refuses a group the services it was not given,
@@ -648,6 +654,9 @@ kiwi-server federate ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this fil
 kiwi-server federate ~/theirs/fleet.yaml --accept kiwi.card.yaml # they take it; it writes their card beside it
 kiwi-server federate ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
 ```
+
+When the network has a control node, `--invite` writes the link file that the control
+node makes from its own data, the same file as *Download link file* on its control page.
 
 A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
 node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and

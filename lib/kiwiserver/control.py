@@ -4809,6 +4809,22 @@ class Control:
             self.save_fleet()
         self.audit(user, "changed the settings of the desktop %s" % name)
 
+    def desk_settings_now(self, name):
+        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings} (`killswitch_mode` "" on a
+        desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
+        from . import machtable
+        import yaml
+        data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+        raw = data.get("clients") or {}
+        if not isinstance(raw, dict) or name not in raw:
+            raise KiwiError("no desktop called %s" % name)
+        block = raw[name] if isinstance(raw[name], dict) else {}
+        managed = block.get("kind") == "managed"
+        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        return {"settings": {"managed": managed, "killswitch_mode": str(block.get("killswitch_mode") or "full") if managed else "",
+                             "rings": [str(r) for r in un.get("rings") or []]},
+                "rings": machtable.rings_of(data)}
+
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")
 

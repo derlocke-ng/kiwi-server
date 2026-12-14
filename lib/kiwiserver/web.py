@@ -4911,6 +4911,58 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
         return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
 
+    def desk_settings_json(name):
+        return dict(control.desk_settings_now(name), desktop=name)
+
+    @app.get("/api/desktops/{name}/settings")
+    def api_desktop_settings(request: Request, name: str):
+        """{desktop, settings: {managed, killswitch_mode, rings}, rings}: a desktop's settings as its Settings show them
+        (This desktop, Kill switch, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person picks
+        it), `rings` (outside) the network's Tang servers it can be bound to."""
+        if not (bearer(request) or user(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
+
+    DESK_KEYS = ("managed", "killswitch_mode", "rings")
+
+    @app.put("/api/desktops/{name}/settings")
+    async def api_desktop_settings_put(request: Request, name: str):
+        """{managed, killswitch_mode, rings} -> as GET: saved as its Settings save them (control.set_computer: the checks
+        of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
+        or false; `killswitch_mode` full, network or off, on a managed desktop only ("" or full: the managed desktop's
+        own); `rings` the Tang servers it is bound to, [] none. Kiwi Server's Save and `desktop set` send it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings}", "wrong": {}}, status_code=400)
+        name = name.strip().lower()
+        if not is_desktop(name):
+            return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
+        wrong = {k: "There is no such setting." for k in body if k not in DESK_KEYS}
+        if "managed" in body and not isinstance(body["managed"], bool):
+            wrong["managed"] = "true or false"
+        if "killswitch_mode" in body and not isinstance(body["killswitch_mode"], str):
+            wrong["killswitch_mode"] = "full, network or off"
+        if "rings" in body and not (isinstance(body["rings"], list) and all(isinstance(r, str) for r in body["rings"])):
+            wrong["rings"] = "a list of the network's Tang servers by name"
+        if wrong:
+            return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
+        changes = {k: body[k] for k in ("managed", "rings") if k in body}
+        if "killswitch_mode" in body:
+            changes["mode"] = body["killswitch_mode"].strip()
+        try:
+            await run_in_threadpool(lambda: control.set_computer(name, user=who, **changes))
+        except KiwiError as e:
+            low = str(e).lower()
+            field = "killswitch_mode" if "kill switch" in low else "rings" if "tang server" in low else None
+            return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
+        return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
+
     def desk_install_put(name, u, wifi=None, **changes):
         """How a desktop is installed, saved as its Settings' Installation saves it (control.set_desk_install), for the
         page and the API: a Wi-Fi given with its name and an empty password keeps the password it has."""
@@ -7272,11 +7324,12 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin, exit}}, new, new_as, new_lan} -> {saved: [names]}. What a
+        """{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
         ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
-        goes through; `new` makes a group starting with `new_as` (nothing, apps, all); with `new_lan`
-        (a subnet at home) it is a group of the home network."""
+        goes through; `subnet`: a LAN group's subnet at home; `new` makes a group starting with `new_as` (nothing, apps,
+        all), or with its own rules when `who` names it too (what it reaches, the switches named: `access --new`); with
+        `new_lan` (a subnet at home) it is a group of the home network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7285,21 +7338,14 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON object: {who: {name: {reach, peers, internet, admin}}, new, new_as}"},
                                 status_code=400)
         try:
-            now = {x["name"]: x for x in control.access()["who"]}
-            changes = {}
-            for name, c in (body.get("who") or {}).items():
-                if name not in now:
-                    raise KiwiError("no group or linked network called %s" % name)
-                if not isinstance(c, dict) or not isinstance(c.get("reach", []), list):
-                    raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
-                changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
-                                     **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in ("peers", "internet", "admin")})
-                if c.get("exit"):
-                    changes[name]["exit"] = str(c["exit"])
-            done = await run_in_threadpool(control.save_access, changes, str(body.get("new") or "").strip().lower(),
-                                           str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
+            from . import access as accessmod
+            made = str(body.get("new") or "").strip().lower()
+            new_lan = str(body.get("new_lan") or "").strip()
+            changes = accessmod.api_changes(control.access(), body.get("who") or {}, made, new_lan)
+            done = await run_in_threadpool(control.save_access, changes, made, str(body.get("new_as") or "nothing"), who, new_lan)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse(dict({"error": str(e)}, **({"wrong": e.wrong} if getattr(e, "wrong", None) else {})),
+                                status_code=400)
         return {"saved": list(done or [])}
 
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")

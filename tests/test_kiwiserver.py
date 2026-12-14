@@ -18907,8 +18907,8 @@ class TestWeb(WebBase):
     def test_access_on_the_control_node_changes_what_changed(self):
         """Review of 13 Dec 2026: the control node turns a group's new state into `access` commands (access.change_argv)
         that add and take away what changed, not the whole list again: an entry it keeps that names a machine no longer
-        on the VPN is refused when named again. The whole list where that cannot be said so. A group made here with
-        --new is known there once this copy went there first."""
+        on the VPN is refused when named again. The whole list where that cannot be said so. A group made with --new is
+        made there too (backlog 5, step 2: tests/test_node_writes.py)."""
         rules = {"master": "gate", "machines": TestAccess.FOUND, "who": [
             {"kind": "group", "name": "guests", "reach": ["cloud.papaya", "grape"], "peers": False, "internet": True,
              "admin": False, "exit": ""}]}
@@ -18939,7 +18939,8 @@ class TestWeb(WebBase):
             with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
                 with contextlib.redirect_stdout(said):
                     cli.main(["access", path, "--porcelain"])
-                todo = accessmod.change_argv(json.loads(said.getvalue()), body["who"])
+                rules, new = json.loads(said.getvalue()), str(body.get("new") or "")
+                todo = accessmod.change_argv(rules, accessmod.api_changes(rules, body["who"], new), new)
                 for _n, a in todo:
                     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                         ran.append((a, cli.main(["access", path] + a)))
@@ -18949,12 +18950,12 @@ class TestWeb(WebBase):
                 mock.patch.object(controlsync, "access_api", node):
             rc, out, err = self.run_cli("access", path, "guests", "--add", "vault.papaya")
             self.assertEqual(rc, 0, err)
-            rc, out, err = self.run_cli("access", path, "fam", "--new", "apps")             # a new group: made here
+            rc, out, err = self.run_cli("access", path, "fam", "--new", "apps")             # a new group: made there
             self.assertEqual(rc, 0, err)
             rc, out, err = self.run_cli("access", path, "fam", "--add", "papaya")
             self.assertEqual(rc, 0, err)
-        self.assertEqual(steps, ["push", "access", "pull", "push", "access", "pull"])
-        self.assertEqual(ran, [(["guests", "--add", "vault.papaya"], 0), (["fam", "--add", "papaya"], 0)])
+        self.assertEqual(steps, ["push", "access", "pull"] * 3)
+        self.assertEqual(ran, [(["guests", "--add", "vault.papaya"], 0), (["fam", "--new", "apps"], 0), (["fam", "--add", "papaya"], 0)])
         got = config.Fleet.load(path).hosts["gate"].cfg["master"]["vpn-server"]["groups"]
         self.assertEqual((got["guests"]["reach"], got["fam"]["reach"]), (["cloud.papaya", "grape", "vault.papaya"], ["apps", "papaya"]))
 
@@ -19089,9 +19090,10 @@ class TestWeb(WebBase):
     def test_a_link_file_taken_on_a_copy_with_a_control_node_is_taken_there(self):
         """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
         file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
-        again when linked already, as here); this copy is not edited. What changes nothing stays here: --invite (this
-        network's link file), and the certificates a linked network sends back are taken here, for the names it was
-        given. Its name is the one the control node gives it too (backlog 90: its domain's, not the folder's)."""
+        again when linked already, as here); this copy is not edited. --invite writes the link file the control node
+        makes (backlog 5, step 2: tests/test_node_writes.py); the certificates a linked network sends back are taken
+        here, for the names it was given. Its name is the one the control node gives it too (backlog 90: its domain's,
+        not the folder's)."""
         f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
                                            "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         before, sent = util.read_text(f.path), []
@@ -19108,7 +19110,8 @@ class TestWeb(WebBase):
             self.assertIn("kiwi2 is a linked network of kiwi now, on the control node", out + err)
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, "kiwi.card.yaml")))           # this network's, for them
             mine = os.path.join(self.tmp, "mine.card.yaml")
-            self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
+            with mock.patch.dict(os.environ, {"KIWI_NO_FORWARD": "1"}):                       # (made here, as without one)
+                self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
             self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi")              # the domain's, as on the node
             write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi", "certs": {}}))
             rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))

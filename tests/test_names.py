@@ -397,6 +397,12 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(store, "decrypt_file", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(backup.open_copy, b"copy", "AGE-SECRET-KEY-1X"), "copy-key-wrong")
 
+    def test_passphrase_wrong(self):
+        with mock.patch.object(backup, "_openssl", mock.Mock(side_effect=KiwiError("openssl: bad decrypt"))):
+            self.assertEqual(self.raised(backup.decrypt, b"Salted__x", "not it"), "passphrase-wrong")
+        with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
+            self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
+
     def test_no_such_machine(self):
         doc = formmod.Doc.parse(FLEET)
         self.assertEqual(self.raised(doc.block, "nope"), "no-such-machine")

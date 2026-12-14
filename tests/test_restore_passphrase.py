@@ -7,9 +7,11 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import tarfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -40,6 +42,12 @@ def disk_of(folder):
 
 @unittest.skipUnless(have("age") and have("age-keygen") and have("openssl"), "age or openssl not installed")
 class OlderKindBase(StoreBase):
+    def tearDown(self):
+        for t in threading.enumerate():         # a login looks for a ring in the background: before the folder goes
+            if "arm_auto" in t.name:
+                t.join(20)
+        super().tearDown()
+
     def older_copy(self):
         """A network without a secret store, its network backup of the older kind: (the bytes, the fleet file's bytes)."""
         write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")        # backup.extra: no place on a node
@@ -182,7 +190,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         with mock.patch.object(c, "FLEET_FILE_MAX", 1000):
             for name in ("fleet.yaml", "home.yaml", "federation.yaml"):
                 big = older_kind([("fleet.yaml", b"hosts: {}\n"), (name, b"- a\n" * 400), ("secrets/x", b"top secret")])
-                with self.assertRaisesRegex(KiwiError, "%s is larger than a fleet file can be" % name):
+                with self.assertRaisesRegex(KiwiError, "%s is larger than such a file can be" % name):
                     c.restore_run(c.setup_code(), NEW, big, PASSPHRASE, address="10.0.0.7")
         self.assertEqual(c.failures.get("10.0.0.7", []), [])
         self.assertTrue(c.fresh())
@@ -210,30 +218,114 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertTrue(c.fresh())
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
 
-    def test_a_restore_that_stops_half_way_stays_paused(self):
+    def test_a_restore_that_stops_half_way_leaves_the_node_fresh(self):
+        """Recheck of #747 (halfway.py): a full disk at any write of the restore, or a move into place that fails: all of
+        it goes again, the node is fresh and takes the network backup again. Only when that undoing fails too does what
+        is left stay paused (fails closed)."""
         data, _fleet_file = self.older_copy()
         c, folder = self.node()
-        # it stops before anything reached the disk: nothing is paused, a first run after it would not be either
-        with mock.patch.object(controlmod.Control, "set_password", mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))):
-            with self.assertRaisesRegex(KiwiError, "was not restored: No space left on device"):
-                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
-        self.assertTrue(c.fresh())
-        self.assertIsNone(c.restored())
-        self.assertEqual(c.failures.get("?", []), [])
-        # it stops with the store on the disk but not the fleet file: paused, so nothing of it reaches the machines
-        real = util.write_bytes
+        real_copy, real_write, real_replace, real_remove = shutil.copyfile, util.write_bytes, os.replace, os.remove
+        full = OSError(errno.ENOSPC, "No space left on device")
 
-        def full(path, blob, mode=0o644):
-            if path.endswith("fleet.yaml.age"):
-                raise OSError(errno.ENOSPC, "No space left on device")
-            return real(path, blob, mode)
-        with mock.patch.object(util, "write_bytes", full):
-            with self.assertRaisesRegex(KiwiError, "was not restored"):
-                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE)
+        def failing(what):
+            def copyfile(src, dst, *a, **kw):
+                if what in dst:
+                    raise full
+                return real_copy(src, dst, *a, **kw)
+
+            def write_bytes(path, blob, mode=0o644):
+                if what in path:
+                    raise full
+                return real_write(path, blob, mode)
+            return mock.patch.object(shutil, "copyfile", copyfile), mock.patch.object(util, "write_bytes", write_bytes)
+
+        def fresh_again():
+            self.assertTrue(c.fresh())
+            self.assertIsNone(c.restored())
+            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), [])
+            self.assertEqual(sorted(os.listdir(folder)), ["control"])
+            self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
+            self.assertEqual([d for d in os.listdir(self.run_dir) if d.startswith("kiwi-")], [])
+        for what in ("fleet.yaml.age", "/salt", "secrets.age", "secrets.recipients"):
+            copy, write = failing(what)
+            with copy, write, self.assertRaisesRegex(KiwiError, "was not restored: No space left on device"):
+                c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
+            fresh_again()
+        # set_password fails (in RAM, before the disk)
+        with mock.patch.object(controlmod.Control, "set_password", mock.Mock(side_effect=full)), \
+                self.assertRaisesRegex(KiwiError, "was not restored"):
+            c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
+        fresh_again()
+        # the last move into place (the store) fails: what was moved before goes again
+        last = os.path.join(folder, store.FILE)
+
+        def replace(src, dst, *a, **kw):
+            if os.path.abspath(dst) == last:
+                raise full
+            return real_replace(src, dst, *a, **kw)
+        with mock.patch.object(os, "replace", replace), self.assertRaisesRegex(KiwiError, "was not restored"):
+            c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
+        fresh_again()
+        self.assertEqual(c.failures.get("10.0.0.12", []), [])          # none of these is a wrong try
+        # ... and when the undoing fails too: what is left stays paused, nothing of it reaches the machines
+        moved = os.path.join(folder, "fleet.yaml.age")
+
+        def remove(path, *a, **kw):
+            if os.path.abspath(path) == moved:
+                raise full
+            return real_remove(path, *a, **kw)
+        with mock.patch.object(os, "replace", replace), mock.patch.object(os, "remove", remove), \
+                self.assertRaisesRegex(KiwiError, "was not restored"):
+            c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
         self.assertFalse(c.fresh())
         self.assertIsNotNone(c.restored())
-        self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
-        self.assertEqual([d for d in os.listdir(self.run_dir) if d.startswith("kiwi-")], [])
+        os.remove(moved)
+        os.remove(os.path.join(c.dir, c.RESTORED))
+        # the network backup is taken again, whole
+        fresh_again()
+        recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
+        self.assertTrue(recovery and token)
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/restored.json", "control/salt",
+                                                   "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+
+    def test_long_names_and_pax_headers_count_against_the_cap(self):
+        """Recheck of #747 (bomb2.py): a GNU long name or a PAX header is read whole by tarfile, and is neither a
+        member's size nor a member: what is unpacked is capped before tarfile sees it."""
+        c, _folder = self.node()
+        big = "a" * (4 << 20)
+        for fmt, info in ((tarfile.GNU_FORMAT, tarfile.TarInfo(big)),
+                          (tarfile.PAX_FORMAT, (lambda t: (setattr(t, "pax_headers", {"comment": big}), t)[1])(tarfile.TarInfo("x")))):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz", format=fmt) as tar:
+                tar.addfile(info, io.BytesIO(b""))
+            self.assertLess(len(buf.getvalue()), 64 << 10)           # (a small upload)
+            with mock_most(c, 1 << 20), self.assertRaisesRegex(KiwiError, "unpacks to more than 1 MB"):
+                c.restore_run(c.setup_code(), NEW, backup.encrypt(buf.getvalue(), PASSPHRASE), PASSPHRASE, address="10.0.0.13")
+        with self.assertRaisesRegex(KiwiError, "a name longer than 4096"):
+            c.restore_run(c.setup_code(), NEW, older_kind([("fleet.yaml", b"hosts: {}\n"), ("b" * 5000, b"x")]), PASSPHRASE,
+                          address="10.0.0.13")
+        self.assertEqual(c.failures.get("10.0.0.13", []), [])
+        self.assertTrue(c.fresh())
+
+    def test_the_state_and_fleet_files_kept_are_capped(self):
+        """Recheck of #747: .kiwi-state.json is read on every look at the fleet's state, a fleet file on every load. A
+        copy with its store: refused over FLEET_FILE_MAX. The older kind never carried a state file: one in it is left out."""
+        recovery = self.init()
+        write(os.path.join(self.tmp, ".kiwi-state.json"), json.dumps({"applied": {"a": 1}, "pad": "x" * 2000}))
+        copy = backup.create_copy(config.Fleet.load(self.f.path))
+        store.Store.for_fleet(self.f.path).lock()
+        c, folder = self.node()
+        with mock.patch.object(c, "FLEET_FILE_MAX", 1000), self.assertRaisesRegex(KiwiError, ".kiwi-state.json is larger than"):
+            c.restore_run(c.setup_code(), NEW, copy, recovery)
+        self.assertTrue(c.fresh())
+        with mock.patch.object(c, "FLEET_FILE_MAX", 100), self.assertRaisesRegex(KiwiError, "fleet.yaml is larger than"):
+            c.restore_run(c.setup_code(), NEW, copy, recovery)
+        self.assertTrue(c.fresh())
+        older = older_kind([("fleet.yaml", b"hosts: {}\n"), (".kiwi-state.json", b'{"applied": {}}'), ("secrets/x", b"top secret")])
+        c2, folder2 = self.node("node2")
+        self.assertTrue(c2.restore_run(c2.setup_code(), NEW, older, PASSPHRASE)[1])
+        self.assertNotIn(".kiwi-state.json", os.listdir(folder2))
+        self.assertIn("1 of its files have no place", json.dumps(c2.audit_tail(5)))
 
     def test_the_new_recovery_key_goes_back_when_the_audit_log_fails(self):
         data, _fleet_file = self.older_copy()
@@ -337,6 +429,27 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         with urllib.request.urlopen(req) as r:          # logged in: the first page of the network
             self.assertEqual(r.status, 200)
             self.assertNotIn("Restore network…", r.read().decode())
+
+    def test_an_upload_that_times_out_or_breaks_is_a_wrong_try(self):
+        """Recheck of #747: whoever holds the one upload until it times out, or breaks it off, again and again, is
+        locked out after five, as with wrong setup codes."""
+        from kiwiserver import web
+        self.assertLessEqual(web.RESTORE_SEND_MAX, 180)
+        port = int(self.url.rsplit(":", 1)[1])
+        with mock.patch.object(web, "RESTORE_SEND_MAX", 1):
+            slow = socket.create_connection(("127.0.0.1", port))
+            try:
+                slow.sendall(b"POST /setup/restore HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\n"
+                             b"Content-Type: multipart/form-data; boundary=x\r\n\r\n--x\r\n")
+                slow.settimeout(20)
+                self.assertIn(b" 408 ", slow.recv(4096))
+            finally:
+                slow.close()
+        self.assertEqual(len(self.c.failures.get("127.0.0.1", [])), 1)
+        req = urllib.request.Request(self.url + "/setup/restore", data=b"code=x", method="POST")   # no file part: broken
+        with urllib.request.urlopen(req) as r:
+            self.assertIn("did not arrive whole", r.read().decode())
+        self.assertEqual(len(self.c.failures["127.0.0.1"]), 2)
 
     def test_one_network_backup_is_sent_at_a_time_and_a_locked_out_address_sends_none(self):
         """The security review of #747: the setup code is in the form, so each body is read before it is checked. One

@@ -129,19 +129,38 @@ def create(fleet, passphrase):
 
 
 MEMBERS_MOST = 10000        # what a network backup unpacked with a limit may hold (a real one: tens of files)
+NAME_MOST = 4096            # ... and the longest name or link in it
+HEADERS_MOST = 64 << 10     # ... and the most a member's PAX header may say
+
+
+def _gunzip(raw, most, too_large):
+    """`raw` gunzipped into memory, `most` bytes at most: it stops the moment it passes them. tarfile reads a GNU
+    long name or a PAX header whole, and neither is a member's size: so what it may read is capped before it reads."""
+    d, out, rest = zlib.decompressobj(16 + zlib.MAX_WBITS), bytearray(), raw
+    while rest and not d.eof:
+        out += d.decompress(rest, most + 1 - len(out))
+        if len(out) > most:
+            raise too_large
+        rest = d.unconsumed_tail
+    if not d.eof:
+        raise EOFError("cut short")
+    return bytes(out)
 
 
 def restore(data, passphrase, into, most=None):
     """Unpack an archive into a directory (created 0700); every file 0600. `most`: the bytes its
     files may unpack to, and then MEMBERS_MOST files at most (a control node unpacks it in RAM):
-    looked at member by member, so that a gzip of a great many empty ones stops early."""
+    gunzipped with that limit first, then looked at member by member."""
     raw = decrypt(data, passphrase)
     # a wrong passphrase gets past openssl's padding check about once in 256 tries: what comes
     # out is then noise, which gzip or tar refuse in their own words (it once failed CI so)
     too_large = KiwiError("this network backup unpacks to more than %d MB or %d files: too large here"
                           % ((most or 0) >> 20, MEMBERS_MOST))
     try:
-        tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
+        if most is None:
+            tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
+        else:           # (the tar's own lines, its headers and padding, beside the files: a MB more)
+            tar = tarfile.open(fileobj=io.BytesIO(_gunzip(raw, most + (1 << 20), too_large)), mode="r:")
         members, total = [], 0
         for m in tar:
             members.append(m)
@@ -149,6 +168,11 @@ def restore(data, passphrase, into, most=None):
             if most is not None and (total > most or len(members) > MEMBERS_MOST):
                 tar.close()
                 raise too_large
+            if most is not None and (len(m.name) > NAME_MOST or len(m.linkname) > NAME_MOST
+                                     or sum(len(k) + len(v) for k, v in m.pax_headers.items()) > HEADERS_MOST):
+                tar.close()
+                raise KiwiError("this network backup holds a name longer than %d characters, or a header larger than "
+                                "%d KB: no network backup does" % (NAME_MOST, HEADERS_MOST >> 10))
     except (tarfile.TarError, OSError, EOFError, zlib.error):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
                               "or it is not a kiwi-server network backup")

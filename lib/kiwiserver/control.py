@@ -434,6 +434,11 @@ class Control:
         recent.append(now)
         return False
 
+    def wrong_try(self, address="?"):
+        """A try from `address` that counts as a wrong setup code (setup_code_locked): an upload to the first page that
+        timed out or broke off, which held the one place for uploads meanwhile."""
+        self.failures.setdefault(address, []).append(self.clock())
+
     # ---- a starter that joins a network that exists ---------------------------------------
     # A second machine started from the starter stick shows the same first-run page and setup
     # code. The network's control node takes it in: the person types the code from this machine's
@@ -723,6 +728,7 @@ class Control:
         names = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
         state_name = os.path.join(os.path.dirname(fleet_name), ".kiwi-state.json").lstrip("/")
         left = sorted(n for n in plain if n not in names and n != state_name)
+        self._not_too_large({n: len(plain[n]) for n in list(names) + [state_name] if n in plain})
         tmp = os.path.join(self.run, "restore-run")     # in RAM
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, mode=0o700)
@@ -771,10 +777,9 @@ class Control:
                 raise util.NamedError("passphrase-wrong", "that backup passphrase does not open this network backup")
             fleet_name = self._older_fleet_file(unpacked, names)
             keep = {fleet_name: "fleet.yaml", "federation.yaml": "federation.yaml"}     # what a node keeps
-            state_name = ".kiwi-state.json"
-            left = sorted(n for n in names if n not in keep and n != state_name and n.split("/")[0] != "secrets")
+            # (and no .kiwi-state.json: this kind never carried one, so one in it is left out with backup.extra's files)
+            left = sorted(n for n in names if n not in keep and n.split("/")[0] != "secrets")
             plain = {keep[n]: util.read_bytes(os.path.join(unpacked, n)) for n in keep if n in names}
-            state = util.read_bytes(os.path.join(unpacked, state_name)) if state_name in names else None
             secrets = os.path.join(unpacked, "secrets")
             if os.path.lexists(secrets) and not os.path.isdir(secrets):
                 raise KiwiError("this network backup's secrets/ is no folder")
@@ -784,7 +789,7 @@ class Control:
             util.write_bytes(os.path.join(tmp, "fleet.yaml"), plain["fleet.yaml"], 0o600)
             made = True
             recovery, _saved = st.init(combined=setupmod.store_keys_default() == "combined")
-            self._keep_restored(tmp, st, password, plain, state)
+            self._keep_restored(tmp, st, password, plain)
         finally:
             if made:                            # whatever went wrong: nothing of it stays open in RAM
                 try:
@@ -799,10 +804,8 @@ class Control:
         beside secrets/ that is a fleet file (an older kind of backup has no list that names it). Told by a
         top-level `hosts:` or `defaults:` line, not parsed: a large YAML file costs many times its size in RAM."""
         tops = [n for n in names if "/" not in n and n.endswith((".yaml", ".yml")) and n != "federation.yaml"]
-        large = [n for n in tops + (["federation.yaml"] if "federation.yaml" in names else [])
-                 if os.path.getsize(os.path.join(unpacked, n)) > self.FLEET_FILE_MAX]
-        if large:
-            raise KiwiError("this network backup's %s is larger than a fleet file can be (%d MB)" % (large[0], self.FLEET_FILE_MAX >> 20))
+        self._not_too_large({n: os.path.getsize(os.path.join(unpacked, n))
+                             for n in tops + (["federation.yaml"] if "federation.yaml" in names else [])})
 
         def fleetlike(name):
             try:
@@ -818,32 +821,59 @@ class Control:
                             % ("no fleet file" if not found else "%d fleet files (%s)" % (len(found), ", ".join(found))))
         return found[0]
 
+    def _not_too_large(self, sizes):
+        """A fleet file, federation.yaml or .kiwi-state.json larger than FLEET_FILE_MAX ({name: bytes}): refused. Each is
+        read whole on every load, and a YAML or JSON file costs many times its size in memory."""
+        large = [n for n, size in sizes.items() if size > self.FLEET_FILE_MAX]
+        if large:
+            raise KiwiError("this network backup's %s is larger than such a file can be (%d MB)"
+                            % (large[0], max(1, self.FLEET_FILE_MAX >> 20)))
+
+    STAGING = ".restore-staging"    # in the fleet folder: what a restore writes, before it is moved into place
+
     def _keep_restored(self, tmp, st, password, plain, state=None):
         """What a restore opened in RAM (`tmp`: the store, open, and its fleet.yaml) onto this node's disk, encrypted:
         the page's new password as a way into the store, the keyring's way gone. `plain`: {"fleet.yaml": bytes, and
         "federation.yaml" when there is one}; `state`: the fleet's .kiwi-state.json. Nothing reaches the machines until
         a person publishes it (restored)."""
         marker = os.path.join(self.dir, self.RESTORED)
-        # first: a restore that stops half way, with part of the network on the disk, is paused too (fails closed)
+        staging, moved = os.path.join(self.fleet_dir, self.STAGING), []
+        # first: should even the undoing below fail, what is left is paused (fails closed)
         util.write_text(marker, json.dumps({"at": int(self.clock())}) + "\n", 0o600)
         try:
+            shutil.rmtree(staging, ignore_errors=True)      # (one a power cut left: encrypted files only)
+            os.makedirs(staging, mode=0o700)
             made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
             made.set_password(password)     # in place of an older page's password
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
             st.lock()
-            blobs = {name + ".age": storemod.encrypt_bytes(st.recipients, blob) for name, blob in plain.items()}
-            for name in (storemod.RECIPIENTS, storemod.FILE):
-                shutil.copyfile(os.path.join(tmp, name), os.path.join(self.fleet_dir, name))
-            os.chmod(os.path.join(self.fleet_dir, storemod.FILE), 0o600)
-            for name, blob in blobs.items():
-                util.write_bytes(self._fleet_file(name[:-4]) + ".age", blob, 0o600)
-            shutil.copyfile(made.salt_file, self.salt_file)
-            os.chmod(self.salt_file, 0o600)
+            # everything into the staging folder, on the disk it goes to; then each moved into its place (a rename on
+            # one filesystem: whole or not at all), the store last
+            places = []
             if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
-                util.write_bytes(os.path.join(self.fleet_dir, ".kiwi-state.json"), state, 0o600)
+                util.write_bytes(os.path.join(staging, ".kiwi-state.json"), state, 0o600)
+                places.append((".kiwi-state.json", os.path.join(self.fleet_dir, ".kiwi-state.json")))
+            shutil.copyfile(made.salt_file, os.path.join(staging, "salt"))
+            places.append(("salt", self.salt_file))
+            for name, blob in plain.items():
+                util.write_bytes(os.path.join(staging, name + ".age"), storemod.encrypt_bytes(st.recipients, blob), 0o600)
+                places.append((name + ".age", self._fleet_file(name) + ".age"))
+            for name in (storemod.RECIPIENTS, storemod.FILE):
+                shutil.copyfile(os.path.join(tmp, name), os.path.join(staging, name))
+                places.append((name, os.path.join(self.fleet_dir, name)))
+            for name, _place in places:
+                os.chmod(os.path.join(staging, name), 0o644 if name == storemod.RECIPIENTS else 0o600)
+            for name, place in places:
+                util.settle(os.path.join(staging, name), place)
+                moved.append(place)
+            os.rmdir(staging)
         except BaseException:
-            if self.fresh():                # nothing of the network reached the disk: a first run after this is not paused
+            for place in reversed(moved):   # what was moved in goes again: the node is as fresh as before
+                with contextlib.suppress(OSError):
+                    os.remove(place)
+            shutil.rmtree(staging, ignore_errors=True)
+            if self.fresh():                # nothing of the network is left on the disk: a first run after this is not paused
                 with contextlib.suppress(OSError):
                     os.remove(marker)
             raise

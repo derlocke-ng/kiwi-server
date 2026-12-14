@@ -433,6 +433,12 @@ The change is in the fleet file (`vpn-server.groups`); the lines around it and
 their comments stay. It reaches the machines with the next apply: the master
 always, and a node when single services of it are named. The command says which.
 
+When the network has a control node, `access` on your computer makes the change
+there, as *Access rules* on its control page does. This also holds for a new group
+and for the LAN groups below. Your computer's copy of the network data then takes the
+change from the control node. When the control node does not answer, nothing is
+changed and the command says why.
+
 Two places enforce it. The master's firewall lets through what is given and
 drops the rest. All services of a node share one address and port, so the node's
 reverse proxy does the rest: it refuses a group the services it was not given,

@@ -7399,22 +7399,37 @@ def _lan_groups(fleet):
     return dict(((fleet.defaults.get("lan") or {}).get("groups") or {}))
 
 
-def access_on_node(fleet, name, g, was, in_use, partner=False):
+def access_on_node(fleet, name, g, was, in_use, partner=False, made=None, lan=None):
     """A group's or a linked network's new rules sent to the control node (its Access rules: POST /api/access), when
     the network has one and this is not it: the node's data changes, the copy here follows (step 2 of the control
-    node's data as the truth). `g`: the whole new state, worked out here as before. False: do it here."""
+    node's data as the truth). `g`: the whole new state, worked out here as before. `made`: a group made new (--new),
+    with the switches given ({flag: True/False/None}): it is made there with what it reaches and those only, as here.
+    `lan`: a LAN group, {subnet, new}: its subnet when it is made or changed (--lan). False: do it here."""
     from . import controlsync
     if not to_control_node(fleet.dir):
         return False
-    c = {"reach": list(g.get("reach") or [])}
-    if not partner:
+    c, body = {"reach": list(g.get("reach") or [])}, {}
+    if lan is not None:
+        flags = made if made is not None else {"admin": bool(g.get("admin", accessmod.FLAG_DEFAULT["admin"]))}
+        c.update({k: v for k, v in flags.items() if v is not None})
+        if lan.get("new"):
+            body = {"new": name, "new_lan": lan["subnet"]}
+        elif lan.get("subnet"):
+            c["subnet"] = lan["subnet"]
+    elif made is not None:
+        c.update({k: bool(v) for k, v in made.items() if v is not None})
+        if g.get("exit"):
+            c["exit"] = g["exit"]
+        body = {"new": name}
+    elif not partner:
         c.update({k: bool(g.get(k, accessmod.FLAG_DEFAULT[k])) for k in accessmod.FLAGS})   # (a key not written: its default)
         if g.get("exit") or ((was or {}).get("exit") and len(in_use) > 1):
             c["exit"] = g.get("exit") or in_use[0]          # (the first master named: its exit goes)
+    what = "%s (%s%s)" % (name, g["subnet"], ", LAN group" if lan is not None else "") if g.get("subnet") else name
     # (this copy went there first: cmd_access, before it read the rules)
-    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.access_api(fleet.dir, {"who": {name: c}}),
+    controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.access_api(fleet.dir, dict(body, who={name: c})),
                         lambda _out: util.say("%s may reach: %s (saved on the control node; Apply there brings it to the "
-                                              "machines)" % (name, accessmod.words(c["reach"]))), push=False)
+                                              "machines)" % (what, accessmod.words(c["reach"]))), push=False)
     return True
 
 
@@ -7428,9 +7443,9 @@ def cmd_access(args):
     changing = args.who and (args.what or args.new or args.add or args.remove or any(v is not None for v in flags.values())
                              or exit_to is not None)
     fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
-    if changing and not (args.new or args.lan) and args.who not in _lan_groups(fleet) and to_control_node(fleet.dir):
-        # the change goes to the control node, worked out from what it has: this copy goes there first (a group made
-        # here with --new is known there then), and is read again
+    if changing and to_control_node(fleet.dir):
+        # the change goes to the control node, worked out from what it has: this copy goes there first, and is read
+        # again (a new group, a LAN group too: made there)
         controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
         fleet, master, groups, partners, found, domain, mesh, devices = _access_facts(args)
     lan = _lan_groups(fleet)
@@ -7503,7 +7518,10 @@ def cmd_access(args):
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
                                partners=list(partners), exit=exit_to, masters=in_use)
-        if not args.new and access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use):
+        made = flags if args.new and args.who not in groups else None       # (--new of a group there is: a change of it)
+        if access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use, made=made):
+            if made is not None:
+                util.say("a device is added to it with: kiwi-server device add %s <device> --group %s" % (typed_path(fleet.path), args.who))
             return
         pages = lambda m: ["%s.%s" % (s, m["hostname"]) for s in m["admin"]]      # noqa: E731
         touched = {m["name"] for m in found if not m["master"] and
@@ -7585,6 +7603,9 @@ def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh,
     bad = accessmod.lan_problems(changed, mesh, list(groups))
     if bad:
         raise KiwiError(bad[0])
+    if access_on_node(fleet, args.who, g, None, [], made={"admin": flags.get("admin")} if new else None,
+                      lan={"subnet": args.lan or "", "new": new}):
+        return
     path = os.path.realpath(fleet.path)
     before = util.read_text(path)
     doc = formmod.Doc.parse(before)

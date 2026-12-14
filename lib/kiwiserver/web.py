@@ -7224,11 +7224,12 @@ def make_app(control: Control):
 
     @app.post("/api/access")
     async def api_access_do(request: Request):
-        """{who: {name: {reach, peers, internet, admin, exit}}, new, new_as, new_lan} -> {saved: [names]}. What a
+        """{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
         ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
-        goes through; `new` makes a group starting with `new_as` (nothing, apps, all); with `new_lan`
-        (a subnet at home) it is a group of the home network."""
+        goes through; `subnet`: a LAN group's subnet at home; `new` makes a group starting with `new_as` (nothing, apps,
+        all), or with its own rules when `who` names it too (what it reaches, the switches named: `access --new`); with
+        `new_lan` (a subnet at home) it is a group of the home network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7237,18 +7238,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON object: {who: {name: {reach, peers, internet, admin}}, new, new_as}"},
                                 status_code=400)
         try:
-            now = {x["name"]: x for x in control.access()["who"]}
-            changes = {}
-            for name, c in (body.get("who") or {}).items():
-                if name not in now:
-                    raise KiwiError("no group or linked network called %s" % name)
-                if not isinstance(c, dict) or not isinstance(c.get("reach", []), list):
-                    raise KiwiError("%s: {reach: [...], peers, internet, admin}" % name)
-                changes[name] = dict({"reach": [str(e) for e in c["reach"]] if "reach" in c else now[name]["reach"]},
-                                     **{k: (c[k] is True) if k in c else bool(now[name].get(k)) for k in ("peers", "internet", "admin")})
-                if c.get("exit"):
-                    changes[name]["exit"] = str(c["exit"])
-            done = await run_in_threadpool(control.save_access, changes, str(body.get("new") or "").strip().lower(),
+            from . import access as accessmod
+            made = str(body.get("new") or "").strip().lower()
+            changes = accessmod.api_changes(control.access(), body.get("who") or {}, made)
+            done = await run_in_threadpool(control.save_access, changes, made,
                                            str(body.get("new_as") or "nothing"), who, str(body.get("new_lan") or "").strip())
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)

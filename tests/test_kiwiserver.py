@@ -19731,7 +19731,7 @@ if args[0] == "enroll":
                                              "from": [], "exit": False, "internet": None, "ca": "PEM", "ca_mark": "abcd1234",
                                              "ca_why": "it can sign names under .internal only"}})
             self.assertNotIn("public_key", json.dumps(out))
-            self.assertEqual(api("POST", "/api/federation", "tok", {"kiwi2": {"from": ["10.10.3.0/24"]}}), (200, {"saved": True}))
+            self.assertEqual(api("POST", "/api/federation", "tok", {"kiwi2": {"from": ["10.10.3.0/24"]}}), (200, {"saved": True, "apply": []}))
             self.assertEqual(fsaved[-1], ({"kiwi2": {"share": ["cloud.papaya"], "from": ["10.10.3.0/24"], "exit": False,
                                                      "internet": False}}, "phone"))
             self.assertEqual(api("POST", "/api/federation", "tok", {"elsewhere": {}})[0], 400)

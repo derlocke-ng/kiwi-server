@@ -48,7 +48,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable
+from . import areas, facts, health, machtable, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
@@ -2302,7 +2302,8 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
     federation.yaml ({name: {share, from, exit, internet, mesh, domain, endpoint}}); `cas`: {name: {offered, why, mark}}
     where known. The fields are named as the page's own form named them (federation_changes() reads them back).
     `said`: Link network's lines (control.link_said); `apply`: the machines whose Apply brings the link to them, their
-    Apply beside the last line, which says so.
+    Apply beside the last line, which says so; after a Save (`saved`) the machines whose Apply brings that
+    (control.linked_apply), their Apply beside Saved.
     `signed`: {file, for, text}, the certificates this network's CA just signed for a network that has its domain
     (control.take_card), shown once: Kiwi Server's `link --accept` writes them beside the link file it opened."""
     cas, parts = cas or {}, []
@@ -2325,9 +2326,12 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
             info="%s has your domain, so your devices call its machines by other names. Your CA signed those; its machines "
                  "use them once it has taken this file and applied them. Lost it? Take its link file again." % them,
             where="page", once=True))
-    if saved:
-        parts.append(group("", [row("Saved. Now apply the master", "And the machines that share something",
-                                    icon=["emblem-ok-symbolic", "ok", ""], lines=0)], where="page"))
+    if saved:           # (who takes it, with their Apply, as after Link network: nothing to type, nothing to look for)
+        who = ", ".join(apply[:-1]) + " and " + apply[-1] if len(apply) > 1 else "".join(apply)
+        parts.append(group("", [row("Saved", "%s takes it with its next Apply" % who if len(apply) == 1 else
+                                    "%s take it with their next Apply" % who if apply else "", icon=["emblem-ok-symbolic", "ok", ""],
+                                    lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
+                                                      for m in apply])], where="page"))
     if error:
         parts.append(group("", [row(error, icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
     if not partners:
@@ -2355,8 +2359,10 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         c = cas.get(n)
         said, rest = lines_in(["Not offered: %s" % c["why"] if c and not c["offered"] else
                                "Import it so %s's pages open without a warning" % n])
+        # (no CA in its link file: theirs taken again brings it, under Link a network on this same place)
         ca = row("CA certificate", said, info=info_of(*rest + (["Fingerprint %s" % c["mark"]] if c and c.get("mark") else [])),
-                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] else [], mark=("ca", n))
+                 buttons=[button("Save…", "partner-ca:" + n)] if not c or c["offered"] else
+                 [button("Their link file…", "link")] if c.get("missing") else [], mark=("ca", n))
         inner.append(group(n, [
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="what it may reach, like cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
@@ -3221,9 +3227,6 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
     return {"key": "settings", "title": "Settings of %s" % host if here else "Defaults", "sub": "", "parts": [pages]}
 
 
-_COMMAND = re.compile(r"[\s:;,(]*\b(?:sudo|kiwi-server|kiwi-stack|journalctl|systemctl)\s.*$", re.S)
-
-
 def page_warning(listed, installed=True):
     """A machine's first problem in its settings as the page says it (Kiwi Server's banner over its Settings): an
     error, else a warning. Not a step still to take (not enrolled yet: its next step says so), not "no disk" on a
@@ -3231,7 +3234,7 @@ def page_warning(listed, installed=True):
     2026: codes and buttons): a message's command part is left out. `listed`: its row of `list --porcelain`."""
     said = [e for e in listed.get("errors") or [] if "not enrolled yet" not in str(e)] or \
         [w for w in listed.get("warnings") or [] if not (installed and str(w).startswith("no disk:"))]
-    return _COMMAND.sub("", str(said[0])).strip() if said else ""
+    return util.without_command(said[0]).strip() if said else ""
 
 
 def settings_saved(host, saved, running, error="", warning=""):

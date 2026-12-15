@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.368.0 — a first Nextcloud with all its apps, updates that always arrive
 
 - **The first machine's apps reach the Internet from their first second**: until its set-up was through, the starter stick's page
   answered every HTTPS request of the machine's containers, whoever it was for. Pi-hole got no blocklist at first, and a

@@ -714,7 +714,8 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         return []
     if switch:
         if not entry:
-            raise KiwiError("announce the new WireGuard key first: kiwi-server rotate <network> wireguard %s" % master)
+            raise util.Worded("announce the new WireGuard key first: kiwi-server rotate <network> wireguard %s" % master,
+                              "announce the new WireGuard key of %s first" % master)
         if entry.get("switched"):
             say("%s has its new WireGuard key since %s" % (master, entry["switched"][:16]))
             return plain_devices(fleet, entry["new"])

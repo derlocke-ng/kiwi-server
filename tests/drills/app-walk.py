@@ -613,8 +613,9 @@ def script(win):
         tiles[worry].emit("clicked")
         yield from settled(500)
         shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
-        # (the filter is made from the states the counted machines are in: quince and lime want a look, medlar is down)
-        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:warn", "quince", "medlar")
+        # (the filter is made from the states the counted machines are in: quince is critical (kn-vault kept on its new
+        # version, #761), lime and lychee want a look, medlar is down)
+        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:bad state:warn", "quince", "medlar")
         if win.current_scope != ":machines" or win.m_filter.get_text() != want or there not in shown or away in shown:
             raise RuntimeError("the tile 'warnings' leads to %r, filter %r, machines %s"
                                % (win.current_scope, win.m_filter.get_text(), shown))

@@ -110,7 +110,7 @@ def common_lib(path=None):
 def stack_cli(path=None):
     p = os.path.join(path or roles_dir(), "common", "kiwi-stack")
     if not os.path.isfile(p):
-        raise KiwiError("roles/common/kiwi-stack is missing")
+        raise util.Worded("roles/common/kiwi-stack is missing", "this Kiwi Server is incomplete: its roles lack the stack's program")
     return util.read_text(p)
 
 

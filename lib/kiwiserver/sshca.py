@@ -14,6 +14,9 @@ import time
 from . import remote, util
 from .util import KiwiError
 
+# no CA yet, as the control page, Kiwi and Kiwi Server say it (util.Worded): Controllers has its Create…
+NO_CA = "the network has no SSH CA yet: Create… under SSH CA makes it"
+
 CA = "secrets/ssh_ca"
 HOST_DAYS = 730             # signed anew at every apply
 USER_DAYS = 30
@@ -67,7 +70,7 @@ def fingerprint(fleet):
 def sign(fleet, pubkey, identity, principals, days, host=False):
     """The certificate (text) for an OpenSSH public key (text)."""
     if not exists(fleet):
-        raise KiwiError("the network has no SSH CA: kiwi-server sshca %s init" % util.typed_path(fleet.path))
+        raise util.Worded("the network has no SSH CA: kiwi-server sshca %s init" % util.typed_path(fleet.path), NO_CA)
     with tempfile.TemporaryDirectory() as d:
         key = os.path.join(d, "key.pub")
         util.write_text(key, pubkey.strip() + "\n", 0o600)

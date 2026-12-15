@@ -91,8 +91,10 @@ def api_key(fleet, host):
 def _key(fleet, host):
     key = api_key(fleet, host)
     if not key:
-        raise KiwiError("%s: no API key on record: make one on https://ai.%s (Settings, API), then "
-                        "kiwi-server ai key NETWORK %s" % (host.name, host.hostname, host.name))
+        raise util.Worded("%s: no API key on record: make one on https://ai.%s (Settings, API), then "
+                          "kiwi-server ai key NETWORK %s" % (host.name, host.hostname, host.name),
+                          "%s: no API key on record: make one on https://ai.%s (Settings, API), then give it here"
+                          % (host.name, host.hostname))
     return key
 
 
@@ -120,7 +122,8 @@ def _call(fleet, host, path, body=None, timeout=300):
         if e.code in (401, 403):
             raise KiwiError("%s: the AI refused the key, or this computer may not reach it (%d %s)" % (host.name, e.code, said))
         if e.code == 400 and "no model loaded" in said.lower():
-            raise KiwiError("%s: no model is loaded: kiwi-server ai load NETWORK %s" % (host.name, host.name))
+            raise util.Worded("%s: no model is loaded: kiwi-server ai load NETWORK %s" % (host.name, host.name),
+                              "%s: no model is loaded" % host.name)
         raise KiwiError("%s: the AI said %d to %s: %s" % (host.name, e.code, path, said))
     except (urllib.error.URLError, OSError) as e:
         raise KiwiError("%s: the AI is unreachable at %s (%s): is the machine on?" % (host.name, base_url(host), e))
@@ -289,7 +292,8 @@ def lean_load(fleet, host, model, say=util.say, wait=1800):
             told = True
             say("%s: downloading %s first" % (host.name, short(model)))
         time.sleep(2)
-    raise KiwiError("%s: %s is not loaded after %d minutes: kiwi-stack logs on the machine say why" % (host.name, model, wait // 60))
+    raise util.Worded("%s: %s is not loaded after %d minutes: kiwi-stack logs on the machine say why" % (host.name, model, wait // 60),
+                      "%s: %s is not loaded after %d minutes: its Logs say why" % (host.name, model, wait // 60))
 
 
 PLACED = r"""c=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-ai$' | head -n 1)

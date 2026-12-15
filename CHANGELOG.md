@@ -1,7 +1,33 @@
 # Changelog
 
-## Unreleased
+## 2.363.0 — an update that failed shows on the page, errors in words
 
+- **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a
+  container that went back to its earlier version, one not well on its new version whose earlier version it keeps,
+  and one that starts its earlier version at its next start; `status`, the control page and Kiwi Server now read
+  those notes (at most 20, names and image names of plain characters only, the reason cut short) and show each as a
+  problem of the machine, named by its part ("vault", not kn-vault), the image IDs only in its ⓘ. Each row has its
+  main way on as a button (*Go back…*, *Try again…*, *Restart*), the others under its ⋮ (*Keep the new version…*,
+  offered only while the container runs, *Restart*, *Log*); each asks first. They run `kiwi-server container NETWORK
+  MACHINE NAME go-back` or `forget` (new), which calls `kiwi-stack update --go-back` or `--forget` on the machine,
+  but only where that kiwi-stack knows them: an older one ran a whole update with those words, so it is not started
+  and the machine is said to need *Update network* first. From the control page as a job in its audit log. A
+  container that also reports unhealthy or is stopped has one row, not two (backlog 109): the note's words with how
+  it is now, the worse level. The made-up network of the previews has one note of each kind (lychee, quince, lime).
+- **podman's default network (10.88.0.0/16) is a range a LAN group keeps out of**, beside Docker's default bridge:
+  `access`, the control page and Kiwi refuse a LAN group in it, and `validate` warns about one there from before.
+- **The page and Kiwi say what failed in words, never with a command** (backlog 105): what a command the control
+  node ran said when it failed reached the page as it was, the command it named too: `kiwi-server build …` under a
+  machine's install media, `kiwi-server apply … --changed` after a move, `kiwi-server device remove … again` beside a
+  device a master kept, `kiwi-server next` beside *Apply over IP address*, `kiwi-server secrets open`, … Now each of
+  these errors (about sixty, in the command line and in the modules it uses) has the apps' words beside the command
+  line's: the button that does it (*Make its install media*, *Apply over IP address*, *Apply on Home*, *Check tools*,
+  *Create…* under SSH CA, *Boot key*, *New address*) or what is missing ("this network has no secret store yet"). The
+  control node runs its commands as an app, so they say those; Kiwi Server's commands too. *Remove again* is a button
+  beside the words on Devices. The page reads every command's error one way, its name kept; a command that still
+  names a command there (an older kiwi-server) loses it, as does a job's one line about a machine. Its full log keeps
+  what it said. The command line says what it said before. A test finds every error that names a command: it has
+  words, or its reason to stay the command line's (how a command is typed, a computer's own sync).
 - **The machines on the way to a Tang server count for the maintenance window too** (backlog 99): a machine that
   reaches its Tang server through the master's Tang port forward (another site, no shared LAN, or `unlock.via` to the
   master's public address) starts after the master's window as well, and a machine whose Tang server the control node

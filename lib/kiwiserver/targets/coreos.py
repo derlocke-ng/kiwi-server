@@ -126,8 +126,9 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
             out = "switching"               # it does not answer any more: in the middle of a restart
         if "failed" in out:
             unit = out.split("failed", 1)[1].split()[0]
-            raise KiwiError("its switch to uCore stopped (%s failed). On the machine: sudo systemctl restart %s, "
-                            "and journalctl -u %s says why" % (unit, unit, unit))
+            raise util.Worded("its switch to uCore stopped (%s failed). On the machine: sudo systemctl restart %s, "
+                              "and journalctl -u %s says why" % (unit, unit, unit),
+                              "its switch to uCore stopped: %s failed on the machine" % unit)
         if "switching" not in out:
             return waited
         if not waited:

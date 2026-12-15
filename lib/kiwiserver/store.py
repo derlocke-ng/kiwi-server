@@ -516,7 +516,7 @@ class Store:
     def _reencrypt(self):
         """For the keys now listed: from the open tree, after making sure nobody saved over it."""
         if not self.is_open():
-            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
         data = snapshot(self._tree())
         self._encrypt(data)
@@ -529,8 +529,10 @@ class Store:
         other kind is from before the store moved to combined keys, opens nothing new and is replaced."""
         held = keyring_get(self.store_id())
         if held and held_pq(held) == self.pq():
-            raise KiwiError("this controller's keyring already holds a controller key for this secret store: it can open it, or joined before "
-                            "and waits for `kiwi-server secrets add` on another controller")
+            raise util.Worded("this controller's keyring already holds a controller key for this secret store: it can open it, or joined before "
+                              "and waits for `kiwi-server secrets add` on another controller",
+                              "this controller's keyring already holds a controller key for this secret store: it can open it, or "
+                              "joined before and waits for another controller to let it in")
         secret, public = keygen(self.pq())
         if not keyring_put(self.store_id(), secret):
             raise KiwiError("no keyring took the controller key (secret-tool): a controller without one opens the secret store with its recovery key")
@@ -540,7 +542,8 @@ class Store:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""):
             raise KiwiError("a name for the controller: lowercase letters, digits and hyphens, e.g. laptop")
         if not is_public(public):
-            raise KiwiError("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % str(public)[:30])
+            raise util.Worded("%r is not an age public key (age1…, as `kiwi-server secrets join` prints it)" % str(public)[:30],
+                              "%r is not an age public key (age1…)" % str(public)[:30])
         other = kind_error(public, self.pq())
         if other:
             raise KindError(other)
@@ -558,7 +561,8 @@ class Store:
         asked first and must say it was kept (shown and typed back, or written to a file): nothing
         changes before. Returns its secret. Copies made before open with the old key, and only with it."""
         if not self.is_open():
-            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first (this controller's key opens it)")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first (this controller's key opens it)",
+                                  page=util.STORE_CLOSED)
         if secret:                  # made before and kept already (the app shows it, then hands it back)
             if not is_identity(secret):
                 raise KiwiError("that is not an age secret key")
@@ -650,7 +654,7 @@ class Store:
         if not self.exists():
             raise KiwiError("this network has no secret store")
         if not self.is_open():
-            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first")
+            raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         if self.pq():
             raise KiwiError("this secret store's keys are hybrid already")
         if not pq_possible():

@@ -101,6 +101,12 @@ fi
 # its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
 [ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"
 [ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
+# what its updates found (kiwi-stack 0.9.63, "NAME REF NEW OLD WHEN KIND WHY" a line): a container that went back to its
+# earlier image, one not well on its new image (the earlier one kept), one that starts its earlier image at its next start.
+# At most 20, each cut, printable only, "|" between them (went_back_of reads them; it trusts none of it)
+if [ -s /var/lib/kiwi-server/update-went-back ]; then
+    kv went_back "$(head -n 20 /var/lib/kiwi-server/update-went-back | cut -c1-400 | tr -cd '[:print:]\n' | tr -d '|' | tr '\n' '|')"
+fi
 # its update window's restart was held back to the window's end by fwupd's lock or a backup job: when, and whose (targets.HELD_FILE)
 if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
 # (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
@@ -390,6 +396,47 @@ def disks_of(text, bypath=None):
     return out
 
 
+# kiwi-stack's notes of what its updates found (update-went-back, "NAME REF NEW OLD WHEN KIND WHY" a line): back, it went
+# back to its earlier image; kept, not well on its new one, the earlier one kept for a go-back; moved, it starts its
+# earlier image at its next start (another container of its image went back). A container of the stack by its name:
+# the one name a button may carry (cli.service_script takes no other for going back)
+WENT_BACK_KINDS = ("back", "kept", "moved")
+WENT_BACK_MOST = 20
+CONTAINER = re.compile(r"^k[nm]-[a-z0-9][a-z0-9-]{0,40}$")
+# the problems whose words start with a container's name: named under its part (cli.name_under_parts)
+CONTAINER_KEYS = ("service", "unhealthy", "went-back", "image-kept", "image-moved")
+_NOTE_FIELD = re.compile(r"[A-Za-z0-9._:/@-]{1,255}")
+_NOTE_WHY = re.compile(r"[^A-Za-z0-9 ._:;,/@()+'-]")
+
+
+def part_word(name):
+    """A container of the stack by its part's short name, as the shared places name parts: kn-vault -> vault."""
+    return re.sub(r"^k[nm]-", "", str(name or ""))
+
+
+def why_words(why):
+    """kiwi-stack's reason for a note in the places' words: parts by their short names, a version, stopped. ("not
+    running" is a container that is down, which the shared places say their own way, ui.PLAIN.)"""
+    why = re.sub(r"(k[nm]-[a-z0-9-]+) uses the same image name and keeps data", r"\1 runs the same version and keeps data", why)
+    why = re.sub(r"\bk[nm]-(?=[a-z0-9])", "", why.replace("not running", "stopped"))
+    return re.sub(r"\bimage name\b|\bimage\b", "version", why)
+
+
+def went_back_of(value):
+    """The went_back line of the probe as [{name, ref, new, old, when, kind, why}], at most WENT_BACK_MOST: names, image
+    names, IDs and times of the plain characters they are made of only, WHY's words cut short; a line that is not such a
+    note is left out (the file is the machine's, the words are shown on the page)."""
+    out = []
+    for line in str(value or "").split("|")[:WENT_BACK_MOST]:
+        p = line.split(None, 6)
+        if len(p) < 6 or p[5] not in WENT_BACK_KINDS or not all(_NOTE_FIELD.fullmatch(x) for x in p[:5]):
+            continue
+        why = " ".join(_NOTE_WHY.sub("", p[6] if len(p) > 6 else "").split())
+        out.append(dict(zip(("name", "ref", "new", "old", "when", "kind"), p[:6]),
+                        why=why if len(why) <= 100 else why[:99].rstrip() + "…"))
+    return out
+
+
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
@@ -515,6 +562,8 @@ def parse(data, local_now=None):
         # its apps' last update did not finish: when it was postponed (a registry away), the images it missed
         "update_postponed": raw.get("update_postponed") or "",
         "update_missed": (raw.get("update_missed") or "").split(),
+        # what its updates found: a container that went back to its earlier image, or is not well on its new one
+        "went_back": went_back_of(raw.get("went_back")),
         # a game server asleep whose stop ended with an error code of its own is no failure (Zandronum)
         "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u)
                          and u[:-len(".service")] not in {s["name"] for s in services if s["asleep"]}
@@ -617,6 +666,11 @@ HINTS = {
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
+    "went-back": "The machine's next update takes a newer version when one comes out. Try again once what was wrong "
+                 "is fixed.",
+    "image-kept": "Its log says why. Go back restarts it on the version it had; keep the new version when it only needs "
+                  "time or a fix of its own.",
+    "image-moved": "A restart starts it on the earlier version now; else the machine's next restart does.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
@@ -661,6 +715,21 @@ ACTIONS = {
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "crash-loop": [_CONTAINERS], "failed-units": [_CONTAINERS], "update-missed": [],
+    # what its updates found (went_back_of): kiwi-stack update --go-back or --forget on the machine, asked first
+    # (the first is the row's button; those marked `more` are under the row's ⋮: ui.problem_menu)
+    "went-back": [{"label": "Try again…", "do": "container:forget:{target}:{host}",
+                   "ask": ["Try the new version of {who} again?", "The next update of {host} starts {who} on the newest "
+                                                                  "version.", "Try again"]}],
+    "image-kept": [{"label": "Go back…", "do": "container:go-back:{target}:{host}",
+                    "ask": ["Go back to the earlier version of {who}?", "{host} restarts {who} on the version it had "
+                                                                        "before its update.", "Go back"]},
+                   # (only while it runs on the new version: it lets the earlier one go, the one way back; assess)
+                   {"label": "Keep the new version…", "do": "container:forget:{target}:{host}", "more": True, "keep": True,
+                    "ask": ["Keep the new version of {who}?", "{host} lets go of the earlier version; the next update "
+                                                              "takes the newest one.", "Keep"]},
+                   {"label": "Restart", "do": "container:restart:{target}:{host}", "more": True},
+                   {"label": "Log", "do": "container:logs:{target}:{host}", "more": True}],
+    "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -738,6 +807,46 @@ def assess(f, quiet=(), now=None):
                              % ", ".join(i.rsplit("/", 1)[-1] for i in f["update_missed"]), "update-missed"))
     elif f.get("update_postponed"):
         problems.append(warn("apps not updated: a registry did not answer (tried again in 6 h)", "update-missed"))
+    # a container its update did not leave well (kiwi-stack 0.9.63): back on its earlier image, not well on the new one
+    # with the earlier one kept, or on its way back at its next start. The buttons name the container (CONTAINER only).
+    # One row per container (backlog 109): its report that it is down or unhealthy goes into the note's row, the note's
+    # words first, with how it is now, the worse level, and the buttons of both
+    said_now = {p["target"]: p for p in problems if p["key"] in ("service", "unhealthy") and p.get("target")}
+    running = {s["name"] for s in f.get("services") or [] if s.get("running")}
+    for n in f.get("went_back") or []:
+        # the part by its short name (vault, not kn-vault; cli.name_under_parts puts its module's name), a version in
+        # its words (why_words); the images' IDs only in the hint
+        who, short = n["name"], part_word(n["name"])
+        why = " (%s)" % why_words(n["why"]) if n.get("why") else ""
+        if n["kind"] == "back":
+            p = warn("%s went back a version: the new version was not well%s" % (short, why), "went-back")
+            p["hint"] += " Its new image: %s." % n["new"][:12]
+        elif n["kind"] == "kept":
+            p = bad("%s is not well on its new version; its earlier version is kept%s" % (short, why), "image-kept")
+            p["hint"] += " Its earlier image: %s." % n["old"][:12]
+            if who not in running:          # (down: Keep would let go of the one way back)
+                p["actions"] = [a for a in p["actions"] if not a.get("keep")]
+        else:
+            by = re.fullmatch(r"podman put the name back for (k[nm]-[a-z0-9-]+)", n.get("why") or "")
+            p = warn("%s goes back at its next start: to its earlier version%s"
+                     % (short, ", as %s did (they run the same version)" % part_word(by.group(1)) if by else ""), "image-moved")
+            p["hint"] += " Its earlier image: %s." % n["old"][:12]
+        p.update(container=who, who=short)
+        if CONTAINER.match(who):
+            p["target"] = who
+        else:
+            p["actions"] = []
+        report = said_now.pop(who, None)
+        if report:
+            problems.remove(report)
+            if report["key"] == "service":
+                p["text"] += "; now it is stopped%s" % (re.search(r" \([^()]*\)$", report["text"]) or [""])[0]
+            elif n["kind"] != "kept":           # (kept: "not well on its new image" says it already)
+                p["text"] += "; now it reports unhealthy"
+            p["level"] = "bad" if "bad" in (p["level"], report["level"]) else p["level"]
+            p["target"] = who
+            p["actions"] += [dict(a, more=True) for a in report["actions"] if a["do"] not in {x["do"] for x in p["actions"]}]
+        problems.append(p)
     if f.get("secureboot_ca_missing"):
         problems.append(warn("Secure Boot: the firmware lacks Microsoft's 2023 UEFI certificate, so the bootloader is "
                              "not updated (it still starts)", "secureboot-ca"))

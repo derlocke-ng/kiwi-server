@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.365.0 — choose each machine's apps in the first run
 
 - **The first-run setup lets you choose the apps** of each machine, in the page, Kiwi Server, the terminal and Kiwi: the
   preset's are ticked, every other app a machine at home can run is one tick away. Each app says in one short line what

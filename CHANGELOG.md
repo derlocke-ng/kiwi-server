@@ -46,8 +46,8 @@
   log for root, protected links. A small step after every apply (the machine agent's too) writes and loads only what
   differs; new rules are checked with `nft -c` and rules that do not load leave the old ones; SSH stays open at every
   port sshd listens on; `kiwi-firewall.service` loads them at boot. `firewall: false` on a machine, or firewalld or
-  ufw running there, takes the table away. The apply names ports that listen and stay closed. uCore and CoreOS are not
-  changed. To try out on the test network (docs/design/debian-baseline.md).
+  ufw running there, takes the table away. A service of your own that listened when the firewall came on stays open; the
+  apply names one that came later and is closed. uCore and CoreOS are not changed. To try out on the test network (docs/design/debian-baseline.md).
 
 ## 2.362.0 — maintenance windows after the Tang servers, apps checked for health
 

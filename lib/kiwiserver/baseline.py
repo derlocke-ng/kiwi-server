@@ -23,6 +23,10 @@ UNIT = "kiwi-firewall.service"
 SYSCTL_PATH = "/etc/sysctl.d/60-kiwi-baseline.conf"
 # where the step puts every port sshd listens on now, beside the network's own (roles.baseline_lines)
 SSH_PORTS = "@SSH_PORTS@"
+# where the step puts what listened on the machine before its firewall came on (OWN_PATH): a service of a person's own,
+# on a board they adopted, stays open. Learned once, whenever the firewall comes on; a line "tcp:8123" each
+OWN_PORTS = "        # @OWN_PORTS@"
+OWN_PATH = "/etc/kiwi-server/firewall.own"
 # new SSH connections a minute from one address, and the burst: the fail2ban module's `ratelimit`, which kiwi-server's
 # own bursts of logins have lived with on every master since 2.56.0
 SSH_GUARD = 20
@@ -136,7 +140,8 @@ def _q(text):
 
 def ruleset(host, bundle, ssh_ports=None):
     """The nftables file of this machine's firewall: the table `inet kiwi`, replaced in one transaction. `ssh_ports`:
-    the SSH ports to show it with; None leaves SSH_PORTS for the step, which adds the ports sshd listens on."""
+    the SSH ports to show it with; None leaves SSH_PORTS and OWN_PORTS for the step, which adds the ports sshd listens
+    on and what listened there before."""
     ports = open_ports(host, bundle)
     guard = ssh_guard(bundle)
     sshp = SSH_PORTS if ssh_ports is None else ", ".join(str(p) for p in sorted({int(p) for p in ssh_ports}))
@@ -179,6 +184,8 @@ def ruleset(host, bundle, ssh_ports=None):
             continue
         dport = plist[0] if len(plist) == 1 else "{ %s }" % ", ".join(plist)
         L.append("        %s dport %s accept comment %s" % (proto, dport, _q(who)))
+    if ssh_ports is None:
+        L.append(OWN_PORTS)
     L += ['        counter comment "dropped: not open here"',
           "    }",
           "}",

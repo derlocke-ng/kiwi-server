@@ -374,17 +374,61 @@ class TestTheStep(unittest.TestCase):
         self.assertIn("warn no nft here, and nftables did not install", r.stdout)
         self.assertTrue(r.stdout.rstrip().endswith("done"))
 
-    def test_what_listens_and_stays_closed_is_said(self):
-        self.touch("listening", "\n".join([
-            'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
-            'tcp LISTEN 0 128 [::]:8123 [::]:* users:(("python3",pid=2,fd=3))',
-            'tcp LISTEN 0 128 127.0.0.1:631 0.0.0.0:* users:(("cupsd",pid=4,fd=3))',
-            'udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("conmon",pid=3,fd=3))',
-            'udp UNCONN 0 0 0.0.0.0%eth0:68 0.0.0.0:* users:(("dhclient",pid=5,fd=3))',
-            'udp UNCONN 0 0 *:5353 *:* users:(("avahi-daemon",pid=6,fd=3))', ""]))
+    LISTENING = [
+        'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+        'tcp LISTEN 0 128 [::]:8123 [::]:* users:(("python3",pid=2,fd=3))',
+        'tcp LISTEN 0 128 127.0.0.1:631 0.0.0.0:* users:(("cupsd",pid=4,fd=3))',
+        'tcp LISTEN 0 128 [::1]:631 [::]:* users:(("cupsd",pid=4,fd=4))',
+        'tcp LISTEN 0 128 [::ffff:127.0.0.1]:9000 *:* users:(("java",pid=9,fd=4))',
+        'tcp LISTEN 0 128 0.0.0.0:111 0.0.0.0:* users:(("rpcbind",pid=7,fd=3),("systemd",pid=1,fd=40))',
+        'udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("conmon",pid=3,fd=3))',
+        'udp UNCONN 0 0 0.0.0.0:51821 0.0.0.0:*',
+        'udp UNCONN 0 0 0.0.0.0:40123 0.0.0.0:* users:(("avahi-daemon",pid=6,fd=4))',
+        'udp UNCONN 0 0 0.0.0.0%eth0:68 0.0.0.0:* users:(("dhclient",pid=5,fd=3))',
+        'udp UNCONN 0 0 *:5353 *:* users:(("avahi-daemon",pid=6,fd=3))']
+
+    def test_what_listened_before_its_firewall_stays_open(self):
+        """A board a person adopted runs services of its own: the first apply with a firewall shuts none of them out.
+        Not among them: what listens for the machine itself only, WireGuard in the kernel, NFS's rpcbind, a container's
+        placeholder, a program's own questions."""
+        self.touch("listening", "\n".join(self.LISTENING + [""]))
         said = self.step(self.script())
+        self.assertEqual(self.read(baseline.OWN_PATH).split(), ["tcp:8123", "udp:5353"])
+        rules = self.read(baseline.NFT_PATH)
+        self.assertIn('        tcp dport 8123 accept comment "listened here before its firewall"\n', rules)
+        self.assertIn('        udp dport 5353 accept comment "listened here before its firewall"\n', rules)
+        self.assertLess(rules.index("udp dport 5353"), rules.index('counter comment "dropped'))
+        self.assertNotIn("OWN_PORTS", rules)
+        self.assertIn("say its firewall leaves open what listened here before it: tcp 8123, udp 5353", said)
+        self.assertFalse([x for x in said if x.startswith("warn ")], said)
+        # a service that only rests while an apply runs keeps its port: the list is made once, nothing is loaded again
+        self.touch("listening", "")
+        self.assertEqual([x for x in self.step(self.script()) if not x.startswith("systemctl is-")], [])
+
+    def test_what_comes_later_stays_closed_and_is_said(self):
+        self.step(self.script())
+        self.assertFalse(os.path.exists(self.root + baseline.OWN_PATH))
+        self.assertNotIn("OWN_PORTS", self.read(baseline.NFT_PATH))
+        self.touch("listening", "\n".join(self.LISTENING + [""]))
+        said = self.step(self.script(admin={"ssh_port": 2200}))        # (its rules change)
         self.assertIn("warn these listen here for the network, and its firewall keeps them closed: tcp 8123, udp 5353 "
-                      "(firewall: false opens the machine again)", said)
+                      "(switched off and on again, it leaves open what listens then)", said)
+        # off and on again: what listens now stays open
+        self.step(self.script(firewall=False))
+        self.step(self.script())
+        self.assertEqual(self.read(baseline.OWN_PATH).split(), ["tcp:8123", "udp:5353"])
+        # and off takes the list away with the rest
+        self.step(self.script(firewall=False))
+        self.assertFalse(os.path.exists(self.root + baseline.OWN_PATH))
+
+    def test_a_list_changed_by_hand_puts_nothing_else_into_the_rules(self):
+        self.step(self.script())
+        with open(self.root + baseline.OWN_PATH, "w") as f:
+            f.write("tcp:8123\nudp:5353 accept; drop\nnonsense\n")
+        self.step(self.script())
+        rules = self.read(baseline.NFT_PATH)
+        self.assertIn("tcp dport 8123 accept", rules)
+        self.assertNotIn("5353", rules)
 
 
 if __name__ == "__main__":

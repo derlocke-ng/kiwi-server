@@ -102,6 +102,14 @@ to stop the redirect, which the kernel sends first.
   machine open, as it was before this baseline.
 - Nothing in the step fails the role: an apply that worked stays one.
 
+The same goes for what else runs on the machine. When the firewall comes on, the
+step asks the machine what listens for the network and belongs to no module (a
+Home Assistant on an adopted board, say), writes it to
+`/etc/kiwi-server/firewall.own` and opens it. No apply shuts out a service that
+worked before it. Left out are addresses of the machine itself (127.0.0.1), the
+container runtimes' placeholders, WireGuard in the kernel, NFS's `rpcbind` and
+UDP ports from 32768 on, which programs use for their own questions.
+
 ## When it runs, and how to switch it off
 
 The step runs after every apply, the stack's steps alone too, and with the
@@ -113,10 +121,10 @@ another firewall manages the machine.
 
 ## Known gaps
 
-- A service of your own on an adopted board (a port that no module opens) is
-  closed. When the rules change, the apply names every port that listens on all
-  addresses and stays closed. `firewall: false` opens the machine again; a list of extra ports per
-  machine is not built.
+- A service of your own added after the firewall came on (a port that no module
+  opens) is closed. When the rules change, the apply names it. Off and on again
+  learns it; a list of extra ports per machine in the settings is not built.
+- A service that was stopped when the firewall came on is not on the list either.
 - Containers on a docker network of your own (`br-…`) reach the machine's
   services only through published ports.
 

@@ -79,9 +79,12 @@ connections from one address are limited to 20 a minute. A machine with the
   published ports, the gateway's LAN) stays with podman, docker and the apps.
 - `firewall: false` in the machine's settings switches it off. When firewalld or
   ufw runs on the machine, that firewall stays in charge.
-- A service of your own on the machine (on a board you adopted, say) is closed.
-  When the rules change, the apply names every port that listens and stays
-  closed.
+- A service of your own that already listened when the firewall came on (on a
+  board you adopted, say) stays open. The machine keeps the list in
+  `/etc/kiwi-server/firewall.own`.
+- A service you add later is closed. When the rules change, the apply names every
+  port that listens and stays closed. Switch *Firewall* off, apply, switch it on
+  and apply again: it then leaves open what listens at that time.
 
 The same machines get kernel settings of their own in
 `/etc/sysctl.d/60-kiwi-baseline.conf`: a loose reverse path filter, SYN cookies,

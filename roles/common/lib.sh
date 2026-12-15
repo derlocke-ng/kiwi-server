@@ -18,6 +18,10 @@ KS_STEP=starting
 ks_say()  { KS_STEP=$*; printf ':: %s\n' "$*"; }
 ks_warn() { printf 'warning: %s\n' "$*" >&2; }
 ks_die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+# an apply that did all it had to and finds something not up at its end: an exit of its own, so that who asked for an
+# update too goes on with it (a newer image may be what that container needs)
+KS_NOT_UP=76
+ks_not_up() { printf 'error: %s\n' "$*" >&2; exit "$KS_NOT_UP"; }
 ks_fail() { # EXIT LINE COMMAND — the ERR trap: say where it stopped and leave a marker status can show
     local rc=$1 line=$2 cmd=$3 fn=${FUNCNAME[1]:-main}
     # KS_STEP is the last thing ks_say announced, which may be an earlier step; the
@@ -1681,7 +1685,7 @@ ks_stack_verify() { # RESTARTED...   — the containers this apply restarted; "a
     return 0
 }
 ks_stack_verified() {
-    (( ! KS_VERIFY_FAILED )) || ks_die "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)"
+    (( ! KS_VERIFY_FAILED )) || ks_not_up "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)"
 }
 
 ks_or_missing() { # MESSAGE   — a step failed: with an image that could not be pulled that is expected, and the apply
@@ -2055,7 +2059,7 @@ ks_stack_apply() {
     # stack's files would otherwise come back empty, and nothing would start
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
     if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then
-        ks_die "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?"
+        ks_not_up "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?"
     fi
     ks_stack_verified
     ks_say "stack is up in $KS_STACK_DIR — manage it with: sudo kiwi-stack start|stop|update|status|verify|logs"

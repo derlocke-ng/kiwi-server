@@ -1,0 +1,17 @@
+[Unit]
+Description=Nextcloud's apps of its first start (sh3.home)
+Documentation=https://github.com/derlocke-ng/kiwi-server
+# podman: the containers are systemd units themselves; kiwi-stack.service starts their target
+After=kiwi-stack.service
+Wants=kiwi-stack.service
+
+[Service]
+# exec, not oneshot: boot does not wait for Nextcloud
+Type=exec
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /home/user/docker/kiwi/cloud-apps.sh
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -246,6 +246,14 @@ services:
   kn-sftp:
     image: docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557ec95cb7b4d3ac44a0274d8166475
     container_name: kn-sftp
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/22'
+      interval: 300s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     volumes:
     - /home/user/docker/kn-sftp/users.conf:/etc/sftp/users.conf:ro,z
     - /mnt/dl:/home/user/Downloads:z

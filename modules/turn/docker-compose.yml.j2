@@ -3,6 +3,13 @@ services:
   {{ container_prefix }}-turn:
     image: {{ image }}
     container_name: {{ container_prefix }}-turn
+    # does its port answer? (an image without bash counts as well)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/{{ port }}'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     # the host's own network: the relay ports are the host's, and its address is the one coturn tells the browsers
     network_mode: host
     command: "-c /etc/coturn/turnserver.conf"

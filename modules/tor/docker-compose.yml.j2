@@ -3,6 +3,14 @@ services:
   {{ container_prefix }}-tor:
     image: {{ image }}
     container_name: {{ container_prefix }}-tor
+{% set socks = vpn_ip if network_mode == 'vpn-server' and vpn_ip else '127.0.0.1' %}
+    # does its SOCKS port answer? (an image without bash counts as well)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/{{ socks }}/9050'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 {# Tor never leaves on a home line unless the owner chose it: a node, or a master at home, without a VPN client #}
 {% set home_line = (node_type != 'master' or at_home) and not has_vpn_client %}
 {% set via = network_mode or ('vpn-client' if node_type != 'master' and has_vpn_client else '') %}

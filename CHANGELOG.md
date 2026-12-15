@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **A new Nextcloud has its apps, whenever the app store answers** (kiwi-modules 0.185.0): it asks the store once, in its first minute.
+  When the store did not answer then, calendar, contacts, notes, tasks, Deck and Office were missing for good, and its push
+  service started anew every fifteen seconds. Its installation waits for the store now, and what is missing is fetched
+  later. An app its admin removed stays removed.
+- **An update arrives on a machine where something is down** (kiwi-stack 0.9.67): *Update network* ended before the new images as
+  soon as one container was not up, although a newer image may be what it needs. On the control node's own machine the job
+  said "ok", and no new release ever reached it.
+- Ten more containers say whether they are well (kiwi-modules 0.184.0): Tor, the relay for calls, SFTP, Tika, BTCPay with its Bitcoin
+  node and NBXplorer, the local AI and a linked network's DNS. An apply waits for them, and the pages show one that does not
+  answer.
+
 ## 2.367.0 — every machine keeps its time, backups paired in one step
 
 - **Every machine and every managed computer keeps its time.** A Debian or Armbian adopted as it runs may have no time

@@ -20,6 +20,11 @@ DNS=1.1.1.1
 Volume=/home/user/docker/kn-sftp/users.conf:/etc/sftp/users.conf:ro,z
 Volume=/mnt/dl:/home/user/Downloads:z
 PublishPort=2224:22
+HealthCmd="command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/22'"
+HealthInterval=300s
+HealthTimeout=10s
+HealthStartPeriod=60s
+HealthRetries=3
 LogDriver=journald
 
 [Service]

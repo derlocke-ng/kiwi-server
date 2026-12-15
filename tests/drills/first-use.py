@@ -388,7 +388,7 @@ def grow2():
     """The guide's "Add a second machine at home": lychee runs Debian already and is adopted. Backups both ways."""
     fresh("kiwi-lab-deb2", "10.79.0.21", "second")
     adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee")
-    save(T["node"], {"node.backup.servers": ["https://backup.%s.home" % T["node"], "https://backup.lychee.home"]})
+    say("%s backs up to lychee too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "lychee"]}))
     after()
     say("paste on lychee, from the phone:", ask("/", "paste.lychee.home"))
     keeps("lychee", T["node"])
@@ -401,7 +401,7 @@ def grow3():
     fresh("kiwi-lab-gateb", "192.168.122.251", "friend")
     adopted("192.168.122.251", "gateway", ["dns", "dhcp-relay", "reverse-proxy", "gateway", "backup-server"], "plum")
     save("plum", {"network.site": "friend"})
-    save(T["node"], {"node.backup.servers": ["https://backup.%s.home" % T["node"], "https://backup.plum.home"]})
+    say("%s backs up to plum too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "plum"]}))
     after()
     say("its backup server, from the phone (401: it asks for a login):", ask("/", "backup.plum.home"))
     keeps(T["node"])

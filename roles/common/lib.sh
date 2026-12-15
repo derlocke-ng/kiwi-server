@@ -108,7 +108,7 @@ ks_bundle_path() { # KEY -> path inside $KS_BUNDLE_DIR
     esac
 }
 ks_has_file() { # KEY
-    [[ -n ${KS_FILES[$1]:-} ]] && return 0
+    [[ -n ${KS_FILES[$1]+there} ]] && return 0
     [[ -n ${KS_BUNDLE_DIR:-} && -f $(ks_bundle_path "$1") ]]
 }
 ks_replace() { # TMP DEST   — TMP takes DEST's place, on the disk first: a power cut in the middle of
@@ -148,7 +148,8 @@ ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST w
 ks_file() { # KEY DEST [MODE] [OWNER]   — write a file the generator provided
     local key=$1 dest=$2 mode=${3:-0600} owner=${4:-root:root} src
     ks_parent_dir "$dest"
-    if [[ -n ${KS_FILES[$key]:-} ]]; then
+    if [[ -n ${KS_FILES[$key]+there} ]]; then
+        # (an empty file is a file: a backup server without clients yet has an empty htpasswd, and its role stopped here)
         printf '%s' "${KS_FILES[$key]}" | base64 -d > "$dest.tmp"
     elif [[ -n ${KS_BUNDLE_DIR:-} ]] && src=$(ks_bundle_path "$key") && [[ -f $src ]]; then
         [[ $src -ef $dest ]] && { rm -f "$dest.tmp" 2>/dev/null; return 0; }   # installing itself over itself
@@ -1254,7 +1255,7 @@ ks_stack_tls_reload() { # RESTARTED...   (the services this apply restarted)
 # the stack is written: every service goes on as it runs. (An nginx that refuses its config
 # does not start again, and every site of the machine is gone: 15 Nov 2026, a control node.)
 ks_fetch() { # KEY DEST   — the generator's file as a plain copy: nothing replaced, nothing counted
-    if [[ -n ${KS_FILES[$1]:-} ]]; then
+    if [[ -n ${KS_FILES[$1]+there} ]]; then
         printf '%s' "${KS_FILES[$1]}" | base64 -d > "$2"
     else
         cp -- "$(ks_bundle_path "$1")" "$2"

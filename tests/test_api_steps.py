@@ -38,6 +38,7 @@ LATER = {"hosts": [
     row("mango", phase="install", here=True),
     row("lime", phase="install", address="dhcp", on_done="reboot"),
     row("pear", phase="install", address="192.168.1.40", standby_of="lime"),
+    row("lychee", phase="build", target="debian", address="192.168.1.41/24"),         # it runs Debian: added to be adopted
 ]}
 SIZES = {"sorbet": 812 * MB, "lime": 1500 * MB + 1}
 
@@ -72,7 +73,7 @@ def page_actions(name, card):
     out = {}
     for m in re.finditer(r'<form([^>]*)>(.*?)</form>|<a [^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card, re.S):
         if m.group(3):
-            out[m.group(4)] = {"label": m.group(4), "href": m.group(3)}
+            out[m.group(4)] = {"label": m.group(4), "href": html.unescape(m.group(3))}
             continue
         tag, inner = m.group(1), m.group(2)
         label = re.search(r"<button[^>]*>([^<]+)</button>", inner).group(1)
@@ -201,10 +202,10 @@ class TestSteps(WebBase):
     def test_every_other_branch_as_the_page_has_it(self):
         self.login()
         steps, order, home = self.steps(LATER)
-        self.assertEqual(order, ["bad", "empty", "fig", "vps", "plain", "mango", "lime", "pear"])   # Home's: set up ones not
+        self.assertEqual(order, ["bad", "empty", "fig", "vps", "plain", "mango", "lime", "pear", "lychee"])   # Home's: set up ones not
         phases = {n: s["phase"] for n, s in steps.items()}
         self.assertEqual(phases, {"bad": "invalid", "empty": "bare", "fig": "enroll", "vps": "build", "plain": "build",
-                                  "mango": "install", "lime": "install", "pear": "install"})
+                                  "mango": "install", "lime": "install", "pear": "install", "lychee": "build"})
         self.assertEqual((steps["bad"]["title"], steps["bad"]["text"]),
                          ("Its settings are not complete", "fix the fleet file: bad: disk is not set"))
         self.assertEqual(steps["bad"]["actions"], [{"label": "Open its settings", "href": "/hosts/bad/settings"}])
@@ -217,6 +218,10 @@ class TestSteps(WebBase):
                                                     "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
         self.assertEqual(steps["plain"]["actions"], [{"label": "Make its install media", "job": {"action": "build", "hosts": ["plain"]}}])
         self.assertNotIn("provider", steps["plain"])
+        # one whose adoption did not work (a wrong password): once more, and never install media, which erase it
+        self.assertEqual((steps["lychee"]["title"], steps["lychee"]["actions"]), (
+            "It runs Debian already and is not adopted yet.",
+            [{"label": "Adopt it", "href": "/machines/add?kind=home&way=debian&address=192.168.1.41&name=lychee"}]))
         # the machine this page runs on: set up in place, and the page moves to its control name
         mango = steps["mango"]
         self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.mango.home"))

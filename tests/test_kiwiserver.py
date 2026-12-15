@@ -1244,6 +1244,13 @@ class TestAdopt(Base):
     def test_a_board_gets_its_fixed_address(self):
         """Seen on lime, 19 Nov 2026: flashed anew it came up on DHCP, since nothing wrote its address."""
         self.assertEqual(adoptmod.network_script(self.host(network={"dhcp": True})), "")
+        # no DNS server set: its router, on every system. Adopted without one, it resolved nothing once its network was
+        # configured anew, and pulled no image (the first-use walk, 15 Dec 2026)
+        plain = {"dhcp": False, "address": "192.168.1.31/24", "gateway": "192.168.1.1"}
+        self.assertIn("DNS=192.168.1.1", adoptmod.network_script(self.host(network=plain)))
+        self.assertEqual(self.host(network=plain).static_network()["dns"], ["192.168.1.1"])
+        self.assertEqual(self.host(network=dict(plain, dns=["1.1.1.1"])).static_network()["dns"], ["1.1.1.1"])
+        self.assertIn("\ndns=192.168.1.1;\n", coreos_t.nm_keyfile(self.host(network=plain)))
         h = self.host(network={"dhcp": False, "address": "192.168.2.64/16", "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
         on_image = adoptmod.script(h, lock_root=True)                  # an image's first start: at once
         self.assertIn("'Address=192.168.2.64/16' 'Gateway=192.168.2.1' DNS=9.9.9.9 'DHCP=no'", on_image)
@@ -1282,7 +1289,9 @@ class TestAdopt(Base):
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
                 mock.patch.object(adoptmod.remote, "run_ok", lambda tgt: True), \
-                mock.patch.dict(os.environ, {"KIWI_SERVER_BIN": os.path.join(ROOT, "bin", "kiwi-server")}):
+                mock.patch.dict(os.environ):
+            # as the control node starts Python, without the launcher: adopting by a password never worked from its page
+            os.environ.pop("KIWI_SERVER_BIN", None)
             adoptmod.run(h, "odroid@192.168.2.40", runner=runner, password="s3cret pass")
         self.assertEqual(seen["askpass"], "s3cret pass")
         self.assertFalse(os.path.exists(seen["dir"]))                     # gone with the run
@@ -9729,7 +9738,7 @@ class TestUnlock(Base):
     def test_a_static_coreos_host_gets_its_address_in_the_initramfs(self):
         h = self.coreos_host({"dhcp": False, "address": "192.168.2.70/16", "gateway": "192.168.2.1", "interface": "eno1"})
         bu = coreos_t.build_butane(h, "#!/bin/sh\n")
-        self.assertIn("ip=192.168.2.70::192.168.2.1:255.255.0.0::eno1:none", bu["kernel_arguments"]["should_exist"])
+        self.assertIn("ip=192.168.2.70::192.168.2.1:255.255.0.0::eno1:none:192.168.2.1", bu["kernel_arguments"]["should_exist"])
         h = self.coreos_host({"dhcp": False, "address": "192.168.2.70/16", "gateway": "192.168.2.1", "interface": "eno1",
                               "dns": ["9.9.9.9", "149.112.112.112", "1.1.1.1"]})
         bu = coreos_t.build_butane(h, "#!/bin/sh\n")          # that connection stays after the boot: it needs the DNS
@@ -9739,7 +9748,7 @@ class TestUnlock(Base):
     def test_a_static_coreos_host_need_not_name_its_card(self):
         h = self.coreos_host({"dhcp": False, "address": "192.168.2.70/16", "gateway": "192.168.2.1"})
         bu = coreos_t.build_butane(h, "#!/bin/sh\n")          # the setting is for the wired card, whichever it is
-        self.assertIn("ip=192.168.2.70::192.168.2.1:255.255.0.0:::none", bu["kernel_arguments"]["should_exist"])
+        self.assertIn("ip=192.168.2.70::192.168.2.1:255.255.0.0:::none:192.168.2.1", bu["kernel_arguments"]["should_exist"])
 
     def test_a_coreos_disk_gets_a_key_for_the_console_from_its_own_binding(self):
         h = self.coreos_host()
@@ -23386,6 +23395,14 @@ class TestFirstRunPage(StoreBase):
         self.c.publish(wait=True)
         first = pieces.read_sums(self.c.pieces_dir, name)
         self.assertTrue(first, os.listdir(self.c.run))
+        # the control node's own machine hears of new pieces only while no job runs: they may restart the page, and the
+        # job with it (the first-use walk, 15 Dec 2026: an adoption cut off halfway). Every other machine: at once
+        with mock.patch.object(self.c, "jobs", lambda *a: [{"state": "ok"}, {"state": "running"}]):
+            self.assertTrue(self.c.want(name))
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": name}):
+                self.assertIsNone(self.c.want(name))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": name}):
+            self.assertTrue(self.c.want(name))
         # no secret in the bundle: the compose file (every password in it) is in the secrets bundle only,
         # and the secrets bundle rests sealed
         plain = pieces.read(self.c.pieces_dir, name, "plain")

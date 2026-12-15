@@ -18,10 +18,11 @@ import io
 import os
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 
-from . import atrest, remote, unlock, util
+from . import atrest, config, remote, unlock, util
 from .targets import coreos, debian
 from .util import KiwiError
 
@@ -105,7 +106,7 @@ def network_script(host, now=False):
     net = host.cfg.get("network") or {}
     if net.get("dhcp", True) or not net.get("address") or not net.get("gateway"):
         return ""
-    dns = [str(d) for d in net.get("dns") or []]
+    dns = config.dns_servers(net)
     return _NETWORK % {
         # the card the fleet file names (network.interface: a board with two ports), else the one of
         # the default route
@@ -343,7 +344,13 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
         # nobody accepted like that is not taken over at all
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
                                      % (dest, dest, dest, atrest.PROBE)],
-                   input=bundle(host), env=env, stdout=subprocess.PIPE)
+                   input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if password is not None else None)
+        if password is not None and r.stderr:
+            sys.stderr.write(r.stderr.decode(errors="replace"))
+            if r.returncode != 0 and b"Permission denied" in r.stderr:
+                # (it said "could not copy the adopt files … a board flashed again": the password was wrong)
+                raise util.NamedError("login-refused", "%s: %s does not let %s in with this password. Is it the right one, and does its "
+                                      "SSH server take passwords for %s?" % (host.name, user[1], user[0], user[0]))
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))

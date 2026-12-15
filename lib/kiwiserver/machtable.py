@@ -41,6 +41,14 @@ MASTERS = "Masters"
 KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-cloud": "Node (Files and passwords)", "bare": "Bare machine"}
 
 
+
+def not_adopted(h):
+    """Is this row of `list --porcelain` a machine that runs Debian already and was added to be adopted, which has not
+    happened yet? No disk of ours to erase is named for it (setup.add_home_machine, as_is)."""
+    return (h.get("role") == "node" and h.get("target") == "debian" and not h.get("disk") and not h.get("provider")
+            and h.get("phase") in ("enroll", "build", "invalid") and str(h.get("address") or "dhcp") != "dhcp")
+
+
 def kind(role, standby_of=""):
     return ("Standby master of %s" % standby_of) if standby_of else KIND.get(role, role or "")
 

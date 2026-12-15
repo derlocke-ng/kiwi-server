@@ -83,6 +83,17 @@ that every machine is set up.
 
 A step that says a machine does not answer yet is no fault: wait a minute and press it again.
 
+On virtual machines with a fast connection it took about 25 minutes:
+
+| | |
+|---|---|
+| The starter stick, until the screen shows its setup code | 3 minutes |
+| The master's install media | 2 minutes |
+| The master installs itself | 4 minutes |
+| *Set it up* for the master | 5 minutes |
+| *Set it up* for the machine at home | 7 minutes |
+| Nextcloud, until it opens for the first time | 3 minutes more |
+
 ## Look at what you have
 
 1. *Logins* (`kiwi-server logins`) lists the address, user name and password of every service.
@@ -119,13 +130,14 @@ other.
 
 Later, add it from the network you have:
 
-1. **+**, *Machine* in Kiwi Server and on the control page, or `kiwi-server add ~/kiwi/fleet.yaml node --home`. Give
-   it a static IP address beside the first one's.
-2. Follow its setup steps, as for the first machine.
-3. In its settings, add the app `backup-server`.
-4. In the settings of the machine that keeps your files, add the app `backup` and name the new machine under
-   *Backup servers*, as `https://backup.lychee.home`. An entry that is there already stays: two backup servers are
-   better than one.
+1. **+**, *Machine* in Kiwi Server, in Kiwi and on the control page, or `kiwi-server add ~/kiwi/fleet.yaml node --home`
+   in a terminal. A machine that runs Debian already is adopted as it is, with the password of its login. Any other one
+   is installed from a USB stick. Give it a static IP address beside the first one's.
+2. Tick the apps *Backup* and *Backup server* with its other apps. Its own backups go to the backup server your network
+   has.
+3. Follow its setup steps, as for the first machine. An adopted one sets itself up at once, in a few minutes.
+4. In the settings of the first machine, under *Backup servers*, add the new one, as `https://backup.lychee.home`. An
+   entry that is there already stays: two backup servers are better than one.
 5. *Update network* brings both up to date.
 
 Both machines stand in the same home. A fire or a burglar takes both, so keep the outside provider, or go on with the
@@ -141,7 +153,8 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 2. In its settings, set *Site* to a name for that place, such as `friend`. kiwi-server then knows that it stands elsewhere.
 3. Install it at your home or at the other place. It needs nothing from the other router but a connection to the
    Internet: it opens the tunnel to the master itself.
-4. Add the app `backup-server` to it, and name it under *Backup servers* of the machine with your files, as in the part before.
+4. Tick the app *Backup server* for it, and name it under *Backup servers* of the machine with your files, as in the part
+   before.
 5. *Update network*, then look at *Recovery*: *Every machine with data keeps two copies of it, one of them elsewhere*.
 
 ## When something does not work
@@ -151,6 +164,7 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 | `kiwi.local` does not open | type the address from the machine's screen, with `https://` in front |
 | A machine *does not answer yet* | it may still start. Wait a minute, then press the step again |
 | *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
+| *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
 | A service does not open | is this device on the VPN? *Devices* shows when it was last connected |
 | A machine at home waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins |
 
@@ -158,6 +172,7 @@ More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](
 
 ## What was tried
 
-The questions and the networks of this guide were made and checked on 15 December 2026 without machines, in a terminal.
-The way over the starter stick was tried with a rented master on 15 November 2026 in a virtual machine. Not yet tried
-from start to end: this guide on real hardware, and the way over Kiwi on a phone.
+On 15 December 2026, on virtual machines: the first network from empty disks, over the starter stick, answered the way
+Kiwi answers, until *Recovery* said that there are no gaps. The backup at the outside provider came back unchanged, and
+the master came back by itself after a restart. Then a second machine at home, adopted as it ran Debian, with backups in
+both directions. Not yet tried from start to end: this guide on real hardware, and the machine at another place.

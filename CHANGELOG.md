@@ -30,6 +30,13 @@
 - **"This page opens on the VPN only"** is said in words instead of "403 Forbidden nginx" (kiwi-modules 0.181.0).
 - Containers of your own on a gateway (Portainer, `podman run`) reach the Internet (kiwi-modules 0.183.0): their answers
   went into the VPN. Devices at home go through the VPN as before.
+- **Adopting a machine that runs Debian works from the control page and Kiwi**: it stopped with "a password given once needs
+  the kiwi-server launcher", on every control node. A wrong password is said as that, and the same machine can be tried
+  again: its card offers *Adopt it*, not install media, which erase it.
+- **A machine with a static IP address always has a DNS server**: its router, when none is set. One added later had none
+  once its network was configured anew, and could not download its apps.
+- *Backup* ticked for a new machine uses the network's backup server by itself. The control node's own machine takes new
+  settings when no job runs: its restart cut a running job off.
 
 ## 2.365.0 — choose each machine's apps in the first run
 

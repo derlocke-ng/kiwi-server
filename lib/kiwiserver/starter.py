@@ -646,14 +646,17 @@ while :; do
 done
 """
 
+# only what is addressed to this machine: what its first containers ask of the Internet passes through here as well, and
+# every one of them got this page instead until the machine's set-up was through (no blocklist, no Nextcloud apps:
+# the first-use walk, 15 December 2026)
 PORT80_NFT = """# Kiwi Server starter: port 80 leads to the control page's redirect on 8740, port 443 to the page on 8743
 table inet kiwi_starter
 delete table inet kiwi_starter
 table inet kiwi_starter {
     chain prerouting {
         type nat hook prerouting priority dstnat; policy accept;
-        tcp dport 80 redirect to :8740
-        tcp dport 443 redirect to :8743
+        fib daddr type local tcp dport 80 redirect to :8740
+        fib daddr type local tcp dport 443 redirect to :8743
     }
     chain output {
         type nat hook output priority -100; policy accept;

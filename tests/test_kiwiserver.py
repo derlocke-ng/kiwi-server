@@ -1104,7 +1104,9 @@ print("\n".join(d.get("sigs", [])))
                 c.close()
         screen = open(starter.__file__).read()       # the stick's units and its screen, as written into its image
         self.assertIn("--listen 0.0.0.0:8740 --https 0.0.0.0:8743", screen)
-        self.assertIn("tcp dport 443 redirect to :8743", starter.PORT80_NFT)
+        # only what is addressed to the machine, in both chains: not what its containers ask of the Internet
+        self.assertEqual(starter.PORT80_NFT.count("fib daddr type local tcp dport 443 redirect to :8743"), 2)
+        self.assertEqual(starter.PORT80_NFT.count("redirect to"), starter.PORT80_NFT.count("fib daddr type local"))
         self.assertIn("Open https://kiwi.local or https://$addr", screen)
         self.assertIn("the SHA-256 fingerprint begins $fp", screen)
 

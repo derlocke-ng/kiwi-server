@@ -84,6 +84,10 @@ if [ -n "$bt" ] && mkdir -p /run/kiwi-server 2>/dev/null && [ -w /run/kiwi-serve
     echo "$bt" > /run/kiwi-server/btime
     if read -r at by < /run/kiwi-server/clock-back 2>/dev/null; then kv clock_back "$(( $(cut -d. -f1 /proc/uptime) - at )) $by"; fi
 fi
+# its runbook went back to the OS image before, and holds OS updates (runbook.py): since when (an age)
+if [ -s /var/lib/kiwi-server/runbook/os.hold ]; then
+    kv os_held "$(( $(date +%s) - $(cat /var/lib/kiwi-server/runbook/os.hold) ))"
+fi
 if [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; then
     kv reboot yes
     # since when, by its own clock against itself (an age, not a time): since this probe first saw it after the last
@@ -553,6 +557,8 @@ def parse(data, local_now=None):
         "memory": {"total": mem[0], "available": mem[1]} if len(mem) == 2 else {},
         "disks": list(disks.values()),
         "clock_synced": raw.get("clock") == "yes",
+        **({"os_held": int(local_now if local_now is not None else time.time()) - int(raw["os_held"])}     # when, by this computer's clock
+           if str(raw.get("os_held") or "").isdigit() else {}),
         # the clock was set back (when, by how many seconds); packets were cut into pieces (when, how many)
         "clock_back": _pair(raw.get("clock_back"), "by", local_now if local_now is not None else time.time()),
         "fragmented": _pair(raw.get("fragmented"), "count", local_now if local_now is not None else time.time()),
@@ -662,6 +668,8 @@ HINTS = {
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
+    "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
+               "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
@@ -902,6 +910,9 @@ def assess(f, quiet=(), now=None):
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
+    if f.get("os_held"):
+        problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
+                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held"))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits"))

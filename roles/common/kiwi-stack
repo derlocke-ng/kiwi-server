@@ -762,9 +762,9 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # Asked again for a minute: a restarted container's network is followed by the
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
-    local s down=() asleep=() up=() state tries=${KS_VERIFY_TRIES:-13}
+    local s down=() was=() asleep=() up=() state tries=${KS_VERIFY_TRIES:-13}
     while :; do
-        down=() asleep=() up=()
+        down=() was=() asleep=() up=()
         for s in $STACK_SERVICES; do
             # stopped while nobody uses it, woken by the first who does (a game server): not down
             if [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$s ]]; then
@@ -775,15 +775,17 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
             [[ " ${STACK_LEASED:-} " == *" $s "* ]] && continue
             if [[ $STACK_RUNTIME == podman ]]; then
                 state=$(systemctl is-active "$s.service" 2>/dev/null || true)
-                if [[ $state == active ]]; then up+=("$s"); else down+=("$s ($state)"); fi
+                if [[ $state == active ]]; then up+=("$s"); elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
             else
                 state=$(docker inspect -f '{{.State.Status}}' "$s" 2>/dev/null || echo missing)
-                if [[ $state == running ]]; then up+=("$s"); else down+=("$s ($state)"); fi
+                if [[ $state == running ]]; then up+=("$s"); elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
             fi
         done
         (( ${#down[@]} && --tries > 0 )) || break
         sleep 5
     done
+    # one that was between two of its restarts, or failed, when the apply began: named, and the apply goes on
+    if (( ${#was[@]} )); then printf 'not running, from before this apply: %s\n' "${was[@]}" >&2; fi
     if (( ${#down[@]} )); then
         printf 'not running: %s\n' "${down[@]}" >&2
         return 1
@@ -808,7 +810,9 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
         [[ -n $before ]] || sick=1
     done
     (( sick == 0 )) || return 1
-    if (( ${#asleep[@]} )); then
+    if (( ${#was[@]} )); then
+        echo "the others are running"
+    elif (( ${#asleep[@]} )); then
         local list
         list=$(printf '%s, ' "${asleep[@]}")
         echo "all ${STACK_SERVICES// /, } running, asleep until someone comes: ${list%, }"

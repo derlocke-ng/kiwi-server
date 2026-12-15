@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.364.0 — a guide to your first network, a firewall on Debian machines
 
 - **Your first network, a guide, and what a newcomer stumbled over** (backlog 113): the first-run setup has a preset for
   one machine that does both, files and gateway (`cloud-gateway`), and asks where backups go: another machine at home,

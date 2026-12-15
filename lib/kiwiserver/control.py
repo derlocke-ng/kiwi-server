@@ -3913,10 +3913,20 @@ class Control:
             raise KiwiError("Its login is a user name like root or odroid.")
         if not password:
             raise KiwiError("Its login's password: used once to put the network's SSH key on it, kept nowhere.")
-        made = self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
-                                accept_plain=accept_plain)
+        made = self._not_adopted_yet(ip, name) or self.add_machine(
+            preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch, accept_plain=accept_plain)
         self.audit(user, "a running Debian machine adopted", hosts=[made], address=ip)
         return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
+
+    def _not_adopted_yet(self, ip, name=""):
+        """The machine at this address that was added to be adopted and never was (a wrong password, say): its adoption
+        is tried again as it is. It was refused as "already a machine called …", and the only way on that its card
+        showed was install media, which erase it (the first-use walk, 15 Dec 2026)."""
+        from . import machtable
+        for h in (self.fleet_info(fresh=True) or {}).get("hosts") or []:
+            if machtable.not_adopted(h) and str(h.get("address") or "").split("/")[0] == ip and (name or "").strip().lower() in ("", h["name"]):
+                return h["name"]
+        return ""
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
                     board="", accept_plain=False):
@@ -4603,6 +4613,11 @@ class Control:
         (a bare machine, or none made yet). Asking also has them made anew when the network changed."""
         from . import pieces
         self.publish()
+        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") for j in self.jobs()):
+            # this node's own machine: what is new may restart this very container, and a job in it with it. It hears of
+            # it when the job is done (the first-use walk, 15 Dec 2026: a setting saved, then a machine added at once:
+            # its adoption was cut off halfway, and the job list was empty)
+            return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
         if not sums or not key:

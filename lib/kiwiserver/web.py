@@ -439,6 +439,8 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
 {% elif m.phase == "enroll" and not m.master_ready %}<p>Its turn comes when the master is set up.</p>
+{% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
+<div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt it</a></div>
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Give it its VPN</button></form>
@@ -877,11 +879,11 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Adopt</button></div></form>
 {% elif w.form == "debian" %}<form method="post" action="/machines/adopt" class="card">{{ tok }}<input type="hidden" name="kind" value="{{ kind }}">
-<label for="d_address">IP address{{ info("It keeps it as its static IP address.") }}</label><input id="d_address" name="address" placeholder="192.168.1.40" required>
+<label for="d_address">IP address{{ info("It keeps it as its static IP address.") }}</label><input id="d_address" name="address" placeholder="192.168.1.40" value="{{ given.address }}" required>
 <label for="d_login">User name</label><input id="d_login" name="login" value="root" autocomplete="off" required>
 <label for="d_password">Password{{ info("Used once to put the network's SSH key on it (and for sudo), kept nowhere.") }}</label><input id="d_password" name="password" type="password" autocomplete="new-password" required>
 {{ picker() }}
-<label for="d_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="d_name" name="name">
+<label for="d_name">Name{{ info("Empty: it is named after a fruit.") }}</label><input id="d_name" name="name" value="{{ given.name }}">
 <label for="d_gateway">Default gateway{{ info("The router of the LAN it is in now" ~ (" (filled in: your network's; change it for a machine elsewhere)" if router and router != "?" else "") ~ ".") }}</label>
 <input id="d_gateway" name="gateway" placeholder="192.168.1.1" value="{{ router if router and router != "?" else "" }}">
 <label class="check"><input type="checkbox" name="plain" value="1"><span>Disk not encrypted{{ info("Tick to accept it: its passwords and keys then rest on a disk that whoever takes it can read. Without the tick, a machine whose disk is not encrypted gets none of them and is not adopted.") }}</span></label>
@@ -3158,7 +3160,7 @@ def make_app(control: Control):
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
-                        "here": bool(h.get("here")), "moving": h["name"] in moving, "wol": bool(h.get("wol")),
+                        "here": bool(h.get("here")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid", "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
@@ -4342,6 +4344,7 @@ def make_app(control: Control):
         return page("add.html", request, "/machines", kinds=addflow.KINDS, ask=addflow.ASK, kind=kind,
                     kind_title=next((t for k, t, _x in addflow.KINDS if k == kind), ""), ways=addflow.ways(kind, lone, master),
                     w=w, error=q.get("error"), router=router, boards=addflow.BOARDS,
+                    given={"address": q.get("address") or "", "name": q.get("name") or ""},
                     part_groups=addflow.parts(schema.get("modules")), starts=addflow.starts(schema.get("roles")),
                     presets=setupmod.PRESETS, hosters={p.id: p.name for p in providersmod.PROVIDERS.values()},
                     groups=sorted(info.get("groups") or {}), default_group=info.get("default_group"),
@@ -6446,7 +6449,12 @@ def make_app(control: Control):
         return ("It sets itself up now. That takes about five minutes.",
                 "Then this page moves to https://control.%s. Open it there with the VPN on, and log in again." % m["hostname"], False)
 
-    env.globals.update(page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words)
+    def adopt_href(m):
+        """Add machine's form for a machine that runs Debian, with this one's name and address filled in."""
+        return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
+                                                          "name": m["name"]})
+
+    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -6474,6 +6482,10 @@ def make_app(control: Control):
             title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
         elif ph == "enroll" and not m["master_ready"]:
             title, text, acts = "Its turn comes when the master is set up.", "", []
+        elif m.get("adopts"):
+            title = "It runs Debian already and is not adopted yet."
+            text = "Adopt it with the password of its login. It keeps its system and its data."
+            acts = [{"label": "Adopt it", "href": adopt_href(m)}]
         elif ph == "enroll":
             title, text = "First it goes onto the network's VPN.", ""
             acts = [{"label": "Give it its VPN", "job": job("setup")}]

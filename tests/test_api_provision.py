@@ -319,6 +319,16 @@ class TestProvisionApi(StoreBase):
             self.assertNotIn(SECRET, " ".join(argv), action)
             self.assertIn("--password-stdin", argv, action)
         self.assertIn("--full", jobs["router"][0])
+        # a wrong password, say: the same machine once more. It was "already a machine called quince", and its card offered
+        # install media only, which erase it (the first-use walk, 15 Dec 2026)
+        self.c.fleet_info(fresh=True)
+        with contextlib.redirect_stderr(err):
+            st, again, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.32", "login": "odroid",
+                                                                       "password": SECRET, "name": "quince", "plain": True})
+        self.assertEqual((st, again["machine"]), (200, "quince"), again)
+        st, _out, _h = self.call("POST", "/api/machines/adopt", {"kind": "home", "address": "192.168.1.99", "login": "odroid",
+                                                                  "password": SECRET, "name": "quince"})
+        self.assertEqual(st, 409)                                           # the name at another address is another machine
         self.assertIn("odroid@192.168.1.3", " ".join(jobs["adopt-debian"][0]))
         for where, text in (("files", self.caught()), ("answers", json.dumps([made, board, routed])),
                             ("logs", seen.getvalue()), ("stderr", err.getvalue())):

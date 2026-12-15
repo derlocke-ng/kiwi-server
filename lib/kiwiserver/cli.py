@@ -7353,7 +7353,7 @@ def cmd_backups(args):
         return
     if rc != 0:
         raise util.Worded("%s: kiwi-stack exited with %d" % (h.name, rc),
-                          "%s: the restore did not finish there (exit code %d)" % (h.name, rc))
+                          "%s: the %s did not finish there (exit code %d)" % (h.name, "backup" if args.now or args.new else "restore", rc))
 
 
 def cmd_sshca(args):

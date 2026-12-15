@@ -22,7 +22,7 @@ import os
 import shlex
 import subprocess
 
-from .. import luks, util
+from .. import config, luks, util
 from ..util import KiwiError
 
 CONTAINER = "kiwi-armbian-build"
@@ -190,7 +190,7 @@ def customize(host):
         lines.append("echo 'extraargs=%s' >> /boot/armbianEnv.txt" % arg)
         # the system takes the same address from its first start, on that port (any Ethernet port
         # without one), before netplan's DHCP (10-netplan-*): no lease, no hunt for its address
-        dns = "".join("DNS=%s\\n" % d for d in (net.get("dns") or []))
+        dns = "".join("DNS=%s\\n" % d for d in config.dns_servers(net))
         unit = ("# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)\\n"
                 "[Match]\\nName=%s\\n\\n[Network]\\nAddress=%s\\nGateway=%s\\n%sDHCP=no\\n"
                 % (dev or "e*", iface, gw, dns))

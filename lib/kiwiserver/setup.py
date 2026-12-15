@@ -155,6 +155,16 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         modules = [str(m) for m in modules if m]
         if not alone(data) and "vpn-client" not in modules:
             modules = ["vpn-client"] + modules
+        if "backup" in modules:
+            # where its backups go: to the network's backup server (one with an offsite copy first), or to its own. Without,
+            # the machine got its VPN place and then failed: "node.backup.servers is required" (the first-use walk)
+            server = backup_server_of(data) or (name if "backup-server" in modules else "")
+            if not server and as_is:        # (installed later: its settings can name one until then; its card says so)
+                raise KiwiError("Backups need a backup server, and this network has none yet. Add the app Backup server to this "
+                                "machine or to another one first, or leave the app Backup out for now.")
+            if server:
+                more.insert(0, "      backup: { servers: [\"https://backup.%s.%s\"], restore_test: weekly }"
+                            % (server, (data.get("defaults") or {}).get("domain") or "home"))      # (under its `node:`)
     add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry, modules=modules)
     return name
 
@@ -188,6 +198,18 @@ def add_standby(path, address, name=""):
                         % (name, ip, master))
     util.write_text(path, text, 0o600)
     return name
+
+
+def backup_server_of(data):
+    """The machine a new one backs up to: a backup server of the network, one with an offsite copy before others."""
+    found = []
+    for n, h in (data.get("hosts") or {}).items():
+        node = (h or {}).get("node") if isinstance(h, dict) else None
+        if not isinstance(node, dict) or (h or {}).get("hostname") or (node.get("backup-server") or {}).get("backup_domain"):
+            continue                    # (a name of its own: its address is not backup.<name>.<domain>)
+        if "backup-server" in (node.get("modules") or (preset_modules(node["preset"]) if node.get("preset") in PRESETS else [])):
+            found.append((not (node.get("backup-server") or {}).get("offsite_url"), len(found), n))
+    return min(found)[2] if found else ""
 
 
 def ring_at_home(data):

@@ -443,6 +443,13 @@ def _sections(block, where):
     return out
 
 
+def dns_servers(net):
+    """The DNS servers of a machine with a static IP address: the ones set, else its router. Without one its own were
+    gone as soon as its network was configured anew: a machine added later with a fixed address pulled no image
+    (the first-use walk, 15 Dec 2026; only Debian's installer asked the router then)."""
+    return [str(d) for d in (net or {}).get("dns") or []] or ([str(net["gateway"])] if (net or {}).get("gateway") else [])
+
+
 class Host:
     """One resolved machine: defaults merged with its overrides, plus the
     values computed from them (hostname, password hash, assigned address)."""
@@ -527,7 +534,7 @@ class Host:
             "interface": n.get("interface") or "",
             "address": n.get("address"),
             "gateway": n.get("gateway"),
-            "dns": list(n.get("dns") or []),
+            "dns": dns_servers(n),
         }
 
     def provider(self):

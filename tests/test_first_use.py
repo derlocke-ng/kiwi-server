@@ -317,6 +317,26 @@ class FirstUse(unittest.TestCase):
                 with open(known) as f:
                     self.assertEqual(f.read(), text)
 
+    def test_a_machine_added_later_backs_up_to_the_networks_server(self):
+        """The app Backup ticked under Add machine: the machine got its VPN place and then failed, "node.backup.servers is
+        required". It backs up to the network's server now, or to its own; with none, Add says what is missing."""
+        from kiwiserver.util import KiwiError
+
+        def added(n, name, *apps):
+            setup.add_home_machine(self.path, "minimal", "192.168.1.%d" % n, name, "debian", modules=list(apps), as_is=True)
+            with open(self.path) as f:
+                return yaml.safe_load(f)["hosts"][name]["node"]
+        self.network(answers(("papaya", "cloud-gateway"), **OUTSIDE))
+        self.assertEqual(added(60, "lychee", "paste", "backup", "backup-server")["backup"],
+                         {"servers": ["https://backup.papaya.home"], "restore_test": "weekly"})
+        self.assertNotIn("backup", added(61, "fig", "paste"))
+        self.valid()
+        self.network(answers(("papaya", "cloud-gateway")))                  # a network without a backup server
+        with self.assertRaisesRegex(KiwiError, "this network has none yet. Add the app Backup server"):
+            added(60, "lychee", "paste", "backup")
+        self.assertEqual(added(60, "lychee", "paste", "backup", "backup-server")["backup"]["servers"], ["https://backup.lychee.home"])
+        self.valid()
+
     def test_what_the_backup_question_refuses(self):
         one = answers(("papaya", "cloud"))
         self.assertIn("second machine", setup.check(dict(one, backup="machine"))["backup"])

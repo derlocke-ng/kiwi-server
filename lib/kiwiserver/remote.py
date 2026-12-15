@@ -494,6 +494,18 @@ class Tunnel:
         return False
 
 
+def launcher():
+    """The kiwi-server launcher (bin/kiwi-server), or "". It names itself in KIWI_SERVER_BIN; the control node starts
+    Python without it, and no machine could be adopted from its page by its login's password (the first-use walk,
+    15 Dec 2026): there it lies beside the library, as in a checkout or an install."""
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))       # …/lib, or …/lib/kiwi-server (installed)
+    for path in (os.environ.get("KIWI_SERVER_BIN"), os.path.join(os.environ.get("KIWI_SERVER_HOME") or lib, "bin", "kiwi-server"),
+                 os.path.join(lib, "..", "bin", "kiwi-server"), os.path.join(lib, "..", "..", "bin", "kiwi-server")):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return os.path.abspath(path)
+    return ""
+
+
 def askpass_env(password, folder):
     """The environment for ssh with a password given once and no terminal (Add a machine: a machine's
     or a router's login): the password in a file of `folder` (in RAM, gone with it), read by the
@@ -501,8 +513,8 @@ def askpass_env(password, folder):
     secret = os.path.join(folder, "pw")
     with open(os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
         fh.write(password)
-    helper = os.environ.get("KIWI_SERVER_BIN") or ""
-    if not os.access(helper, os.X_OK):
+    helper = launcher()
+    if not helper:
         raise KiwiError("a password given once needs the kiwi-server launcher (KIWI_SERVER_BIN)")
     return dict(os.environ, SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force", KIWI_ASKPASS_FILE=secret,
                 DISPLAY=os.environ.get("DISPLAY") or ":0")

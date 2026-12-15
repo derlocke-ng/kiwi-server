@@ -4420,6 +4420,10 @@ def cmd_secrets(args):
 
 # on the machine, after an apply: the containers whose image is newer than the one they run
 UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-stack update; fi"
+# how an apply ends that did all it had to and found a container not up, or an image it could not pull (lib.sh's
+# ks_not_up). An update goes on then: a newer image may be what that container needs. Until 15 December 2026 one such
+# container kept every new image away from its machine, the control node's own among them, for as long as it stayed down
+NOT_UP = 76
 # the control node updating its own machine: the page it runs on is in this update. When the new control
 # image does not answer /healthz within five minutes, the one before is tagged back and started (podman's
 # units name the image by its tag). Nothing else is put back: the rest of the update stays
@@ -4739,9 +4743,11 @@ def self_apply(update=False, role=None):
     """What the control node's own machine runs to apply itself (SELF_APPLY). At its end, however it
     ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
     showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
-    body = ("{ " + (role or run_role()) + "; }" + (" && { " + UPDATE_OWN_GUARDED + "\n}" if update else "")
-            + " && { [ ! -x %s ] || %s; }" % (startermod.DONE, startermod.DONE))
-    return SELF_APPLY % shlex.quote("%s; rc=$?; systemctl start --no-block %s.service 2>/dev/null; exit $rc"
+    body = "{ " + (role or run_role()) + "; }; role=$?; [ $role = 0 ] || role=${rc:-$role}"
+    if update:
+        body += "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED)
+    body += "; [ $role != 0 ] || { [ ! -x %s ] || %s; role=$?; }" % (startermod.DONE, startermod.DONE)
+    return SELF_APPLY % shlex.quote("%s; systemctl start --no-block %s.service 2>/dev/null; exit $role"
                                     % (body, agentmod.UNIT))
 
 
@@ -4929,6 +4935,9 @@ def cmd_apply(args):
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
             rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
+            if rc == NOT_UP and update:
+                util.say("%s: newer container images into use: one may be what the container that is not up needs" % h.name)
+                remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix)
             if rc != 0:
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))

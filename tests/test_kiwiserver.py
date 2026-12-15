@@ -1582,6 +1582,31 @@ class TestAdopt(Base):
             self.assertEqual(did[-2:], ["role", "systemctl start --no-block kiwi-agent.service"])
         self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply())
 
+    def test_an_update_goes_on_when_only_a_container_is_not_up(self):
+        """The first-use walk (15 December 2026): one container of Nextcloud's was down, every "Update network" ended at the
+        control node's own machine before its update, and the job said ok: no new release ever reached it."""
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        for name, text in (("systemctl", '[ "$1" = is-active ] && exit 3\nexit 0\n'), ("systemd-run", 'shift 2\nexec "$@"\n')):
+            write(os.path.join(work, name), "#!/bin/bash\n" + text)
+            os.chmod(os.path.join(work, name), 0o755)
+        env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"])
+
+        def run(rc, update=True):
+            with mock.patch.object(cli, "UPDATE_OWN_GUARDED", "echo updated"):
+                r = subprocess.run(["bash", "-c", cli.self_apply(update, role="(exit %d); rc=$?; [ $rc = 0 ]" % rc)],
+                                   env=env, capture_output=True, text=True)
+            return r.returncode, r.stdout.split()
+        self.assertEqual(run(0), (0, ["updated"]))
+        self.assertEqual(run(cli.NOT_UP), (76, ["updated"]))        # and the unit still says that something is down
+        self.assertEqual(run(1), (1, []))
+        self.assertEqual(run(cli.NOT_UP, update=False), (76, []))
+        self.assertIn("KS_NOT_UP=%d\n" % cli.NOT_UP, util.read_text(os.path.join(ROOT, "roles", "common", "lib.sh")))
+        # another machine, over SSH: the same, and the job fails as before
+        src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
+        there = src[src.index("if rc == NOT_UP and update:"):]
+        self.assertLess(there.index("UPDATE_IMAGES"), there.index('raise KiwiError("the role script exited with'))
+
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
         work = os.path.join(self.tmp, "guard")
         os.makedirs(os.path.join(work, "bin"))
@@ -2931,7 +2956,7 @@ class TestModules(Base):
         self.assertIn("kn-nginx", b.dirs)
         self.assertIn("knnc-data", b.dirs)  # inside the stack dir: kept relative
         self.assertEqual(sorted(b.ports), ["443/tcp", "80/tcp"])   # Talk's TURN port only with talk: true
-        self.assertEqual(b.units, {})
+        self.assertEqual(list(b.units), ["kn-cloud-apps.service"])
         self.assertEqual([n for _ip, n in spec.dns_records][:2], ["sh3.kiwi", "cloud.sh3.kiwi"])
 
     def test_cloud_switches_and_docker_runtime(self):

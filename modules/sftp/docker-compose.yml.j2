@@ -3,6 +3,13 @@ services:
   {{ container_prefix }}-sftp:
     image: {{ image }}
     container_name: {{ container_prefix }}-sftp
+    # does its port answer? (an image without bash counts as well)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/22'"]
+      interval: 300s      # (each one is a line in its log)
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     volumes:
       # user:password:uid — a file (mode 0600), not the command line `docker inspect` shows
       - {{ docker_dir }}/{{ container_prefix }}-sftp/users.conf:/etc/sftp/users.conf:ro,z

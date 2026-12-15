@@ -152,6 +152,13 @@ services:
   {{ container_prefix }}-paperless-tika:
     image: {{ tika_image }}
     container_name: {{ container_prefix }}-paperless-tika
+    # does its port answer? (an image without bash counts as well)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/9998'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     networks:
       {{ network_name }}: {}
     restart: unless-stopped

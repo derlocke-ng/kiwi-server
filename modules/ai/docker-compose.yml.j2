@@ -4,6 +4,13 @@ services:
   {{ container_prefix }}-ai:
     image: {{ ai_image }}
     container_name: {{ container_prefix }}-ai
+    # does it answer? Its first start fetches a model, which takes as long as it takes: not unwell meanwhile
+    healthcheck:
+      test: ["CMD-SHELL", "command -v curl >/dev/null || exit 0; curl -fsS -m 8 -o /dev/null http://127.0.0.1:8000/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 1800s
     # Its models are named in models.ini: the first is loaded at the start, another with the request
     # that names it, one in memory at a time. Its tools, its agent mode, its MCP proxy and its
     # tunnel (--connect) stay off: nothing here asks for them, and nothing ever should.
@@ -54,6 +61,13 @@ services:
   {{ container_prefix }}-ai:
     image: {{ ai_image }}
     container_name: {{ container_prefix }}-ai
+    # does it answer? Its first start fetches a model, which takes as long as it takes: not unwell meanwhile
+    healthcheck:
+      test: ["CMD-SHELL", "command -v curl >/dev/null || exit 0; curl -fsS -m 8 -o /dev/null http://127.0.0.1:8000/"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 1800s
     # Studio alone, not the image's launcher: that one starts JupyterLab too (code as root in
     # the container) and cannot switch Studio's tools off. No Cloudflare tunnel, ever, not even
     # when its page's "Remote access" asks. The initial password only while none is stored:

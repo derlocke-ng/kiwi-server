@@ -8,3 +8,12 @@ if [ "$(id -u)" = 0 ] && [ "$(stat -c %u /var/www/html/config 2>/dev/null)" = 0 
         rm -f /var/www/html/version.php "${NEXTCLOUD_DATA_DIR:-/mnt/ncdata}/install.failed"
     fi
 fi
+# A new Nextcloud fetches its apps (calendar, contacts, Office ...) once, in its first minute, and the machine's own way
+# out may be just coming up then: the installation waits for the app store, two minutes at most (kn-cloud-apps.service
+# fetches what is still missing afterwards).
+if [ "$0" = /start.sh ] && [ ! -s /var/www/html/config/config.php ]; then
+    for _ in $(seq 1 24); do
+        curl -fsSL -m 10 -r 0-0 -o /dev/null https://apps.nextcloud.com/api/v1/apps.json 2>/dev/null && break
+        sleep 5
+    done
+fi

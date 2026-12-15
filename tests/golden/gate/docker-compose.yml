@@ -142,6 +142,14 @@ services:
   km-tor:
     image: docker.io/dockurr/tor:0.4.9.18
     container_name: km-tor
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/10.8.0.1/9050'
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     network_mode: service:km-vpn-server
     restart: unless-stopped
     labels:

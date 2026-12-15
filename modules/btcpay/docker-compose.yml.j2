@@ -29,6 +29,13 @@ services:
   {{ container_prefix }}-btcpay-bitcoind:
     image: {{ bitcoin_image }}
     container_name: {{ container_prefix }}-btcpay-bitcoind
+    # does it take questions? Also while it still fetches the chain (an image without bash counts as well)
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/43782'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
     network_mode: "{{ net }}"
     depends_on:
       - {{ container_prefix }}-vpn-client
@@ -51,6 +58,12 @@ services:
   {{ container_prefix }}-btcpay-nbxplorer:
     image: {{ nbxplorer_image }}
     container_name: {{ container_prefix }}-btcpay-nbxplorer
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/32838'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
     network_mode: "{{ net }}"
     depends_on:
       - {{ container_prefix }}-btcpay-db
@@ -72,6 +85,12 @@ services:
   {{ container_prefix }}-btcpay:
     image: {{ image }}
     container_name: {{ container_prefix }}-btcpay
+    healthcheck:
+      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/49392'"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
     network_mode: "{{ net }}"
     depends_on:
       - {{ container_prefix }}-btcpay-nbxplorer

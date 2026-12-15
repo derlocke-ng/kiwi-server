@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **An apply outlives its connection** (backlog 69): it runs as a unit of its own on the machine. When it restarts the VPN it was asked
+  over, or the line drops, it goes on, and the one who asked finds it again and shows the rest. Before, the role
+  stopped at its next line of output, wherever it was.
+- **Fedora CoreOS reboots for updates only while its Tang servers answer** (backlog 70), as every other machine does: with Tang
+  servers its updates are staged by rpm-ostree and started by its maintenance window's own timer, not by Zincati.
+- A Fedora CoreOS or uCore machine that stood alone first and got its Tang servers later reboots in its maintenance window
+  again. It kept the mark "opens with its LUKS password only", and its OS updates waited for a person for good.
+
 ## 2.368.0 — a first Nextcloud with all its apps, updates that always arrive
 
 - **The first machine's apps reach the Internet from their first second**: until its set-up was through, the starter stick's page

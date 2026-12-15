@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.366.0 — a first network that works from start to finish
 
 - **The download of the starter stick always works**: for some minutes after every release the newest one had no stick yet,
   and the link in the docs answered 404. A release is the latest one only when its stick is there.

@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: gateway
   title: Gateway (policy routing)
+  summary: "Leads everything at home into the VPN"
   version: 1.2.0
   description: "Policy routing on the machine: LAN hosts that use this machine as their default gateway leave through the VPN client, or with the mesh app through the machine's own WireGuard to each master; they can reach the VPN but not the container network"
   category: network

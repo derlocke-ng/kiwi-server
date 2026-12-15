@@ -208,6 +208,7 @@ class Module:
         self.meta = meta
         self.title = str(m.get("title") or self.name)
         self.description = str(m.get("description") or "")
+        self.summary = str(m.get("summary") or "")         # what it does for a person, in a line of a list to pick from
         self.category = str(m.get("category") or "")
         self.version = str(m.get("version") or "")
         types = m.get("node_types")
@@ -341,7 +342,7 @@ class Module:
         return out
 
     def as_dict(self):
-        return {"name": self.name, "title": self.title, "description": self.description,
+        return {"name": self.name, "title": self.title, "summary": self.summary, "description": self.description,
                 "category": self.category, "node_types": self.node_types, "requires": self.requires,
                 "optional": self.optional, "settings": [s.as_dict() for s in self.settings],
                 "logins": [x.as_dict() for x in self.logins], "source": self.source, "pages": self.pages, "accounts": self.accounts, "sites": self.sites()}

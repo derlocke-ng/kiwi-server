@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: xmpp
   title: XMPP (ejabberd)
+  summary: "Your own messenger, with groups and calls"
   version: 2.0.2
   description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. People make their own account in an XMPP app or on a page, after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity

@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: fail2ban
   title: fail2ban
+  summary: "Locks out addresses that guess passwords"
   version: 1.0.1
   description: "Bans addresses that keep failing to log in over SSH, and slows down any one address that opens SSH connections too fast; on a master with public services also scanners and bad requests there. fail2ban runs on the machine's network and reads sshd's log, which a small systemd unit copies out of the journal, and nginx's."
   category: security

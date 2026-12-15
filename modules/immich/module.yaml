@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: immich
   title: Photos (Immich)
+  summary: "Photos and videos from your phones"
   version: 1.3.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity

@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
+  summary: "Torrents and downloads, through the VPN only"
   version: 1.3.0
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage

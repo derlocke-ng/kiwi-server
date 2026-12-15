@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: btcpay
   title: BTCPay Server
+  summary: "Take Bitcoin payments, with a shop page"
   version: 1.1.0
   description: "BTCPay Server: take Bitcoin payments yourself, with its own Bitcoin node, invoices, a point-of-sale page as a shop. At pay.<hostname> for the VPN; with the onion app, an onion service for strangers. The Bitcoin node talks to the world through the VPN, not through the machine's own line"
   category: productivity

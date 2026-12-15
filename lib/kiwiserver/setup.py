@@ -37,7 +37,11 @@ PRESETS = {         # what a machine at home does, in the words the wizard shows
 
 
 GATEWAYS = ("gateway", "cloud-gateway")      # the presets that lead a home into the VPN: they need a master
-KEEPERS = ("cloud", "cloud-gateway")         # the presets that keep a person's files: what the first run backs up
+# apps that keep nobody's files: a machine with another one is what the first run backs up
+PLUMBING = ("vpn-client", "vpn-server", "dns", "dhcp-relay", "reverse-proxy", "gateway", "mesh", "vip", "cache", "netboot",
+            "tang", "tor", "turn", "onion", "control", "fail2ban", "authenticator", "portainer", "backup", "backup-server")
+NEED_MASTER = ("gateway", "mesh", "turn", "onion", "tor", "btcpay", "downloader", "hub", "xmpp")      # apps that go through the VPN
+ASKED = ("backup",)         # an app the first run has a question of its own for (its backup server comes with the answer)
 
 
 def store_keys_default():
@@ -563,11 +567,43 @@ def suggest(subnet, n, gateway=""):
     return "%s/%d" % (addr, net.prefixlen) if addr in net else ""
 
 
+def apps_catalogue():
+    """The apps a machine at home may run, for the first run's picker: ([{category, apps: [{name, title, text}]}],
+    [{preset, title, apps}]), as Add machine has them (addflow.parts, addflow.starts)."""
+    from kiwimodules import modules as modmod
+    from . import addflow, roles as rolesmod
+    ms = modmod.discover()
+    mods = [{"name": n, "title": m.title, "description": m.description, "category": m.category, "node_types": m.node_types}
+            for n, m in ((n, ms.get(n)) for n in ms.names())]
+    groups = [{"category": g, "apps": [x for x in xs if x["name"] not in ASKED]} for g, xs in addflow.parts(mods)]
+    starts = addflow.starts([{"name": "node", "presets": rolesmod.discover()["node"].presets}])
+    return [g for g in groups if g["apps"]], [{"preset": k, "title": PRESETS.get(k, t), "apps": ms_} for k, t, ms_ in starts]
+
+
+def apps_of(n):
+    """The apps a person ticked for a machine of the answers, or None: the preset's."""
+    v = n.get("apps")
+    if v is None or v == "":
+        return None
+    return list(dict.fromkeys(x for x in (re.split(r"[\s,]+", v) if isinstance(v, str) else [str(x) for x in v]) if x))
+
+
+def machine_modules(n):
+    """What a machine of the answers runs, its VPN client with it."""
+    apps = apps_of(n)
+    return preset_modules(n.get("preset") or "cloud") if apps is None else ["vpn-client"] + [x for x in apps if x != "vpn-client"]
+
+
+def _keeps_files(n):
+    return any(x not in PLUMBING for x in machine_modules(n))
+
+
 def questions(found=None):
     """The steps of a new fleet: what the terminal asks and what the app shows. A question
     marked `advanced` has an answer that works; it is asked only on request (`init --all`,
     the app's More settings). `check()` says what is wrong with an answer."""
     found = found or detect()
+    groups, starts = apps_catalogue()
     have_lan = bool(found["subnet"] and found["gateway"])
     keys = [{"value": "generate", "label": "Make a new SSH key for this network (recommended)"}]
     if found["ssh_key"]:
@@ -661,6 +697,8 @@ def questions(found=None):
              "none": "Without a machine at home you get the VPN and the DNS server (Pi-hole), and no place for your files yet.",
              "fields": [{"id": "preset", "label": "Preset", "type": "choice", "default": "cloud",
                          "options": [{"value": k, "label": v} for k, v in PRESETS.items()]},
+                        {"id": "apps", "label": "Apps", "type": "apps", "preset": "preset", "groups": groups, "starts": starts,
+                         "help": "The preset's, and what else it runs. You can change them later too."},
                         {"id": "address", "label": "Static IP address", "default_from": "suggest",
                          "help": "A static IP address in your home network. The one suggested does not answer right now, "
                                  "so it looks free. Empty: your router gives it one."},
@@ -750,7 +788,11 @@ def check(a):
         for i, n in enumerate(a.get("nodes") or []):
             if not n.get("address"):
                 bad["nodes.%d.address" % i] = "Without a master, each machine needs its static IP address at home."
-            if n.get("preset") in GATEWAYS:
+            apps = [x for x in apps_of(n) or [] if x in NEED_MASTER]
+            if apps:
+                bad["nodes.%d.apps" % i] = "%s need%s the VPN, which comes with a master: untick %s for now." % (
+                    " and ".join([", ".join(apps[:-1])] * (len(apps) > 1) + apps[-1:]), "s" if len(apps) == 1 else "", "it" if len(apps) == 1 else "them")
+            elif apps_of(n) is None and n.get("preset") in GATEWAYS:
                 bad["nodes.%d.preset" % i] = ("A gateway node leads your home into the VPN and out through it: it comes "
                                               "with a master. Take Files and passwords for now.")
     elif master_problem(addr):
@@ -811,6 +853,13 @@ def check(a):
         names.append(name)
         if n.get("preset", "cloud") not in PRESETS:
             bad["nodes.%d.preset" % i] = "%s is not one of %s." % (n.get("preset"), ", ".join(PRESETS))
+        elif apps_of(n) is not None:
+            known = {x["name"] for g in apps_catalogue()[0] for x in g["apps"]} | {"vpn-client"}
+            odd = [x for x in apps_of(n) if x not in known]
+            if odd:
+                bad["nodes.%d.apps" % i] = "%s is no app a machine at home can run here." % ", ".join(odd)
+            elif not apps_of(n):
+                bad["nodes.%d.apps" % i] = "Tick one app at least, or take the preset VPN only."
         if n.get("address"):
             try:
                 iface = ipaddress.ip_interface(str(n["address"]) if "/" in str(n["address"]) or net is None
@@ -876,7 +925,7 @@ def _back_up(a, hosts, domain):
     if (a.get("backup") or "later") == "later":
         return
     nodes = [n["name"] for n in a.get("nodes") or []]
-    keep = [n["name"] for n in a.get("nodes") or [] if (n.get("preset") or "cloud") in KEEPERS] or nodes[:1]
+    keep = [n["name"] for n in a.get("nodes") or [] if _keeps_files(n)] or nodes[:1]
     rest = [n for n in nodes if n not in keep]
 
     def give(name, part, settings):
@@ -977,11 +1026,16 @@ def make(answers, fleet_dir):
         name = n["name"]
         node = {"preset": n.get("preset") or "cloud",
                 "vpn-client": {"wireguard_config": "secrets/%s.%s.conf" % (name, domain)}}
+        if sorted(machine_modules(n)) != sorted(preset_modules(node["preset"])):       # other apps than its preset's
+            node["modules"] = machine_modules(n)
         if alone:       # no VPN: its home address stands in, and the first machine answers for the names
             del node["vpn-client"]
             node["vpn"] = False
+            if node.get("modules"):
+                node["modules"] = [x for x in node["modules"] if x != "vpn-client"]
             if not [x for x in hosts.values() if "dns" in x["node"].get("modules", [])]:
-                node["modules"] = ["dns"] + [x for x in preset_modules(node["preset"]) if x not in ("vpn-client", "dns")]
+                node["modules"] = ["dns"] + [x for x in node.get("modules") or preset_modules(node["preset"])
+                                             if x not in ("vpn-client", "dns")]
         h = {"role": "node", "target": n.get("target") or "ucore", "disk": n.get("disk") or "auto", "node": node}
         if n.get("address"):
             address = str(n["address"]) if "/" in str(n["address"]) else "%s/%d" % (n["address"], prefix)
@@ -1021,6 +1075,9 @@ def make(answers, fleet_dir):
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}
     _back_up(a, hosts, domain)
+    for h in hosts.values():        # (ticked, and given anyway: once)
+        if h["role"] == "node" and h["node"].get("modules"):
+            h["node"]["modules"] = list(dict.fromkeys(h["node"]["modules"]))
     return {"defaults": defaults, "hosts": hosts}, made
 
 
@@ -1109,7 +1166,20 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
         if q.get("help"):
             show(_wrap(q["help"], "   "))
         while True:
-            if kind == "choice":
+            if kind == "apps":
+                base = next((s["apps"] for s in q["starts"] if s["preset"] == values.get(q["preset"])), [])
+                show(_wrap("Now: %s." % (", ".join(base) or "none"), "   "))
+                got = read("More apps, by name (? lists them, -NAME leaves one out, Enter: as it is): ").strip()
+                if got == "?":
+                    for g in q["groups"]:
+                        show("   %s" % g["category"])
+                        for x in g["apps"]:
+                            show(_wrap("%s: %s" % (x["name"], x["title"]), "     "))
+                    continue
+                words = [w for w in re.split(r"[\s,]+", got) if w]
+                out = {w[1:] for w in words if w.startswith("-")}
+                value = [x for x in dict.fromkeys(base + [w for w in words if not w.startswith("-")]) if x not in out] if words else None
+            elif kind == "choice":
                 opts = q["options"]
                 for n, o in enumerate(opts, 1):
                     show("   %d) %s" % (n, o["label"]))

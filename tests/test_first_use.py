@@ -107,6 +107,56 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(rc, 0, said)
         self.assertNotIn("no disk:", said)
 
+    def test_a_machine_runs_the_apps_that_were_ticked(self):
+        """The owner, 15 Dec 2026: "why can't we choose more apps?" Every app of the picker makes a network that
+        validates, one at a time and all together; the preset's own list is written as the preset alone."""
+        groups, starts = setup.apps_catalogue()
+        names = [x["name"] for g in groups for x in g["apps"]]
+        self.assertIn("immich", names)
+        self.assertNotIn("vpn-client", names)       # every machine has it
+        self.assertNotIn("backup", names)           # asked by the question about backups
+        a = answers(("papaya", "cloud"), backup="later")
+        a["nodes"][0]["apps"] = names
+        data = self.network(a)
+        mods = data["hosts"]["papaya"]["node"]["modules"]
+        self.assertEqual(len(mods), len(set(mods)))             # tang, control: ticked and given anyway
+        self.assertEqual(set(mods), set(names) | {"vpn-client"})
+        self.valid()
+        a["nodes"][0]["apps"] = next(s["apps"] for s in starts if s["preset"] == "cloud")
+        data, _made = setup.make(a, self.tmp)
+        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "tang"])
+        # photos on a gateway are files too: they are what is backed up
+        a = answers(("papaya", "gateway"), ("lychee", "minimal"), backup="machine")
+        a["nodes"][0]["apps"] = ["reverse-proxy", "gateway", "dns", "immich"]
+        data = self.network(a)
+        self.assertEqual(data["hosts"]["papaya"]["node"]["backup"]["servers"], ["https://backup.lychee.home"])
+        self.valid()
+
+    def test_apps_without_a_master_and_names_that_are_none(self):
+        a = answers(("papaya", "cloud"), master_where="none")
+        a["nodes"][0]["apps"] = ["cloud", "gateway", "xmpp", "tor"]
+        self.assertEqual(setup.check(a)["nodes.0.apps"],
+                         "gateway, xmpp and tor need the VPN, which comes with a master: untick them for now.")
+        a["nodes"][0]["apps"] = ["reverse-proxy", "cloud", "immich"]
+        self.assertEqual(setup.check(a), {})
+        self.network(a)
+        self.valid()
+        a = answers(("papaya", "cloud"))
+        a["nodes"][0]["apps"] = ["cloud", "castle"]
+        self.assertIn("castle is no app", setup.check(a)["nodes.0.apps"])
+        a["nodes"][0]["apps"] = []
+        self.assertIn("Tick one app", setup.check(a)["nodes.0.apps"])
+
+    def test_the_terminal_takes_more_apps_by_name(self):
+        typed = iter(["2", "203.0.113.7", "2", "", "1", "?", "immich git -portainer", "", "", ""])
+        found = {"subnet": "192.168.1.0/24", "gateway": "192.168.1.1", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8",
+                 "addresses": ["192.168.1.31"], "ssh_key": "", "this": ""}
+        said = []
+        a = setup.ask(found, read=lambda prompt: next(typed), show=said.append)
+        self.assertEqual(a["nodes"][0]["apps"], ["reverse-proxy", "cloud", "vault", "immich", "git"])
+        self.assertIn("Now: reverse-proxy, cloud, vault, portainer.", " ".join("\n".join(said).split()))
+        self.assertIn("immich: ", "\n".join(said))
+
     def test_the_phone_is_asked_what_the_first_machine_does(self):
         """Kiwi draws no fields of a machine: GET /api/setup of a machine from the starter stick asks it as a question
         of its own, and takes its answer (the app's session, 15 Dec 2026)."""
@@ -141,6 +191,31 @@ class FirstUse(unittest.TestCase):
                     urllib.request.urlopen(req)
                 with e.exception as err:
                     return json.load(err)["wrong"]
+            self.assertNotIn("this_apps", qs)           # (an older Kiwi would draw it as a text field)
+            with urllib.request.urlopen(url + "?apps=1") as r:
+                got = json.load(r)
+            home = next(st for st in got["steps"] if st["id"] == "home")["questions"]
+            self.assertEqual([(q["id"], q["type"]) for q in home[:2]], [("this_preset", "choice"), ("this_apps", "apps")])
+            self.assertEqual(home[1]["preset"], "this_preset")
+            self.assertEqual([p["preset"] for p in got["presets"]], list(rolesmod.discover()["node"].presets))
+            self.assertIn("immich", [x["name"] for g in got["apps"] for x in g["apps"]])
+            self.assertIn("castle is no app", post({"this_apps": ["cloud", "castle"]})["this_apps"])
+            self.assertIn("A list of apps", post({"this_apps": "cloud"})["this_apps"])
+            self.assertIn("untick it", post({"this_apps": ["cloud", "gateway"], "master_where": "none"})["this_apps"])
+
+            def code(value):
+                req = urllib.request.Request(url + "/code", data=json.dumps({"code": value}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.load(r)
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, json.load(e)
+            self.assertEqual(code(c.setup_code()), (200, {"ok": True}))
+            status, wrong = code("nope")
+            self.assertEqual(status, 400)
+            self.assertIn("not the setup code", wrong["wrong"]["code"])
             self.assertIn("with a master", post({"this_preset": "cloud-gateway", "master_where": "none"})["this_preset"])
             self.assertIn("One of cloud", post({"this_preset": "castle"})["this_preset"])
             wrong = post({"this_preset": "cloud-gateway", "master_where": "vps", "master_address": "203.0.113.7", "exit": "direct"})

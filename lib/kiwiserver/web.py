@@ -507,11 +507,16 @@ the one you wrote down when the network was made.</p><p class="muted">Or in the 
 network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
-{% macro field(q, name, value, err) %}{% if q.type == "choice" and q.options | length == 1 %}
+{% macro field(q, name, value, err, preset="") %}{% if q.type == "choice" and q.options | length == 1 %}
 <input type="hidden" name="{{ name }}" value="{{ q.options[0].value }}">{% else %}<div class="q"{% if q.when %} data-when="{{ q.when }}"{% endif %}>
-<label for="f-{{ name }}">{{ q.label }}</label>
+<label{% if q.type != "apps" %} for="f-{{ name }}"{% endif %}>{{ q.label }}</label>
 {% if q.help %}<p class="muted" style="margin:0 0 4px">{{ q.help }}</p>{% endif %}
-{% if q.type == "choice" %}<select id="f-{{ name }}" name="{{ name }}">{% for o in q.options %}
+{% if q.type == "apps" %}{% set start = (q.starts | selectattr("preset", "equalto", preset) | list or [{"apps": []}])[0].apps %}
+<input type="hidden" class="apps-from" name="{{ name }}_from" value="{{ preset }}">
+<div class="partpick" data-starts="{{ q.starts | tojson | forceescape }}">{% for g in q.groups %}<fieldset><legend>{{ g.category }}</legend>
+{% for x in g.apps %}<label title="{{ x.title }}{% if x.text %}: {{ x.text }}{% endif %}"><input type="checkbox" name="{{ name }}" value="{{ x.name }}"
+{%- if x.name in (start if value is string or value is none else value) %} checked{% endif %}><span class="part">{{ x.name }}</span></label>{% endfor %}</fieldset>{% endfor %}</div>
+{% elif q.type == "choice" %}<select id="f-{{ name }}" name="{{ name }}">{% for o in q.options %}
 <option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
 {% else %}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}"{% if q.secret %} type="password" autocomplete="off"{% endif %}>{% endif %}
 {% if err %}<p class="bad">{{ err }}</p>{% endif %}</div>{% endif %}{% endmacro %}
@@ -570,7 +575,7 @@ The password of the page you had before stops working.</p>
 {% if not m.this %}<button type="button" class="drop">Remove</button>{% endif %}</div>
 {% if m.this %}<p class="muted">Becomes your first node as it is, at {{ m.address }}.</p>
 <input type="hidden" name="nodes.{{ i }}.address" value="{{ m.address }}">{% endif %}
-{% for f in q.fields if not f.advanced and not (m.this and f.id == "address") %}{{ field(f, "nodes.%d.%s" % (i, f.id), m.get(f.id, ""), errors.get("nodes.%d.%s" % (i, f.id))) }}{% endfor %}
+{% for f in q.fields if not f.advanced and not (m.this and f.id == "address") %}{{ field(f, "nodes.%d.%s" % (i, f.id), m.get(f.id, ""), errors.get("nodes.%d.%s" % (i, f.id)), m.get("preset") or "cloud") }}{% endfor %}
 <details><summary>More settings</summary>
 {% for f in q.fields if f.advanced and not (m.this and f.id in ("target", "disk")) %}{{ field(f, "nodes.%d.%s" % (i, f.id), m.get(f.id, ""), errors.get("nodes.%d.%s" % (i, f.id))) }}{% endfor %}
 </details></div>{% endfor %}</div>
@@ -579,7 +584,7 @@ The password of the page you had before stops working.</p>
 <div class="actions"><button type="button" id="add">{{ q.add }}</button></div>
 <template id="machine"><div class="card machine"><div class="row"><strong>Node</strong>
 <button type="button" class="drop">Remove</button></div>
-{% for f in q.fields if not f.advanced %}{{ field(f, "nodes.N." + f.id, blank.get(f.id, ""), None) }}{% endfor %}
+{% for f in q.fields if not f.advanced %}{{ field(f, "nodes.N." + f.id, blank.get(f.id, ""), None, blank.get("preset") or "cloud") }}{% endfor %}
 <details><summary>More settings</summary>
 {% for f in q.fields if f.advanced %}{{ field(f, "nodes.N." + f.id, blank.get(f.id, ""), None) }}{% endfor %}
 </details></div></template>{% endfor %}
@@ -616,7 +621,7 @@ the secret store after every reboot of this machine.</p>
       card.querySelectorAll("[name]").forEach(function (e) {
         e.name = e.name.replace(/^nodes\\.[^.]+\\./, "nodes." + i + ".");
         e.id = "f-" + e.name; });
-      card.querySelectorAll("label").forEach(function (l) { l.htmlFor = "f-" + l.htmlFor.replace(/^f-/, "").replace(/^nodes\\.[^.]+\\./, "nodes." + i + "."); });
+      card.querySelectorAll("label[for]").forEach(function (l) { l.htmlFor = "f-" + l.htmlFor.replace(/^f-/, "").replace(/^nodes\\.[^.]+\\./, "nodes." + i + "."); });
     });
   }
   document.getElementById("add").addEventListener("click", function () {
@@ -631,6 +636,13 @@ the secret store after every reboot of this machine.</p>
     if (e.target.classList.contains("drop")) { e.target.closest(".machine").remove(); number(); shown(); }
   });
   document.addEventListener("change", shown);
+  document.addEventListener("change", function (e) {                // another preset: its apps are ticked
+    if (!/\\.preset$/.test(e.target.name || "")) return;
+    var pick = e.target.closest(".machine").querySelector(".partpick");
+    var start = JSON.parse(pick.dataset.starts).filter(function (s) { return s.preset === e.target.value; })[0] || {apps: []};
+    pick.querySelectorAll("input").forEach(function (b) { b.checked = start.apps.indexOf(b.value) >= 0; });
+    pick.parentNode.querySelector(".apps-from").value = e.target.value;
+  });
   document.querySelectorAll(".lookup").forEach(function (box) {      // sign in at the hoster, pick the server
     var go = box.querySelector(".hoster-go"), say = box.querySelector(".hoster-say"), list = box.querySelector(".hoster-list");
     var code = box.querySelector("#h-code"), main = document.getElementById("code"), names = JSON.parse(box.dataset.names || "{}");
@@ -3509,7 +3521,14 @@ def make_app(control: Control):
             if key.startswith("nodes."):
                 _n, i, field = key.split(".", 2)
                 if i.isdigit():
-                    nodes.setdefault(int(i), {})[field] = str(value).strip()
+                    nodes.setdefault(int(i), {})[field] = value if isinstance(value, list) else str(value).strip()
+        for n in nodes.values():
+            # the ticks count only when they were made from the preset that is chosen (without JavaScript another
+            # preset leaves the first one's ticks), and a machine with none ticked sends none
+            if n.pop("apps_from", None) == (n.get("preset") or "cloud"):
+                n.setdefault("apps", [])
+            else:
+                n.pop("apps", None)
         given = {k: v for k, v in form.items() if not k.startswith("nodes.")}
         return first_run_answers(given, [nodes[i] for i in sorted(nodes)], bool(form.get("hoster")))
 
@@ -3613,6 +3632,11 @@ def make_app(control: Control):
                     wrong[k] = "One of %s." % ", ".join(setupmod.PRESETS)
                 elif "nodes" not in raw and nodes:
                     nodes[0]["preset"] = v
+            elif k == "this_apps":
+                if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                    wrong[k] = "A list of apps, by their module names."
+                elif "nodes" not in raw and nodes:
+                    nodes[0]["apps"] = v
             elif k not in qs:
                 wrong[k] = "There is no such question."
             elif qs[k].get("type") == "machines":
@@ -3624,6 +3648,11 @@ def make_app(control: Control):
                     for f, x in m.items():
                         if f not in fields:
                             wrong["nodes.%d.%s" % (i, f)] = "There is no such field."
+                        elif f == "apps" and x is not None:
+                            if isinstance(x, list) and all(isinstance(y, str) for y in x):
+                                node[f] = x
+                            else:
+                                wrong["nodes.%d.%s" % (i, f)] = "A list of apps, by their module names."
                         elif x is not None and text(x) is None:
                             wrong["nodes.%d.%s" % (i, f)] = "A text."
                         elif x is not None:
@@ -3644,11 +3673,15 @@ def make_app(control: Control):
             return closed
         from . import setup as setupmod
         found, steps, first = first_run_questions(request.headers.get("host", ""))
+        picker = next(f for st in steps for q in st["questions"] if q.get("type") == "machines" for f in q["fields"] if f["type"] == "apps")
+        with_apps = request.query_params.get("apps") == "1"         # (a Kiwi before 0.1.275 would draw it as a text field)
         for st in steps if first else []:
             # Kiwi draws no machines' fields: what this machine does is a question of its own there, and with one
             # machine there is no other to back up to (its session, 15 Dec 2026)
             if st["id"] == "home":
-                st["questions"] = [dict(THIS_PRESET, options=[{"value": k, "label": v} for k, v in setupmod.PRESETS.items()])] + st["questions"]
+                st["questions"] = [dict(THIS_PRESET, options=[{"value": k, "label": v} for k, v in setupmod.PRESETS.items()])] + (
+                    [{"id": "this_apps", "label": picker["label"], "type": "apps", "preset": THIS_PRESET["id"], "help": picker["help"]}]
+                    if with_apps else []) + st["questions"]
             for q in st["questions"]:
                 if q["id"] == "backup":
                     q["options"] = [o for o in q["options"] if o["value"] != "machine"]
@@ -3657,6 +3690,7 @@ def make_app(control: Control):
                              "code_state": {"locked_until": int(math.ceil(until))} if until else "waiting",
                              "starter": os.environ.get("KIWI_STARTER") == "1",
                              "this_machine": first[0] if first else None,
+                             **({"apps": picker["groups"], "presets": picker["starts"]} if with_apps else {}),
                              "free": {"addresses": found.get("addresses") or [], "names": list(setupmod.NODES)}},
                             headers={"Cache-Control": "no-store"})
 
@@ -3686,8 +3720,9 @@ def make_app(control: Control):
         if not wrong:
             answers = await run_in_threadpool(first_run_answers, given, nodes, bool(hoster))
             wrong.update(setupmod.check(answers))
-            if first and "nodes.0.preset" in wrong and "nodes" not in (body.get("answers") or {}):
-                wrong[THIS_PRESET["id"]] = wrong["nodes.0.preset"]      # said at the question Kiwi asked
+            for mine, his in (("nodes.0.preset", THIS_PRESET["id"]), ("nodes.0.apps", "this_apps")):
+                if first and mine in wrong and "nodes" not in (body.get("answers") or {}):
+                    wrong[his] = wrong[mine]        # said at the question Kiwi asked
         pw = body.get("password") if isinstance(body.get("password"), str) else ""
         if len(pw.strip()) < MIN_PASSWORD:
             wrong["password"] = "The password needs %d characters at least." % MIN_PASSWORD
@@ -3742,6 +3777,29 @@ def make_app(control: Control):
             "Then log in on the control page with the password.")
         return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "error": error},
                             headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/setup/code")
+    async def api_setup_code(request: Request):
+        """{code} -> {ok: true}: is it the setup code? Kiwi asks on its first page, before all the questions. A wrong one
+        (400) counts as at the end: five, and the address waits (429)."""
+        closed = first_run_closed()
+        if closed:
+            return closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON only"}, status_code=415)
+        body = await api_body(request) or {}
+        who = address(request)
+        until = control.setup_code_locked(who)
+        if until:
+            return code_waits(until)
+        if not control.setup_code_ok(str(body.get("code") or ""), who):
+            await asyncio.sleep(1)
+            until = control.setup_code_locked(who)
+            if until:
+                return code_waits(until, wrong=True)
+            why = "That is not the setup code. After five wrong tries, wait ten minutes."
+            return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/setup/hoster")
     async def api_setup_hoster(request: Request):
@@ -3830,7 +3888,9 @@ def make_app(control: Control):
         if not control.fresh():
             return login_page()
         from . import setup as setupmod
-        form = dict(await request.form())
+        sent = await request.form()
+        form = dict(sent)
+        form.update({k: [str(v) for v in sent.getlist(k)] for k in form if re.fullmatch(r"nodes\.\d+\.apps", k)})
         answers = await run_in_threadpool(setup_answers, form)
         shown = dict(answers, code=form.get("code", ""))
         errors = setupmod.check(answers)

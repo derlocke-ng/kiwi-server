@@ -5773,7 +5773,7 @@ class SetupWizard(Adw.Dialog):
                 f["default"] = name
             elif f.get("default_from") == "suggest":
                 f["default"] = free[0] if free else ""
-            row = self.row_for(f, into=fields)
+            row = self.apps_row(f, fields) if f.get("type") == "apps" else self.row_for(f, into=fields)
             (more if f.get("advanced") else exp).add_row(row)
             fields["_row_" + f["id"]] = (row, f.get("when"))
         exp.add_row(more)
@@ -5793,6 +5793,36 @@ class SetupWizard(Adw.Dialog):
         self.none_note.set_visible(False)
         g.add(exp)
         self.update_when()
+
+    def apps_row(self, f, fields):
+        """What a machine runs: the apps its preset brings are on, a switch for each other one, by its category. Read as a
+        list, or None while they are the preset's."""
+        row = Adw.ExpanderRow(title=f["label"], use_markup=False)
+        switches = {}
+        for g in f.get("groups") or []:
+            for x in g["apps"]:
+                r = Adw.SwitchRow(title=x["name"], subtitle="%s · %s" % (g["category"], x["title"]), use_markup=False)
+                switches[x["name"]] = r
+                row.add_row(r)
+        starts = {s["preset"]: s["apps"] for s in f.get("starts") or []}
+
+        def ticked():
+            return [n for n, r in switches.items() if r.get_active()]
+
+        def said(*_):
+            row.set_subtitle(", ".join(ticked()) or "none")
+
+        def start(*_):
+            on = starts.get(fields[f["preset"]]()) or []
+            for n, r in switches.items():
+                r.set_active(n in on)
+            said()
+        for r in switches.values():
+            r.connect("notify::active", said)
+        fields["_row_" + f["preset"]][0].connect("notify::selected", start)
+        start()
+        fields[f["id"]] = lambda: None if sorted(ticked()) == sorted(starts.get(fields[f["preset"]]()) or []) else ticked()
+        return row
 
     def update_when(self):
         """Show a question only while its `when` holds (key == 'value')."""

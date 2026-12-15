@@ -197,7 +197,7 @@ os_image() {    # booted|rollback: the checksum of that OS image, or nothing
 }
 os_up() {       # the containers that run and are not unhealthy, and those that rest by somebody's will
     podman ps --format '{{.Names}} {{.Status}}' 2>/dev/null | awk '$2 == "Up" && !/unhealthy/ { print $1 }'
-    ls "$held" /run/kiwi-stack/sleeping 2>/dev/null | grep -v ':$' || true
+    find "$held" /run/kiwi-stack/sleeping -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
 }
 update_failed() {   # AFTER TRIES: apps that ran before the restart into a new OS image and do not run in it: back to the one before
     local after=$1 tries=$2 cur known='' seen=0 back up gone n i

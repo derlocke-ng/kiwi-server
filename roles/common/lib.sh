@@ -1730,6 +1730,48 @@ ks_stack_install_cli() {
     ks_file kiwi-stack-lib /usr/local/lib/kiwi-stack/lib.sh 0644
 }
 
+ks_time_unit() { # the running service that keeps this machine's clock right: its unit, or nothing
+    local u
+    for u in chronyd chrony systemd-timesyncd ntpsec ntp openntpd; do
+        if systemctl is-active -q "$u.service" 2>/dev/null; then echo "$u.service"; return 0; fi
+    done
+    return 0
+}
+
+ks_time_service() {
+    # Every machine keeps its time. A Debian or Armbian adopted as it runs may have nothing that does (a server was
+    # 23 minutes ahead after half a year, 15 Dec 2026), and the steps below only told a service that was there whom
+    # to ask. One that is there and off is switched on; a masked one was switched off on purpose and stays so.
+    local u state
+    [[ -z $(ks_time_unit) ]] || return 0
+    for u in chronyd.service chrony.service systemd-timesyncd.service; do
+        systemctl cat "$u" >/dev/null 2>&1 || continue
+        state=$(systemctl is-enabled "$u" 2>/dev/null || true)
+        if [[ $state == masked* ]]; then ks_say "time: $u is masked on this machine: left as it is"; return 0; fi
+        ks_say "time: $u was off: on from now on"
+        ks_enable --now "$u" || ks_warn "time: $u did not start: the clock of this machine is not kept right"
+        ks_time_first; return 0
+    done
+    ks_is_debian || { ks_warn "time: nothing on this machine keeps its clock right"; return 0; }
+    ks_say "time: nothing kept this machine's clock right: systemd-timesyncd does from now on"
+    # (in a subshell: an apt that does not work ends the role otherwise, and the stack matters more)
+    if ! (ks_apt systemd-timesyncd) || ! ks_enable --now systemd-timesyncd.service; then
+        ks_warn "time: systemd-timesyncd could not be installed: the clock of this machine is not kept right"; return 0
+    fi
+    ks_time_first
+}
+
+ks_time_first() {
+    # the clock right before the tunnel opens: WireGuard refuses a machine whose clock is set back after its first
+    # handshake, until the old time has passed. Half a minute at most
+    local n
+    for (( n = ${KS_TIME_WAIT:-30}; n > 0; n-- )); do
+        [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) != yes ]] || return 0
+        sleep 1
+    done
+    ks_say "time: not synchronized yet: going on"
+}
+
 ks_time_sync_at_boot() {
     # WireGuard ignores a handshake older than the newest it has seen from that peer, so a
     # tunnel opened before NTP steps a fast clock back shuts the machine out until real time
@@ -1768,9 +1810,13 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
     # it. timesyncd takes its fallbacks only when no server is named, so the pool is named after ours.
     local conf=/etc/systemd/timesyncd.conf.d/50-kiwi.conf begin="# kiwi-server: begin" end="# kiwi-server: end"
     local servers=("${KS_STACK_NTP[@]+"${KS_STACK_NTP[@]}"}") changed=""     # a bundle from before has none
-    if systemctl is-active -q chronyd.service 2>/dev/null || systemctl is-enabled -q chronyd.service 2>/dev/null; then
-        local f=/etc/chrony.conf lines="" old=""
+    if systemctl is-active -q chronyd.service 2>/dev/null || systemctl is-enabled -q chronyd.service 2>/dev/null ||
+            systemctl is-active -q chrony.service 2>/dev/null; then
+        # Fedora's file, or Debian's (looked for in Fedora's place only, a Debian with chrony never asked the network's)
+        local f=${KS_CHRONY_CONF:-/etc/chrony.conf} unit=chronyd.service lines="" old=""
+        [[ -f $f ]] || f=${KS_CHRONY_CONF_DEBIAN:-/etc/chrony/chrony.conf}
         [[ -f $f ]] || return 0
+        systemctl cat "$unit" >/dev/null 2>&1 || unit=chrony.service
         if [[ ${#servers[@]} -gt 0 ]]; then
             lines=$(printf '%s\n' "$begin (the network's time servers first, the pool below stays)"; printf 'server %s iburst prefer\n' "${servers[@]}"; printf '%s\n' "$end")
         fi
@@ -1781,7 +1827,7 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
             { if [[ -n $lines ]]; then printf '%s\n' "$lines"; fi; sed "/^$begin/,/^$end/d" "$f"; } > "$f.kiwi"
             chmod --reference="$f" "$f.kiwi" 2>/dev/null || chmod 0644 "$f.kiwi"
             ks_replace "$f.kiwi" "$f"
-            systemctl restart chronyd.service 2>/dev/null || true
+            systemctl restart "$unit" 2>/dev/null || true
             changed=chrony
         fi
     elif systemctl cat systemd-timesyncd.service >/dev/null 2>&1; then
@@ -1938,7 +1984,7 @@ ks_stack_apply() {
     fi
     ks_took "the user and the container runtime"
     for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_stack_install_cli \
-                ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_vlans ks_time_sync_at_boot ks_time_servers; do
+                ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done
     if [[ ${#KS_STACK_PORTS[@]} -gt 0 ]]; then

@@ -170,6 +170,10 @@ public pool stays behind them, so a machine keeps its time when one of them
 is unreachable. Anything else on the LAN can ask it too, and gets it with DHCP where
 Pi-hole is the DHCP server. `dns.ntp: false` switches a Pi-hole's time server off.
 
+A machine without a time service gets one with its first apply (systemd-timesyncd on Debian and Armbian). A managed
+computer's is switched on when it is off; a computer of your own only says on *Devices* when its clock is not
+synchronised, or so far off that its reports are refused.
+
 ### Certificates of the network's own CA
 
 Every machine's services carry a certificate from the network's CA (`secrets/ca`,

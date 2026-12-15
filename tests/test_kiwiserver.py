@@ -13001,12 +13001,12 @@ class TestAppDoc(unittest.TestCase):
         """docs/design/two-masters.md: the app's line for a person's computer says what the page's table says, the
         master its agent says carries its Internet now; with one master nothing of it."""
         import ast
-        from kiwiserver import machtable
+        from kiwiserver import clientagent as clientagentmod, machtable
         src = util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui"))
         cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "DeviceDialog")
         node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "computer_line")
         node.decorator_list = []
-        ns = {"machtable": machtable}
+        ns = {"machtable": machtable, "clientagent": clientagentmod}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
         report = {"state": "on", "facts": {"os": "Bluefin", "vpn": [{"link": "kiwi-home"}], "exit": "b"}}
         two = [{"name": "gate", "mesh": "10.8.0.0/16"}, {"name": "gate-b", "mesh": "10.9.0.0/16"}]

@@ -219,7 +219,8 @@ class LinkedNetworksPageWordsTest(StoreBase):
 
     def linked(self):
         """A network with a master and a node, kiwi2 linked by its link file (which brings no CA)."""
-        self.network()
+        if not self.cookie:         # (made once: a second /setup on a network that is there is a login page)
+            self.network()
         status, body, _c = self.page("/federation/card", {"card": link.their_card(), "csrf": self.csrf()})
         self.assertEqual(status, 200, body)
         hosts = self.c.fleet_info(fresh=True)["hosts"]

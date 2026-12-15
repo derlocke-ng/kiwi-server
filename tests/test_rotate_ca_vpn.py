@@ -447,7 +447,7 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         self.assertEqual(told["agent"], 3)
 
     def test_the_desktop_agent_says_its_ca_and_the_keys_of_its_connections(self):
-        self.assertEqual(clientagent.VERSION, rotate.DESK_SAYS)
+        self.assertGreaterEqual(clientagent.VERSION, rotate.DESK_SAYS)
         st, d = os.path.join(self.t, "st"), os.path.join(self.t, "agent")
         write(os.path.join(d, "ca.pem"), self.both)
         kf = os.path.join(self.t, "kiwi-home.nmconnection")

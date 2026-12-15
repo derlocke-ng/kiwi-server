@@ -45,6 +45,22 @@ rules_del() {
     iptables -t nat -D POSTROUTING -o "$BRIDGE" -j MASQUERADE 2>/dev/null || true   # the rule of earlier versions
     ip route flush table 128 2>/dev/null || true
     while ip rule del iif "$PUB_IFACE" table 128 2>/dev/null; do :; done
+    while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
+    iptables -t mangle -D PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" 2>/dev/null || true
+}
+
+# Answers to what this machine opened itself: they come in on the LAN card too, and table 128 sent them into the VPN.
+# A container on any network but the stack's (a person's own in Portainer, plain podman run) never got one. They look
+# at the machine's own networks first; what is in none of them still goes by table 128. Added after that table's
+# rule, which puts it before it.
+REPLY=0x4b000000/0xff000000
+replies_rule() {
+    while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
+    ip rule add iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
+}
+replies_mark() {
+    iptables -t mangle -C PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" 2>/dev/null ||
+        iptables -t mangle -I PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" || true
 }
 
 case "${1:-start}" in
@@ -61,7 +77,11 @@ case "${1:-start}" in
         while sleep 30; do
             if ! ip rule show | grep -q "iif $PUB_IFACE lookup 128"; then
                 ip rule add iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
+                replies_rule
+            elif ! ip rule show | grep "iif $PUB_IFACE" | grep -q "lookup main suppress"; then
+                replies_rule
             fi
+            replies_mark
             if ! ip route show table 128 2>/dev/null | grep -q "^default via $CONTAINER_IP "; then
                 ip route replace table 128 default via "$CONTAINER_IP" && echo "[kiwi-gw] the route through the VPN client was gone: put back"
             fi
@@ -105,6 +125,8 @@ fi
 ip rule add iif "$PUB_IFACE" table 128
 ip route add table 128 default via "$CONTAINER_IP"
 ip route add table 128 throw "$DOCKER_SUBNET"
+replies_rule
+replies_mark
 # LAN clients: no access to the docker network, mesh allowed, internet through the tunnel.
 # -I puts a rule on top, so the last one inserted is checked first: the DROP goes last.
 iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT

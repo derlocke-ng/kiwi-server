@@ -28,6 +28,8 @@
   a server with a host certificate. What helper containers print (the outside account's password in a form that can be
   read back, accounts' reset links and client secrets) no longer lands in the machine's journal.
 - **"This page opens on the VPN only"** is said in words instead of "403 Forbidden nginx" (kiwi-modules 0.181.0).
+- Containers of your own on a gateway (Portainer, `podman run`) reach the Internet (kiwi-modules 0.183.0): their answers
+  went into the VPN. Devices at home go through the VPN as before.
 
 ## 2.365.0 — choose each machine's apps in the first run
 

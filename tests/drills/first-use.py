@@ -4,22 +4,23 @@
 media the first one makes, a WireGuard client outside as the phone, an SFTP account as the outside provider for the
 backups. Everything goes the way Kiwi goes (its API), each step timed.
 
-    tests/drills/first-use.py up | network CODE | rest | down       (rest: master, phone, home, check; each also by itself)
+    tests/drills/first-use.py up | network CODE | rest | down      (rest: master, phone, home, check, safe; each by itself too)
 
 Needs on the VM host (VMHOST, default sh3): the lab's network and router, `gate` (Debian, 192.168.122.250), and the
 starter stick as $D/kiwi-starter.iso (from the newest release, checked with its SHA256SUMS). Wipes only its own two VMs
-(kiwi-fu-home, kiwi-fu-master). Two of them at once, 8 GB together. The lab's router answers for the master's name and
-keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real machines.
-Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
+(kiwi-fu-home, kiwi-fu-master). Two of them at once, 8 GB together. The rented server keeps its address, as a real one
+does: a live DHCP entry for its card in libvirt's default network, gone with that network's next start. The lab's
+router keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real
+machines. Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
 """
-import base64, http.client, json, os, re, secrets, socket, ssl, subprocess, sys, time
+import base64, http.client, io, json, os, re, secrets, socket, ssl, subprocess, sys, tarfile, time
 
 VMHOST = os.environ.get("VMHOST", "sh3")
 D = "/mnt/nvme_2tb/share/virt/kiwi-firstuse"
 S = os.path.join(os.environ["XDG_RUNTIME_DIR"], "kiwi-fu")
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
-NAME, GATE, PORT = "vpn.kiwi-lab.example.org", "192.168.122.250", 19443
+MASTER, GATE, PORT = "192.168.122.40", "192.168.122.250", 19443
 HOME_MAC, MASTER_MAC = "52:54:00:fa:10:01", "52:54:00:fa:10:02"
 V = "virsh -c qemu:///system"
 os.makedirs(S, mode=0o700, exist_ok=True)
@@ -141,6 +142,8 @@ def up():
     lab("router", "uci -q delete dhcp.@dnsmasq[0].server; uci set dhcp.@dnsmasq[0].noresolv=1; for d in home internal kiwi; do "
         "uci add_list dhcp.@dnsmasq[0].server=/$d/; done; uci add_list dhcp.@dnsmasq[0].server=1.1.1.1; uci commit dhcp; "
         "/etc/init.d/dnsmasq restart")
+    on("%s net-update default delete ip-dhcp-host \"<host mac='%s'/>\" --live; %s net-update default add ip-dhcp-host "
+       "\"<host mac='%s' ip='%s'/>\" --live" % (V, MASTER_MAC, V, MASTER_MAC, MASTER))
     say(on("""for n in kiwi-fu-home kiwi-fu-master; do %(V)s destroy $n; %(V)s undefine $n --nvram --tpm; done >/dev/null 2>&1
         rm -f %(D)s/home.qcow2 %(D)s/master.qcow2 %(D)s/master.iso
         virt-install --connect qemu:///system --name kiwi-fu-home --memory 6144 --vcpus 4 --cpu host-passthrough --boot uefi \
@@ -174,7 +177,7 @@ def network(code):
         "systemctl reload ssh" % b)
     s, r = call("POST", "/api/setup", {"code": code, "password": T["page"], "controller": {"name": "phone", "key": pub}, "answers": {
         "timezone": "Europe/Berlin", "keyboard": "de", "locale": "de_DE.UTF-8", "lan_subnet": "10.79.0.0/24", "lan_gateway": "10.79.0.1",
-        "master_where": "vps", "master_address": NAME, "master_name": "sorbet", "exit": "direct", "this_preset": "cloud-gateway",
+        "master_where": "vps", "master_address": MASTER, "master_name": "sorbet", "exit": "direct", "this_preset": "cloud-gateway",
         "this_apps": ["dns", "dhcp-relay", "reverse-proxy", "gateway", "cloud", "vault", "portainer", "paste"],
         "backup": "outside", "backup_url": "sftp://%s:22/kiwi" % GATE, "backup_user": "u12345", "backup_password": T["box"]}})
     if s != 200:
@@ -182,16 +185,6 @@ def network(code):
     keep(token=r["token"], recovery=r["recovery_key"], node=re.sub(r"https://control\.([a-z]+)\..*", r"\1", r["network"]["control_url"]))
     say("the network is made:", r["network"]["control_url"], r["error"])
     say("the master's card:", card("sorbet"))
-
-
-def follow():
-    """The master's name leads to the address the lab's DHCP gave it now (a real server keeps its own)."""
-    ip = on("%s net-dhcp-leases default | grep -i %s | sort -k1,2 | tail -1 | grep -oE '192\\.168\\.122\\.[0-9]+'" % (V, MASTER_MAC))
-    if ip and ip != T.get("master"):
-        lab("router", "uci set dhcp.fuvpn=domain; uci set dhcp.fuvpn.name=%s; uci set dhcp.fuvpn.ip=%s; uci commit dhcp; "
-            "/etc/init.d/dnsmasq restart" % (NAME, ip))
-        keep(master=ip)
-    return ip
 
 
 def master():
@@ -210,13 +203,10 @@ def master():
     on("rm -f %s/master.iso; %s start kiwi-fu-master" % (D, V))     # (the medium went with its first start)
     for n in range(1, 9):
         time.sleep(15)
-        follow()
         got = job({"action": "setup", "hosts": ["sorbet"], "only": True})
         say("Set it up, press %d: %s" % (n, got))
         if not card("sorbet"):
             break
-        if n == 2:
-            follow()
     say("its card is gone: the master runs" if not card("sorbet") else "its card: %s" % card("sorbet"))
 
 
@@ -233,9 +223,9 @@ def phone(group=""):
     conf = re.sub(r"AllowedIPs = .*", "AllowedIPs = %s" % re.search(r"Address = (\d+\.\d+)\.", conf).group(1) + ".0.0/16", conf)
     conf = conf.replace("[Interface]", "[Interface]\nTable = auto\nPostUp = wg set %i private-key /etc/wireguard/k", 1)
     b = base64.b64encode(conf.encode()).decode()
-    say(lab(GATE, "grep -q %s /etc/hosts || true; sed -i '/%s/d' /etc/hosts; echo '%s %s' >> /etc/hosts; wg-quick down kiwi >/dev/null 2>&1; "
+    say(lab(GATE, "wg-quick down kiwi >/dev/null 2>&1; "
             "echo %s | base64 -d > /etc/wireguard/kiwi.conf; wg-quick up kiwi >/dev/null 2>&1; sleep 6; wg show kiwi latest-handshakes | "
-            "awk '{print ($2>0) ? \"the phone is on the VPN\" : \"no handshake\"}'" % (NAME, NAME, T["master"], NAME, b)))
+            "awk '{print ($2>0) ? \"the phone is on the VPN\" : \"no handshake\"}'" % b))
     keep(phone_at=re.search(r"Address = (\S+)", conf).group(1), dns=re.search(r"DNS = (\S+)", r["config"]).group(1))
 
 
@@ -282,6 +272,90 @@ def check():
         say("%s from the phone:" % site, ask("/", "%s.%s.home" % (site, n)))
 
 
+def machine(address, cmd, timeout=600):
+    """A command on a machine of the new network, with the admin key out of the copy every controller may hold."""
+    key = S + "/admin"
+    if not os.path.exists(key) or T.get("admin_of") != T["recovery"]:
+        _s, r = call("GET", "/api/fleet")
+        d = subprocess.run(["podman", "run", "--rm", "-i", "--network", "none", "-v", S + ":/k:ro,z", "--entrypoint", "age", IMAGE, "-d",
+                            "-i", "/k/phone.key"], input=base64.b64decode(r["files"]["secrets.age"]), capture_output=True, check=True)
+        with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(tarfile.open(fileobj=io.BytesIO(d.stdout)).extractfile("admin_ed25519").read())
+        keep(admin_of=T["recovery"])
+    r = subprocess.run(["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", key,
+                        "-o", "ProxyJump=" + VMHOST, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                        "core@" + address, cmd], capture_output=True, text=True, timeout=timeout)
+    return (r.stdout + r.stderr).strip()
+
+
+def safe():
+    """What keeps the network: the copy at the outside provider, the master after a restart, the Recovery report."""
+    say("log in again:", call("POST", "/api/store/open", {"password": T["page"]}))
+    say(machine(T["home"], "sudo systemctl start kn-backup-offsite; sudo journalctl -u kn-backup-offsite -n 30 --no-pager -o cat | grep '^the copy' | tail -1"))
+    say("at the provider:", lab(GATE, "find /home/u12345/kiwi -type f | wc -l; du -sh /home/u12345/kiwi | cut -f1").replace("\n", " files, "))
+    boot = machine(MASTER, "cat /proc/sys/kernel/random/boot_id")
+    machine(MASTER, "sudo systemd-run --on-active=2 systemctl reboot")
+    began = time.time()
+    while time.time() - began < 600:
+        time.sleep(10)
+        now = machine(MASTER, "cat /proc/sys/kernel/random/boot_id", 60)
+        if re.fullmatch(r"[0-9a-f-]{36}", now) and now != boot:
+            say("the master is back by itself, its disk opened by the control node, after %d s" % (time.time() - began))
+            break
+    else:
+        say("the master did not come back")
+    time.sleep(60)
+    say("its firewall:", machine(MASTER, "sudo nft list chain inet kiwi input | grep -c accept"), "rules; the page from the phone:",
+        ask("/", "control.%s.home" % T["node"]))
+    print(machine(T["home"], "sudo podman exec kn-control kiwi-server recovery /fleet/fleet.yaml 2>&1 | sed '/^Scenarios/,$d'"))
+
+
+def adopted(address, preset, apps, name, site=""):
+    """A machine that runs Debian already, taken in as Kiwi does it (POST /api/machines/adopt)."""
+    s, r = call("POST", "/api/machines/adopt", {"kind": "home", "address": address, "login": "root", "password": os.environ.get("LAB_PASSWORD", "kiwilab1"),
+                                                "preset": preset, "modules": apps, "name": name, "gateway": address.rsplit(".", 1)[0] + ".1",
+                                                "plain": True})
+    if s != 200:
+        sys.exit("adopting %s: %s %s" % (name, s, r))
+    say("%s is taken in:" % name, wait(r["job"]))
+
+
+def wait(jid, most=1500):
+    began = time.time()
+    while time.time() - began < most:
+        time.sleep(5)
+        s, j = call("GET", "/api/jobs/%s" % jid)
+        if s == 200 and j.get("state") not in ("running", "queued", "waiting"):
+            if j["state"] != "ok":
+                print(call("GET", "/api/jobs/%s/log" % jid)[1].get("text", "")[-1500:])
+            return j["state"]
+    return "still running"
+
+
+def change(host, setting, value):
+    """One setting, as a machine's settings page saves it."""
+    _s, r = call("GET", "/api/settings" + ("?host=" + host if host else ""))
+    name = next(f["name"] for g in r["groups"] for f in g["fields"] if f["name"].endswith(setting))
+    s, r = call("POST", "/api/settings", {"host": host, "values": {name: value}})
+    say("%s %s = %s:" % (host, name, value), s, r.get("error") or "saved")
+
+
+def grow2():
+    """The guide's "Add a second machine at home": lychee (the lab's deb2, Debian already) keeps papaya's backups too."""
+    on("%s start kiwi-lab-deb2" % V)
+    for _ in range(40):
+        if "Debian" in lab("10.79.0.21", "cat /etc/debian_version /etc/issue"):
+            break
+        time.sleep(5)
+    adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee")
+    say("its card:", card("lychee"))
+
+
+def grow3():
+    """The guide's "Add a machine at another place": a friend's machine (the lab's gateb, on the other network)."""
+    on("%s start kiwi-lab-gateb" % V)
+
+
 def down():
     say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; rm -f %s/*.qcow2 "
            "%s/master.iso" % (V, V, D, D)))
@@ -291,10 +365,10 @@ def down():
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "help"
-    if what not in ("up", "network", "master", "phone", "home", "check", "down", "rest"):
+    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "down", "rest"):
         sys.exit(__doc__)
     if what == "rest":          # after the code: all the way
-        for f in (master, phone, home, check):
+        for f in (master, phone, home, check, safe):
             say("== " + f.__name__)
             f()
     else:

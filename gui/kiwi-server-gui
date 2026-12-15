@@ -4503,7 +4503,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -6495,6 +6495,9 @@ class DeviceDialog(Area):
             return " · ".join(parts + [why or "asking the control node…"])
         f = report.get("facts") or {}
         parts.append({"on": "reporting", "away": "away", "never": "not enrolled"}.get(report.get("state"), report.get("state") or "?"))
+        clock = clientagent.clock_words(report)
+        if clock:
+            parts.append(clock[0][0].lower() + clock[0][1:])
         if report.get("box_of"):
             parts.append("VM host %s" % report["box_of"])
         if f.get("os"):

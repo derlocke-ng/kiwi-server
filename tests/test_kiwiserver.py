@@ -13001,12 +13001,12 @@ class TestAppDoc(unittest.TestCase):
         """docs/design/two-masters.md: the app's line for a person's computer says what the page's table says, the
         master its agent says carries its Internet now; with one master nothing of it."""
         import ast
-        from kiwiserver import machtable
+        from kiwiserver import clientagent as clientagentmod, machtable
         src = util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui"))
         cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "DeviceDialog")
         node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "computer_line")
         node.decorator_list = []
-        ns = {"machtable": machtable}
+        ns = {"machtable": machtable, "clientagent": clientagentmod}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
         report = {"state": "on", "facts": {"os": "Bluefin", "vpn": [{"link": "kiwi-home"}], "exit": "b"}}
         two = [{"name": "gate", "mesh": "10.8.0.0/16"}, {"name": "gate-b", "mesh": "10.9.0.0/16"}]
@@ -23743,6 +23743,18 @@ class TestFirstRunPage(StoreBase):
         got = json.loads(text)["clients"]
         self.assertEqual([(r["name"], r["state"], r["facts"].get("os"), r["box_of"]) for r in got],
                          [("pentest-1", "on", "Kali GNU/Linux Rolling", None)])
+        # its clock 23 minutes ahead: the report is refused, and its row says why ("Away" said nothing)
+        ahead = int(time.time()) + 23 * 60 + 20
+        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), clientagent.signature(key, "pentest-1", ahead, body), body))
+        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), "0" * 64, body))
+        got = json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0]
+        self.assertAlmostEqual(got["clock_off"], 23 * 60 + 20, delta=5)
+        self.assertEqual(clientagent.clock_words(got), ("Clock 23 minutes ahead", "bad"))
+        self.assertIn("Clock 23 minutes ahead", self.ask("/devices", cookie=cookie)[1])
+        self.assertEqual(clientagent.clock_off("another", "pentest-1", ahead, clientagent.signature(key, "pentest-1", ahead, body), body), 0)
+        self.c._reported_at.clear()
+        self.assertEqual(post("pentest-1", good), 200)                        # right again: gone
+        self.assertNotIn("clock_off", json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0])
         # a machine of the fleet reported the same box once, and is off now: the SSD runs on its hardware
         machine = sorted(fleet.hosts)[0]
         os.makedirs(self.c.reports_dir, exist_ok=True)

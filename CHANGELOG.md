@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Every machine and every managed computer keeps its time.** A Debian or Armbian adopted as it runs may have no time
+  service at all: it gets one, and its clock is right before the VPN starts (kiwi-stack 0.9.64). A managed computer's
+  time service is switched on when it is off. A client whose clock is off says so on its row, "Clock 23 minutes ahead": its
+  reports are refused then, and it was only "Away".
+
 ## 2.366.0 — a first network that works from start to finish
 
 - **The download of the starter stick always works**: for some minutes after every release the newest one had no stick yet,

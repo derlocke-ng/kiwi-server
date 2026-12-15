@@ -1645,6 +1645,11 @@ def desktop_row(d, masters=(), now=None):
     else:
         words, level = DESKTOP_STATES.get(rep.get("state"), (rep.get("state") or "?", "dim"))
         state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
+        from . import clientagent
+        clock = clientagent.clock_words(rep)
+        if clock:
+            state = cell(clock[0], pill=clock[1], tip="Set its date and time to automatic" + (
+                ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
     exit_ = machtable.desk_exit(f, masters)
     vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
     if f.get("crypt"):
@@ -1820,6 +1825,10 @@ def desktop_overview(v, said, now):
                 or ("none" if rep else "–"), property=True, lines=0)]
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
+    from . import clientagent
+    clock = clientagent.clock_words(rep)
+    if clock:
+        rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
     rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))

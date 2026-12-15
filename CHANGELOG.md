@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The first machine's apps reach the Internet from their first second**: until its set-up was through, the starter stick's page
+  answered every HTTPS request of the machine's containers, whoever it was for. Pi-hole got no blocklist at first, and a
+  Nextcloud without calendar, contacts and Office was the result.
 - **A new Nextcloud has its apps, whenever the app store answers** (kiwi-modules 0.185.0): it asks the store once, in its first minute.
   When the store did not answer then, calendar, contacts, notes, tasks, Deck and Office were missing for good, and its push
   service started anew every fifteen seconds. Its installation waits for the store now, and what is missing is fetched
@@ -9,6 +12,11 @@
 - **An update arrives on a machine where something is down** (kiwi-stack 0.9.67): *Update network* ended before the new images as
   soon as one container was not up, although a newer image may be what it needs. On the control node's own machine the job
   said "ok", and no new release ever reached it.
+- **Back to the OS image before, when an OS update fails** (the runbook's `update-failed` with `do: roll-back`; Fedora CoreOS and
+  uCore): apps that ran before the reboot into a new image and do not run in it send the machine back, once, and OS
+  updates wait for a week. Its page says so. Nothing happens without the line.
+- One container in a loop of restarts no longer fails every apply of its machine (kiwi-stack 0.9.68): it is named, and the
+  apply goes on. One that the apply brought down still fails it.
 - Ten more containers say whether they are well (kiwi-modules 0.184.0): Tor, the relay for calls, SFTP, Tika, BTCPay with its Bitcoin
   node and NBXplorer, the local AI and a linked network's DNS. An apply waits for them, and the pages show one that does not
   answer.

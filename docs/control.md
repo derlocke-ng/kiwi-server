@@ -1160,7 +1160,7 @@ What happens in which case is written beforehand, as lines in the fleet file
 defaults'; the first line that fits wins. `kiwi-server parts FLEET MACHINE`, the machine's page
 and Kiwi Server say what each case does there.
 
-So far two cases act on the machine itself. `part-down`: a machine with such a line gets a
+So far three cases act on the machine itself. `part-down`: a machine with such a line gets a
 small timer from its apply (`kiwi-runbook`, every minute) and restarts a container of that app
 by itself, without the control node, when it has failed, exited with an error or is unhealthy
 for `after` minutes, at most `tries` times a day (3 if not set); then it leaves it to a person.
@@ -1171,6 +1171,12 @@ when the disk of its container images is 90 % full or more, container images tha
 uses and that are a day old are removed, once an hour at most; still full after that, it is left
 to a person. Old backup snapshots are not: a machine cannot delete its backups
 (`kiwi-server prune` does, from where the secret store is).
+
+`update-failed` with `do: roll-back` is for Fedora CoreOS and uCore, which keep the OS image they ran before. When
+apps that ran before the reboot into a new image do not run `after` minutes into it (15 if not set), the machine goes
+back to the image before with one more reboot, at most `tries` times for the same image (1 if not set). It takes no OS
+updates for seven days then, and its page says so. An app that was down before the update, that a person stopped or
+that was taken out does not count. Debian and Armbian keep no OS image to go back to: you get a notification there.
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
 of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what
@@ -1184,6 +1190,7 @@ defaults:
   runbook:
     - { case: part-down, for: "role:node", do: restart, after: 2, tries: 3 }
     - { case: disk-full, for: all, do: prune-images, at: 90 }
+    - { case: update-failed, for: all, do: roll-back }
 ```
 
 Cases: `part-down`, `disk-full`, `update-failed`, `cut-off`, `machine-gone`, `backup-overdue`,

@@ -10,10 +10,10 @@ from kiwiserver import runbook  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
-def fleet(defaults=None, **own):
+def fleet(defaults=None, target="ucore", **own):
     f = types.SimpleNamespace(defaults={"runbook": defaults or []}, hosts={})
     for name, role, site, modules in (("medlar", "node", "home", ["git", "games"]), ("sorbet", "master", "netcup", ["vpn-server"])):
-        f.hosts[name] = types.SimpleNamespace(name=name, role=role, modules=modules, fleet=f,
+        f.hosts[name] = types.SimpleNamespace(name=name, role=role, modules=modules, fleet=f, target=target,
                                               cfg={"network": {"site": site}}, overrides={"runbook": own[name]} if name in own else {})
     return f
 
@@ -315,3 +315,111 @@ class TestSshReuse(unittest.TestCase):
             del os.environ["KIWI_SSH_REUSE"]
         self.assertIn("ControlMaster=no", " ".join(seen[2]))
         self.assertEqual(remote.ssh_opts().count("ControlMaster=no"), 1)  # probes and the others as before
+
+
+@unittest.skipUnless(__import__("shutil").which("bash") and __import__("shutil").which("flock"), "bash and flock needed")
+class TestAnOsUpdateThatFailed(MachineBase):
+    """update-failed: after the restart into a new OS image something that ran before does not run: back to the image before."""
+
+    def setUp(self):
+        super().setUp()
+        for name, text in (("ostree", 'cat "$NET/images"'), ("rpm-ostree", 'echo "rpm-ostree $*" >> "$NET/did"; [ ! -e "$NET/no-rollback" ]'),
+                           ("podman", '[ "$1" = ps ] && cat "$NET/ps"; exit 0'),
+                           ("systemctl", 'case $1 in reboot) echo reboot >> "$NET/did" ;; start) echo "$*" >> "$NET/did" ;; esac')):
+            with open(os.path.join(self.bin, name), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        self.put("conf/conf", runbook.conf([("-", "update-failed", "roll-back", 15, 1)]))
+        for c in ("kn-nginx", "kn-git", "kn-paste"):
+            self.put("quadlets/%s.container" % c, "")
+        os.environ.update(KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
+                          KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"))
+        for k in ("KIWI_LOOK", "KIWI_QUADLETS", "KIWI_UPTIME", "KIWI_APPLY_LOCK"):
+            self.addCleanup(os.environ.pop, k, None)
+        self.image("aaaaaaaaaa", up=90)
+        self.runs("kn-nginx", "kn-git")             # (kn-paste was down before already)
+
+    def image(self, booted, before="", up=0):
+        self.put("images", "* fedora-coreos %s.0\n    origin: x\n%s" % (booted, "  fedora-coreos %s.1 (rollback)\n" % before if before else ""))
+        self.put("uptime", "%d.12 3.4\n" % (up * 60))
+
+    def runs(self, *names, unhealthy=()):
+        self.put("ps", "".join("%s Up 3 hours (healthy)\n" % n for n in names) + "".join("%s Up 3 hours (unhealthy)\n" % n for n in unhealthy))
+
+    def test_back_once_and_the_updates_wait(self):
+        self.tick()
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=5)
+        self.runs("kn-nginx", unhealthy=["kn-git"])
+        self.tick(5)
+        self.assertEqual(self.did(), [])                                # its minutes are not over
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=15)
+        self.tick(10)
+        self.assertEqual(self.did(), ["rpm-ostree cleanup -p", "rpm-ostree rollback", "reboot"])
+        self.assertIn("since the OS update to bbbbbbbb not running: kn-git: back to aaaaaaaa, OS updates wait", self.log())
+        self.assertNotIn("kn-paste", self.log())                        # down before it: not the update's
+        self.image("aaaaaaaaaa", "bbbbbbbbbb", up=3)                    # it runs the one before again
+        self.runs("kn-nginx", "kn-git")
+        self.tick(3)
+        self.assertEqual(len(self.did()), 3)
+        self.assertTrue(os.path.exists(os.path.join(self.net, "keep", "os.hold")))
+        self.tick(7 * 24 * 60)
+        self.assertFalse(os.path.exists(os.path.join(self.net, "keep", "os.hold")))
+        self.assertEqual(self.did()[3:], ["start --no-block zincati.service"])
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=20)                   # the same one once more, and no better: a person
+        self.runs("kn-nginx")
+        self.tick(30)
+        self.tick(1)
+        self.assertEqual(len(self.did()), 4)
+        self.assertEqual(self.log().count("left to a person"), 1)
+
+    def test_a_good_one_becomes_the_one_it_knows(self):
+        self.tick()
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=15)
+        self.tick(15)
+        self.assertEqual(self.did(), [])
+        self.assertIn("the new OS image bbbbbbbb is well", self.log())
+        self.runs("kn-nginx")                                           # down later: an app's trouble, not the update's
+        self.tick(60)
+        self.assertEqual(self.did(), [])
+
+    def test_what_was_taken_out_or_rests_is_not_missing(self):
+        self.tick()
+        os.unlink(os.path.join(self.net, "quadlets", "kn-git.container"))
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=15)
+        self.runs()
+        self.put("stopped/kn-nginx", "")                                # a person stopped it meanwhile
+        self.tick(15)
+        self.assertEqual(self.did(), [])
+
+    def test_no_image_to_go_back_to_and_a_rollback_that_fails(self):
+        self.tick()
+        self.image("bbbbbbbbbb", up=15)
+        self.runs("kn-nginx")
+        self.tick(15)
+        self.assertEqual(self.did(), [])
+        self.assertIn("left to a person", self.log())
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=20)
+        self.put("no-rollback", "")
+        self.tick(1)
+        self.assertNotIn("reboot", self.did())
+        self.assertFalse(os.path.exists(os.path.join(self.net, "keep", "os.hold")))
+
+    def test_its_page_says_so(self):
+        from kiwiserver import facts
+        f = facts.parse("now=1800000000\nos_held=3600\n", local_now=1800000000)
+        p = next(x for x in facts.assess(f)[1] if x["key"] == "os-held")
+        self.assertIn("the image before it runs again, and OS updates wait until", p["text"])
+        self.assertIn("os-held", facts.HINTS)
+        self.assertFalse([x for x in facts.assess(facts.parse("now=1800000000\n"))[1] if x["key"] == "os-held"])
+
+    def test_the_line_for_the_machine(self):
+        line = [{"case": "update-failed", "for": "all", "do": "roll-back"}]
+        self.assertEqual(runbook.machine_lines(fleet(line).hosts["medlar"], {}), [("-", "update-failed", "roll-back", 15, 1)])
+        debian = fleet(line, target="debian").hosts["medlar"]          # keeps no OS image to go back to
+        self.assertEqual(runbook.machine_lines(debian, {}), [])
+        self.assertEqual(runbook.sentence("update-failed", runbook.for_machine(debian)["update-failed"]),
+                         "When an update fails: you are told; nothing is done.")
+        sent = []
+        runbook.after_apply(fleet(line), fleet(line).hosts["medlar"], "t", lambda h: ("", None), runner=lambda tgt, text: sent.append(text))
+        self.assertIn("$u.service.d/95-kiwi-hold.conf", sent[0])
+        self.assertIn("ConditionPathExists=!/var/lib/kiwi-server/runbook/os.hold", sent[0])

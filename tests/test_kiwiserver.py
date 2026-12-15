@@ -5574,13 +5574,13 @@ class TestSetup(Base):
     def test_the_terminal_asks_little_and_enter_takes_the_suggestion(self):
         a, said = self.ask(["",                    # the hub: at netcup
                             "198.51.100.4", "",    # its address, the Riseup exit
-                            "", "", "",            # a machine at home: yes, files and passwords, the address that looks free
+                            "", "", "", "",        # a machine at home: yes, files and passwords, its apps as they are, the address
                             "",                    # no second one
                             ""])                   # backups: later
         self.assertEqual(a["backup"], "later")
         self.assertEqual((a["timezone"], a["keyboard"], a["locale"], a["domain"]), ("Europe/Vienna", "at", "de_AT.UTF-8", "home"))
         self.assertEqual((a["master_where"], a["exit"], a["master_disk"]), ("netcup", "riseup", "auto"))
-        self.assertEqual(a["nodes"], [{"preset": "cloud", "address": "192.168.1.31/24", "name": "papaya",
+        self.assertEqual(a["nodes"], [{"preset": "cloud", "apps": None, "address": "192.168.1.31/24", "name": "papaya",
                                        "target": "ucore", "disk": "auto"}])
         self.assertIn("You need three things", said)             # said before anything is asked
         self.assertIn("time zone Europe/Vienna", said)           # found, shown, not asked
@@ -5594,7 +5594,7 @@ class TestSetup(Base):
             a, said = self.ask(["7", "2",                       # no such choice, then: a rented server elsewhere
                                 "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
                                 "",
-                                "", "3", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
+                                "", "3", "", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
                                 "n",
                                 "1", "2", "ftp://x", "sftp://box.example.org/kiwi", "u1"])     # no second machine: outside
         self.assertIn("needs a second machine", said)

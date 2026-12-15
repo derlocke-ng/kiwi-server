@@ -5257,7 +5257,7 @@ class AddMachineDialog(Adw.Dialog):
         for title, xs in addflow.parts(catalogue):
             ex = Adw.ExpanderRow(title=title, expanded=False)
             for x in xs:
-                r = Adw.SwitchRow(title=x["name"], subtitle=x["title"], use_markup=False)
+                r = Adw.SwitchRow(title=x["name"], subtitle=x["text"] or x["title"], use_markup=False)
                 switches[x["name"]] = r
                 ex.add_row(r)
             folds.append((ex, [x["name"] for x in xs]))
@@ -5801,7 +5801,7 @@ class SetupWizard(Adw.Dialog):
         switches = {}
         for g in f.get("groups") or []:
             for x in g["apps"]:
-                r = Adw.SwitchRow(title=x["name"], subtitle="%s · %s" % (g["category"], x["title"]), use_markup=False)
+                r = Adw.SwitchRow(title=x["name"], subtitle=x["text"] or x["title"], use_markup=False)
                 switches[x["name"]] = r
                 row.add_row(r)
         starts = {s["preset"]: s["apps"] for s in f.get("starts") or []}

@@ -23,7 +23,8 @@
   apply names one that came later and is closed. uCore and CoreOS are not changed. Tried on two Debian
   machines of the test network (docs/design/debian-baseline.md).
 - **The first-run setup lets you choose the apps** of each machine, in the page, Kiwi Server, the terminal and Kiwi: the
-  preset's are ticked, every other app a machine at home can run is one tick away. `GET /api/setup?apps=1` gives Kiwi the
+  preset's are ticked, every other app a machine at home can run is one tick away. Each app says in one short line what
+  it does (kiwi-modules 0.180.0), here and in Add machine. `GET /api/setup?apps=1` gives Kiwi the
   picker, and `POST /api/setup/code` checks the setup code before the questions instead of after them.
 
 ## 2.363.0 — an update that failed shows on the page, errors in words

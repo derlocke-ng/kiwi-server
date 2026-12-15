@@ -573,7 +573,7 @@ def apps_catalogue():
     from kiwimodules import modules as modmod
     from . import addflow, roles as rolesmod
     ms = modmod.discover()
-    mods = [{"name": n, "title": m.title, "description": m.description, "category": m.category, "node_types": m.node_types}
+    mods = [{"name": n, "title": m.title, "summary": m.summary, "description": m.description, "category": m.category, "node_types": m.node_types}
             for n, m in ((n, ms.get(n)) for n in ms.names())]
     groups = [{"category": g, "apps": [x for x in xs if x["name"] not in ASKED]} for g, xs in addflow.parts(mods)]
     starts = addflow.starts([{"name": "node", "presets": rolesmod.discover()["node"].presets}])
@@ -1174,7 +1174,7 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                     for g in q["groups"]:
                         show("   %s" % g["category"])
                         for x in g["apps"]:
-                            show(_wrap("%s: %s" % (x["name"], x["title"]), "     "))
+                            show(_wrap("%s: %s" % (x["name"], x["text"] or x["title"]), "     "))
                     continue
                 words = [w for w in re.split(r"[\s,]+", got) if w]
                 out = {w[1:] for w in words if w.startswith("-")}

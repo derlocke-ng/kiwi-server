@@ -15,6 +15,9 @@
   now for a machine that said it restarts. One that was up in between is opened again at once.
 - A machine added as a backup server before any other machine backs up to it is set up (kiwi-stack 0.9.65): its empty list of
   users counted as a missing file, and its set-up stopped.
+- **A machine or site added to the network keeps its name** (kiwi-stack 0.9.66): from the next apply on, Pi-hole forgot the
+  names that had come since its start, and `https://backup.plum.home` was "no such name" until Pi-hole restarted. An
+  apply brings lost names back.
 
 ## 2.366.0 — a first network that works from start to finish
 

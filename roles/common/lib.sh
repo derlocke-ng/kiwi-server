@@ -118,6 +118,13 @@ ks_replace() { # TMP DEST   — TMP takes DEST's place, on the disk first: a pow
     sync -- "$(dirname -- "$2")" 2>/dev/null || true
 }
 
+ks_beside() { # DEST   — the name of the file that becomes DEST: beside it, and hidden
+    # Programs watch the folders files are put into. Pi-hole's dnsmasq read the names from DEST.tmp and, when that went
+    # again, forgot every name it had from there: a machine added minutes ago was "no such name" from the next apply on,
+    # until Pi-hole restarted (the first-use walk, 15 Dec 2026). It skips names with a dot in front, as systemd does
+    echo "$(dirname -- "$1")/.$(basename -- "$1").kiwi-new"
+}
+
 KS_WROTE=0
 ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST was not there like this already
     local tmp=$1 dest=$2 mode=$3 owner=$4 o=${4%%:*} g=${4##*:}
@@ -146,25 +153,27 @@ ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST w
 }
 
 ks_file() { # KEY DEST [MODE] [OWNER]   — write a file the generator provided
-    local key=$1 dest=$2 mode=${3:-0600} owner=${4:-root:root} src
+    local key=$1 dest=$2 mode=${3:-0600} owner=${4:-root:root} src tmp
     ks_parent_dir "$dest"
+    tmp=$(ks_beside "$dest")
     if [[ -n ${KS_FILES[$key]+there} ]]; then
         # (an empty file is a file: a backup server without clients yet has an empty htpasswd, and its role stopped here)
-        printf '%s' "${KS_FILES[$key]}" | base64 -d > "$dest.tmp"
+        printf '%s' "${KS_FILES[$key]}" | base64 -d > "$tmp"
     elif [[ -n ${KS_BUNDLE_DIR:-} ]] && src=$(ks_bundle_path "$key") && [[ -f $src ]]; then
-        [[ $src -ef $dest ]] && { rm -f "$dest.tmp" 2>/dev/null; return 0; }   # installing itself over itself
-        cp "$src" "$dest.tmp"
+        [[ $src -ef $dest ]] && { rm -f "$tmp" 2>/dev/null; return 0; }   # installing itself over itself
+        cp "$src" "$tmp"
     else
         ks_die "no file for '$key' — neither embedded nor in ${KS_BUNDLE_DIR:-a bundle directory}"
     fi
-    ks_put "$dest.tmp" "$dest" "$mode" "$owner"
+    ks_put "$tmp" "$dest" "$mode" "$owner"
 }
 
 ks_write() { # DEST [MODE] [OWNER]   — content on stdin
-    local dest=$1 mode=${2:-0644} owner=${3:-root:root}
+    local dest=$1 mode=${2:-0644} owner=${3:-root:root} tmp
     ks_parent_dir "$dest"
-    cat > "$dest.tmp"
-    ks_put "$dest.tmp" "$dest" "$mode" "$owner"
+    tmp=$(ks_beside "$dest")
+    cat > "$tmp"
+    ks_put "$tmp" "$dest" "$mode" "$owner"
 }
 
 ks_subst() { # SRC DEST VAR...   — ${VAR} and $VAR from the current shell, nothing else
@@ -176,7 +185,8 @@ ks_subst() { # SRC DEST VAR...   — ${VAR} and $VAR from the current shell, not
         val=${val//\\/\\\\}; val=${val//|/\\|}; val=${val//&/\\&}
         expr+="s|\\\${$v}|${val}|g;s|\\\$$v\\b|${val}|g;"
     done
-    sed -e "$expr" "$src" > "$dest.tmp" && ks_replace "$dest.tmp" "$dest"
+    val=$(ks_beside "$dest")
+    sed -e "$expr" "$src" > "$val" && ks_replace "$val" "$dest"
 }
 
 # ---- users -------------------------------------------------------------------------
@@ -727,6 +737,17 @@ ks_stack_host_prep() {
         (( KS_STACK_NO_RESOLVED_STUB )) && ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
         systemctl restart systemd-resolved
     fi
+}
+
+ks_names_again() {
+    # the DNS names once more, each file put in its own place: a running Pi-hole reads it again and has every name of it.
+    # It lost some when an earlier apply's temporary file lay beside them (ks_beside)
+    local f new
+    for f in "$KS_STACK_DIR"/*-pihole/names/*.hosts; do
+        [[ -f $f ]] || continue
+        new=$(ks_beside "$f")
+        { cp -p -- "$f" "$new" && mv -f -- "$new" "$f"; } || rm -f -- "$new"
+    done
 }
 
 ks_stack_dir_is_data() { # DIR   — true when no rendered file lives under it
@@ -1984,7 +2005,7 @@ ks_stack_apply() {
         ks_add_to_group "$KS_ADMIN_USER" docker
     fi
     ks_took "the user and the container runtime"
-    for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_stack_install_cli \
+    for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_names_again ks_stack_install_cli \
                 ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done

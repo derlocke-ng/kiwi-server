@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The download of the starter stick always works**: for some minutes after every release the newest one had no stick yet,
+  and the link in the docs answered 404. A release is the latest one only when its stick is there.
+
 ## 2.365.0 — choose each machine's apps in the first run
 
 - **The first-run setup lets you choose the apps** of each machine, in the page, Kiwi Server, the terminal and Kiwi: the

@@ -74,3 +74,5 @@ jobs:
         if: steps.has.outputs.done != '1'
         run: |
           gh release upload "${{ steps.v.outputs.tag }}" out/kiwi-starter.iso out/SHA256SUMS out/kiwi-starter.iso.sigstore.json --clobber
+      - name: now it is the latest (latest.yml kept the one before it until here)
+        run: gh release edit "${{ steps.v.outputs.tag }}" --latest

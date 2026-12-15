@@ -83,16 +83,16 @@ that every machine is set up.
 
 A step that says a machine does not answer yet is no fault: wait a minute and press it again.
 
-On virtual machines with a fast connection it took about 25 minutes:
+On virtual machines with a fast connection it took about 20 minutes:
 
 | | |
 |---|---|
 | The starter stick, until the screen shows its setup code | 3 minutes |
-| The master's install media | 2 minutes |
+| The master's install media | 1–2 minutes |
 | The master installs itself | 4 minutes |
 | *Set it up* for the master | 5 minutes |
-| *Set it up* for the machine at home | 7 minutes |
-| Nextcloud, until it opens for the first time | 3 minutes more |
+| *Set it up* for the machine at home | 5 minutes |
+| Nextcloud, until it opens for the first time | 1 minute more |
 
 ## Look at what you have
 
@@ -170,7 +170,8 @@ More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](
 
 ## What was tried
 
-On 15 December 2026, on virtual machines: the first network from empty disks, over the starter stick, answered the way
-Kiwi answers, until *Recovery* said that there are no gaps. The backup at the outside provider came back unchanged, and
-the master came back by itself after a restart. Then a second machine at home, adopted as it ran Debian, with backups in
-both directions. Not yet tried from start to end: this guide on real hardware, and the machine at another place.
+On 15 December 2026, on virtual machines, with the released starter stick of 2.366.0: the first network from empty disks,
+answered the way Kiwi answers, until *Recovery* said that there are no gaps; it took 17 minutes. The backup at the outside
+provider came back unchanged, and the master came back by itself after a restart. Then a second machine at home and a
+machine at another place, both adopted as they ran Debian, each with the first machine's backups. Not yet tried from
+start to end: this guide on real hardware.

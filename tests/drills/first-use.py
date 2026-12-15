@@ -138,8 +138,14 @@ def card(name):
 def public():
     """The rented server's public address leads to its VM, from the home network (the router) and from the phone (gate)."""
     lab("router", "nft list chain inet fw4 dstnat | grep -q %(P)s || nft insert rule inet fw4 dstnat ip daddr %(P)s dnat ip to %(M)s" % {"P": PUBLIC, "M": MASTER})
-    lab(GATE, "nft delete table ip fu 2>/dev/null; nft add table ip fu; nft 'add chain ip fu out { type nat hook output priority -100; }'; "
-              "nft add rule ip fu out ip daddr %s dnat to %s" % (PUBLIC, MASTER))
+    translated(GATE)
+
+
+def translated(address):
+    """A machine on the VM host's own network reaches the public address too: itself, and its containers."""
+    lab(address, "nft delete table ip fu 2>/dev/null; nft add table ip fu; for h in output:out prerouting:pre; do "
+                 "nft \"add chain ip fu ${h#*:} { type nat hook ${h%%:*} priority -100; }\"; nft add rule ip fu ${h#*:} ip daddr %s dnat to %s; done"
+        % (PUBLIC, MASTER))
 
 
 def up():
@@ -399,6 +405,8 @@ def grow3():
     say("lychee goes:", job({"action": "remove", "hosts": ["lychee"]}))
     on("%s destroy kiwi-lab-deb2" % V)
     fresh("kiwi-lab-gateb", "192.168.122.251", "friend")
+    lab("192.168.122.251", "export DEBIAN_FRONTEND=noninteractive; which nft >/dev/null || { apt-get -qq update; apt-get -qq -y install nftables; } >/dev/null 2>&1")
+    translated("192.168.122.251")
     adopted("192.168.122.251", "gateway", ["dns", "dhcp-relay", "reverse-proxy", "gateway", "backup-server"], "plum")
     save("plum", {"network.site": "friend"})
     say("%s backs up to plum too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "plum"]}))

@@ -97,7 +97,9 @@ class TestLinkApi(StoreBase):
                 return e.code, json.loads(out) if out[:1] == b"{" else out, e.headers
 
     def network(self, form=WITH_MASTER):
-        _s, _b, self.cookie = self.page("/setup", dict(form, password=PW, again=PW, code=self.c.setup_code()))
+        # (its VPN subnet is drawn at random, the partner's here is 10.77.0.0/16: never the same one by chance)
+        with mock.patch("kiwiserver.setup.free_mesh", lambda *a, **k: "10.141.0.0/16"):
+            _s, _b, self.cookie = self.page("/setup", dict(form, password=PW, again=PW, code=self.c.setup_code()))
         self.assertTrue(self.cookie)
         self.c.fleet_info(fresh=True)
 

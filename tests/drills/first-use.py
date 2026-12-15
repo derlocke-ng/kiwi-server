@@ -129,7 +129,7 @@ def up():
         keep(page="".join(secrets.choice(w) for _ in range(16)), box="".join(secrets.choice(w) for _ in range(16)))
     keep(token="", at="")
     lab("router", "uci -q delete dhcp.@dnsmasq[0].server; uci set dhcp.@dnsmasq[0].noresolv=1; for d in home internal kiwi; do "
-        "uci add_list dhcp.@dnsmasq[0].server=/$d/; done; uci add_list dhcp.@dnsmasq[0].server=9.9.9.10; uci commit dhcp; "
+        "uci add_list dhcp.@dnsmasq[0].server=/$d/; done; uci add_list dhcp.@dnsmasq[0].server=1.1.1.1; uci commit dhcp; "
         "/etc/init.d/dnsmasq restart")
     say(on("""for n in kiwi-fu-home kiwi-fu-master; do %(V)s destroy $n; %(V)s undefine $n --nvram --tpm; done >/dev/null 2>&1
         rm -f %(D)s/home.qcow2 %(D)s/master.qcow2 %(D)s/master.iso

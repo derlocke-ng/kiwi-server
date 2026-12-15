@@ -58,6 +58,7 @@ ACTIONS = {
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
+    "backup-to": ("backups", True),     # a machine backs up to another one too, from now on (hosts: it, the other)
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
@@ -89,7 +90,7 @@ ACTIONS = {
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "remove",
-           "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
+           "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot", "mtu-write",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -2456,6 +2457,11 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["backups", self.fleet_path, hosts[0], "--now"]
+        if action == "backup-to":           # hosts: the machine, where its backups go (the page's form: as the module)
+            pair = list(hosts) + ([module] if module else [])
+            if len(pair) != 2 or pair[0] == pair[1] or not all(HOST.match(x or "") for x in pair):
+                raise KiwiError("which machine backs up, and to which?")
+            return list(self.kiwi) + ["backups", self.fleet_path, pair[0], "--to", pair[1]]
         if action in ("start-new", "prune"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")

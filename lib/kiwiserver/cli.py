@@ -1790,6 +1790,7 @@ def cmd_list(args):
                      "wg_host": str(((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "")
                      if "vpn-server" in (h.modules or []) else "",
                      "keep_ready": partstandby.kept(h),     # {part: the machine that keeps it ready}
+                     "backs_up_to": backs_up_to(h),         # the machines of this network that take its backups
                      "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
                      "on_done": (h.cfg.get("install") or {}).get("on_done", "poweroff"), "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
@@ -2259,6 +2260,17 @@ def backup_clients_of(host):
         if url in servers:
             out.add(x.hostname)
     return sorted(out)
+
+
+def backs_up_to(host):
+    """The network's machines this one's backup.servers name."""
+    if "backup" not in _modules_of(host):
+        return []
+    raw = host.role_settings_raw.get("backup") or {}
+    urls = [str(s).rstrip("/") for s in raw.get("servers") or ([raw["server"]] if raw.get("server") else [])]
+    at = {"https://" + str((x.role_settings_raw.get("backup-server") or {}).get("backup_domain") or "backup." + x.hostname): x.name
+          for x in host.fleet.hosts.values() if x.role == "node"}
+    return [at[u] for u in urls if u in at]
 
 
 def record_backup_clients(fleet, host):
@@ -7292,6 +7304,27 @@ def cmd_backups(args):
     brought back. The fleet folder's backup is `backup`."""
     fleet, roles, ms = load(args)
     h = fleet.select([args.host])[0]
+    if getattr(args, "to", None):
+        server = fleet.select([args.to])[0].name
+        if forward_to_control(fleet, "backup-to", [h.name, server], ""):
+            return
+        from . import setup as setupmod
+        before = util.read_text(fleet.path)
+        changed = setupmod.back_up_to(fleet, h.name, server)
+        if not changed:
+            util.say("%s backs up to %s already" % (h.name, server))
+            return
+        fleet, roles, ms = load(args)
+        try:
+            check(fleet, roles, ms, fleet.select(changed))
+        except KiwiError:
+            util.write_text(fleet.path, before, 0o600)      # nothing half done
+            raise
+        util.say("%s backs up to %s every night from now on. Both are brought up to date" % (h.name, server))
+        rc = main(["apply", args.fleet] + changed)
+        if rc:
+            raise SystemExit(rc)
+        return
     rolesmod.resolve_settings(roles[h.role], h, ms)
     if args.from_offsite is not None:
         # a backup store installed anew: what its copy at the other place holds comes back (kiwi-modules 0.118)
@@ -10439,6 +10472,7 @@ def build_parser():
     s.add_argument("modules", nargs="*", metavar="app", help="only these apps (by module name)")
     s.add_argument("--now", action="store_true", help="back up now")
     s.add_argument("--new", action="store_true", help="a rebuilt machine that waits: back up without restoring")
+    s.add_argument("--to", metavar="MACHINE", help="back up to this machine too, from now on: both get the app they need and an apply")
     s.add_argument("--restore", action="store_true", help="restore these apps from their snapshots (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",
                    help="with --restore: the newest snapshot from then or before, e.g. '2026-11-10 19:00'; --at is its old name")

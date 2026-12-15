@@ -136,9 +136,8 @@ Later, add it from the network you have:
 2. Tick the apps *Backup* and *Backup server* with its other apps. Its own backups go to the backup server your network
    has.
 3. Follow its setup steps, as for the first machine. An adopted one sets itself up at once, in a few minutes.
-4. In the settings of the first machine, under *Backup servers*, add the new one, as `https://backup.lychee.home`. An
-   entry that is there already stays: two backup servers are better than one.
-5. *Update network* brings both up to date.
+4. On *Backups*, open the ⋮ of the first machine and choose *Back up to lychee too*. It keeps the backup server it has:
+   two are better than one. In a terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya --to lychee`.
 
 Both machines stand in the same home. A fire or a burglar takes both, so keep the outside provider, or go on with the
 next part.
@@ -153,9 +152,8 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 2. In its settings, set *Site* to a name for that place, such as `friend`. kiwi-server then knows that it stands elsewhere.
 3. Install it at your home or at the other place. It needs nothing from the other router but a connection to the
    Internet: it opens the tunnel to the master itself.
-4. Tick the app *Backup server* for it, and name it under *Backup servers* of the machine with your files, as in the part
-   before.
-5. *Update network*, then look at *Recovery*: *Every machine with data keeps two copies of it, one of them elsewhere*.
+4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to*, with the new machine's name.
+5. Look at *Recovery*: *Every machine with data keeps two copies of it, one of them elsewhere*.
 
 ## When something does not work
 

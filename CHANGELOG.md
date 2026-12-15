@@ -6,6 +6,10 @@
   service at all: it gets one, and its clock is right before the VPN starts (kiwi-stack 0.9.64). A managed computer's
   time service is switched on when it is off. A client whose clock is off says so on its row, "Clock 23 minutes ahead": its
   reports are refused then, and it was only "Away".
+- **Back up to another machine in one step** (backlog 114): on *Backups*, a machine's ⋮ offers *Back up to lychee too*, and
+  one without backups has it as a button. Both machines get the app they need and are brought up to date; before, it
+  took the settings of two machines. `kiwi-server backups NETWORK MACHINE --to MACHINE` in a terminal, the job
+  `backup-to` for Kiwi.
 
 ## 2.366.0 — a first network that works from start to finish
 

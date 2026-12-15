@@ -200,6 +200,60 @@ def add_standby(path, address, name=""):
     return name
 
 
+def back_up_to(fleet, host, server):
+    """`host` backs up to `server` from now on, beside where it does already: the app Backup for the one and Backup
+    server for the other, where they lack it, and the server's address among the machine's backup servers. What a person
+    typed in two machines' settings (the first-use walk, 15 Dec 2026, backlog 114). Returns the machines changed, the
+    server first; none: it does so already."""
+    import yaml
+    from . import fleettext
+    h, s = fleet.hosts.get(host), fleet.hosts.get(server)
+    for name, x in ((host, h), (server, s)):
+        if x is None:
+            raise KiwiError("there is no machine called %s" % name)
+        if x.role != "node":
+            raise KiwiError("%s is the network's master: machines at home or at another place back up and keep backups" % name
+                            if x.role == "master" else "%s has no role yet: set it in its settings first" % name)
+    if host == server:
+        raise KiwiError("%s cannot be its own second copy: pick another machine" % host)
+    url = "https://" + str((s.role_settings_raw.get("backup-server") or {}).get("backup_domain") or "backup." + s.hostname)
+    text = before = util.read_text(fleet.path)
+    changed = []
+
+    def put(machine, path, value):
+        nonlocal text
+        new = fleettext.put(text, ["hosts", machine, "node"] + path, value)
+        if new is None:
+            raise KiwiError("%s is written in the network's file in a way that cannot be changed here: set it in its settings" % machine)
+        text = new
+        if machine not in changed:
+            changed.append(machine)
+
+    def block(machine):
+        return ((yaml.safe_load(text) or {}).get("hosts") or {}).get(machine, {}).get("node") or {}
+
+    def part(machine, name):
+        node = block(machine)
+        have = list(node.get("modules") or (preset_modules(node["preset"]) if node.get("preset") in PRESETS else []))
+        if name in have:
+            return False
+        put(machine, ["modules"], have + [name])
+        return True
+    part(server, "backup-server")
+    new = part(host, "backup")
+    mine = dict(block(host).get("backup") or {})
+    to = [str(x).rstrip("/") for x in mine.get("servers") or ([mine["server"]] if mine.get("server") else [])]
+    if url not in to:
+        mine["servers"] = to + [url]
+        mine.pop("server", None)
+        if new and "restore_test" not in mine:
+            mine["restore_test"] = "weekly"
+        put(host, ["backup"], mine)
+    if text != before:
+        util.write_text(fleet.path, text, 0o600)
+    return [m for m in (server, host) if m in changed or (m == server and changed)]
+
+
 def backup_server_of(data):
     """The machine a new one backs up to: a backup server of the network, one with an offsite copy before others."""
     found = []

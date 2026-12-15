@@ -555,7 +555,11 @@ class PlacesTest(unittest.TestCase):
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
         self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
-        self.assertEqual([e["label"] for e in quince["menu"]], ["Restore…"])
+        self.assertEqual(quince["menu"][0]["label"], "Restore…")
+        # then where else it could back up to (backlog 114), each with its question; four at most
+        more = quince["menu"][1:]
+        self.assertTrue(1 <= len(more) <= 4, more)
+        self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 2)
         page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
         self.assertEqual(page, ["Back up the network now", "Back up to a file", "Restore network"])

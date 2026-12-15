@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: tang
   title: Tang server (NBDE)
+  summary: "Unlocks your other machines' disks at boot"
   version: 1.0.3
   description: "Tang servers for NBDE (Network-Bound Disk Encryption), which let the network's encrypted machines unlock at boot without anyone typing a LUKS password. Each Tang server has Tang keys of its own; a machine's unlock: block says which Tang servers its Clevis binding uses."
   category: security

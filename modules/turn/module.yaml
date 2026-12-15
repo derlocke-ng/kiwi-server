@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: turn
   title: TURN server (coturn)
+  summary: "Gets calls through where networks block them"
   version: 1.0.1
   description: "coturn on a master's public address: a hub's calls get through where two networks allow no direct path (two phones on mobile data, a strict firewall). It passes the browsers' encrypted media on and cannot hear them; a hub on the same machine names it to its pages by itself"
   category: network

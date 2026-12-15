@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: tor
   title: Tor SOCKS proxy
+  summary: "A way to the Internet through Tor"
   version: 1.2.1
   description: "A Tor SOCKS5 proxy for the VPN, pinned to a set of countries; shares the WireGuard server's network on a master"
   category: security

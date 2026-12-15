@@ -68,10 +68,11 @@ def parts(modules, node_type="node"):
     for m in modules or []:
         if node_type not in (m.get("node_types") or ["node"]) or m.get("name") in IMPLIED:
             continue
-        text = " ".join(str(m.get("description") or "").split())
-        first = text.split(". ")[0].rstrip(".")
-        by.setdefault(m.get("category") or "system", []).append(
-            {"name": m["name"], "title": m.get("title") or m["name"], "text": first[:140]})
+        text = " ".join(str(m.get("summary") or "").split())
+        if not text:            # a module of a person's own without a summary: its description's first sentence
+            text = " ".join(str(m.get("description") or "").split()).split(". ")[0].rstrip(".")
+            text = text if len(text) <= 80 else text[:80].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+        by.setdefault(m.get("category") or "system", []).append({"name": m["name"], "title": m.get("title") or m["name"], "text": text})
     known = [k for k, _t in GROUPS]
     out = [(title, sorted(by[k], key=lambda x: x["name"])) for k, title in GROUPS if by.get(k)]
     out += [(k, sorted(v, key=lambda x: x["name"])) for k, v in sorted(by.items()) if k not in known]

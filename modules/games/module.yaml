@@ -3,6 +3,7 @@ schema_version: "1.0"
 module:
   name: games
   title: Game servers
+  summary: "Game servers for you and your friends"
   version: 1.6.0
   description: "Game servers for the people on your network: Minecraft, Enshrouded, Abiotic Factor, Zandronum, Valheim, Factorio, Satisfactory, Palworld, Terraria, or any other from an image. One container and one folder per server, reachable at home and through the VPN"
   category: gaming

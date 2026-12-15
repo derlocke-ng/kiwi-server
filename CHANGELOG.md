@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The first-run setup lets you choose the apps** of each machine, in the page, Kiwi Server, the terminal and Kiwi: the
+  preset's are ticked, every other app a machine at home can run is one tick away. Each app says in one short line what
+  it does (kiwi-modules 0.180.0), here and in Add machine. `GET /api/setup?apps=1` gives Kiwi the
+  picker, and `POST /api/setup/code` checks the setup code before the questions instead of after them.
+
 ## 2.364.0 — a guide to your first network, a firewall on Debian machines
 
 - **Your first network, a guide, and what a newcomer stumbled over** (backlog 113): the first-run setup has a preset for

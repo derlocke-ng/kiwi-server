@@ -27,7 +27,7 @@ All three ways ask the same questions and make the same network.
 
 | You have | Start |
 |---|---|
-| a phone with Android | Kiwi, version 0.1.274 or later: *Start a network* |
+| a phone with Android | Kiwi, version 0.1.278 or later: *Start a network* |
 | any computer with a browser, Windows too | the page of the first machine, `https://kiwi.local` |
 | a computer with Linux | Kiwi Server: *Start a new network*, or `kiwi-server init` in a terminal |
 
@@ -49,6 +49,7 @@ Take these answers for the first network. Everything else has an answer that wor
 | Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
 | Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of your home |
+| Apps | the preset's are ticked. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](roles.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
 | Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups.md#an-offsite-copy) |

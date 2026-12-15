@@ -162,6 +162,11 @@ def _settings(name, section):
     return "/hosts/%s?tab=settings&section=%s" % (name, section)
 
 
+def _offsite(h):
+    """Does this machine's backup server keep an offsite copy (backup-server.offsite_url)?"""
+    return "backup-server" in h.modules and bool((h.module_settings.get("backup-server") or {}).get("offsite_url"))
+
+
 def copy_check(fleet, state, applied, fleet_arg, now):
     rec = state.get("copy") or {}
     places = [(t, "on " + n) for n, t in sorted((rec.get("hosts") or {}).items()) if n in fleet.hosts]
@@ -205,20 +210,22 @@ def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
                               "Name a machine with the backup-server app as its backup server.",
                               (("Backup settings", _settings(n, "mod:backup")),)))
             continue
-        if not others:
+        if not others and not _offsite(h):
             out.append(_check(cid, False, "%s keeps its backups only on itself. If it is lost, they are gone too." % n,
-                              "Add another machine with the backup-server app to its backup servers, then apply it.",
+                              "Add another machine with the backup-server app to its backup servers, or an offsite copy "
+                              "to its own, then apply it.",
                               (("Backup settings", _settings(n, "mod:backup")),)))
             continue
+        from . import cli           # (a backup server takes every machine that names it, its list or not)
         refusing = [s for s in others if s in hosts and "backup-server" in hosts[s].modules
-                    and h.hostname not in [str(c) for c in (hosts[s].module_settings.get("backup-server") or {}).get("clients") or []]]
+                    and h.hostname not in cli.backup_clients_of(hosts[s])]
         if refusing:
             out.append(_check(cid, False, "%s does not take the backups of %s." % (names(refusing), n),
                               "Add %s to the backup clients of %s, then apply %s."
                               % (h.hostname, names(refusing), names(refusing)),
                               (("Backup server settings", _settings(refusing[0], "mod:backup-server")),)))
             continue
-        to = names(others)
+        to = names(others) if others else "itself, with an offsite copy"
         o = said.get(n) if said is not None else None
         b = ((o or {}).get("facts") or {}).get("backup") if o and o.get("ok") else None
         late, now_ = "Is %s on?" % to, (("Back up now", "backup-now:" + n),)
@@ -255,7 +262,7 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
         if "backup" not in h.modules or not any(keeps_data(ms.get(m)) for m in h.modules):
             continue
         n, cid = h.name, "restore:" + h.name
-        if not [s for s in (_server_host(fleet, u) for u in _servers(h)) if s != n]:
+        if not [s for s in (_server_host(fleet, u) for u in _servers(h)) if s != n] and not _offsite(h):
             continue        # no backup server but itself: the data check says so
         if str((h.module_settings.get("backup") or {}).get("restore_test") or "off") != "weekly":
             out.append(_check(cid, None, "%s does not test whether its backups can be restored." % n,
@@ -350,29 +357,37 @@ def _place(h, roles):
 
 def copies_check(fleet, roles, ms, hosts):
     """3-2-1 (the owner, 19 Nov): the data, two copies of it, one of them elsewhere. One line for
-    the network; a machine with no backup at all is a gap of its own (data_checks)."""
-    few, home_only = [], []
+    the network; a machine with no backup at all is a gap of its own (data_checks), and as long as there is
+    one, or none keeps data, nothing here says that all is well. A backup server's offsite copy is a copy, and elsewhere."""
+    few, home_only, without, kept = [], [], 0, 0
     for h in sorted(hosts.values(), key=lambda x: x.name):
-        if not any(keeps_data(ms.get(m)) for m in h.modules) or "backup" not in h.modules:
+        if not any(keeps_data(ms.get(m)) for m in h.modules):
             continue
-        others = [x for x in dict.fromkeys(_server_host(fleet, u) for u in _servers(h)) if x != h.name]
-        if not others:
+        servers = list(dict.fromkeys(_server_host(fleet, u) for u in _servers(h))) if "backup" in h.modules else []
+        others = [x for x in servers if x != h.name]
+        offsite = any(_offsite(hosts[x]) for x in servers if x in hosts)
+        if not others and not offsite:
+            without += 1
             continue
-        if len(others) < 2:
+        kept += 1
+        if len(servers if offsite else others) + (1 if offsite else 0) < 2:
             few.append(h.name)
         mine = _place(h, roles)
-        if all(o in fleet.hosts and _place(fleet.hosts[o], roles) == mine for o in others):
+        if not offsite and all(o in fleet.hosts and _place(fleet.hosts[o], roles) == mine for o in others):
             home_only.append(h.name)
     if not few and not home_only:
-        return [_check("copies", True, "Every machine with data keeps two copies of it, one of them elsewhere (3-2-1).")]
+        if not kept:
+            return []
+        return [_check("copies", True, "%s keeps two copies of it, one of them elsewhere (3-2-1)."
+                       % ("Every machine that backs up its data" if without else "Every machine with data"))]
     bits = []
     if few:
         bits.append("%s keep%s one copy only" % (names(few), "s" if len(few) == 1 else ""))
     if home_only:
         bits.append("%s keep%s every copy in the same place as the machine" % (names(home_only), "s" if len(home_only) == 1 else ""))
     return [_check("copies", None, "3-2-1 (two copies, one elsewhere): %s." % "; ".join(bits),
-                   "A second backup server at another site (a machine at a friend's, for one) "
-                   "keeps a copy when one site burns.")]
+                   "An offsite copy at an outside provider, or a second backup server at another site (a machine "
+                   "at a friend's, for one), keeps a copy when one site burns.")]
 
 
 def unlock_checks(fleet, hosts, fleet_arg):

@@ -10,6 +10,9 @@ master first, then one machine after the other.
 | a terminal | `kiwi-server init` and `kiwi-server next` ([Make a network](#make-a-network)) |
 | only a phone or a Windows PC | [the starter stick](#without-a-linux-computer-the-starter-stick) |
 
+New to this? [Your first network](first-network.md) leads through one, step by
+step, from what to buy to the first backup. This page is the reference behind it.
+
 To see first what a network can look like and what each machine in it does:
 [Example setups](examples.md).
 
@@ -100,9 +103,9 @@ kiwi-server next                # does the next step and says what it did; run i
 
 `init` first says what you need: a master (the one machine reachable from
 the Internet, usually a small rented server), a machine at home for your
-files, a USB stick. Then it asks four things: where the master runs, its
-public IP address, how your devices reach the Internet, and what the
-machine at home does. "No master yet"
+files, a USB stick. Then it asks five things: where the master runs, its
+public IP address, how your devices reach the Internet, what the
+machine at home does, and where backups go. "No master yet"
 is an answer too: the machines at home then answer at their own addresses,
 at home only, and the first one answers for their names. A master can come
 later ([A network without a master](design/no-master.md)). Everything else

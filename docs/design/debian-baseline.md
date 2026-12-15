@@ -130,7 +130,9 @@ another firewall manages the machine.
 
 ## What to prove on a Debian machine
 
-Not yet tested on real hardware. On the test network's Debian machines:
+Points 1, 2 and 7 held on 15 December 2026 on two Debian machines of the test network, a master at a hosting provider
+and the control node at home; the apps answered from the LAN and over the VPN. A gateway, a reboot, a moved SSH port and
+an Armbian board are still to be tried:
 
 1. After an apply, `nft list table inet kiwi` shows the ports above, and
    `sysctl net.ipv4.conf.all.rp_filter` says 2.

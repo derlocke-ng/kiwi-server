@@ -1575,7 +1575,9 @@ def cmd_add(args):
                  % (os.path.basename(args.fleet), name))
         return
     name = args.name or setupmod.free_name(args.role, taken)
-    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "")
+    # (its one disk, as the first run writes it: without, `build`, which is the next step, makes no install media)
+    disk = [] if (args.target or "") in ("armbian", "coreos-ram") else ["    disk: auto"]
+    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "", more=disk)
     util.say("added %s as a %s to %s" % (name, args.role, args.fleet))
     fname = os.path.basename(args.fleet)
     if args.role == "master" and off:   # a network without a master gets one: its machines go onto the VPN
@@ -2215,12 +2217,13 @@ def fill_backup_clients(host):
 
 def backup_clients_of(host):
     """Whose backups this server takes: its clients list, and every machine whose backup.servers
-    names it (rockpi backed up to lychee, which did not list it: 401 every night, 23 Nov 2026)."""
+    names it (rockpi backed up to lychee, which did not list it: 401 every night, 23 Nov 2026), itself too: a
+    machine alone, whose backup server keeps an offsite copy (the first-use walk, 15 Dec 2026)."""
     raw = host.role_settings_raw.get("backup-server") or {}
     url = "https://" + str(raw.get("backup_domain") or "backup." + host.hostname)
     out = set(str(c) for c in raw.get("clients") or [])
     for x in host.fleet.hosts.values():
-        if x is host or "backup" not in _modules_of(x):
+        if "backup" not in _modules_of(x):
             continue
         servers = [str(s).rstrip("/") for s in ((x.role_settings_raw.get("backup") or {}).get("servers") or [])]
         if url in servers:
@@ -2571,6 +2574,8 @@ def next_step(fleet, roles, host, errors, out):
     and the output. `status` knows whether it runs; the app combines the two."""
     fname = typed_path(fleet.path)
     real = [e for e in errors if not not_enrolled(e)]
+    if real and all("does not answer" in e for e in real):      # a provider that is away: nothing in the file is wrong
+        return "invalid", "try again in a while: %s" % real[0]
     if real:
         return "invalid", "fix the fleet file: %s" % real[0]
     if errors:

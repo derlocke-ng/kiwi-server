@@ -4,6 +4,7 @@
 # Format: one "- file.md: Menu title" per line.
 pages:
   - install.md: Install
+  - first-network.md: Your first network
   - getting-started.md: Getting started
   - using.md: Using your network
   - examples.md: Example setups

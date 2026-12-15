@@ -12544,6 +12544,7 @@ class Window(Adw.ApplicationWindow):
     # ---- hosts ----
     # what a machine at home does, as the first run asks it (kiwi-server's setup.PRESETS)
     PRESETS = (("cloud", "Files and passwords"),
+               ("cloud-gateway", "Files, passwords and gateway"),
                ("gateway", "Gateway"),
                ("minimal", "VPN only"))
 

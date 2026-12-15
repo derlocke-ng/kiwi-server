@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Your first network, a guide, and what a newcomer stumbled over** (backlog 113): the first-run setup has a preset for
+  one machine that does both, files and gateway (`cloud-gateway`), and asks where backups go: another machine at home,
+  an outside provider (SFTP or WebDAV, encrypted before it leaves) or later. It then gives every machine its backups and
+  a restore test every week. Kiwi asks on the phone what the first machine does. A backup server takes its own machine's
+  backups too (it answered 401). `add` writes `disk: auto`, without which the next step made no install media. Recovery
+  counts an offsite copy and no longer says that all is well while a machine has no backup. A VPN provider that does not
+  answer is no longer called a fault of the fleet file. The guide: docs/first-network.md.
 - **A firewall, an SSH guard and kernel settings on every Debian and Armbian machine** (backlog 35, the Roadmap's
   security baseline): an nftables table of its own (`inet kiwi`, input only, policy drop) opens SSH and exactly the
   ports its apps open (the same list kiwi-stack opens in firewalld on uCore), each rule named after its app, VRRP for
@@ -13,7 +20,8 @@
   differs; new rules are checked with `nft -c` and rules that do not load leave the old ones; SSH stays open at every
   port sshd listens on; `kiwi-firewall.service` loads them at boot. `firewall: false` on a machine, or firewalld or
   ufw running there, takes the table away. A service of your own that listened when the firewall came on stays open; the
-  apply names one that came later and is closed. uCore and CoreOS are not changed. To try out on the test network (docs/design/debian-baseline.md).
+  apply names one that came later and is closed. uCore and CoreOS are not changed. Tried on two Debian
+  machines of the test network (docs/design/debian-baseline.md).
 
 ## 2.363.0 — an update that failed shows on the page, errors in words
 

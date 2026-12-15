@@ -9,6 +9,18 @@
   backups too (it answered 401). `add` writes `disk: auto`, without which the next step made no install media. Recovery
   counts an offsite copy and no longer says that all is well while a machine has no backup. A VPN provider that does not
   answer is no longer called a fault of the fleet file. The guide: docs/first-network.md.
+- **A firewall, an SSH guard and kernel settings on every Debian and Armbian machine** (backlog 35, the Roadmap's
+  security baseline): an nftables table of its own (`inet kiwi`, input only, policy drop) opens SSH and exactly the
+  ports its apps open (the same list kiwi-stack opens in firewalld on uCore), each rule named after its app, VRRP for
+  `vip`, and trusts its container networks and the VPN that comes through them. Forwarding is not touched: published
+  container ports, the gateway and the VPN client stay with podman, docker and the apps. New SSH connections are
+  limited to 20 a minute from one address where the `fail2ban` app does not run. `/etc/sysctl.d/60-kiwi-baseline.conf`:
+  loose reverse path filter, SYN cookies, no ICMP redirects taken or sent, no source routes, kernel addresses and
+  log for root, protected links. A small step after every apply (the machine agent's too) writes and loads only what
+  differs; new rules are checked with `nft -c` and rules that do not load leave the old ones; SSH stays open at every
+  port sshd listens on; `kiwi-firewall.service` loads them at boot. `firewall: false` on a machine, or firewalld or
+  ufw running there, takes the table away. A service of your own that listened when the firewall came on stays open; the
+  apply names one that came later and is closed. uCore and CoreOS are not changed. To try out on the test network (docs/design/debian-baseline.md).
 
 ## 2.363.0 — an update that failed shows on the page, errors in words
 

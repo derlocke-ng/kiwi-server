@@ -38,6 +38,9 @@ else
         firewall-cmd -q --query-port="$port/tcp" || { firewall-cmd -q --permanent --add-port="$port/tcp"; firewall-cmd -q --add-port="$port/tcp"; }
     elif command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
         ufw allow "$port/tcp" >/dev/null
+    elif command -v nft >/dev/null && nft list table inet kiwi >/dev/null 2>&1; then
+        # the network's own firewall (Debian, Armbian; baseline.py): until its next apply writes the port into its file
+        nft add element inet kiwi ssh_ports "{ $port }"
     fi
     { [ "$keep22" = 1 ] && echo "Port 22"; echo "Port $port"; } > "$conf.new"
     mv "$conf.new" "$conf"

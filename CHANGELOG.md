@@ -20,7 +20,8 @@
   differs; new rules are checked with `nft -c` and rules that do not load leave the old ones; SSH stays open at every
   port sshd listens on; `kiwi-firewall.service` loads them at boot. `firewall: false` on a machine, or firewalld or
   ufw running there, takes the table away. A service of your own that listened when the firewall came on stays open; the
-  apply names one that came later and is closed. uCore and CoreOS are not changed. To try out on the test network (docs/design/debian-baseline.md).
+  apply names one that came later and is closed. uCore and CoreOS are not changed. Tried on two Debian
+  machines of the test network (docs/design/debian-baseline.md).
 
 ## 2.363.0 — an update that failed shows on the page, errors in words
 

@@ -171,10 +171,31 @@ def _through_jump(address, port, timeout, greeting=False):
     return r.returncode == 0
 
 
+def leads_nowhere(address):
+    """Is this a name that leads back to this computer or to no address at all? A DNS server that blocks ads answers so
+    for a name it does not know (:: or 0.0.0.0), and a login there knocked on this computer's own door (the first-use
+    walk, 15 Dec 2026: "Permission denied" from a master that was not installed yet)."""
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(address).strip("[]"))
+        return False                    # an address is what it is
+    except ValueError:
+        pass
+    if str(address) in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        got = {i[4][0].split("%")[0] for i in socket.getaddrinfo(address, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return False                    # no such name: the connection says so itself
+    return bool(got) and all(ipaddress.ip_address(g).is_unspecified or ipaddress.ip_address(g).is_loopback for g in got)
+
+
 def _answers(address, port=22, timeout=2):
     via = _through_jump(address, port, timeout)
     if via is not None:
         return via
+    if leads_nowhere(address):
+        return False
     try:
         socket.create_connection((address, port), timeout=timeout).close()
         return True
@@ -243,7 +264,10 @@ def reach(host, override=None):
     """
     if override:
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
-    return answering(host) or target(host)
+    there = answering(host)
+    if there is None and not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(target(host).rsplit("@", 1)[-1].split(":")[0]):
+        raise KiwiError("%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
+    return there or target(host)
 
 
 def answering(host):

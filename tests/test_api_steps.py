@@ -167,7 +167,7 @@ class TestSteps(WebBase):
                      "write them to a USB stick).",
             "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
                     "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "
-                    "itself off: take the USB stick out and power it on again.\n3. When it is on again:",
+                    "itself off: take the ISO or USB stick out and power it on again.\n3. When it is on again:",
             "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
                         {"label": "Remove them from here", "href": "/hosts/sorbet"},
                         {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],

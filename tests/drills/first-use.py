@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""A newcomer's first network (docs/first-network.md), from two empty disks, on virtual machines of the lab
+(tests/drills/lab-vm.sh): a "mini PC at home" started from the starter stick, a "rented server" installed from the
+media the first one makes, a WireGuard client outside as the phone, an SFTP account as the outside provider for the
+backups. Everything goes the way Kiwi goes (its API), each step timed.
+
+    tests/drills/first-use.py up | network CODE | rest | down       (rest: master, phone, home, check; each also by itself)
+
+Needs on the VM host (VMHOST, default sh3): the lab's network and router, `gate` (Debian, 192.168.122.250), and the
+starter stick as $D/kiwi-starter.iso (from the newest release, checked with its SHA256SUMS). Wipes only its own two VMs
+(kiwi-fu-home, kiwi-fu-master). Two of them at once, 8 GB together. The lab's router answers for the master's name and
+keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real machines.
+Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
+"""
+import base64, json, os, re, secrets, shlex, ssl, subprocess, sys, time, urllib.error, urllib.request
+
+VMHOST = os.environ.get("VMHOST", "sh3")
+D = "/mnt/nvme_2tb/share/virt/kiwi-firstuse"
+S = os.path.join(os.environ["XDG_RUNTIME_DIR"], "kiwi-fu")
+HERE = os.path.dirname(os.path.abspath(__file__))
+IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
+NAME, GATE, PORT = "vpn.kiwi-lab.example.org", "192.168.122.250", 19443
+HOME_MAC, MASTER_MAC = "52:54:00:fa:10:01", "52:54:00:fa:10:02"
+V = "virsh -c qemu:///system"
+os.makedirs(S, mode=0o700, exist_ok=True)
+STATE = os.path.join(S, "walk.json")
+T = json.load(open(STATE)) if os.path.exists(STATE) else {}
+t0 = time.time()
+
+
+def keep(**kw):
+    T.update(kw)
+    with open(os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(T, f)
+
+
+def say(*a):
+    print("%5d s " % (time.time() - t0), *a, flush=True)
+
+
+def on(cmd, timeout=600, stdin=None):
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", VMHOST, cmd], capture_output=True, text=True, timeout=timeout, input=stdin)
+    return (r.stdout + r.stderr).strip()
+
+
+def lab(address, cmd, timeout=200):
+    what = ["router"] if address == "router" else ["sh", address]
+    r = subprocess.run([os.path.join(HERE, "lab-vm.sh")] + what + [cmd, VMHOST], capture_output=True, text=True, timeout=timeout)
+    return "\n".join(x for x in (r.stdout + r.stderr).splitlines() if "Permanently added" not in x).strip()
+
+
+def call(method, path, body=None, timeout=900, again=True):
+    h = {"Content-Type": "application/json", "Accept": "application/json"}
+    if T.get("token"):
+        h["Authorization"] = "Bearer " + T["token"]
+    if T.get("at"):             # the page on the VPN, by its name
+        h["Host"] = T["at"]
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    req = urllib.request.Request("https://127.0.0.1:%d%s" % (PORT, path), method=method, headers=h,
+                                 data=None if body is None else json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            s, b = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        with e:
+            s, b = e.code, e.read()
+    if s == 401 and again and path != "/api/controller/hello":      # the token lasts ten minutes: the key gets another
+        s2, c = call("POST", "/api/controller/hello", {"name": "phone"}, again=False)
+        if s2 == 200:
+            r = subprocess.run(["podman", "run", "--rm", "-i", "--network", "none", "-v", S + ":/k:ro,z", "--entrypoint", "age",
+                                IMAGE, "-d", "-i", "/k/phone.key"], input=base64.b64decode(c["challenge"]), capture_output=True)
+            keep(token=r.stdout.decode().strip())
+            return call(method, path, body, timeout, again=False)
+    try:
+        return s, json.loads(b)
+    except ValueError:
+        return s, b.decode(errors="replace")
+
+
+def tunnel(to=""):
+    """The first machine's page on this computer's loopback: an ssh of its own (one shared by the ssh config keeps a
+    forward after this ends), found again by its pid (pkill -f finds the shell that runs this, too)."""
+    if T.get("tunnel"):
+        try:
+            with open("/proc/%d/cmdline" % T["tunnel"]) as f:
+                if "127.0.0.1:%d:" % PORT in f.read():
+                    os.kill(T["tunnel"], 15)
+                    time.sleep(1)
+        except OSError:
+            pass
+    keep(tunnel=0)
+    if to:
+        p = subprocess.Popen(["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "BatchMode=yes", "-o",
+                              "ExitOnForwardFailure=yes", "-N", "-L", "127.0.0.1:%d:%s:443" % (PORT, to), VMHOST],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        keep(tunnel=p.pid)
+        time.sleep(4)
+
+
+def job(body, most=1500):
+    s, r = call("POST", "/api/jobs", body)
+    if s != 200:
+        return "refused: %s" % r
+    began = time.time()
+    while time.time() - began < most:
+        time.sleep(4)
+        try:
+            s, j = call("GET", "/api/jobs/%s" % r["job"])
+        except OSError:
+            return "the page went away"
+        j = j.get("job", j) if isinstance(j, dict) else {}
+        if not isinstance(j, dict) or j.get("state") not in ("running", "queued", "waiting", None):
+            stopped = ((j.get("summary") or {}).get("stopped") or "") if isinstance(j, dict) else j
+            return "%s %s" % (j.get("state") if isinstance(j, dict) else s, stopped)
+    return "still running after %d s" % most
+
+
+def card(name):
+    _s, d = call("GET", "/api/steps")
+    c = next((x for x in d.get("steps") or [] if x["machine"] == name), None) if isinstance(d, dict) else None
+    return c and "%s | %s" % (c["title"], ", ".join(a["label"] for a in c["actions"]))
+
+
+def up():
+    """Both machines from nothing: the first from the starter stick."""
+    if not T.get("page"):
+        w = "abcdefghjkmnpqrstuvwx23456789"
+        keep(page="".join(secrets.choice(w) for _ in range(16)), box="".join(secrets.choice(w) for _ in range(16)))
+    keep(token="", at="")
+    lab("router", "uci -q delete dhcp.@dnsmasq[0].server; uci set dhcp.@dnsmasq[0].noresolv=1; for d in home internal kiwi; do "
+        "uci add_list dhcp.@dnsmasq[0].server=/$d/; done; uci add_list dhcp.@dnsmasq[0].server=9.9.9.10; uci commit dhcp; "
+        "/etc/init.d/dnsmasq restart")
+    say(on("""for n in kiwi-fu-home kiwi-fu-master; do %(V)s destroy $n; %(V)s undefine $n --nvram --tpm; done >/dev/null 2>&1
+        rm -f %(D)s/home.qcow2 %(D)s/master.qcow2 %(D)s/master.iso
+        virt-install --connect qemu:///system --name kiwi-fu-home --memory 6144 --vcpus 4 --cpu host-passthrough --boot uefi \
+          --tpm backend.type=emulator,backend.version=2.0,model=tpm-crb --disk path=%(D)s/home.qcow2,size=100,bus=virtio \
+          --disk path=%(D)s/kiwi-starter.iso,device=disk,bus=usb,readonly=on,boot.order=1 --osinfo fedora-unknown --import \
+          --graphics vnc,listen=127.0.0.1 --noautoconsole --network network=kiwi-lab,model=virtio,mac=%(M)s 2>&1 | tail -1
+        """ % {"V": V, "D": D, "M": HOME_MAC}))
+    for _ in range(100):
+        ip = on("for a in $(seq 100 250); do ping -c1 -W1 10.79.0.$a >/dev/null 2>&1 & done; wait; ip neigh show dev virbr-klab | "
+                "grep -i %s | awk '{print $1}' | grep -v : | head -1" % HOME_MAC)
+        if ip and on("curl -sk -m 4 -o /dev/null -w '%%{http_code}' https://%s/api/setup" % ip) == "200":
+            break
+        time.sleep(4)
+    keep(home=ip)
+    say("the first machine waits for its network at", ip)
+    tunnel(ip)
+    on("%s screenshot kiwi-fu-home %s/home.ppm" % (V, D))
+    print("       its screen: %s:%s/home.ppm; the setup code is on it: first-use.py network CODE" % (VMHOST, D))
+
+
+def network(code):
+    """The questions, answered as docs/first-network.md says, and the network made."""
+    if not os.path.exists(S + "/phone.key"):
+        subprocess.run(["podman", "run", "--rm", "--network", "none", "-v", S + ":/k:z", "--entrypoint", "age-keygen", IMAGE,
+                        "-o", "/k/phone.key"], check=True, capture_output=True)
+    pub = re.search(r"public key: (\S+)", open(S + "/phone.key").read()).group(1)
+    say("a wrong code:", call("POST", "/api/setup/code", {"code": "nope"})[0], " the right one:", call("POST", "/api/setup/code", {"code": code})[0])
+    b = base64.b64encode(("u12345:" + T["box"]).encode()).decode()
+    lab(GATE, "id u12345 >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin u12345; echo %s | base64 -d | chpasswd; rm -rf /home/u12345/kiwi; "
+        "printf 'Match User u12345\\n  ForceCommand internal-sftp\\n  PasswordAuthentication yes\\n' > /etc/ssh/sshd_config.d/90-box.conf; "
+        "systemctl reload ssh" % b)
+    s, r = call("POST", "/api/setup", {"code": code, "password": T["page"], "controller": {"name": "phone", "key": pub}, "answers": {
+        "timezone": "Europe/Berlin", "keyboard": "de", "locale": "de_DE.UTF-8", "lan_subnet": "10.79.0.0/24", "lan_gateway": "10.79.0.1",
+        "master_where": "vps", "master_address": NAME, "master_name": "sorbet", "exit": "direct", "this_preset": "cloud-gateway",
+        "this_apps": ["dns", "dhcp-relay", "reverse-proxy", "gateway", "cloud", "vault", "portainer", "paste"],
+        "backup": "outside", "backup_url": "sftp://%s:22/kiwi" % GATE, "backup_user": "u12345", "backup_password": T["box"]}})
+    if s != 200:
+        sys.exit("%s %s" % (s, r))
+    keep(token=r["token"], recovery=r["recovery_key"], node=re.sub(r"https://control\.([a-z]+)\..*", r"\1", r["network"]["control_url"]))
+    say("the network is made:", r["network"]["control_url"], r["error"])
+    say("the master's card:", card("sorbet"))
+
+
+def follow():
+    """The master's name leads to the address the lab's DHCP gave it now (a real server keeps its own)."""
+    ip = on("%s net-dhcp-leases default | grep -i %s | sort -k1,2 | tail -1 | grep -oE '192\\.168\\.122\\.[0-9]+'" % (V, MASTER_MAC))
+    if ip and ip != T.get("master"):
+        lab("router", "uci set dhcp.fuvpn=domain; uci set dhcp.fuvpn.name=%s; uci set dhcp.fuvpn.ip=%s; uci commit dhcp; "
+            "/etc/init.d/dnsmasq restart" % (NAME, ip))
+        keep(master=ip)
+    return ip
+
+
+def master():
+    if "Fetch the install media" not in (card("sorbet") or ""):
+        say("its install media:", job({"action": "build", "hosts": ["sorbet"]}))
+    got = on("umask 077; curl -fsSk -H @- -o %s/master.iso https://%s/api/machines/sorbet/media && ls -s %s/master.iso" % (D, T["home"], D),
+           stdin="Authorization: Bearer %s\n" % T["token"])
+    say("fetched:", got)
+    if "master.iso" not in got or "curl:" in got:
+        sys.exit("no install media: stopped")
+    on("virt-install --connect qemu:///system --name kiwi-fu-master --memory 2048 --vcpus 2 --cpu host-passthrough "
+       "--disk path=%s/master.qcow2,size=40,bus=virtio --cdrom %s/master.iso --osinfo debian11 --graphics vnc,listen=127.0.0.1 "
+       "--noautoconsole --network network=default,model=virtio,mac=%s" % (D, D, MASTER_MAC))
+    on("for i in $(seq 1 100); do %s domstate kiwi-fu-master | grep -q 'shut off' && break; sleep 5; done" % V)
+    say("it installed itself and switched off")
+    on("rm -f %s/master.iso; %s start kiwi-fu-master" % (D, V))     # (the medium went with its first start)
+    for n in range(1, 9):
+        time.sleep(15)
+        follow()
+        got = job({"action": "setup", "hosts": ["sorbet"], "only": True})
+        say("Set it up, press %d: %s" % (n, got))
+        if not card("sorbet"):
+            break
+        if n == 2:
+            follow()
+    say("its card is gone: the master runs" if not card("sorbet") else "its card: %s" % card("sorbet"))
+
+
+def phone(group=""):
+    """A WireGuard client outside, with a key of its own, as Kiwi adds this phone."""
+    pub = lab(GATE, "export DEBIAN_FRONTEND=noninteractive; which wg >/dev/null || { apt-get -qq update; apt-get -qq -y install wireguard-tools "
+              "curl; } >/dev/null 2>&1; umask 077; [ -f /etc/wireguard/k ] || wg genkey > /etc/wireguard/k; wg pubkey < /etc/wireguard/k").splitlines()[-1]
+    s, r = call("POST", "/api/devices", dict({"name": "my-phone", "public_key": pub}, **({"group": group} if group else {})))
+    if s != 200:
+        say("adding the phone: %s %s" % (s, r))
+        return
+    conf = "\n".join(x for x in r["config"].splitlines() if not x.startswith(("DNS", "PrivateKey")))
+    # (its own name server and default route stay: only the network goes through the tunnel)
+    conf = re.sub(r"AllowedIPs = .*", "AllowedIPs = %s" % re.search(r"Address = (\d+\.\d+)\.", conf).group(1) + ".0.0/16", conf)
+    conf = conf.replace("[Interface]", "[Interface]\nTable = auto\nPostUp = wg set %i private-key /etc/wireguard/k", 1)
+    b = base64.b64encode(conf.encode()).decode()
+    say(lab(GATE, "grep -q %s /etc/hosts || true; sed -i '/%s/d' /etc/hosts; echo '%s %s' >> /etc/hosts; wg-quick down kiwi >/dev/null 2>&1; "
+            "echo %s | base64 -d > /etc/wireguard/kiwi.conf; wg-quick up kiwi >/dev/null 2>&1; sleep 6; wg show kiwi latest-handshakes | "
+            "awk '{print ($2>0) ? \"the phone is on the VPN\" : \"no handshake\"}'" % (NAME, NAME, T["master"], NAME, b)))
+    keep(phone_at=re.search(r"Address = (\S+)", conf).group(1), dns=re.search(r"DNS = (\S+)", r["config"]).group(1))
+
+
+def ask(path, name, how="-o /dev/null -w '%{http_code} %{redirect_url}'"):
+    """A page as the phone opens it: by its name, from the network's own DNS."""
+    return lab(GATE, "a=$(nslookup %s %s 2>/dev/null | awk '/^Address/{x=$2} END{print x}'); [ -n \"$a\" ] || a=$(getent hosts %s | cut -d' ' -f1); "
+               "curl -sk -m 20 --resolve %s:443:$a %s https://%s%s" % (name, T["dns"], name, name, how, name, path))
+
+
+def home():
+    n = T["node"]
+    say("its VPN:", job({"action": "setup", "hosts": [n]}))
+    say("its card:", card(n))
+    say("Set it up:", job({"action": "setup", "hosts": [n], "only": True}))
+    for _ in range(90):
+        got = ask("/", "control.%s.home" % n)
+        if got[:3] in ("200", "303", "302"):
+            say("the control page opens on the VPN:", got)
+            break
+        time.sleep(10)
+    else:
+        say("the control page does not open on the VPN:", got)
+
+
+def check():
+    n = T["node"]
+    for _ in range(80):
+        got = ask("/status.php", "cloud.%s.home" % n, "")
+        if '"installed":true' in got:
+            break
+        time.sleep(15)
+    say("Nextcloud:", got[:120])
+    for site in ("vault", "paste", "portainer", "control"):
+        say("%s from the phone:" % site, ask("/", "%s.%s.home" % (site, n)))
+    tunnel("%s" % T["home"])
+
+
+def down():
+    say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; rm -f %s/*.qcow2 "
+           "%s/master.iso" % (V, V, D, D)))
+    lab(GATE, "wg-quick down kiwi; rm -f /etc/wireguard/kiwi.conf; rm -rf /home/u12345/kiwi")
+    tunnel()
+
+
+if __name__ == "__main__":
+    what = sys.argv[1] if len(sys.argv) > 1 else "help"
+    if what not in ("up", "network", "master", "phone", "home", "check", "down", "rest"):
+        sys.exit(__doc__)
+    if what == "rest":          # after the code: all the way
+        for f in (master, phone, home, check):
+            say("== " + f.__name__)
+            f()
+    else:
+        globals()[what](*sys.argv[2:])

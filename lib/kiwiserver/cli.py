@@ -1839,13 +1839,16 @@ def cmd_list(args):
         except (KiwiError, KeyError):
             row["runbook"] = []
     if args.porcelain:
+        admin_groups = []                   # the groups that open the admin pages, the control page among them
         groups, default_group = {}, None     # the master's client groups: where a new device may go
         exits = {}                          # two masters: the one a group's Internet goes through, where it names one
         for h in fleet.masters() + list(fleet.hosts.values()):      # the network's first master's, with two
             if h.role in roles and roles[h.role].node_type == "master" and not groups:
                 full = ((h.module_settings or {}).get("vpn-server") or {}).get("groups") or {}
                 groups = {g: (v or {}).get("subnet") for g, v in full.items()}
-                default_group = accessmod.default_group(full)
+                default_group = accessmod.suggested_group(full, os.path.join(fleet.dir, "secrets", "devices"))
+                admin_groups = sorted(g for g, v in full.items() if g != accessmod.JOIN_GROUP
+                                      and (v or {}).get("admin", accessmod.FLAG_DEFAULT["admin"]))
                 exits = {g: str(v["exit"]) for g, v in full.items() if isinstance(v, dict) and v.get("exit")}
         play = None             # the game page, where a control node has it: its name and who may use it
         for h in fleet.hosts.values():
@@ -1864,7 +1867,7 @@ def cmd_list(args):
         if changed is None:
             changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
-                          "default_group": default_group, "play": play,
+                          "default_group": default_group, "admin_groups": admin_groups, "play": play,
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer,
@@ -1912,6 +1915,22 @@ def usb_sticks():
         if len(f) >= 4 and f[1] == "usb":
             out.append((f[0], " ".join(f[3:])))
     return out
+
+
+STARTS_IN = 300         # seconds a machine that was given its disk's key has to start its system
+
+
+def _has_started(h, addr):
+    """A machine that was just given its LUKS password starts its system: wait until that answers, so that its set-up
+    follows in the same run. (A person had to press Set it up again, at a card that still showed the first step: the
+    first-use walk, 15 Dec 2026.)"""
+    util.say("%s has its LUKS password and starts; its set-up follows by itself" % h.name)
+    end = time.monotonic() + STARTS_IN
+    while time.monotonic() < end:
+        time.sleep(5)
+        if remote.speaks_ssh(addr, remote.ssh_port(h)) or remote.speaks_ssh(addr, 22):
+            return True
+    return False
 
 
 def cmd_next(args):
@@ -2041,8 +2060,11 @@ def cmd_next(args):
         # answers, its system not yet; that initramfs's key is on record only after the first apply)
         if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
-            util.say("%s starts now. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
-        return
+            if not _has_started(h, addr):
+                util.say("%s starts now. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+                return
+        else:
+            return
     if addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
             # never set up from here: a key on record for its address is from an older install

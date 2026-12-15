@@ -448,6 +448,11 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make its install media</button></form>
+{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = "https://control." ~ m.hostname %}
+<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
+<div class="actions"><a class="btn primary" href="/devices">Devices</a>
+<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<input type="hidden" name="host" value="{{ m.name }}"><button>Set it up anyway</button></form></div>
 {% elif m.phase == "install" and m.here %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>
 <p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
@@ -463,7 +468,7 @@ from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch the install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
-{{ "powers itself off: take the USB stick out and power it on again" if m.on_done != "reboot" else "reboots" }}.</p>
+{{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
 <p><strong>3.</strong> When it is on again:</p>{% else %}<p>Its install media are not here any more (they are kept in memory
 only). When the machine is installed and on:</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
@@ -6404,6 +6409,17 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"published": control.publish_restored(who)}
 
+    REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
+                 "network any more. Set it up anyway?")
+
+    def reach_words(reach, to):
+        """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
+        why = ("%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
+               "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
+        return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
+
+    env.globals.update(page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK)
+
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
@@ -6446,6 +6462,12 @@ def make_app(control: Control):
             acts = [{"label": "Set it up", "job": job("setup", only=True),
                      "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
+            reach = control.page_reach()
+            more["reach"] = reach
+            if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first
+                title = "First put the phone or PC you hold on the VPN."
+                text = reach_words(reach, to)
+                acts = [acts[1], dict(acts[0], label="Set it up anyway", confirm=REACH_ASK % to)]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
@@ -6457,7 +6479,8 @@ def make_app(control: Control):
                 "computer afterwards.",
                 "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
                     "them" if master else "the USB stick",
-                    "powers itself off: take the USB stick out and power it on again" if m["on_done"] != "reboot" else "reboots"),
+                    "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
+                    if m["on_done"] != "reboot" else "reboots"),
                 "3. When it is on again:"])
             # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},

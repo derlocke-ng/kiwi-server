@@ -594,6 +594,8 @@ b64url() {  # 64 hex digits -> the 32 bytes in base64url without padding (RFC 46
 }
 
 last=
+again=0         # the screen is drawn a few times more: a redraw that comes while the login prompt starts or draws for
+                # another reason is lost, and the setup code never appeared (the first-use walk, 15 Dec 2026)
 while :; do
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     addr=$(address)
@@ -635,6 +637,10 @@ while :; do
         fi
         show "${lines[@]}"
         last=$state
+        again=6
+    elif [ "$again" -gt 0 ]; then
+        agetty --reload 2>/dev/null || true
+        again=$((again - 1))
     fi
     sleep 5
 done

@@ -4,6 +4,16 @@
 
 - **The download of the starter stick always works**: for some minutes after every release the newest one had no stick yet,
   and the link in the docs answered 404. A release is the latest one only when its stick is there.
+- **A first network cannot lock its maker out any more** (the first-use walk on real virtual machines, 15 December): *Set it
+  up* of the first machine moves the control page onto the VPN. Until a device that may open it has connected there, its
+  card puts that first and says what is missing. The first device of a network is suggested the group `devices`, which
+  opens the admin pages (`family` has the apps only), and a controller's own phone goes there by itself. A device added
+  before the master runs is refused in words instead of an SSH error.
+- **Set it up needs one press**: a machine that waits for its LUKS password at its first start gets it, and its set-up
+  follows by itself once its system answers (up to five minutes); before, a person had to press again.
+- **The starter stick's screen always shows the setup code**: the redraw of the login screen could get lost, and "The page
+  is starting" stayed for good. It is drawn a few times more. A name that a DNS server answers with no address (`::`,
+  as ad blockers do) is no machine: a login went to the computer itself.
 
 ## 2.365.0 — choose each machine's apps in the first run
 

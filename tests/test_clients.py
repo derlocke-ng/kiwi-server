@@ -872,6 +872,14 @@ class TestClientAgent(unittest.TestCase):
         later = clientagent.rows(folder, ["desk"], now=os.path.getmtime(old) + clientagent.FRESH + 1)
         self.assertEqual(later[0]["state"], "away")
         self.assertEqual(oct(os.stat(old).st_mode & 0o777), "0o600")
+        # whether a time server keeps its clock right (agent 21); an older agent says nothing
+        self.assertIsNone(clientagent.clock_words(rows[0]))
+        clientagent.keep(folder, "desk", b"os Bluefin\nclock no\n")
+        row = clientagent.rows(folder, ["desk"], now=os.path.getmtime(old) + 10)[0]
+        self.assertEqual(clientagent.clock_words(row), ("Clock not synchronised", "warn"))
+        self.assertIsNone(clientagent.clock_words(dict(row, state="away")))
+        self.assertEqual([clientagent.clock_words({"clock_off": n})[0] for n in (-400, 3 * 3600, 10 * 86400)],
+                         ["Clock 6 minutes behind", "Clock 3 hours ahead", "Clock 10 days ahead"])
 
 
 if __name__ == "__main__":

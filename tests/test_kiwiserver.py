@@ -23743,6 +23743,18 @@ class TestFirstRunPage(StoreBase):
         got = json.loads(text)["clients"]
         self.assertEqual([(r["name"], r["state"], r["facts"].get("os"), r["box_of"]) for r in got],
                          [("pentest-1", "on", "Kali GNU/Linux Rolling", None)])
+        # its clock 23 minutes ahead: the report is refused, and its row says why ("Away" said nothing)
+        ahead = int(time.time()) + 23 * 60 + 20
+        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), clientagent.signature(key, "pentest-1", ahead, body), body))
+        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), "0" * 64, body))
+        got = json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0]
+        self.assertAlmostEqual(got["clock_off"], 23 * 60 + 20, delta=5)
+        self.assertEqual(clientagent.clock_words(got), ("Clock 23 minutes ahead", "bad"))
+        self.assertIn("Clock 23 minutes ahead", self.ask("/devices", cookie=cookie)[1])
+        self.assertEqual(clientagent.clock_off("another", "pentest-1", ahead, clientagent.signature(key, "pentest-1", ahead, body), body), 0)
+        self.c._reported_at.clear()
+        self.assertEqual(post("pentest-1", good), 200)                        # right again: gone
+        self.assertNotIn("clock_off", json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0])
         # a machine of the fleet reported the same box once, and is off now: the SSD runs on its hardware
         machine = sorted(fleet.hosts)[0]
         os.makedirs(self.c.reports_dir, exist_ok=True)

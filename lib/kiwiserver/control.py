@@ -4716,8 +4716,16 @@ class Control:
         if not key:
             return "no such desktop"
         why = clientagent.check(key, name, when, sign, body, now=self.clock())
+        off = clientagent.clock_path(self.reports_dir, name)
         if why:
+            ahead = clientagent.clock_off(key, name, when, sign, body, now=self.clock())
+            if ahead:                   # it is this client, and only its clock is wrong: its row says so
+                os.makedirs(os.path.dirname(off), mode=0o700, exist_ok=True)
+                self._put(off, "%d\n" % ahead)
+                os.utime(off, (self.clock(), self.clock()))
             return why
+        if os.path.exists(off):
+            os.remove(off)
         if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
             return None
         self._reported_at["client:" + name] = self.clock()

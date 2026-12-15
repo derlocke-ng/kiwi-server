@@ -332,33 +332,74 @@ def wait(jid, most=1500):
     return "still running"
 
 
-def change(host, setting, value):
-    """One setting, as a machine's settings page saves it."""
-    _s, r = call("GET", "/api/settings" + ("?host=" + host if host else ""))
-    name = next(f["name"] for g in r["groups"] for f in g["fields"] if f["name"].endswith(setting))
-    s, r = call("POST", "/api/settings", {"host": host, "values": {name: value}})
-    say("%s %s = %s:" % (host, name, value), s, r.get("error") or "saved")
+def fresh(vm, address, disk):
+    """An older lab machine (lab-vm.sh) with a new Debian disk for this run only; its own disk stays as it is."""
+    lab_d = "/mnt/nvme_2tb/share/virt/kiwi-lab"
+    say(on("%(V)s destroy %(vm)s >/dev/null 2>&1; cp %(L)s/debian-13.qcow2 %(D)s/%(disk)s.qcow2 && qemu-img resize %(D)s/%(disk)s.qcow2 20G >/dev/null; "
+           "%(V)s dumpxml --inactive %(vm)s | sed 's#%(L)s/%(old)s.qcow2#%(D)s/%(disk)s.qcow2#' > %(D)s/%(disk)s.xml; %(V)s create %(D)s/%(disk)s.xml | head -1"
+           % {"V": V, "vm": vm, "L": lab_d, "D": D, "disk": disk, "old": vm.replace("kiwi-lab-", "")}))
+    for _ in range(40):
+        if "status: done" in lab(address, "cloud-init status"):
+            return
+        time.sleep(6)
+
+
+def save(host, values):
+    s, r = call("POST", "/api/settings", {"host": host, "values": values, "apply": False})
+    say("%s:" % host, ", ".join(r.get("saved") or []) if s == 200 else r)
+
+
+def after():
+    """The network brought up to date, the page back, a backup of each machine, and Recovery."""
+    say("Update network:", job({"action": "update", "hosts": []}))
+    time.sleep(150)         # (the first machine sets itself up, and the page with it)
+    for _ in range(40):
+        try:
+            if call("GET", "/api/jobs")[0] == 200:
+                break
+        except OSError:
+            pass
+        time.sleep(8)
+    call("POST", "/api/store/open", {"password": T["page"]})
+
+
+def keeps(*hosts):
+    for h in hosts:
+        for _ in range(6):
+            got = job({"action": "save", "hosts": [h]})
+            if got.startswith("ok"):
+                break
+            time.sleep(40)          # (its first backup or a restore test runs already)
+        say("back up %s:" % h, got)
+    print(machine(T["home"], "sudo podman exec kn-control kiwi-server recovery /fleet/fleet.yaml 2>&1 | sed '/^Scenarios/,$d'"))
 
 
 def grow2():
-    """The guide's "Add a second machine at home": lychee (the lab's deb2, Debian already) keeps papaya's backups too."""
-    on("%s start kiwi-lab-deb2" % V)
-    for _ in range(40):
-        if "Debian" in lab("10.79.0.21", "cat /etc/debian_version /etc/issue"):
-            break
-        time.sleep(5)
+    """The guide's "Add a second machine at home": lychee runs Debian already and is adopted. Backups both ways."""
+    fresh("kiwi-lab-deb2", "10.79.0.21", "second")
     adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee")
-    say("its card:", card("lychee"))
+    save(T["node"], {"node.backup.servers": ["https://backup.%s.home" % T["node"], "https://backup.lychee.home"]})
+    after()
+    say("paste on lychee, from the phone:", ask("/", "paste.lychee.home"))
+    keeps("lychee", T["node"])
 
 
 def grow3():
-    """The guide's "Add a machine at another place": a friend's machine (the lab's gateb, on the other network)."""
-    on("%s start kiwi-lab-gateb" % V)
+    """The guide's "Add a machine at another place": plum, at a friend's, is gateway and backup server there."""
+    say("lychee goes:", job({"action": "remove", "hosts": ["lychee"]}))
+    on("%s destroy kiwi-lab-deb2" % V)
+    fresh("kiwi-lab-gateb", "192.168.122.251", "friend")
+    adopted("192.168.122.251", "gateway", ["dns", "dhcp-relay", "reverse-proxy", "gateway", "backup-server"], "plum")
+    save("plum", {"network.site": "friend"})
+    save(T["node"], {"node.backup.servers": ["https://backup.%s.home" % T["node"], "https://backup.plum.home"]})
+    after()
+    say("its backup server, from the phone (401: it asks for a login):", ask("/", "backup.plum.home"))
+    keeps(T["node"])
 
 
 def down():
-    say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; rm -f %s/*.qcow2 "
-           "%s/master.iso" % (V, V, D, D)))
+    say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; "
+           "for n in deb2 gateb; do %s destroy kiwi-lab-$n; done 2>/dev/null; rm -f %s/*.qcow2 %s/*.xml %s/master.iso" % (V, V, V, D, D, D)))
     lab(GATE, "wg-quick down kiwi; rm -f /etc/wireguard/kiwi.conf; rm -rf /home/u12345/kiwi")
     tunnel()
 

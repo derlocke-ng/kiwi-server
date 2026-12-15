@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 20
+VERSION = 21
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -34,6 +34,7 @@ uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE 
 if [ -r /etc/os-release ]; then . /etc/os-release; echo "os ${PRETTY_NAME:-$ID}"; echo "os_id ${ID:-} ${VERSION_ID:-}"; fi
 echo "kernel $(uname -r)"
 echo "uptime $(cut -d. -f1 /proc/uptime)"
+c=$(timedatectl show -p NTPSynchronized --value 2>/dev/null); [ -n "$c" ] && echo "clock $c"        # kept right by a time server? (agent 21)
 echo "hostname $(cat /proc/sys/kernel/hostname)"
 for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
     echo "vpn $i $(ip -o -4 addr show dev "$i" 2>/dev/null | awk '{print $4}' | head -n 1)"
@@ -554,6 +555,11 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
 }
+# a managed computer keeps its time: its time service was off. (A person's own is theirs: it only says so.) A clock that is
+# off has its reports refused, and the VPN's other end may refuse it too
+if [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ "$(timedatectl show -p NTP --value 2>/dev/null)" = no ]; then
+    timedatectl set-ntp true >/dev/null 2>&1 && say "the time service was off: on from now on"
+fi
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 [ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
 now=$(date +%%s)
@@ -764,6 +770,33 @@ def install_script(fleet, name, url, ca):
                       "facts": facts, "path": SCRIPT_PATH, "script": script, "unit": UNIT, "service": SERVICE, "timer": TIMER}
 
 
+def clock_off(key_text, name, when, sign, body, now=None):
+    """Seconds this client's clock is ahead (or behind, below 0) when its report is its own and refused for its clock
+    only; else 0. It was "Away" then, with nothing that said why (the owner, 15 Dec 2026: proper time everywhere)."""
+    try:
+        off = int(when) - int(now if now is not None else time.time())
+    except (TypeError, ValueError):
+        return 0
+    return off if abs(off) > SKEW and len(body) <= LIMIT \
+        and hmac.compare_digest(signature(key_text, name, when, body), str(sign or "").strip().lower()) else 0
+
+
+def clock_path(folder, name):
+    return os.path.join(folder, "clients", name + ".clock")
+
+
+def clock_words(row):
+    """(words, level) when a client's clock needs a look, for its row on every surface; else None. `row`: one of rows()."""
+    off = (row or {}).get("clock_off") or 0
+    if off:
+        m = abs(off) // 60
+        long = "%d minutes" % m if m < 120 else "%d hours" % (m // 60) if m < 2880 else "%d days" % (m // 1440)
+        return "Clock %s %s" % (long, "ahead" if off > 0 else "behind"), "bad"
+    if (row or {}).get("state") == "on" and ((row or {}).get("facts") or {}).get("clock") == "no":
+        return "Clock not synchronised", "warn"
+    return None
+
+
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, ca, wg, next}."""
@@ -776,7 +809,7 @@ def parse(text):
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
-        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place"):
+        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock"):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
@@ -807,16 +840,24 @@ def rows(folder, clients, boxes=None, now=None):
     def kind(name):             # "managed", or "" (its block in the fleet file)
         block = clients.get(name) if isinstance(clients, dict) else None
         return str((block or {}).get("kind") or "") if isinstance(block, dict) else ""
+    def off(name):              # its last try, refused for its clock (clock_off), as long as it is of now
+        try:
+            path = clock_path(folder, name)
+            return int(util.read_text(path)) if now - os.path.getmtime(path) <= FRESH else 0
+        except (OSError, ValueError):
+            return 0
     for name in sorted(clients):
         path = report_path(folder, name)
         try:
             came = os.path.getmtime(path)
             facts = parse(util.read_text(path))
         except OSError:
-            out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name)})
+            out.append({"name": name, "state": "never", "seen": None, "facts": {}, "box_of": None, "kind": kind(name),
+                        **({"clock_off": off(name)} if off(name) else {})})
             continue
         out.append({"name": name, "state": "on" if now - came <= FRESH else "away", "seen": int(came), "facts": facts,
-                    "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name)})
+                    "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name),
+                    **({"clock_off": off(name)} if off(name) else {})})
     return out
 
 

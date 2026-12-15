@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.366.0 — a first network that works from start to finish
 
 - **Every machine and every managed computer keeps its time.** A Debian or Armbian adopted as it runs may have no time
   service at all: it gets one, and its clock is right before the VPN starts (kiwi-stack 0.9.64). A managed computer's

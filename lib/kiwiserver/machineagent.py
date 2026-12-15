@@ -708,10 +708,14 @@ def fresh_report(folder, name, now=None):
 
 def fresh_report_at(folder, name, now=None):
     """(text, when it came) of a machine's report if one came within FRESH seconds, else None. When
-    it came is what its time is measured against: its clock is not off by the minute it waited."""
+    it came is what its time is measured against: its clock is not off by the minute it waited. A report from before
+    its last one ("it restarts") says nothing about now."""
     path = os.path.join(folder or "", name + ".txt")
     try:
         came = os.path.getmtime(path)
+        last = os.path.join(folder or "", name + ".last")
+        if os.path.exists(last) and os.path.getmtime(last) > came:
+            return None
         if (now if now is not None else time.time()) - came > FRESH:
             return None
         return util.read_text(path), came

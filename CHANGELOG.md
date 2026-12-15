@@ -10,6 +10,11 @@
   one without backups has it as a button. Both machines get the app they need and are brought up to date; before, it
   took the settings of two machines. `kiwi-server backups NETWORK MACHINE --to MACHINE` in a terminal, the job
   `backup-to` for Kiwi.
+- **A master that restarts is back within two minutes.** The control node opens its disk; it looked for it only once the
+  machine counted as silent, or at its next look ten minutes later, and the VPN was away that long. It looks every minute
+  now for a machine that said it restarts. One that was up in between is opened again at once.
+- A machine added as a backup server before any other machine backs up to it is set up (kiwi-stack 0.9.65): its empty list of
+  users counted as a missing file, and its set-up stopped.
 
 ## 2.366.0 — a first network that works from start to finish
 

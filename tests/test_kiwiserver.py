@@ -13846,6 +13846,11 @@ class TestWatchdog(unittest.TestCase):
         self.assertIn("its Tang server was forwarded, it starts now", ev[0]["text"])
         ev = step(self.NOW + 60)                                    # a moment later: not twice
         self.assertEqual(([e["kind"] for e in ev], done), (["unlocked"], ["gate"]))
+        up = dict(state, seen_ok={"gate": self.NOW + 70})             # up in between, and restarted again: a new wait
+        twice = []
+        watchdogmod.step(f, {"gate": "master"}, {"gate": False}, up, self.NOW + 120, lambda n: None, None, {"gate": True}, twice.append)
+        self.assertEqual(twice, ["gate"])
+        state["opened"] = {"gate": [self.NOW]}
         ev = step(self.NOW + 600)
         self.assertEqual(done, ["gate", "gate"])
 
@@ -24087,6 +24092,26 @@ class TestFirstRunPage(StoreBase):
         os.utime(os.path.join(self.c.reports_dir, b + ".txt"), (gone, gone))
         self.assertEqual(self.c.went_silent(), [])
         self.assertIsNone(heard[-1])            # the answer tells the agent nothing to do (22 Nov 2026: no holds)
+        # it said that it restarts: looked for at every tick until it reports again, for as long as a planned restart may
+        # take, and its report from before says nothing about now (the first-use walk, 15 Dec 2026: a master's disk waited
+        # ten minutes for its key, and the VPN with it)
+        txt, word = (os.path.join(self.c.reports_dir, b + x) for x in (".txt", ".last"))
+        util.write_text(word, json.dumps({"at": int(time.time()), "reason": "reboot", "why": "", "boot": "x"}) + "\n", 0o600)
+        before = time.time() - 30
+        os.utime(txt, (before, before))
+        self.assertEqual(self.c.coming_back(), [b])
+        self.assertIsNone(agentmod.fresh_report_at(self.c.reports_dir, b))
+        os.remove(txt)                                                          # none of it here yet: the same
+        self.assertEqual(self.c.coming_back(), [b])
+        util.write_text(txt, "now=1\n", 0o600)                                 # back
+        self.assertEqual(self.c.coming_back(), [])
+        self.assertIsNotNone(agentmod.fresh_report_at(self.c.reports_dir, b))
+        os.utime(txt, (before, before))
+        util.write_text(word, json.dumps({"at": int(time.time()), "reason": "poweroff", "why": "x", "boot": "x"}) + "\n", 0o600)
+        self.assertEqual(self.c.coming_back(), [])                              # switched off: not expected
+        util.write_text(word, json.dumps({"at": 1, "reason": "reboot", "why": "", "boot": "x"}) + "\n", 0o600)
+        os.utime(word, (time.time() - 700, time.time() - 700))
+        self.assertEqual(self.c.coming_back(), [])                              # longer than a planned restart takes
 
     def test_update_network_brings_the_control_node_its_newer_release_first(self):
         """The owner, 13 Dec 2026: Update network stopped at crumble on a check that 2.347.2 fixed, because it ran on the

@@ -139,7 +139,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             elif len(times) >= 2 * A_DAY:
                 events.append({"host": name, "kind": "locked",
                                "text": what + ". Its Tang server was forwarded %d times today and it waits again: look at it" % len(times)})
-            elif times and now - times[-1] < OPEN_AGAIN:
+            elif times and now - times[-1] < OPEN_AGAIN and seen_ok.get(name, 0) <= times[-1]:
+                # (one that was up in between restarted again: a new wait, opened at once)
                 events.append({"host": name, "kind": "unlocked", "text": what + ": its Tang server was forwarded a moment ago"})
             else:
                 try:

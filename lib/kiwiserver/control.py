@@ -5488,6 +5488,27 @@ class Control:
         return sorted(n for n, age in self.reported().items()
                       if self.SILENT < age < 3600 and (rows.get(n) or {}).get("state") in ("ok", "warn", "bad"))
 
+    def coming_back(self):
+        """Machines that said they restart (their agent's last report) and have not reported since, for as long as a
+        planned restart may take. Asked every tick: one whose disk waits for its key is opened within the minute. It
+        waited until it counted as silent (3 minutes), or for the next look (10) when no report of it was there yet:
+        the VPN was away that long after every restart of a master (the first-use walk, 15 Dec 2026)."""
+        from . import watchdog
+        out, now = [], time.time()
+        try:
+            for f in sorted(os.listdir(self.reports_dir)):
+                if not f.endswith(".last") or not HOST.match(f[:-5]):
+                    continue
+                path = os.path.join(self.reports_dir, f)
+                said = os.path.getmtime(path)
+                since = path[:-5] + ".txt"
+                if now - said < watchdog.PLANNED_WAIT and json.loads(util.read_text(path)).get("reason") == "reboot" \
+                        and not (os.path.exists(since) and os.path.getmtime(since) > said):
+                    out.append(f[:-5])
+        except (OSError, ValueError):
+            pass
+        return out
+
     def reported(self):
         """{machine: seconds since its last report} for the machines that have one."""
         out, now = {}, time.time()
@@ -6354,9 +6375,12 @@ class Control:
                 else:
                     # every tick: the machines an apply waits for (asked alone), and the ones whose agent
                     # reported since (read from their report, no login): the page is a minute behind, not ten
-                    some = set(self.waiting()) | {n for n, age in self.reported().items() if age < 90}
+                    coming = self.coming_back()
+                    some = set(self.waiting()) | {n for n, age in self.reported().items() if age < 90} | set(coming)
                     if some:
                         self.refresh_status(only=sorted(some))
+                    if coming and any(e.get("kind") == "unlocked" for e in self.recover()):     # its disk waited: opened now
+                        last_status = now - self.status_minutes * 60 + 180      # look again when it had time to start
                 if now - self._riseup_at >= 6 * 3600:      # a Riseup certificate running out: renewed by an apply
                     self._riseup_at = now
                     for name in self.riseup_due():

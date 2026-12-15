@@ -232,6 +232,13 @@ update_failed() {   # AFTER TRIES: apps that ran before the restart into a new O
         [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: left to a person"; touch "$run/os.told"; }
         return 0
     fi
+    # one more reboot only where its disk opens without a person: with its LUKS password only, everything would be down
+    # until someone types it (the lab, 16 December 2026); bound to Tang servers, once enough of them answer
+    if [ -x "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" ]; then
+        [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: its disk opens with its LUKS password only, so going back is left to a person"; touch "$run/os.told"; }
+        return 0
+    fi
+    if [ -x "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}" ] && ! "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}"; then return 0; fi
     say "since the OS update to ${cur:0:8} not running: ${gone% }: back to ${back:0:8}, OS updates wait"
     echo "$cur $now" >> "$keep/os.back"; echo "$now" > "$keep/os.hold"; sync
     rpm-ostree cleanup -p >/dev/null 2>&1

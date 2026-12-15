@@ -333,8 +333,9 @@ class TestAnOsUpdateThatFailed(MachineBase):
         for c in ("kn-nginx", "kn-git", "kn-paste"):
             self.put("quadlets/%s.container" % c, "")
         os.environ.update(KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
-                          KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"))
-        for k in ("KIWI_LOOK", "KIWI_QUADLETS", "KIWI_UPTIME", "KIWI_APPLY_LOCK"):
+                          KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
+                          KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings"))
+        for k in ("KIWI_LOOK", "KIWI_QUADLETS", "KIWI_UPTIME", "KIWI_APPLY_LOCK", "KIWI_KEY_ONLY", "KIWI_RINGS_ANSWER"):
             self.addCleanup(os.environ.pop, k, None)
         self.image("aaaaaaaaaa", up=90)
         self.runs("kn-nginx", "kn-git")             # (kn-paste was down before already)
@@ -403,6 +404,31 @@ class TestAnOsUpdateThatFailed(MachineBase):
         self.tick(1)
         self.assertNotIn("reboot", self.did())
         self.assertFalse(os.path.exists(os.path.join(self.net, "keep", "os.hold")))
+
+    def test_only_where_its_disk_opens_without_a_person(self):
+        """The lab, 16 December 2026: a machine alone at home went down for its reboot and waited for its LUKS password."""
+        def script(name, rc):
+            with open(os.path.join(self.bin, name), "w") as fh:
+                fh.write("#!/bin/sh\nexit %d\n" % rc)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        self.tick()
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=15)
+        self.runs("kn-nginx")
+        script("key-only", 1)
+        self.tick(15)
+        self.tick(1)
+        self.assertEqual(self.did(), [])
+        self.assertEqual(self.log().count("its disk opens with its LUKS password only, so going back is left to a person"), 1)
+        os.unlink(os.path.join(self.bin, "key-only"))
+        script("rings", 1)                                              # its Tang servers do not answer: not now
+        self.tick(1)
+        self.assertEqual(self.did(), [])
+        script("rings", 0)
+        self.tick(1)
+        self.assertEqual(self.did()[-1:], ["reboot"])
+        from kiwiserver import unlock
+        self.assertIn(unlock.KEY_ONLY_PATH, runbook.SCRIPT)
+        self.assertIn(unlock.RINGS_ANSWER_PATH, runbook.SCRIPT)
 
     def test_its_page_says_so(self):
         from kiwiserver import facts

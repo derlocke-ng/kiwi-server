@@ -1176,7 +1176,8 @@ to a person. Old backup snapshots are not: a machine cannot delete its backups
 apps that ran before the reboot into a new image do not run `after` minutes into it (15 if not set), the machine goes
 back to the image before with one more reboot, at most `tries` times for the same image (1 if not set). It takes no OS
 updates for seven days then, and its page says so. An app that was down before the update, that a person stopped or
-that was taken out does not count. Debian and Armbian keep no OS image to go back to: you get a notification there.
+that was taken out does not count. A machine whose disk opens with its LUKS password only does not go back by itself: it
+would wait for that password after the reboot. Debian and Armbian keep no OS image to go back to: you get a notification there.
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
 of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what

@@ -68,6 +68,11 @@ def write(path, text):
         f.write(text)
 
 
+def apart(stream):
+    """A stand-in for remote.run_apart out of one for run_stream: the same target answers afterwards."""
+    return lambda tgt, script, prefix="", **k: (stream(tgt, script, prefix=prefix), tgt)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
@@ -11852,7 +11857,7 @@ class TestManage(Base):
                 raise KiwiError("the reencrypt was cut off")
             return b""
         with mock.patch.object(remote, "run", fake_run), \
-                mock.patch.object(remote, "run_stream", lambda *a, **k: 0):
+                mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)):
             rc, out, err = self.run_cli("apply", f.path, "d", "--ssh", "core@1.2.3.4", *flags)
         return rc, out, err, calls
 
@@ -11868,7 +11873,7 @@ class TestManage(Base):
         def fake_run(tgt, script, data=None, runner=None, **kw):
             calls.append((script, data))
             return ("kiwi-disk %s\n" % disk).encode() if script == atrest.PROBE else b""
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", lambda *a, **k: 0):
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)):
             rc, out, err = self.run_cli("apply", f.path, "d", "--ssh", "core@1.2.3.4")
         return rc, err, calls
 
@@ -12027,7 +12032,7 @@ class TestManage(Base):
             calls.append(("stream", tgt, script))
             return 0 if "--force" in script else 2
         # both machines answer (a stand-in for the TCP probe): the login is what tells them apart
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", fake_stream), \
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(fake_stream)), \
                 mock.patch.object(remote, "answering", lambda h: remote.target(h)):
             rc, out, err = self.run_cli("apply", f.path, "sh3", "--no-run")
             self.assertEqual(rc, 0, err)
@@ -12071,7 +12076,7 @@ class TestManage(Base):
             self.assertIn("   uptime: up 3 days", out)
             self.assertIn("   ! Reverse proxy (nginx): kn-nginx is not running (inactive)", out)     # named under its part
         # a role script that fails is reported, not swallowed
-        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_stream", lambda *a, **k: 7):
+        with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 7)):
             rc, out, err = self.run_cli("apply", f.path, "sh3")
             self.assertEqual(rc, 1)
             self.assertIn("exited with 7", err)

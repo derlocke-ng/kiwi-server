@@ -4934,16 +4934,20 @@ def cmd_apply(args):
             only = not update and stack_only(fleet, h.name, script)
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
-            rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
+            # a unit of its own there: an apply may restart the VPN its own connection runs through
+            def anew():
+                return remote.reach(h, args.ssh)
+            rc, tgt = remote.run_apart(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew)
             if rc == NOT_UP and update:
                 util.say("%s: newer container images into use: one may be what the container that is not up needs" % h.name)
-                remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix)
+                _rc, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew)
             if rc != 0:
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
                 util.say("%s: newer container images into use" % h.name)
-                if remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix) != 0:
+                got, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew)
+                if got != 0:
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h):

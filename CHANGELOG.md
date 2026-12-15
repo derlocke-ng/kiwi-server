@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.363.0 — an update that failed shows on the page, errors in words
 
 - **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a
   container that went back to its earlier version, one not well on its new version whose earlier version it keeps,

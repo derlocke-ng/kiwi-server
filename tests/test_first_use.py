@@ -337,6 +337,57 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(added(60, "lychee", "paste", "backup", "backup-server")["backup"]["servers"], ["https://backup.lychee.home"])
         self.valid()
 
+    def test_back_up_to_another_machine_sets_both_sides(self):
+        """Backlog 114: a person typed the app into one machine's settings and an address into the other's. One action:
+        `backups NAME --to MACHINE`, the same job for the page, Kiwi and Kiwi Server."""
+        from unittest import mock
+        from kiwiserver import control, ui
+        from kiwiserver.util import KiwiError
+        self.network(answers(("papaya", "cloud-gateway"), ("lychee", "minimal"), **OUTSIDE))
+        setup.add_home_machine(self.path, "minimal", "192.168.1.60", "fig", "debian", modules=["paste"], as_is=True)
+        real, applied = cli.main, []
+
+        def node(name):
+            with open(self.path, encoding="utf-8") as f:
+                return yaml.safe_load(f)["hosts"][name]["node"]
+
+        def to(name, server):
+            with mock.patch.object(cli, "main", lambda argv: applied.append(argv[2:]) or 0), mock.patch.object(cli, "check", lambda *a, **k: None), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(real(["backups", self.path, name, "--to", server]) or 0, 0)
+            return said.getvalue()
+        first = list(node("papaya")["backup"]["servers"])
+        self.assertIn("papaya backs up to fig every night from now on", to("papaya", "fig"))
+        self.assertEqual(applied, [["fig", "papaya"]])                      # the server first
+        self.assertEqual(node("papaya")["backup"]["servers"], first + ["https://backup.fig.home"])
+        self.assertIn("backup-server", node("fig")["modules"])
+        self.assertIn("paste", node("fig")["modules"])
+        to("fig", "papaya")                                                 # one without backups: both apps, a restore test
+        self.assertEqual(node("fig")["backup"], {"servers": ["https://backup.papaya.home"], "restore_test": "weekly"})
+        self.valid()
+        self.assertEqual(cli.backs_up_to(config.Fleet.load(self.path).hosts["papaya"])[-1], "fig")
+        del applied[:]
+        self.assertIn("already", to("fig", "papaya"))
+        self.assertEqual(applied, [])
+        for name, server, why in (("papaya", "papaya", "its own second copy"), ("sorbet", "papaya", "is the network's master")):
+            with self.assertRaisesRegex(KiwiError, why):
+                setup.back_up_to(config.Fleet.load(self.path), name, server)
+        # the job, as each surface starts it
+        c = control.Control(self.path, run_dir=os.path.join(self.tmp, "ram3"))
+        for got in (c.argv("backup-to", ["papaya", "fig"]), c.argv("backup-to", ["papaya"], module="fig")):
+            self.assertEqual(got[-5:], ["backups", c.fleet_path, "papaya", "--to", "fig"])
+        with self.assertRaises(KiwiError):
+            c.argv("backup-to", ["papaya"])
+        # what Backups offers: every machine that does not take them yet, the backup servers first
+        ms = [{"name": n, "standby_of": "", "role": r, "phase": p, "modules": mods} for n, r, p, mods in (
+            ("papaya", "node", "applied", ["backup"]), ("lychee", "node", "applied", []), ("fig", "node", "applied", ["backup-server"]),
+            ("plum", "node", "build", []), ("sorbet", "master", "applied", []))]
+        net = {"machines": ms, "info": {"hosts": [{"name": "papaya", "backs_up_to": ["papaya"]}]}}
+        self.assertEqual([(p["label"], p["do"]) for p in ui.backup_places(net, "papaya")],
+                         [("Back up to fig too", "backup-to:fig:papaya"), ("Back up to lychee too", "backup-to:lychee:papaya")])
+        self.assertEqual(ui.backup_places(net, "lychee")[0]["label"], "Back up to fig")
+        self.assertEqual(ui.backup_places(net, "sorbet"), [])               # a master: refused, so not offered
+
     def test_what_the_backup_question_refuses(self):
         one = answers(("papaya", "cloud"))
         self.assertIn("second machine", setup.check(dict(one, backup="machine"))["backup"])

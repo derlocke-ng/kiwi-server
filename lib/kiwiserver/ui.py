@@ -1167,16 +1167,18 @@ def backups(net):
             if m["answered"] and "backup" not in m["modules"]:
                 plain.append(name)
             continue
-        rows += backup_rows(m, listed=True)
-    rows += [row(n, "Not backed up: give it the app backup", dot="warn", go="/hosts/%s?tab=settings&section=parts" % n, gap=True)
-             for n in plain]
+        rows += backup_rows(m, listed=True, places=backup_places(net, name) if "backup" in m["modules"] else [])
+    for n in plain:
+        to = backup_places(net, n)
+        rows.append(row(n, "Not backed up", dot="warn", go="/hosts/%s?tab=settings&section=parts" % n, gap=True, mark=("backup", n),
+                        buttons=[button(to[0]["label"], to[0]["do"], "", to[0]["ask"])] if to else [], menu=to[1:]))
     if rows:
-        parts.append(group("Machines", rows, info=BACKUP_INFO + " A machine with your data should have the app backup, and "
-                                                                "another machine the app backup-server.",
+        parts.append(group("Machines", rows, info=BACKUP_INFO + " Keep two copies: Back up to… is under a machine's ⋮, an outside provider "
+                                                                "in the backup server's settings.",
                            link="modules/backup/module.yaml"))
     elif net["machines"] and not waiting:
         parts.append({"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No machine is backed up yet",
-                      "desc": "Give a machine the app backup, and another one the app backup-server.",
+                      "desc": "Give the machine with your data the app Backup, and another one the app Backup server.",
                       "buttons": [button("Machines", "/machines", "suggested")]})
     parts.append({"kind": "note", "text": "A file: its service's own trash or versions first. A lost machine: rebuild it."})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
@@ -1185,7 +1187,28 @@ def backups(net):
 BACKUP_INFO = "Every night each app is backed up to the backup servers. Restore… lists the snapshots and brings an app back as it was then."
 
 
-def backup_rows(m, listed=False):
+def backup_places(net, name):
+    """Where else this machine could back up to: one entry per machine of the network that does not take its backups yet,
+    the backup servers first. Both sides are set by the one job (setup.back_up_to)."""
+    info = {h.get("name"): h for h in (net.get("info") or {}).get("hosts") or []}
+    has = (info.get(name) or {}).get("backs_up_to") or []
+    out = []
+    if not any(x["name"] == name and x["role"] == "node" for x in net["machines"]):
+        return []               # (a master's VPN state goes to the machines with the network backup)
+    for x in net["machines"]:
+        n = x["name"]
+        if n == name or n in has or x["standby_of"] or x["role"] != "node" or x["phase"] in machtable.FRESH + ("invalid",):
+            continue
+        is_one = "backup-server" in x["modules"]
+        out.append((not is_one, n, {
+            "label": "Back up to %s%s" % (n, " too" if has else ""),
+            "line": "It is a backup server already" if is_one else "It gets the app Backup server", "do": "backup-to:%s:%s" % (n, name),
+            "ask": ["Back up %s to %s?" % (name, n), "%s is backed up there every night from now on.%s Both are brought up to date now." % (
+                name, "" if is_one else " %s gets the app Backup server." % n), "Back up"]}))
+    return [e for _s, _n, e in sorted(out, key=lambda t: t[:2])][:4]        # (a short menu: the rest by its settings)
+
+
+def backup_rows(m, listed=False, places=()):
     """A machine's backups: its last one and where its copies are, a rebuilt machine that waits, a backup server's
     repository (the machine's Backups tab; `listed`: a row of Backups' one list, the machine's name first)."""
     f, name = m["facts"], m["name"]
@@ -1200,7 +1223,8 @@ def backup_rows(m, listed=False):
             said, rest = lines_in(["Last backup: %s%s" % (last, " · " + copies if copies else "")])
             rows.append(row(name, said, info=info_of(*rest), dot=level or "ok",
                             buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
-                            menu=[{"label": "Restore…", "line": "Its snapshots: an app back as it was then", "do": "snapshots:%s" % name}]))
+                            menu=[{"label": "Restore…", "line": "Its snapshots: an app back as it was then", "do": "snapshots:%s" % name}]
+                            + list(places)))
         else:
             rows.append(row("Last backup: %s" % last, copies, dot=level,
                             buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))

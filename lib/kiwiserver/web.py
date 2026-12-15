@@ -5929,7 +5929,7 @@ def make_app(control: Control):
             jid = control.start(action, [host] if host else [], user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
+                                module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:
@@ -6036,7 +6036,7 @@ def make_app(control: Control):
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
+        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -6090,7 +6090,7 @@ def make_app(control: Control):
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
                                                     "rotate-ca", "rotate-wireguard") else "",
-                                module=module if action in ("restore", "service", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
+                                module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -8029,6 +8029,7 @@ def make_app(control: Control):
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
                 "start-new": run("start-new"), "prune": run("prune"),
+                "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},

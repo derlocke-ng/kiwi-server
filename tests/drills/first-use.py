@@ -9,8 +9,9 @@ backups. Everything goes the way Kiwi goes (its API), each step timed.
 Needs on the VM host (VMHOST, default sh3): the lab's network and router, `gate` (Debian, 192.168.122.250), and the
 starter stick as $D/kiwi-starter.iso (from the newest release, checked with its SHA256SUMS). Wipes only its own two VMs
 (kiwi-fu-home, kiwi-fu-master). Two of them at once, 8 GB together. The rented server keeps its address, as a real one
-does: a live DHCP entry for its card in libvirt's default network, gone with that network's next start. The lab's
-router keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real
+does: a live DHCP entry for its card in libvirt's default network, gone with that network's next start. The network
+knows it by a public address (a private one is refused, rightly), which the lab's router and `gate` translate, as a
+hosting provider does. The lab's router keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real
 machines. Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
 """
 import base64, http.client, io, json, os, re, secrets, socket, ssl, subprocess, sys, tarfile, time
@@ -21,6 +22,7 @@ S = os.path.join(os.environ["XDG_RUNTIME_DIR"], "kiwi-fu")
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
 MASTER, GATE, PORT = "192.168.122.40", "192.168.122.250", 19443
+PUBLIC = "203.0.113.40"         # the rented server's address for everyone else (a documentation address, never routed)
 HOME_MAC, MASTER_MAC = "52:54:00:fa:10:01", "52:54:00:fa:10:02"
 V = "virsh -c qemu:///system"
 os.makedirs(S, mode=0o700, exist_ok=True)
@@ -133,6 +135,13 @@ def card(name):
     return c and "%s | %s" % (c["title"], ", ".join(a["label"] for a in c["actions"]))
 
 
+def public():
+    """The rented server's public address leads to its VM, from the home network (the router) and from the phone (gate)."""
+    lab("router", "nft list chain inet fw4 dstnat | grep -q %(P)s || nft insert rule inet fw4 dstnat ip daddr %(P)s dnat ip to %(M)s" % {"P": PUBLIC, "M": MASTER})
+    lab(GATE, "nft delete table ip fu 2>/dev/null; nft add table ip fu; nft 'add chain ip fu out { type nat hook output priority -100; }'; "
+              "nft add rule ip fu out ip daddr %s dnat to %s" % (PUBLIC, MASTER))
+
+
 def up():
     """Both machines from nothing: the first from the starter stick."""
     if not T.get("page"):
@@ -142,6 +151,7 @@ def up():
     lab("router", "uci -q delete dhcp.@dnsmasq[0].server; uci set dhcp.@dnsmasq[0].noresolv=1; for d in home internal kiwi; do "
         "uci add_list dhcp.@dnsmasq[0].server=/$d/; done; uci add_list dhcp.@dnsmasq[0].server=1.1.1.1; uci commit dhcp; "
         "/etc/init.d/dnsmasq restart")
+    public()
     on("%s net-update default delete ip-dhcp-host \"<host mac='%s'/>\" --live; %s net-update default add ip-dhcp-host "
        "\"<host mac='%s' ip='%s'/>\" --live" % (V, MASTER_MAC, V, MASTER_MAC, MASTER))
     say(on("""for n in kiwi-fu-home kiwi-fu-master; do %(V)s destroy $n; %(V)s undefine $n --nvram --tpm; done >/dev/null 2>&1
@@ -177,7 +187,7 @@ def network(code):
         "systemctl reload ssh" % b)
     s, r = call("POST", "/api/setup", {"code": code, "password": T["page"], "controller": {"name": "phone", "key": pub}, "answers": {
         "timezone": "Europe/Berlin", "keyboard": "de", "locale": "de_DE.UTF-8", "lan_subnet": "10.79.0.0/24", "lan_gateway": "10.79.0.1",
-        "master_where": "vps", "master_address": MASTER, "master_name": "sorbet", "exit": "direct", "this_preset": "cloud-gateway",
+        "master_where": "vps", "master_address": PUBLIC, "master_name": "sorbet", "exit": "direct", "this_preset": "cloud-gateway",
         "this_apps": ["dns", "dhcp-relay", "reverse-proxy", "gateway", "cloud", "vault", "portainer", "paste"],
         "backup": "outside", "backup_url": "sftp://%s:22/kiwi" % GATE, "backup_user": "u12345", "backup_password": T["box"]}})
     if s != 200:

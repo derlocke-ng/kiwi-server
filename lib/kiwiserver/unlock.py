@@ -1231,13 +1231,15 @@ def bind(host, tgt, servers, force=False):
     changed = _rebind(host, tgt, key, wanted_tree, force=force)
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
-    if not coreos and b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
+    # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
+    # had Tang servers; the first-use walk, 16 December 2026)
+    if b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
     if forwarded(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
-        remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer zincati.service 2>/dev/null || true")
+        remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
     remote.run(tgt, INSTALL_RINGS_ANSWER, RINGS_ANSWER.encode())
     leash = leash_script(host, wanted_tree)

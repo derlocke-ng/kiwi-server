@@ -149,21 +149,32 @@ def window_files(host):
         timer = next(u["contents"] for u in coreos.staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
         return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
                 (coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "", "")]
+    if coreos.stages(host):
+        # Fedora CoreOS whose disk opens through Tang servers. One installed before it had any ran under Zincati: what
+        # takes its place is written beside Zincati's own file, each beside the one before it
+        units = {u["name"]: u["contents"] for u in coreos.staged_reboot_units(host)}
+        service, timer = "/etc/systemd/system/kiwi-staged-reboot.service", "/etc/systemd/system/kiwi-staged-reboot.timer"
+        return [(coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "", coreos.ZINCATI_WINDOW),
+                (service, units["kiwi-staged-reboot.service"], 0o644, "", coreos.STAGED_REBOOT_SCRIPT),
+                (timer, units["kiwi-staged-reboot.timer"], 0o644, "kiwi-staged-reboot.timer", service)]
     if host.target == "coreos":
-        return [("/etc/zincati/config.d/55-updates-strategy.toml", coreos.zincati_config(host), 0o644, "zincati.service", "")]
+        return [(coreos.ZINCATI_WINDOW, coreos.zincati_config(host), 0o644, "zincati.service", "")]
     return []
 
 
 def os_updates(host):
     """(how its OS updates are installed, [(path, text)]) as the role keeps them on a running machine (roles.os_updates
     step): "apt", unattended-upgrades and its apt settings (Debian, Armbian: debian.update_files); "rpm-ostree", its
-    timer that stages them (uCore); "", nothing (CoreOS: Zincati's strategy is a window file; in RAM: a new ISO). Its
+    timer that stages them (uCore); "instead-of-zincati", the same on Fedora CoreOS with Tang servers (coreos.stages);
+    "", nothing (CoreOS: Zincati's strategy is a window file; in RAM: a new ISO). Its
     install media set them once (late_script, adopt, Ignition); this brings a later change of updates.enabled."""
-    from . import debian
+    from . import coreos, debian
     if host.target in ("debian", "armbian"):
         return "apt", debian.update_files(host)
     if host.target == "ucore":
         return "rpm-ostree", []
+    if coreos.stages(host):
+        return "instead-of-zincati", []
     return "", []
 
 

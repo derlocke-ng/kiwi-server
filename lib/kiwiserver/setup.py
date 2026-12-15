@@ -29,10 +29,15 @@ NODES = ["papaya", "lychee", "mango", "quince", "guava", "damson", "medlar", "lo
          "rambutan", "longan", "pomelo", "tamarind", "salak", "jujube", "cherimoya"]
 PRESETS = {         # what a machine at home does, in the words the wizard shows; the first is the suggestion
     "cloud": "Files and passwords (Nextcloud and a password manager)",
-    "gateway": "Gateway (DNS server, VPN gateway and downloads; it takes over DNS and DHCP at home)",
+    "cloud-gateway": "Files, passwords and gateway (one machine does both)",
+    "gateway": "Gateway (DNS server that blocks ads, and your home's way into the VPN)",
     "minimal": "VPN only (on the VPN, no apps yet)",
 }
 
+
+
+GATEWAYS = ("gateway", "cloud-gateway")      # the presets that lead a home into the VPN: they need a master
+KEEPERS = ("cloud", "cloud-gateway")         # the presets that keep a person's files: what the first run backs up
 
 
 def store_keys_default():
@@ -63,7 +68,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     import ipaddress
     import yaml
     if preset not in PRESETS:
-        raise KiwiError("which preset? cloud, gateway or minimal")
+        raise KiwiError("which preset? %s or %s" % (", ".join(list(PRESETS)[:-1]), list(PRESETS)[-1]))
     if target not in ("", "ucore", "debian", "coreos", "armbian"):
         raise KiwiError("the operating system is ucore or debian")
     if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
@@ -117,7 +122,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
             raise KiwiError("Without a master, a machine needs its static IP address at home: its services answer there.")
-        if preset == "gateway":
+        if preset in GATEWAYS:
             raise KiwiError("A gateway node leads your home into the VPN: it comes with a master.")
     more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
     if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
@@ -666,6 +671,20 @@ def questions(found=None):
                         {"id": "disk", "label": "Its disk", "default": "auto", "advanced": True,
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
                                  "several. Everything on it is erased."}]}]},
+        {"step": "Backups", "id": "backups",
+         "intro": "Your files need a second place. Every night each machine that keeps files sends what is new there, encrypted.",
+         "questions": [
+            {"id": "backup", "label": "Where backups go", "type": "choice", "default": "later",
+             "options": [{"value": "machine", "label": "Another machine at home"},
+                         {"value": "outside", "label": "An outside provider (a storage box, a WebDAV folder, a friend's server)"},
+                         {"value": "later", "label": "Later (until then a broken disk takes your files with it)"}]},
+            {"id": "backup_url", "label": "Offsite URL", "required": True, "when": "backup == 'outside'",
+             "help": "A Hetzner Storage Box: sftp://u12345.your-storagebox.de:23/kiwi. A Nextcloud: "
+                     "https://HOST/remote.php/dav/files/USER/kiwi. Any other WebDAV folder: https://HOST/PATH. Any SFTP "
+                     "account: sftp://HOST:PORT/FOLDER. The provider cannot read what it keeps, not even the names."},
+            {"id": "backup_user", "label": "Offsite user name", "required": True, "when": "backup == 'outside'"},
+            {"id": "backup_password", "label": "Offsite password", "secret": True, "required": True, "when": "backup == 'outside'",
+             "help": "It is kept in the secret store. A Nextcloud with a second login factor needs an app password."}]},
         {"step": "Keys", "id": "keys",
          "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
@@ -731,7 +750,7 @@ def check(a):
         for i, n in enumerate(a.get("nodes") or []):
             if not n.get("address"):
                 bad["nodes.%d.address" % i] = "Without a master, each machine needs its static IP address at home."
-            if n.get("preset") == "gateway":
+            if n.get("preset") in GATEWAYS:
                 bad["nodes.%d.preset" % i] = ("A gateway node leads your home into the VPN and out through it: it comes "
                                               "with a master. Take Files and passwords for now.")
     elif master_problem(addr):
@@ -809,6 +828,22 @@ def check(a):
             v = str(n.get(key) or "auto")
             if v != "auto" and not v.startswith("/dev/"):
                 bad["nodes.%d.%s" % (i, key)] = "auto, or a device like /dev/nvme0n1."
+    backup = a.get("backup") or "later"
+    if backup not in ("later", "machine", "outside"):
+        bad["backup"] = "%s is not one of machine, outside, later." % backup
+    elif backup != "later" and a.get("master_where") == "none":
+        bad["backup"] = "Backups go over the VPN: they come with a master. Take Later for now."
+    elif backup != "later" and not a.get("nodes"):
+        bad["backup"] = "There is no machine at home yet, so nothing to back up. Take Later for now."
+    elif backup == "machine" and len(a.get("nodes") or []) < 2:
+        bad["backup"] = "That needs a second machine at home. Take an outside provider, or Later."
+    if backup == "outside":
+        if not re.fullmatch(r"(https|sftp)://[^\s/]+(/\S*)?", str(a.get("backup_url") or "").strip()):
+            bad["backup_url"] = "It starts with sftp:// or https://, like sftp://u12345.your-storagebox.de:23/kiwi."
+        if not str(a.get("backup_user") or "").strip():
+            bad["backup_user"] = "The user name of your account there is needed."
+        if not a.get("backup_password"):
+            bad["backup_password"] = "The password of your account there is needed."
     v = str(a.get("master_disk") or "auto")
     if v != "auto" and not v.startswith("/dev/"):
         bad["master_disk"] = "auto, or a device like /dev/vda."
@@ -830,6 +865,37 @@ def preset_modules(preset):
     from . import roles as rolesmod
     with open(os.path.join(rolesmod.roles_dir(), "node", "role.yaml")) as fh:
         return list(yaml.safe_load(fh)["presets"][preset]["modules"])
+
+
+def _back_up(a, hosts, domain):
+    """The answer about backups, as apps of the machines at home: every one gets `backup` (a gateway has settings of
+    its own, and a Tang server its keys), with a restore test every week. With another machine: the files go to one
+    that keeps no files, else to the next that does, and that one's own go to the first with files. With an outside
+    provider: one machine is the backup server of all, its own too, and its offsite copy goes there. (A backup server
+    takes every machine that names it: cli.backup_clients_of.)"""
+    if (a.get("backup") or "later") == "later":
+        return
+    nodes = [n["name"] for n in a.get("nodes") or []]
+    keep = [n["name"] for n in a.get("nodes") or [] if (n.get("preset") or "cloud") in KEEPERS] or nodes[:1]
+    rest = [n for n in nodes if n not in keep]
+
+    def give(name, part, settings):
+        node = hosts[name]["node"]
+        node["modules"] = [x for x in node.get("modules") or preset_modules(node["preset"]) if x != part] + [part]
+        node.setdefault(part, {}).update(settings)
+
+    if a["backup"] == "outside":
+        server = (rest or keep)[0]
+        to = {n: server for n in nodes}
+        give(server, "backup-server", {"offsite_url": str(a["backup_url"]).strip(), "offsite_user": str(a["backup_user"]).strip(),
+                                       "offsite_password": str(a["backup_password"])})
+    else:
+        to = {n: rest[0] if rest else keep[(i + 1) % len(keep)] for i, n in enumerate(keep)}
+        to.update({n: keep[0] for n in rest})
+        for server in dict.fromkeys(to.values()):
+            give(server, "backup-server", {})
+    for name in nodes:
+        give(name, "backup", {"servers": ["https://backup.%s.%s" % (to[name], domain)], "restore_test": "weekly"})
 
 
 def make(answers, fleet_dir):
@@ -954,6 +1020,7 @@ def make(answers, fleet_dir):
     if ring_host and master_ring:   # the ring `away` the first machine at home opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}
+    _back_up(a, hosts, domain)
     return {"defaults": defaults, "hosts": hosts}, made
 
 
@@ -1068,6 +1135,9 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
             show(_wrap(msg, "   "))
 
     for step in questions(found):
+        if step["id"] == "backups" and not answers.get("nodes"):
+            answers["backup"] = "later"         # no machine at home: nothing to back up yet
+            continue
         show("\n== %s ==" % step["step"])
         show(_wrap(step["intro"]))
         for note in step.get("notes") or []:
@@ -1136,5 +1206,6 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
             if (q.get("advanced") and not everything) or (kind == "choice" and len(q["options"]) == 1):
                 answers[q["id"]] = q["options"][0]["value"] if kind == "choice" and len(q["options"]) == 1 else q.get("default", "")
                 continue
-            one(q, answers, q["id"], lambda: check(dict(answers, nodes=[])))
+            one(q, answers, q["id"], (lambda: check(answers)) if step["id"] == "backups" else
+                (lambda: check(dict(answers, nodes=[]))))
     return answers

@@ -12,6 +12,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | For | What it covers |
 |---|---|---|
 | [Install](install.md) | everyone | kiwi or the checkout, what it needs, the build tools |
+| [Your first network](first-network.md) | newcomers | a guide: what you need, the questions, the first machines, the first backup, then a second machine and one at another place |
 | [Getting started](getting-started.md) | everyone | a new network, the first install media, apply, offline media, netcup servers |
 | [Using your network](using.md) | everyone whose machines run | your devices onto the VPN, opening a service, logins, keeping it well |
 | [Example setups](examples.md) | everyone | pictures of possible networks, what each machine does, the access rules |

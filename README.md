@@ -47,6 +47,7 @@ tools: [docs/install.md](docs/install.md).
 
 ## Quick start
 
+New here? [Your first network](docs/first-network.md) is the guide.
 Take the way that fits what you have. All three ask the same questions (the
 first-run setup) and lead through the same steps: the master first, then one
 machine after the other.
@@ -75,6 +76,7 @@ What the machines need, and each step: [docs/getting-started.md](docs/getting-st
 | | |
 |---|---|
 | [Install](docs/install.md) | kiwi or the checkout, what it needs, the build tools |
+| [Your first network](docs/first-network.md) | a guide: one rented server and one machine at home, then a second one, then one at another place |
 | [Getting started](docs/getting-started.md) | a new network, the first install media, apply, offline media, netcup servers |
 | [Example setups](docs/examples.md) | pictures of possible networks and what each machine and app does |
 | [The fleet file](docs/fleet.md) | the settings, the role block, names and the domain |

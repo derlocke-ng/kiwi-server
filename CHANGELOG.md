@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Your first network, a guide, and what a newcomer stumbled over** (backlog 113): the first-run setup has a preset for
+  one machine that does both, files and gateway (`cloud-gateway`), and asks where backups go: another machine at home,
+  an outside provider (SFTP or WebDAV, encrypted before it leaves) or later. It then gives every machine its backups and
+  a restore test every week. Kiwi asks on the phone what the first machine does. A backup server takes its own machine's
+  backups too (it answered 401). `add` writes `disk: auto`, without which the next step made no install media. Recovery
+  counts an offsite copy and no longer says that all is well while a machine has no backup. A VPN provider that does not
+  answer is no longer called a fault of the fleet file. The guide: docs/first-network.md.
+
 ## 2.363.0 — an update that failed shows on the page, errors in words
 
 - **A container its update did not leave well is said on its machine** (backlog 101): kiwi-stack 0.9.63 notes a

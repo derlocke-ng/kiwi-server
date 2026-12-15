@@ -5,7 +5,7 @@
 # two presets as roles of their own, kept for fleet files that use them.
 name: node
 title: kiwi-node
-description: A node of the network — a preset (gateway, cloud) or any module list behind the VPN client.
+description: A node of the network — a preset (gateway, cloud, cloud-gateway) or any module list behind the VPN client.
 status: stable
 targets: [coreos, ucore, debian]
 node_type: node
@@ -21,6 +21,12 @@ presets:
     title: Cloud
     description: Nextcloud and Vaultwarden behind nginx, reachable on the LAN and through the mesh, plus Portainer.
     modules: [vpn-client, reverse-proxy, cloud, vault, portainer]
+  cloud-gateway:
+    title: Cloud and gateway
+    description: One machine for both. Nextcloud and Vaultwarden, and the home's DNS and route through the VPN, plus Portainer.
+    modules: [vpn-client, dns, dhcp-relay, reverse-proxy, gateway, cloud, vault, portainer]
+    module_defaults:
+      dns: { expose_web_ui: true }
   minimal:
     title: Minimal
     description: Only the VPN client and the reverse proxy — add modules in the host's block.
@@ -29,7 +35,7 @@ settings:
   - key: preset
     group: Stack
     type: enum
-    options: [gateway, cloud, minimal]
+    options: [gateway, cloud, cloud-gateway, minimal]
     label: Preset
     help: "The module list to start from. modules: in this block replaces it."
     default: gateway

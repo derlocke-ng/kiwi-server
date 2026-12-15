@@ -3593,6 +3593,8 @@ def make_app(control: Control):
         return JSONResponse(body, status_code=429,
                             headers={"Retry-After": str(max(1, at - int(control.clock()))), "Cache-Control": "no-store"})
 
+    THIS_PRESET = {"id": "this_preset", "label": "What this machine does", "type": "choice", "default": "cloud"}
+
     def json_answers(raw, first):
         """(given, nodes, wrong) of the app's answers, {question id: answer, nodes: [{field: answer}]}, for
         first_run_answers. Without `nodes`, the machines the page starts with (`first`: this machine)."""
@@ -3606,7 +3608,12 @@ def make_app(control: Control):
             return None if isinstance(v, bool) or not isinstance(v, (str, int, float)) else str(v)
         given, nodes, wrong = {}, [dict(m) for m in first] if "nodes" not in raw else [], {}
         for k, v in raw.items():
-            if k not in qs:
+            if k == THIS_PRESET["id"]:
+                if v not in setupmod.PRESETS:
+                    wrong[k] = "One of %s." % ", ".join(setupmod.PRESETS)
+                elif "nodes" not in raw and nodes:
+                    nodes[0]["preset"] = v
+            elif k not in qs:
                 wrong[k] = "There is no such question."
             elif qs[k].get("type") == "machines":
                 if not isinstance(v, list) or not all(isinstance(m, dict) for m in v):
@@ -3637,6 +3644,14 @@ def make_app(control: Control):
             return closed
         from . import setup as setupmod
         found, steps, first = first_run_questions(request.headers.get("host", ""))
+        for st in steps if first else []:
+            # Kiwi draws no machines' fields: what this machine does is a question of its own there, and with one
+            # machine there is no other to back up to (its session, 15 Dec 2026)
+            if st["id"] == "home":
+                st["questions"] = [dict(THIS_PRESET, options=[{"value": k, "label": v} for k, v in setupmod.PRESETS.items()])] + st["questions"]
+            for q in st["questions"]:
+                if q["id"] == "backup":
+                    q["options"] = [o for o in q["options"] if o["value"] != "machine"]
         until = control.setup_code_locked(address(request))
         return JSONResponse({"found": found, "steps": steps,
                              "code_state": {"locked_until": int(math.ceil(until))} if until else "waiting",
@@ -3671,6 +3686,8 @@ def make_app(control: Control):
         if not wrong:
             answers = await run_in_threadpool(first_run_answers, given, nodes, bool(hoster))
             wrong.update(setupmod.check(answers))
+            if first and "nodes.0.preset" in wrong and "nodes" not in (body.get("answers") or {}):
+                wrong[THIS_PRESET["id"]] = wrong["nodes.0.preset"]      # said at the question Kiwi asked
         pw = body.get("password") if isinstance(body.get("password"), str) else ""
         if len(pw.strip()) < MIN_PASSWORD:
             wrong["password"] = "The password needs %d characters at least." % MIN_PASSWORD

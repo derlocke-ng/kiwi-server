@@ -310,7 +310,7 @@ class TestRoles(Base):
     def test_discover(self):
         self.assertEqual(sorted(self.roles), ["bare", "master", "node", "node-cloud", "node-gw"])
         node = self.roles["node"]
-        self.assertEqual(sorted(node.presets), ["cloud", "gateway", "minimal"])
+        self.assertEqual(sorted(node.presets), ["cloud", "cloud-gateway", "gateway", "minimal"])
         self.assertEqual(node.default_modules({"preset": "cloud"}), ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer"])
         self.assertEqual(node.default_modules({}), node.presets["gateway"]["modules"])   # the first preset
         self.assertEqual(node.defaults_for("dns", {"preset": "gateway"}), {"expose_web_ui": True})
@@ -3324,7 +3324,7 @@ class TestModules(Base):
         both["dns"] = dict(both["dns"], web_ui_port=8081)
         host, role, spec = self.spec("n", role="node", **{"node": both})
         self.assertIn("nextcloud-aio-apache", modmod.Renderer(self.ms).render(spec).compose["services"])
-        with self.assertRaisesRegex(KiwiError, "preset must be one of gateway, cloud, minimal"):
+        with self.assertRaisesRegex(KiwiError, "preset must be one of gateway, cloud, cloud-gateway, minimal"):
             self.spec("n", role="node", **{"node": self.node_gw(preset="nope")})
 
     def test_module_errors_are_readable(self):
@@ -5575,7 +5575,9 @@ class TestSetup(Base):
         a, said = self.ask(["",                    # the hub: at netcup
                             "198.51.100.4", "",    # its address, the Riseup exit
                             "", "", "",            # a machine at home: yes, files and passwords, the address that looks free
-                            ""])                   # no second one
+                            "",                    # no second one
+                            ""])                   # backups: later
+        self.assertEqual(a["backup"], "later")
         self.assertEqual((a["timezone"], a["keyboard"], a["locale"], a["domain"]), ("Europe/Vienna", "at", "de_AT.UTF-8", "home"))
         self.assertEqual((a["master_where"], a["exit"], a["master_disk"]), ("netcup", "riseup", "auto"))
         self.assertEqual(a["nodes"], [{"preset": "cloud", "address": "192.168.1.31/24", "name": "papaya",
@@ -5588,11 +5590,17 @@ class TestSetup(Base):
         self.assertEqual((data["hosts"]["papaya"]["disk"], data["defaults"]["locale"]), ("auto", "de_AT.UTF-8"))
 
     def test_a_wrong_answer_is_asked_again_and_nothing_is_lost(self):
-        a, said = self.ask(["7", "2",                       # no such choice, then: a rented server elsewhere
-                            "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
-                            "",
-                            "", "2", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
-                            "n"])
+        with mock.patch("getpass.getpass", return_value="pw"):
+            a, said = self.ask(["7", "2",                       # no such choice, then: a rented server elsewhere
+                                "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
+                                "",
+                                "", "3", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
+                                "n",
+                                "1", "2", "ftp://x", "sftp://box.example.org/kiwi", "u1"])     # no second machine: outside
+        self.assertIn("needs a second machine", said)
+        self.assertIn("It starts with sftp:// or https://", said)
+        self.assertEqual((a["backup"], a["backup_url"], a["backup_user"], a["backup_password"]),
+                         ("outside", "sftp://box.example.org/kiwi", "u1", "pw"))
         self.assertIn("A number from 1 to 4", said)
         self.assertIn("inside a home network", said)
         self.assertIn("neither an address", said)
@@ -5677,7 +5685,7 @@ class TestSetup(Base):
         self.assertNotIn("store", qs)                            # the keys are always encrypted
         self.assertTrue(qs["domain"]["advanced"] and qs["master_disk"]["advanced"])
         self.assertFalse(qs["master_address"].get("advanced"))
-        self.assertEqual([st["id"] for st in d["steps"]], ["start", "master", "home", "keys"])
+        self.assertEqual([st["id"] for st in d["steps"]], ["start", "master", "home", "backups", "keys"])
         self.assertIn("subnet", d["found"])
         self.assertEqual(setupmod.check(dict(self.ANSWERS)), {})
         bad = setupmod.check(dict(self.ANSWERS, master_address="10.1.2.3", exit="mullvad",
@@ -8940,7 +8948,7 @@ class TestForm(Base):
         self.assertEqual((tz["value"], tz["inherited"], tz["type"], tz["secret"]), (None, "Europe/Berlin", "string", False))
         self.assertEqual(self.field(found, "network.address")["value"], "192.168.1.30/24")
         self.assertEqual(self.field(found, "locale")["inherited"], "en_US.UTF-8")            # the built-in value
-        self.assertEqual([o["value"] for o in self.field(found, "node.preset")["options"]], ["gateway", "cloud", "minimal"])
+        self.assertEqual([o["value"] for o in self.field(found, "node.preset")["options"]], ["gateway", "cloud", "cloud-gateway", "minimal"])
         parts = self.field(found, "node.modules")
         self.assertEqual([o["value"] for o in parts["options"] if o["on"]], ["cloud", "portainer", "reverse-proxy", "vault", "vpn-client"])
         self.assertNotIn("vpn-server", [o["value"] for o in parts["options"]])              # a master's part
@@ -14826,7 +14834,7 @@ class TestCli(Base):
         data = json.loads(out)
         self.assertEqual(sorted(r["name"] for r in data["roles"]), ["bare", "master", "node", "node-cloud", "node-gw"])
         node = [r for r in data["roles"] if r["name"] == "node"][0]
-        self.assertEqual(list(node["presets"]), ["gateway", "cloud", "minimal"])
+        self.assertEqual(list(node["presets"]), ["gateway", "cloud", "cloud-gateway", "minimal"])
         self.assertIn("cloud", [m["name"] for m in node["module_schemas"]])
         self.assertIn("vpn-client", [m["name"] for m in data["modules"]])
         master = [r for r in data["roles"] if r["name"] == "master"][0]
@@ -25715,13 +25723,13 @@ class TestRecovery(Base):
         self.assertIs(checks["data:papaya"]["ok"], False)
         _r, checks = self.report(f, {"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}, now=now)
         self.assertIsNone(checks["data:papaya"]["ok"])              # did not answer: cannot tell
-        # a backup server that does not take its backups, and one that is itself
+        # a backup server that does not list it, and one that is itself
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(lychee={"network": {"address": "192.168.2.61/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "backup-server", "tang"])})
         _r, checks = self.report(f)
-        self.assertIs(checks["data:papaya"]["ok"], False)
-        self.assertIn("lychee does not take the backups of papaya", checks["data:papaya"]["text"])
+        self.assertIs(checks["data:papaya"]["ok"], True)            # its list does not name papaya: it takes who names it
+        self.assertIn("to lychee", checks["data:papaya"]["text"])
         f = self.network(papaya={"network": {"address": "192.168.2.30/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault", "backup", "backup-server"],
                                               backup={"servers": ["https://backup.papaya.kiwi"]})})

@@ -29,6 +29,7 @@ Environment=APACHE_HOST=nextcloud-aio-apache
 Environment=APACHE_PORT=11000
 Environment=NC_DOMAIN=cloud.sh3.home
 Environment=ADMIN_USER=admin
+Environment=BASH_ENV=/kiwi-before.sh
 Environment=NEXTCLOUD_DATA_DIR=/mnt/ncdata
 Environment=OVERWRITEHOST=cloud.sh3.home
 Environment=OVERWRITEPROTOCOL=https
@@ -76,6 +77,7 @@ AddHost=vault.sh3.home:172.128.0.5
 AddHost=portainer.sh3.home:172.128.0.5
 Volume=nextcloud_aio_nextcloud:/var/www/html:rw
 Volume=/home/user/docker/nextcloud-aio-nextcloud/kiwi.config.php:/var/www/html/config/kiwi.config.php:ro,z
+Volume=/home/user/docker/nextcloud-aio-nextcloud/kiwi-before.sh:/kiwi-before.sh:ro,z
 Volume=/home/user/docker/knnc-data:/mnt/ncdata:rw,z
 Volume=/home/user/docker/kiwi/ca:/usr/local/share/ca-certificates:ro,z
 HealthCmd=/healthcheck.sh

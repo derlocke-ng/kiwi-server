@@ -509,6 +509,8 @@ def summary(net, n):
     silent = net.get("silent") or []
     if ms and not running:
         text, level = "Your network is made: now its machines", "ok"
+    elif any(m.get("moving") for m in ms) and not bad:
+        text, level = "%s sets itself up" % next(m["name"] for m in ms if m.get("moving")), "dim"
     elif net.get("polling") or not net.get("checked"):
         text, level = "Checking your machines…", "dim"
     elif bad:

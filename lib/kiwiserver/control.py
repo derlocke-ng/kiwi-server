@@ -1788,8 +1788,9 @@ class Control:
         if now - getattr(self, "_prune_tried", -1e12) < self.PRUNE_RETRY:
             return None
         info = self.fleet_info() or {}
-        servers = [h["name"] for h in info.get("hosts") or [] if "backup-server" in (h.get("modules") or [])]
-        if not servers:
+        servers = [h["name"] for h in info.get("hosts") or [] if "backup-server" in (h.get("modules") or [])
+                   and h.get("phase") not in ("enroll", "build", "install")]       # (one not set up yet has no backups: a
+        if not servers:                                                            # new network's first job had failed)
             return None
         fleet = config.Fleet.load(self.fleet_path)
         rec = backupmod.read_prune(fleet)
@@ -5806,6 +5807,8 @@ class Control:
             raise util.NamedError("not-a-key", "public_key is not a WireGuard public key (44 letters and digits ending in =)")
         if name in self.devices():
             raise util.NamedError("device-exists", "a device called %s exists already" % name)
+        if public_key and not group:
+            group = self.own_group()
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else []) \
             + (["--public-key", public_key] if public_key else [])
         with self.lock:
@@ -5813,9 +5816,34 @@ class Control:
             if not self._pushed():
                 self.save_fleet()
         if r.returncode != 0:
+            masters = [h for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("role") == "master" and not h.get("standby_of")]
+            if masters and not any(h.get("phase") == "applied" for h in masters):      # (it said "Permission denied (publickey)")
+                raise util.NamedError("master-not-set-up", "%s is not set up yet. Devices join the VPN once it runs."
+                                      % " or ".join(h["name"] for h in masters))
             raise util.failed(r.stderr or r.stdout, "the master did not take the new device")
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
+
+    def own_group(self):
+        """The group of a controller's own phone when it names none: one that opens the control page (`devices`), which
+        it manages the network on. The usual one for a new device (`family`) has the apps only."""
+        got = (self.fleet_info() or {}).get("admin_groups") or []
+        return "devices" if "devices" in got else got[0] if got else ""
+
+    def page_reach(self):
+        """Could a device open this page once it is on the VPN only (the first machine's "Set it up" moves it there)?
+        {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
+        have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
+        walk, 15 Dec 2026)."""
+        info = self.fleet_info() or {}
+        admin = info.get("admin_groups")
+        if admin is None:
+            return {"ok": True, "waiting": []}
+        may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and (not r["group"] or r["group"] in admin)]
+        for n in may[:8]:
+            if (self.device_seen(n) or {}).get("seen"):
+                return {"ok": True, "waiting": []}
+        return {"ok": False, "waiting": may}
 
     SEEN_FOR = 10       # seconds an answer of `device seen` is kept: a page that waits for a phone asks every 5 s
 

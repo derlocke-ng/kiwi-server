@@ -431,7 +431,10 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
-{% if m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
+{% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
+{% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
+<button class="primary">Try again</button></form>{% endif %}
+{% elif m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
 {% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
@@ -448,6 +451,11 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make its install media</button></form>
+{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = "https://control." ~ m.hostname %}
+<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
+<div class="actions"><a class="btn primary" href="/devices">Devices</a>
+<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<input type="hidden" name="host" value="{{ m.name }}"><button>Set it up anyway</button></form></div>
 {% elif m.phase == "install" and m.here %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>
 <p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
@@ -463,7 +471,7 @@ from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch the install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
-{{ "powers itself off: take the USB stick out and power it on again" if m.on_done != "reboot" else "reboots" }}.</p>
+{{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
 <p><strong>3.</strong> When it is on again:</p>{% else %}<p>Its install media are not here any more (they are kept in memory
 only). When the machine is installed and on:</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
@@ -680,11 +688,21 @@ the secret store after every reboot of this machine.</p>
     });
   });
   if ({{ guess | tojson }}) {       // the machine could not tell (a container): what this browser says
+    // the layout and the countries of each language Debian has a locale for, the first where the browser's is none of
+    // them (Kiwi's FromPhone.kt has the same); another language: the machine's own answers stay
     var f = function (n) { return document.querySelector('[name="' + n + '"]'); }, lang = (navigator.language || "en-US").split("-");
-    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone, cc = (lang[1] || "").toUpperCase();
+    var tongues = {en: "us US GB AU CA IE NZ ZA SG HK PH DK", de: "de DE AT CH BE LU LI IT", fr: "fr FR BE CA CH LU", it: "it IT CH",
+                   es: "es ES", pt: "pt PT BR", nl: "us NL BE", da: "dk DK", sv: "se SE FI", nb: "no NO", fi: "fi FI", pl: "pl PL",
+                   cs: "cz CZ", sk: "sk SK", hu: "hu HU", sl: "si SI", hr: "hr HR", ro: "ro RO", tr: "tr TR"};
+    var layouts = {en_GB: "gb", de_AT: "at", de_CH: "ch", fr_CH: "ch", it_CH: "ch", fr_BE: "be", nl_BE: "be", de_BE: "be", fr_CA: "ca",
+                   pt_BR: "br", sv_FI: "fi"};
+    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone, l = lang[0].toLowerCase(), t = (tongues[l] || "").split(" ");
     if (tz && f("timezone")) f("timezone").value = tz;
-    if (cc && f("locale")) f("locale").value = lang[0] + "_" + cc + ".UTF-8";
-    if (f("keyboard")) f("keyboard").value = lang[0] === "en" ? (cc === "GB" ? "gb" : "us") : (cc === "AT" || cc === "CH") ? cc.toLowerCase() : lang[0];
+    if (t[1]) {
+      var cc = (lang[lang.length - 1] || "").toUpperCase(), there = l + "_" + (t.indexOf(cc) > 0 ? cc : t[1]);
+      if (f("locale")) f("locale").value = there + ".UTF-8";
+      if (f("keyboard")) f("keyboard").value = layouts[there] || t[0];
+    }
   }
   shown();
 })();
@@ -713,6 +731,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
 {% set running = machines|rejectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
 {% if machines and not running %}<div class="banner ok">Your network is made. Now its machines, one after the other.</div>
+{% elif machines|selectattr("moving")|list and not bad %}<div class="banner">{{ (machines|selectattr("moving")|list)[0].name }} sets itself up</div>
 {% elif looking or not looked %}<div class="banner warn">Checking your machines… this takes a minute.</div>
 <script>setTimeout(function(){location.replace(location.pathname + '?auto=1')},6000)</script>
 {% elif bad %}<div class="banner bad">{{ bad|length }} of {{ machines|length }} machines {{ "is" if bad|length == 1 else "are" }} critical or unreachable</div>
@@ -771,7 +790,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <a class="btn" href="/hosts/{{ m.name }}">Open</a></span></div>{% endfor %}{% endfor %}</div>{% endif %}
 
 {% from "step.html" import step with context %}
-{% set fresh = machines|selectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
+{% set fresh = machines|selectattr("moving")|list + machines|selectattr("phase", "in", ["enroll", "build", "install", "invalid", "bare"])|list %}
 {% if fresh %}<h2>Setup steps</h2><p class="muted">One machine after the other{% if not alone %}: the master first{% endif %}.</p>
 {% for m in fresh %}{{ step(m, tok) }}{% endfor %}{% endif %}
 
@@ -1114,7 +1133,7 @@ control node remembers that address.</span></p>
 {% if m.firmware and m.firmware.needs_restart %}<div class="list"><form class="row" method="post" action="/run" onsubmit="return confirm({{ m.firmware.ask_now|tojson|forceescape }})">
 <span class="rt">The same, and it reboots at once to finish them.<small>{{ m.firmware.now }}</small></span>
 <span class="ra">{{ tok }}<input type="hidden" name="action" value="firmware-now"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="at" value="{{ m.firmware.only }}"><button>Install and reboot now</button></span></form></div>{% endif %}{% endmacro %}{% macro overview_step() %}{% from "step.html" import step with context %}
-{% if m.phase and m.phase != "applied" %}{{ step(m, tok) }}
+{% if m.moving or m.phase and m.phase != "applied" %}{{ step(m, tok) }}
 {% elif not m.known %}<div class="card"><p>This machine has not reported yet.</p></div>{% endif %}
 
 {% endmacro %}
@@ -1153,7 +1172,7 @@ control node remembers that address.</span></p>
 <label for="ip-{{ m.name }}">IP address</label><input id="ip-{{ m.name }}" name="at" required placeholder="192.168.1.30" value="{{ m.address.split("/")[0] if m.address and m.address != "dhcp" else "" }}">
 <button style="margin-top:8px">Apply over IP address</button></form></div>{% endif %}
 {% from "step.html" import step with context %}
-{% if m.phase and m.phase != "applied" %}<h2>Setup steps</h2>{{ step(m, tok) }}
+{% if m.moving or m.phase and m.phase != "applied" %}<h2>Setup steps</h2>{{ step(m, tok) }}
 {% elif not m.known %}<div class="card"><p>This machine has not reported yet.</p></div>{% endif %}
 
 {#- its actions as Kiwi Server's: a row each, what it does on the left, its button on the right -#}
@@ -3122,6 +3141,12 @@ def make_app(control: Control):
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
         st = control.status() or {}
         info = control.fleet_info() or {}
+        # the first machine took its role and sets itself up (detached): this page goes on until it moves. "No role yet:
+        # Apply" under a machine that is at it was wrong for these minutes (the first-use walk, 15 Dec 2026)
+        moving = {h["name"] for h in info.get("hosts") or [] if h.get("here") and h.get("phase") == "applied"}
+        if moving:
+            st = dict(st, hosts=[dict(h, problems=[x for x in h.get("problems") or [] if x.get("key") != "not-applied"])
+                                 if h.get("host") in moving else h for h in st.get("hosts") or []])
         said = {h.get("host"): h for h in st.get("hosts") or []}
         waits = control.waiting()
         two = machtable.masters_in_use(info)
@@ -3133,7 +3158,7 @@ def make_app(control: Control):
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
-                        "here": bool(h.get("here")), "wol": bool(h.get("wol")),
+                        "here": bool(h.get("here")), "moving": h["name"] in moving, "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
@@ -4328,7 +4353,7 @@ def make_app(control: Control):
         kind = kw.pop("kind", None) or (q.get("kind") if q.get("kind") in [k for k, _t, _x in addone.KINDS] else "")
         way = kw.pop("way", None) or (q.get("way") if kind == "pc" and q.get("way") in [k for k, _t, _x in addone.PC_WAYS] else "")
         groups = control.group_choices() if kind and not kw.get("made") else []
-        pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # never one with the admin pages
+        pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # (with the admin pages for a network's first device only)
         title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
         return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
                     manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
@@ -6404,6 +6429,25 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"published": control.publish_restored(who)}
 
+    REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
+                 "network any more. Set it up anyway?")
+
+    def reach_words(reach, to):
+        """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
+        why = ("%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
+               "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
+        return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
+
+    def moving_words(m):
+        """(title, text, stopped) of the first machine's card while it sets itself up and this page is about to move."""
+        why = next((x.get("text") or "" for x in m["problems"] if x.get("key") == "role-failed"), "")
+        if why:
+            return "Its set-up stopped.", why, True
+        return ("It sets itself up now. That takes about five minutes.",
+                "Then this page moves to https://control.%s. Open it there with the VPN on, and log in again." % m["hostname"], False)
+
+    env.globals.update(page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words)
+
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
@@ -6420,7 +6464,11 @@ def make_app(control: Control):
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
         more = {}
-        if ph == "invalid":
+        if m.get("moving"):
+            title, text, stopped = moving_words(m)
+            more["moves_to"] = "https://control.%s" % m["hostname"]
+            acts = [{"label": "Try again", "job": job("apply")}] if stopped else []
+        elif ph == "invalid":
             title, text, acts = "Its settings are not complete", m["next"], [settings]
         elif ph == "bare":
             title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
@@ -6446,6 +6494,12 @@ def make_app(control: Control):
             acts = [{"label": "Set it up", "job": job("setup", only=True),
                      "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
+            reach = control.page_reach()
+            more["reach"] = reach
+            if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first
+                title = "First put the phone or PC you hold on the VPN."
+                text = reach_words(reach, to)
+                acts = [acts[1], dict(acts[0], label="Set it up anyway", confirm=REACH_ASK % to)]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
@@ -6457,7 +6511,8 @@ def make_app(control: Control):
                 "computer afterwards.",
                 "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
                     "them" if master else "the USB stick",
-                    "powers itself off: take the USB stick out and power it on again" if m["on_done"] != "reboot" else "reboots"),
+                    "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
+                    if m["on_done"] != "reboot" else "reboots"),
                 "3. When it is on again:"])
             # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
@@ -7826,7 +7881,7 @@ def make_app(control: Control):
                                             "luks_kept", "provider")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
-            x["firmware"], x["page"], x["waiting"] = m.get("firmware"), m, bool(m.get("waiting"))
+            x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
             out.append(x)

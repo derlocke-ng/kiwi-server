@@ -27,7 +27,7 @@ All three ways ask the same questions and make the same network.
 
 | You have | Start |
 |---|---|
-| a phone with Android | Kiwi, version 0.1.278 or later: *Start a network* |
+| a phone with Android | Kiwi, version 0.1.285 or later: *Start a network* |
 | any computer with a browser, Windows too | the page of the first machine, `https://kiwi.local` |
 | a computer with Linux | Kiwi Server: *Start a new network*, or `kiwi-server init` in a terminal |
 
@@ -71,9 +71,12 @@ that every machine is set up.
    **The master somewhere else**: *Make its install media*, then upload the file as an ISO at your hosting provider and
    start the server from it. It installs itself and switches itself off. Take the ISO out and start it again.
 2. **Set it up**: the step for the master, once it is on again. It takes a few minutes.
-3. **This phone or computer onto the VPN.** Do it now, because your services open on the VPN only.
-   In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a terminal on Linux:
-   `kiwi-server connect`. Other devices: [Get a device onto the network](using.md#get-a-device-onto-the-network).
+3. **This phone or computer onto the VPN.** Do it before the next step: that one moves the control page onto the VPN, and
+   the step waits until a device that may open the page has connected.
+   In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add smartphone or
+   PC*, then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
+   Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
+   More: [Get a device onto the network](using.md#get-a-device-onto-the-network).
 4. **The machine at home.** From the starter stick it is installed already: *Set it up*. The control page then moves to
    `https://control.papaya.home` (with your machine's name). Otherwise *Make its install media*, write the file to the USB stick, start
    the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set it up*.

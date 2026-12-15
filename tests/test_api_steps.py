@@ -146,6 +146,27 @@ class TestSteps(WebBase):
             got = {a["label"]: {k: v for k, v in a.items() if k != "ask"} for a in s["actions"]}
             self.assertEqual(got, want, name)
 
+    def test_the_first_machine_while_it_sets_itself_up(self):
+        """"Set it up" of the machine this page runs on ends at once and goes on by itself for minutes: Home said
+        "Everything runs" and offered Apply for it (the first-use walk, 15 Dec 2026)."""
+        self.login()
+        hosts = [dict(h, phase="applied", here=h["name"] == "kiwi") for h in FIRST["hosts"]]
+        said = {"time": 1, "hosts": [{"host": "kiwi", "state": "warn", "ok": True, "problems": [
+            {"level": "warn", "text": "no role has been applied here yet", "key": "not-applied", "hint": "Apply it.", "actions": []}]}]}
+        with mock.patch.object(self.c, "status", lambda *a, **k: said):
+            steps, order, home = self.steps(dict(FIRST, hosts=hosts))
+        self.assertEqual(order, ["kiwi"])
+        self.assertEqual((steps["kiwi"]["title"], steps["kiwi"]["actions"]), ("It sets itself up now. That takes about five minutes.", []))
+        self.assertTrue(steps["kiwi"]["moves_to"].startswith("https://control.kiwi."))
+        self.same_as_the_page(steps, home)
+        self.assertIn("kiwi sets itself up", home)
+        self.assertNotIn("No role has been applied", home)
+        said["hosts"][0]["problems"] = [{"level": "bad", "text": "the role failed: no space left", "key": "role-failed", "actions": []}]
+        with mock.patch.object(self.c, "status", lambda *a, **k: said):
+            steps, _order, home = self.steps(dict(FIRST, hosts=hosts))
+        self.assertEqual((steps["kiwi"]["title"], [a["label"] for a in steps["kiwi"]["actions"]]), ("Its set-up stopped.", ["Try again"]))
+        self.same_as_the_page(steps, home)
+
     def test_no_login_no_steps(self):
         with patched(self.network(LATER)):
             self.assertEqual(self.get("/api/steps"), (401, {"error": "log in"}))
@@ -167,7 +188,7 @@ class TestSteps(WebBase):
                      "write them to a USB stick).",
             "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
                     "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "
-                    "itself off: take the USB stick out and power it on again.\n3. When it is on again:",
+                    "itself off: take the ISO or USB stick out and power it on again.\n3. When it is on again:",
             "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
                         {"label": "Remove them from here", "href": "/hosts/sorbet"},
                         {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],

@@ -358,7 +358,7 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(cli, "main", lambda argv: 0), \
                 mock.patch("kiwiserver.luks.at_first_boot", lambda h: True), \
                 mock.patch("kiwiserver.unlock.ssh_port", lambda h: 2222), \
-                mock.patch.object(remote, "ssh_port", lambda h: 22), \
+                mock.patch.object(remote, "ssh_port", lambda h: 22), mock.patch.object(cli, "STARTS_IN", 0), \
                 mock.patch.object(remote, "speaks_ssh", lambda addr, port: port == 2222):    # its initramfs answers, its system not yet
             rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", main=real)
         self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)

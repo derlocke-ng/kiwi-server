@@ -25,6 +25,7 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   kiwi_config: kiwi.config.php.j2
+  nextcloud_before: nextcloud-before.sh.j2
   folders_script: cloud-folders.sh.j2
   accounts_script: cloud-accounts.sh.j2
   accounts_env: cloud-accounts.env.j2
@@ -49,6 +50,7 @@ derived:
 
 outputs:
   kiwi_config: { path: "nextcloud-aio-nextcloud/kiwi.config.php", mode: 0644 }
+  nextcloud_before: { path: "nextcloud-aio-nextcloud/kiwi-before.sh", mode: 0644 }
   db_start: { path: "nextcloud-aio-database/kiwi-start.sh", mode: 0755 }
   folders_script: { path: "kiwi/cloud-folders.sh", mode: 0755, when: has_folders }
   folders_service: { kind: host_unit, name: kn-cloud-folders.service, when: has_folders }

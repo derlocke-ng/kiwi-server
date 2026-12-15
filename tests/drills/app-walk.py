@@ -207,8 +207,9 @@ def script(win):
             if key == "devices" and area.groups:
                 # a new device is offered the group without the admin pages, not the first by alphabet (in both
                 # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
+                # The first device of a new network is its maker's: there the group that opens them (access.suggested_group)
                 want = win.fleet_info.get("default_group")
-                if not want or area.groups[0] == want or area.groups[area.group.get_selected()] != want:
+                if not want or (area.groups[0] == want) != FRESH or area.groups[area.group.get_selected()] != want:
                     raise RuntimeError("Add a phone or laptop offers the group %r of %s; the network's default is %r"
                                        % (area.groups[area.group.get_selected()], area.groups, want))
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show

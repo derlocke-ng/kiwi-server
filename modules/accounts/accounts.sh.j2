@@ -25,7 +25,8 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; chmod 700 "$work"
 pw=$($rt exec {{ container_prefix }}-accounts kanidmd recover-account idm_admin -c /config/server.toml 2>&1 |
      grep -o 'new_password[^,}]*' | sed 's/new_password[": ]*//; s/"//g' | tr -d ' \n')
 [ -n "$pw" ] || { echo "accounts: Kanidm did not give its admin over (is it running?)" >&2; exit 1; }
-k() { $rt run --rm --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
+# (no container log: what Kanidm prints here are links, secrets and tokens, and podman keeps it in the journal)
+k() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
           -e KANIDM_NAME=idm_admin -e RUST_LOG=error ${KANIDM_PASSWORD:+-e KANIDM_PASSWORD} -v "$work:/root:z" "$tools" kanidm "$@" </dev/null; }
 # the network's admins (the group `admins`) are told to each service in its own words: kiwi_roles
 # [admin] (Forgejo's admin group, Nextcloud's group admin), immich_role admin (Immich's role). Only
@@ -70,7 +71,7 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     # is Kanidm's `admin`'s to change, not idm_admin's: taken over the same way, for these two only
     apw=$($rt exec {{ container_prefix }}-accounts kanidmd recover-account admin -c /config/server.toml 2>&1 |
           grep -o 'new_password[^,}]*' | sed 's/new_password[": ]*//; s/"//g' | tr -d ' \n')
-    ka() { $rt run --rm --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
+    ka() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
                -e KANIDM_NAME=admin -e RUST_LOG=error ${KANIDM_PASSWORD:+-e KANIDM_PASSWORD} -v "$work:/root:z" "$tools" kanidm "$@" </dev/null; }
     if [ -n "$apw" ]; then KANIDM_PASSWORD=$apw; export KANIDM_PASSWORD; ka login >/dev/null 2>&1 || true; unset KANIDM_PASSWORD; fi
     ka system domain set-displayname "{{ brand or 'Kiwi' }}" >/dev/null 2>&1 || true

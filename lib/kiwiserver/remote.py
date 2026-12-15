@@ -151,6 +151,21 @@ def _on_record(address, port=22):
     return False
 
 
+def own_key(host):
+    """On the control node: its own machine's host key, on record for 127.0.0.1 since the starter's page took it over,
+    counts for that machine's other addresses. It is the same machine, and its name leads back into this container:
+    the control node could not log in to its own machine, whose status stayed "no role applied yet" (the first-use
+    walk, 15 Dec 2026)."""
+    if host.name != os.environ.get("KIWI_CONTROL_HOST") or not _on_record("127.0.0.1"):
+        return
+    r = subprocess.run(["ssh-keygen", "-F", "127.0.0.1", "-f", KNOWN_HOSTS], capture_output=True, text=True)
+    keys = [x.split(None, 1)[1] for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))]
+    new = [a for a in addresses(host) if a not in ("127.0.0.1", "localhost") and not _on_record(a)]
+    if keys and new:
+        with open(KNOWN_HOSTS, "a", encoding="utf-8") as f:
+            f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))
+
+
 def _through_jump(address, port, timeout, greeting=False):
     """With KIWI_SSH_JUMP: is the port open as the jump host sees it (and does SSH greet there)? None
     without a jump host. Where every login goes through it, "answers from where we are" means from there:
@@ -171,10 +186,31 @@ def _through_jump(address, port, timeout, greeting=False):
     return r.returncode == 0
 
 
+def leads_nowhere(address):
+    """Is this a name that leads back to this computer or to no address at all? A DNS server that blocks ads answers so
+    for a name it does not know (:: or 0.0.0.0), and a login there knocked on this computer's own door (the first-use
+    walk, 15 Dec 2026: "Permission denied" from a master that was not installed yet)."""
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(address).strip("[]"))
+        return False                    # an address is what it is
+    except ValueError:
+        pass
+    if str(address) in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        got = {i[4][0].split("%")[0] for i in socket.getaddrinfo(address, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return False                    # no such name: the connection says so itself
+    return bool(got) and all(ipaddress.ip_address(g).is_unspecified or ipaddress.ip_address(g).is_loopback for g in got)
+
+
 def _answers(address, port=22, timeout=2):
     via = _through_jump(address, port, timeout)
     if via is not None:
         return via
+    if leads_nowhere(address):
+        return False
     try:
         socket.create_connection((address, port), timeout=timeout).close()
         return True
@@ -243,13 +279,17 @@ def reach(host, override=None):
     """
     if override:
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
-    return answering(host) or target(host)
+    there = answering(host)
+    if there is None and not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(target(host).rsplit("@", 1)[-1].split(":")[0]):
+        raise KiwiError("%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
+    return there or target(host)
 
 
 def answering(host):
     """reach() without the last resort: user@address where the machine answers now, or None when
     none of its addresses does (a machine that is off: no login is tried, it costs no minute)."""
     user, port = host.admin["user"], ssh_port(host)
+    own_key(host)
     for p in ([port, 22] if port != 22 else [22]):      # 22 still, while a move to another port is under way
         for address in addresses(host):
             if _on_record(address, p) and _answers(address, p):

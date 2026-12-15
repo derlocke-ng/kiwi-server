@@ -829,6 +829,20 @@ class TestStarter(Base):
         self.assertEqual((hosts["mango"]["phase"], hosts["mango"]["here"]), ("install", True))
         self.assertIn("the machine this runs on", hosts["mango"]["next"])
         self.assertFalse(hosts["quince"]["here"])
+        # set up from its own page: first the masters, which were set up before it had its VPN address. Their DNS servers
+        # did not know its names: the page moved to one that nobody on the VPN could open (the first-use walk, 15 Dec 2026)
+        boss = next(n for n, h in hosts.items() if h["role"] == "master")
+        did, real = [], cli.main
+        with mock.patch.dict(os.environ, {"KIWI_STARTER": "1"}), \
+                mock.patch.object(cli, "next_step", lambda fleet, roles, h, errors, out: ("install", "x") if h.name == "mango" else ("applied", "")), \
+                mock.patch.object(cli, "check", lambda *a, **k: None), mock.patch.object(cli.Renderer, "script", lambda self, h: ("echo role", None)), \
+                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["mango", "quince", boss]), \
+                mock.patch.object(cli.adoptmod, "run_coreos", lambda h, tgt, *a, **k: did.append("takeover") or "core@127.0.0.1"), \
+                mock.patch.object(cli, "main", lambda argv: did.append(argv) or 0), contextlib.redirect_stdout(io.StringIO()) as said, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(real(["next", path, "mango", "--yes"]), 0)
+        self.assertEqual(did, [["apply", path, boss], "takeover", ["apply", path, "mango", "--ssh", "core@127.0.0.1"]])
+        self.assertIn("the master takes the names of mango first", said.getvalue())
 
     def test_live_system(self):
         bu = starter.live_butane('{"ignition": {"version": "3.5.0"}}')
@@ -4683,13 +4697,14 @@ class TestSetup(Base):
         def phases(fleet, roles, host, errors, out):
             return ("install", "x") if host.name == "mango" else ("applied", "")
 
-        def run(*argv, waits=False):
+        def run(*argv, waits=False, started=False):
             del calls[:]
             err = io.StringIO()
             asked = iter([True, False])         # its boot system answers on its port, its own system does not yet
             with mock.patch.object(cli, "next_step", phases), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
                     mock.patch.object(cli.luks, "at_first_boot", lambda h: waits), \
                     mock.patch.object(remote, "speaks_ssh", lambda addr, port: waits and next(asked)), \
+                    mock.patch.object(cli, "_has_started", lambda h, addr: started), \
                     mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = real_main(["next", dest, "mango", "--yes"] + list(argv))
@@ -4699,6 +4714,10 @@ class TestSetup(Base):
         # installed encrypted and waiting at boot: its key goes to the same address, and nothing is applied yet
         self.assertEqual(run("--at", "192.168.2.77", waits=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"]])
+        # its system came up in time: the set-up follows in the same run
+        self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
+        self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
+                                 ["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
         # its name on the home network, as apply --ssh takes one
         self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
@@ -21964,13 +21983,13 @@ class TestFirstRunPage(StoreBase):
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
         self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
-        # both forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
+        # the forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
         from kiwiserver import web as webmod
-        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 2)
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:
-                self.assertEqual('name="only"' in form, ">Set it up</button>" in form, form[:160])
+                self.assertEqual('name="only"' in form, ">Set it up</button>" in form or ">Set it up anyway</button>" in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 
@@ -24186,6 +24205,9 @@ class TestFirstRunPage(StoreBase):
         a = sorted(self.data()["hosts"])[0]
         started = []
         T = 1000 * 86400
+        with mock.patch.object(self.c, "fleet_info", return_value={"hosts": [{"name": a, "modules": ["backup-server"], "phase": "install"}]}), \
+                mock.patch.object(self.c, "start", side_effect=AssertionError("not set up yet: nothing to prune")):
+            self.assertIsNone(self.c.prune_tick(now=T))
         with mock.patch.object(self.c, "fleet_info", return_value={"hosts": [{"name": a, "modules": ["backup-server"]}]}), \
                 mock.patch.object(self.c, "start", side_effect=lambda action, hosts, **kw: started.append((action, hosts, kw.get("user"))) or "j1"):
             self.assertEqual(self.c.prune_tick(now=T), "j1")

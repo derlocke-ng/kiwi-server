@@ -221,6 +221,102 @@ class FirstUse(unittest.TestCase):
             wrong = post({"this_preset": "cloud-gateway", "master_where": "vps", "master_address": "203.0.113.7", "exit": "direct"})
             self.assertEqual(sorted(wrong), ["controller", "controller.key", "controller.name", "password"])
 
+    def conf(self, name, address):
+        d = os.path.join(self.tmp, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name + ".conf"), "w") as f:
+            f.write("[Interface]\nAddress = %s/24\n[Peer]\nEndpoint = 203.0.113.7:51820\n" % address)
+
+    def test_the_first_device_may_open_the_control_page(self):
+        """The first device of a network is its maker's: it is suggested a group that opens the admin pages. In `family`
+        it could not open the control page once that moved onto the VPN, and nothing else could."""
+        import json
+        data = self.network(answers(("papaya", "cloud-gateway")))
+        groups = data["defaults"]["master"]["vpn-server"]["groups"]
+        at = lambda g, n: groups[g]["subnet"].replace(".0/24", ".%d" % n)       # noqa: E731
+
+        def listed():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["list", self.path, "--porcelain"])
+            return json.loads(out.getvalue())
+        got = listed()
+        self.assertEqual((got["default_group"], got["admin_groups"]), ("devices", ["devices"]))
+        self.conf("annas-phone", at("family", 2))               # one with the apps only: still nobody opens the page
+        self.conf("kiwi-join", at("devices", 9))                # a one-time place is nobody's device
+        self.assertEqual(listed()["default_group"], "devices")
+        self.conf("my-phone", at("devices", 3))
+        self.assertEqual(listed()["default_group"], "family")
+
+    def test_the_page_moves_only_when_a_device_can_follow(self):
+        """"Set it up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
+        open it has connected, its card puts that first (a person locked themselves out of the new network for good)."""
+        from unittest import mock
+        from kiwiserver import control
+        c = control.Control(os.path.join(self.tmp, "x", "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram"))
+        rows, seen = [], {}
+        with mock.patch.object(c, "fleet_info", lambda *a, **k: {"admin_groups": ["devices"], "hosts": []}), \
+                mock.patch.object(c, "device_rows", lambda: rows), \
+                mock.patch.object(c, "device_seen", lambda n: {"name": n, "seen": seen.get(n, 0)}):
+            self.assertEqual(c.page_reach(), {"ok": False, "waiting": []})
+            rows.append({"name": "annas-phone", "group": "family"})
+            seen["annas-phone"] = 5
+            self.assertEqual(c.page_reach(), {"ok": False, "waiting": []})      # connected, but the apps only
+            rows.append({"name": "my-phone", "group": "devices"})
+            self.assertEqual(c.page_reach(), {"ok": False, "waiting": ["my-phone"]})
+            seen["my-phone"] = 5
+            self.assertEqual(c.page_reach(), {"ok": True, "waiting": []})
+            self.assertEqual(c.own_group(), "devices")
+
+    def test_a_device_before_the_master_runs_is_refused_in_words(self):
+        from unittest import mock
+        from kiwiserver import control
+        from kiwiserver.util import KiwiError
+        c = control.Control(os.path.join(self.tmp, "y", "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"))
+        info = {"hosts": [{"name": "sorbet", "role": "master", "phase": "build"}], "admin_groups": ["devices"]}
+        with mock.patch.object(c, "fleet_info", lambda *a, **k: info), mock.patch.object(c, "locked", lambda: False), \
+                mock.patch.object(c, "_pushed", lambda: True), mock.patch.object(c, "kiwi", ["false"]):
+            with self.assertRaisesRegex(KiwiError, "sorbet is not set up yet. Devices join the VPN once it runs."):
+                c.add_device("my-phone", public_key="A" * 43 + "=")
+
+    def test_a_name_that_leads_back_here_is_no_machine(self):
+        """An ad-blocking DNS server answers :: for a name it does not know: a login there knocked on this computer."""
+        from unittest import mock
+        from kiwiserver import remote
+        for got, want in ((["::"], True), (["0.0.0.0"], True), (["127.0.0.1", "::1"], True), (["203.0.113.7"], False), ([], False)):
+            with mock.patch("socket.getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (g, 0)) for g in got]):
+                self.assertEqual(remote.leads_nowhere("sorbet.home"), want, got)
+        self.assertFalse(remote.leads_nowhere("127.0.0.1"))
+        self.assertFalse(remote.leads_nowhere("localhost"))
+
+    def test_the_control_node_knows_its_own_machine(self):
+        """The starter's page takes its machine over as 127.0.0.1. Its key counts for the machine's own addresses then:
+        its name leads back into the container, and the control node could not log in to its own machine."""
+        from unittest import mock
+        from kiwiserver import config, remote
+        self.network(answers(("papaya", "cloud-gateway")))
+        fleet = config.Fleet.load(self.path)
+        known = os.path.join(self.tmp, "known")
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7b2b0Yt9aYk0yq0mZr3Yk1m2v0xJ3cQ9n5y0l1p2aB"
+        with open(known, "w") as f:
+            f.write("127.0.0.1 %s\n" % key)
+        papaya = fleet.hosts["papaya"]
+        fixed = str(papaya.cfg["network"]["address"]).split("/")[0]
+        tried = []
+        with mock.patch.object(remote, "KNOWN_HOSTS", known), \
+                mock.patch.object(remote, "_answers", lambda a, *r, **k: tried.append(a) or a == fixed):
+            self.assertIsNone(remote.answering(papaya))                     # on any other computer: not known
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
+                self.assertEqual(remote.answering(papaya), "core@" + fixed)
+                self.assertEqual(remote.answering(papaya), "core@" + fixed)
+                with open(known) as f:
+                    text = f.read()
+                self.assertEqual(text.count("%s %s\n" % (fixed, key)), 1)   # once
+                boss = next(h for h in fleet.hosts.values() if h.role == "master")
+                self.assertIsNone(remote.answering(boss))                   # no other machine gets that key
+                with open(known) as f:
+                    self.assertEqual(f.read(), text)
+
     def test_what_the_backup_question_refuses(self):
         one = answers(("papaya", "cloud"))
         self.assertIn("second machine", setup.check(dict(one, backup="machine"))["backup"])

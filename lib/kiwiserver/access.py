@@ -562,6 +562,30 @@ def default_group(groups):
     return next((n for n in sorted(groups) if not (groups[n] or {}).get("admin", FLAG_DEFAULT["admin"])), None)
 
 
+def suggested_group(groups, folder):
+    """The group the pages suggest for a new device: default_group, but for the first one of a network a group that
+    opens the admin pages (`devices`). It is the device of the person who makes the network; in `family` it could not
+    open the control page, and nothing else could either (the first-use walk, 15 Dec 2026)."""
+    import os
+    import re
+    usual = default_group(groups)
+    admin = {n: g for n, g in (groups or {}).items() if n != JOIN_GROUP and (g or {}).get("admin", FLAG_DEFAULT["admin"])}
+    first = "devices" if "devices" in admin else next(iter(sorted(admin)), None)
+    if not first:
+        return usual
+    nets = [ipaddress.ip_network(str(g["subnet"]), strict=False) for g in groups.values() if (g or {}).get("subnet")]
+    ours = [ipaddress.ip_network(str(g["subnet"]), strict=False) for g in admin.values() if (g or {}).get("subnet")]
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not f.endswith(".conf") or f.endswith("-join.conf"):
+            continue
+        with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
+            m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", fh.read(), re.M)
+        ip = ipaddress.ip_address(m.group(1)) if m else None
+        if ip and (any(ip in n for n in ours) or not any(ip in n for n in nets)):       # (in no group: reaches everything)
+            return usual
+    return first
+
+
 def admin_ranges(groups):
     """The client ranges of the VPN groups without the admin switch: refused the admin areas
     inside a site (ejabberd's /admin, Vaultwarden's /admin), whatever else they reach there.

@@ -1,0 +1,45 @@
+# latest — "the latest release" is the newest one that has its starter stick (starter.yml).
+#
+# The stick is built after a release, with that release's control image, and takes some minutes. In between
+# releases/latest/download/kiwi-starter.iso, the first link a newcomer follows (docs/first-network.md), answered 404
+# (the first-use walk, 15 December 2026). So right after a release the one before it stays the latest;
+# starter.yml makes the new one the latest when its stick is there. The control node asks for the latest release too
+# (selfupdate.py): it hears of a release when everything of it is there.
+name: latest
+
+on:
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write     # which release is the latest
+
+concurrency:
+  group: latest
+  cancel-in-progress: false
+
+jobs:
+  latest:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: the newest release with its starter stick
+        run: |
+          set -euo pipefail
+          gh release list --exclude-drafts --exclude-pre-releases -L 20 --json tagName -q '.[].tagName' > tags
+          while read -r t; do
+              if gh release view "$t" --json assets -q '.assets[].name' | grep -qx kiwi-starter.iso; then
+                  gh release edit "$t" --latest
+                  echo "latest: $t"
+                  exit 0
+              fi
+              echo "$t has no starter stick yet"
+          done < tags

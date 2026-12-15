@@ -27,7 +27,7 @@ All three ways ask the same questions and make the same network.
 
 | You have | Start |
 |---|---|
-| a phone with Android | Kiwi, version 0.1.278 or later: *Start a network* |
+| a phone with Android | Kiwi, version 0.1.285 or later: *Start a network* |
 | any computer with a browser, Windows too | the page of the first machine, `https://kiwi.local` |
 | a computer with Linux | Kiwi Server: *Start a new network*, or `kiwi-server init` in a terminal |
 

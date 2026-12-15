@@ -2027,6 +2027,14 @@ def cmd_next(args):
         # of the machine itself, since the role replaces the container this runs in
         if go("%s is the machine this runs on. Set it up now (a few minutes; it downloads what it runs)?" % h.name):
             check(fleet, roles, ms, [h])
+            # the masters first: they were set up before this machine had its VPN address, so their DNS servers do not
+            # know its names. The page moves to one of them, and a master's agent asks for changes there too: nobody
+            # on the VPN could open the page, and nothing could mend it (the first-use walk, 15 Dec 2026)
+            behind = [n for n in changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir, None, ms))
+                      if n != h.name and is_master(fleet.hosts[n])]
+            if behind:
+                util.say("%s: the master takes the names of %s first" % (", ".join(behind), h.name))
+                run("apply", path, *behind)
             script, _b = Renderer(fleet, roles, out_dir, make_tc(args), ms, media_dir_for(args, fleet)).script(h)
             tgt = adoptmod.run_coreos(h, "core@127.0.0.1", script, key=STARTER_KEY)
             os.environ["KIWI_CONTROL_HOST"] = h.name

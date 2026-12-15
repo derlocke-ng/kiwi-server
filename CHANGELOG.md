@@ -14,6 +14,20 @@
 - **The starter stick's screen always shows the setup code**: the redraw of the login screen could get lost, and "The page
   is starting" stayed for good. It is drawn a few times more. A name that a DNS server answers with no address (`::`,
   as ad blockers do) is no machine: a login went to the computer itself.
+- **The control page opens by its name after it moved onto the VPN**: the master was set up before the first machine had its
+  VPN address, so its DNS server did not know `control.NAME.home`, and nobody could open the page. *Set it up* has the
+  master take the names first. While the machine sets itself up, Home says so instead of offering *Apply* for it.
+- The control node logs in to its own machine after a start from the starter stick: its status stayed "no role applied
+  yet", and it kept no copy of the network backup there. Networks made before mend themselves.
+- The setup page takes the keyboard, the language and the time zone from the browser with one table, the one Kiwi has:
+  Swedish, Danish, Czech and Slovenian got a keyboard that does not exist. A backup server that is not set up yet is
+  not pruned.
+- **A new Nextcloud installs itself again** (kiwi-modules 0.182.0): since kiwi-modules 0.11.0 its first installation failed
+  and it restarted for ever. One that failed so starts over by itself. A Nextcloud that runs already was never affected.
+- **The backup at another place works from the first night**: at an account without the folder yet, on a gateway, and at
+  a server with a host certificate. What helper containers print (the outside account's password in a form that can be
+  read back, accounts' reset links and client secrets) no longer lands in the machine's journal.
+- **"This page opens on the VPN only"** is said in words instead of "403 Forbidden nginx" (kiwi-modules 0.181.0).
 
 ## 2.365.0 — choose each machine's apps in the first run
 

@@ -289,6 +289,34 @@ class FirstUse(unittest.TestCase):
         self.assertFalse(remote.leads_nowhere("127.0.0.1"))
         self.assertFalse(remote.leads_nowhere("localhost"))
 
+    def test_the_control_node_knows_its_own_machine(self):
+        """The starter's page takes its machine over as 127.0.0.1. Its key counts for the machine's own addresses then:
+        its name leads back into the container, and the control node could not log in to its own machine."""
+        from unittest import mock
+        from kiwiserver import config, remote
+        self.network(answers(("papaya", "cloud-gateway")))
+        fleet = config.Fleet.load(self.path)
+        known = os.path.join(self.tmp, "known")
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7b2b0Yt9aYk0yq0mZr3Yk1m2v0xJ3cQ9n5y0l1p2aB"
+        with open(known, "w") as f:
+            f.write("127.0.0.1 %s\n" % key)
+        papaya = fleet.hosts["papaya"]
+        fixed = str(papaya.cfg["network"]["address"]).split("/")[0]
+        tried = []
+        with mock.patch.object(remote, "KNOWN_HOSTS", known), \
+                mock.patch.object(remote, "_answers", lambda a, *r, **k: tried.append(a) or a == fixed):
+            self.assertIsNone(remote.answering(papaya))                     # on any other computer: not known
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "papaya"}):
+                self.assertEqual(remote.answering(papaya), "core@" + fixed)
+                self.assertEqual(remote.answering(papaya), "core@" + fixed)
+                with open(known) as f:
+                    text = f.read()
+                self.assertEqual(text.count("%s %s\n" % (fixed, key)), 1)   # once
+                boss = next(h for h in fleet.hosts.values() if h.role == "master")
+                self.assertIsNone(remote.answering(boss))                   # no other machine gets that key
+                with open(known) as f:
+                    self.assertEqual(f.read(), text)
+
     def test_what_the_backup_question_refuses(self):
         one = answers(("papaya", "cloud"))
         self.assertIn("second machine", setup.check(dict(one, backup="machine"))["backup"])

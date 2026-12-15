@@ -12,7 +12,7 @@ starter stick as $D/kiwi-starter.iso (from the newest release, checked with its 
 keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real machines.
 Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
 """
-import base64, json, os, re, secrets, shlex, ssl, subprocess, sys, time, urllib.error, urllib.request
+import base64, http.client, json, os, re, secrets, socket, ssl, subprocess, sys, time
 
 VMHOST = os.environ.get("VMHOST", "sh3")
 D = "/mnt/nvme_2tb/share/virt/kiwi-firstuse"
@@ -50,21 +50,20 @@ def lab(address, cmd, timeout=200):
 
 
 def call(method, path, body=None, timeout=900, again=True):
-    h = {"Content-Type": "application/json", "Accept": "application/json"}
+    h = {"Content-Type": "application/json", "Accept": "application/json", "Host": T.get("at") or T["home"]}
     if T.get("token"):
         h["Authorization"] = "Bearer " + T["token"]
-    if T.get("at"):             # the page on the VPN, by its name
-        h["Host"] = T["at"]
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-    req = urllib.request.Request("https://127.0.0.1:%d%s" % (PORT, path), method=method, headers=h,
-                                 data=None if body is None else json.dumps(body).encode())
+    c = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=timeout, context=ctx)
+    # (the page on the VPN answers to its name only)
+    c.sock = ctx.wrap_socket(socket.create_connection(("127.0.0.1", PORT), timeout), server_hostname=T.get("at") or T["home"])
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
-            s, b = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        with e:
-            s, b = e.code, e.read()
+        c.request(method, path, None if body is None else json.dumps(body).encode(), h)
+        r = c.getresponse()
+        s, b = r.status, r.read()
+    finally:
+        c.close()
     if s == 401 and again and path != "/api/controller/hello":      # the token lasts ten minutes: the key gets another
         s2, c = call("POST", "/api/controller/hello", {"name": "phone"}, again=False)
         if s2 == 200:
@@ -78,9 +77,9 @@ def call(method, path, body=None, timeout=900, again=True):
         return s, b.decode(errors="replace")
 
 
-def tunnel(to=""):
-    """The first machine's page on this computer's loopback: an ssh of its own (one shared by the ssh config keeps a
-    forward after this ends), found again by its pid (pkill -f finds the shell that runs this, too)."""
+def tunnel(to="", through_phone=False):
+    """The control page on this computer's loopback: from the home network (through the VM host), or over the VPN through the
+    phone. An ssh of its own, found again by its pid (one shared by the ssh config keeps a forward after this ends)."""
     if T.get("tunnel"):
         try:
             with open("/proc/%d/cmdline" % T["tunnel"]) as f:
@@ -90,12 +89,23 @@ def tunnel(to=""):
         except OSError:
             pass
     keep(tunnel=0)
-    if to:
-        p = subprocess.Popen(["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "BatchMode=yes", "-o",
-                              "ExitOnForwardFailure=yes", "-N", "-L", "127.0.0.1:%d:%s:443" % (PORT, to), VMHOST],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        keep(tunnel=p.pid)
-        time.sleep(4)
+    if not to:
+        return
+    cmd = ["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+           "-N", "-L", "127.0.0.1:%d:%s:443" % (PORT, to)]
+    if through_phone:           # (with a key of this drill: a background ssh types no password)
+        key = S + "/gate_key"
+        if not os.path.exists(key):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "first-use drill", "-f", key], check=True)
+        lab(GATE, "mkdir -p /root/.ssh; chmod 700 /root/.ssh; sed -i '/first-use drill/d' /root/.ssh/authorized_keys 2>/dev/null; echo '%s' "
+            ">> /root/.ssh/authorized_keys" % open(key + ".pub").read().strip())
+        cmd += ["-o", "ProxyJump=" + VMHOST, "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + S + "/kh", "-o",
+                "IdentitiesOnly=yes", "-i", key, "root@" + GATE]
+    else:
+        cmd.append(VMHOST)
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    keep(tunnel=p.pid)
+    time.sleep(6)
 
 
 def job(body, most=1500):
@@ -213,7 +223,7 @@ def master():
 def phone(group=""):
     """A WireGuard client outside, with a key of its own, as Kiwi adds this phone."""
     pub = lab(GATE, "export DEBIAN_FRONTEND=noninteractive; which wg >/dev/null || { apt-get -qq update; apt-get -qq -y install wireguard-tools "
-              "curl; } >/dev/null 2>&1; umask 077; [ -f /etc/wireguard/k ] || wg genkey > /etc/wireguard/k; wg pubkey < /etc/wireguard/k").splitlines()[-1]
+              "curl bind9-host; } >/dev/null 2>&1; umask 077; [ -f /etc/wireguard/k ] || wg genkey > /etc/wireguard/k; wg pubkey < /etc/wireguard/k").splitlines()[-1]
     s, r = call("POST", "/api/devices", dict({"name": "my-phone", "public_key": pub}, **({"group": group} if group else {})))
     if s != 200:
         say("adding the phone: %s %s" % (s, r))
@@ -231,8 +241,8 @@ def phone(group=""):
 
 def ask(path, name, how="-o /dev/null -w '%{http_code} %{redirect_url}'"):
     """A page as the phone opens it: by its name, from the network's own DNS."""
-    return lab(GATE, "a=$(nslookup %s %s 2>/dev/null | awk '/^Address/{x=$2} END{print x}'); [ -n \"$a\" ] || a=$(getent hosts %s | cut -d' ' -f1); "
-               "curl -sk -m 20 --resolve %s:443:$a %s https://%s%s" % (name, T["dns"], name, name, how, name, path))
+    return lab(GATE, "a=$(host -W 5 %s %s | awk '/has address/{print $4; exit}'); [ -n \"$a\" ] || { echo no such name on the VPN; exit; }; "
+               "curl -sk -m 20 --resolve %s:443:$a %s https://%s%s" % (name, T["dns"], name, how, name, path))
 
 
 def home():
@@ -243,11 +253,21 @@ def home():
     for _ in range(90):
         got = ask("/", "control.%s.home" % n)
         if got[:3] in ("200", "303", "302"):
-            say("the control page opens on the VPN:", got)
+            say("the control page opens on the VPN, by its name:", got)
             break
         time.sleep(10)
     else:
-        say("the control page does not open on the VPN:", got)
+        sys.exit("the control page does not open on the VPN: %s" % got)
+    over_vpn()
+
+
+def over_vpn(address=""):
+    """From here on the way the phone goes: the page by its name, through the phone's VPN."""
+    name = "control.%s.home" % T["node"]
+    address = address or lab(GATE, "host -W 5 %s %s | awk '/has address/{print $4; exit}'" % (name, T["dns"]))
+    keep(at=name, node_at=address)
+    tunnel(address, through_phone=True)
+    say("over the VPN, at %s: %s" % (address, call("GET", "/api/steps")))
 
 
 def check():
@@ -260,7 +280,6 @@ def check():
     say("Nextcloud:", got[:120])
     for site in ("vault", "paste", "portainer", "control"):
         say("%s from the phone:" % site, ask("/", "%s.%s.home" % (site, n)))
-    tunnel("%s" % T["home"])
 
 
 def down():

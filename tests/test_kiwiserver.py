@@ -829,6 +829,20 @@ class TestStarter(Base):
         self.assertEqual((hosts["mango"]["phase"], hosts["mango"]["here"]), ("install", True))
         self.assertIn("the machine this runs on", hosts["mango"]["next"])
         self.assertFalse(hosts["quince"]["here"])
+        # set up from its own page: first the masters, which were set up before it had its VPN address. Their DNS servers
+        # did not know its names: the page moved to one that nobody on the VPN could open (the first-use walk, 15 Dec 2026)
+        boss = next(n for n, h in hosts.items() if h["role"] == "master")
+        did, real = [], cli.main
+        with mock.patch.dict(os.environ, {"KIWI_STARTER": "1"}), \
+                mock.patch.object(cli, "next_step", lambda fleet, roles, h, errors, out: ("install", "x") if h.name == "mango" else ("applied", "")), \
+                mock.patch.object(cli, "check", lambda *a, **k: None), mock.patch.object(cli.Renderer, "script", lambda self, h: ("echo role", None)), \
+                mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["mango", "quince", boss]), \
+                mock.patch.object(cli.adoptmod, "run_coreos", lambda h, tgt, *a, **k: did.append("takeover") or "core@127.0.0.1"), \
+                mock.patch.object(cli, "main", lambda argv: did.append(argv) or 0), contextlib.redirect_stdout(io.StringIO()) as said, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(real(["next", path, "mango", "--yes"]), 0)
+        self.assertEqual(did, [["apply", path, boss], "takeover", ["apply", path, "mango", "--ssh", "core@127.0.0.1"]])
+        self.assertIn("the master takes the names of mango first", said.getvalue())
 
     def test_live_system(self):
         bu = starter.live_butane('{"ignition": {"version": "3.5.0"}}')

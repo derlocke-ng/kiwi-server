@@ -135,6 +135,7 @@ services:
       - NC_DOMAIN={{ nc_domain }}
       - ADMIN_USER=admin
       - ADMIN_PASSWORD={{ admin_password }}
+      - BASH_ENV=/kiwi-before.sh
       - NEXTCLOUD_DATA_DIR=/mnt/ncdata
       - OVERWRITEHOST={{ nc_domain }}
       - OVERWRITEPROTOCOL=https
@@ -188,6 +189,7 @@ services:
     volumes:
       - nextcloud_aio_nextcloud:/var/www/html:rw
       - {{ docker_dir }}/nextcloud-aio-nextcloud/kiwi.config.php:/var/www/html/config/kiwi.config.php:ro,z
+      - {{ docker_dir }}/nextcloud-aio-nextcloud/kiwi-before.sh:/kiwi-before.sh:ro,z
       - {{ datadir }}:/mnt/ncdata:rw,z
 {% if ca_cert_dir %}
       # the fleet CA: Collabora, Talk and notify-push are reached through https://cloud.<host>

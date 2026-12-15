@@ -26,7 +26,8 @@ image={{ offsite_image }}
 set -a; . "$dir/offsite.env" || exit 1; set +a
 run=$(mktemp -d /run/kiwi-offsite.XXXXXX) || exit 1
 trap 'rm -rf "$run"' EXIT
-obscure() { printf '%s' "$1" | "$rt" run --rm -i --network none "$image" obscure - 2>/dev/null | tail -n 1; }
+# (no container log: podman keeps it in the journal, and what rclone prints here can be read back as the password)
+obscure() { printf '%s' "$1" | "$rt" run --rm -i --log-driver none --network none "$image" obscure - 2>/dev/null | tail -n 1; }
 known=$dir/offsite-known_hosts
 {
     case $OFFSITE_URL in
@@ -37,6 +38,9 @@ known=$dir/offsite-known_hosts
         echo "RCLONE_CONFIG_DAV_TYPE=sftp"
         echo "RCLONE_CONFIG_DAV_HOST=$host"
         echo "RCLONE_CONFIG_DAV_PORT=$port"
+        # its plain host key, the one kept below: a server with a host certificate too (every machine of a kiwi
+        # network) showed that, and rclone refused it ("no authorities for hostname")
+        echo "RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512 rsa-sha2-256"
         echo "RCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE=/kiwi/known_hosts"
         echo "RCLONE_CONFIG_DAV_SHELL_TYPE=none"      # no commands there: a storage box runs few
         echo "RCLONE_CONFIG_KIWI_REMOTE=dav:$folder"
@@ -77,7 +81,8 @@ ca=()
 if [[ -s $dir/offsite-ca.pem ]]; then     # a WebDAV server whose own CA signed its certificate
     cp "$dir/offsite-ca.pem" "$run/ca.pem" && ca=(--ca-cert /kiwi/ca.pem)
 fi
-rclone() { "$rt" run --rm --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
+# the machine's own network, as the backups use: on a gateway a container on another network gets no answer from outside
+rclone() { "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
 skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming)
 lock=$dir/offsite.lock
 {% if offsite_bwlimit %}
@@ -86,7 +91,7 @@ skip+=(--bwlimit "{{ offsite_bwlimit }}")
 case "${1:-}" in
     list)    rclone lsf --dirs-only kiwi:; exit $? ;;
     restore) [[ -n ${2:-} && -n ${3:-} ]] || { echo "usage: backup-offsite.sh restore NAME DIR"; exit 2; }
-             mkdir -p "$3" && "$rt" run --rm --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$2" /back --transfers 4 "${ca[@]}"
+             mkdir -p "$3" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$2" /back --transfers 4 "${ca[@]}"
              exit $? ;;
 {% raw %}
     bring-back)
@@ -103,7 +108,7 @@ case "${1:-}" in
                  if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
                  echo "$n: from the copy"
                  rm -rf "$data/.$n.incoming"
-                 if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
+                 if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
                          copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
                      rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
                      if [[ -e $data/$n ]]; then
@@ -129,6 +134,9 @@ started=$(date +%s)
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
 missing=(); other=()
+# the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
+# taken for a place that cannot be read: no first copy was ever made there)
+rclone mkdir kiwi: || true
 if there=$(rclone lsf --dirs-only kiwi:); then
     while IFS= read -r n; do
         n=${n%/}

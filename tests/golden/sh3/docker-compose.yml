@@ -210,6 +210,7 @@ services:
     - NC_DOMAIN=cloud.sh3.home
     - ADMIN_USER=admin
     - ADMIN_PASSWORD=golden-nc-admin
+    - BASH_ENV=/kiwi-before.sh
     - NEXTCLOUD_DATA_DIR=/mnt/ncdata
     - OVERWRITEHOST=cloud.sh3.home
     - OVERWRITEPROTOCOL=https
@@ -260,6 +261,7 @@ services:
     volumes:
     - nextcloud_aio_nextcloud:/var/www/html:rw
     - /home/user/docker/nextcloud-aio-nextcloud/kiwi.config.php:/var/www/html/config/kiwi.config.php:ro,z
+    - /home/user/docker/nextcloud-aio-nextcloud/kiwi-before.sh:/kiwi-before.sh:ro,z
     - /home/user/docker/knnc-data:/mnt/ncdata:rw,z
     - /home/user/docker/kiwi/ca:/usr/local/share/ca-certificates:ro,z
     healthcheck:

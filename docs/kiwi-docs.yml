@@ -56,3 +56,4 @@ pages:
   - design/public-services.md: "Design: services for the public"
   - design/website.md: "Design: a public website"
   - design/disks.md: "Design: data disks, picked not typed"
+  - design/debian-baseline.md: "Design: the security baseline of a Debian machine"

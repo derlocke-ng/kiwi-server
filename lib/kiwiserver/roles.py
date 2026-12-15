@@ -36,7 +36,7 @@ from kiwimodules.manifest import _bash_var, _q, stack_manifest, stack_vars  # no
 from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  # noqa: F401
                                   stack_spec)
 
-from . import privacy, riseup, util
+from . import baseline as baselinemod, privacy, riseup, util
 from .util import KiwiError
 
 # where a role script that lies in a machine's pieces finds kiwi-stack and its library (render_script, folder)
@@ -396,6 +396,160 @@ def os_updates_lines():
             "}", ""]
 
 
+def baseline_setting_lines(host, bundle):
+    """Its security baseline's texts as the baseline step reads them (baseline.py; Debian and Armbian only, else
+    none): KS_BASELINE_FIREWALL (firewall: false in its settings: 0), KS_BASELINE_SSH (admin.ssh_port),
+    KS_BASELINE_OPEN (the ports its apps open, "tcp:80 udp:51820", for the step's look at what else listens),
+    KS_BASELINE_NFT (its firewall, baseline.ruleset) and KS_BASELINE_SYSCTL. Left out of the role's own fingerprint
+    (cli._system_print) as the window's lines are: firewall: false alone runs the small steps, not the whole role."""
+    if not baselinemod.applies(host):
+        return []
+    opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]
+    return [_bash_var("KS_BASELINE_FIREWALL", baselinemod.firewall_on(host)),
+            "KS_BASELINE_SSH=%s" % _q(baselinemod.ssh_port(host)),
+            "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
+            "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle)),
+            "KS_BASELINE_SYSCTL=%s" % _ansi_c(baselinemod.sysctl_text())]
+
+
+def baseline_lines():
+    """The role script's step for its security baseline (fleet.yaml firewall; baseline.py, docs/design/debian-baseline.md),
+    after the window's and run with it, the machine agent's `--window` too: so the firewall follows every apply, the
+    stack's steps alone too. Its sysctl file, then its firewall, each written and loaded only where it differs.
+
+    The firewall never shuts SSH out: the ports sshd listens on now join the network's own (a port on the move, one set
+    by hand, 22 when sshd cannot say); new rules are checked (nft -c) and loaded in one transaction, and rules that do
+    not load leave the ones it had. At boot kiwi-firewall.service loads the file; a file that does not load leaves the
+    machine open, as before. firewall: false, or firewalld or ufw running, take the network's table away. When it comes
+    on, what listens there already and is no app's (a service of a person's own) is noted in firewall.own and stays
+    open: no apply shuts out what worked. Nothing in it fails the role. KS_BASELINE_ROOT: another root, and KS_SYSCTL_TOOL another loader, for the tests."""
+    return ["# ---- its security baseline (fleet.yaml firewall; baseline.py) --------------------------",
+            "ks_baseline() {",
+            "    # (a test that puts the window's files elsewhere, KS_WINDOW_ROOT, never reaches the computer's own firewall)",
+            "    [[ -n ${KS_BASELINE_ROOT:-} ]] || [[ $EUID -eq 0 && -z ${KS_WINDOW_ROOT:-} ]] || return 0",
+            "    ks_baseline_sysctl || true",
+            "    ks_baseline_firewall || true",
+            "    return 0",
+            "}",
+            "ks_baseline_sysctl() {",
+            "    local f=${KS_BASELINE_ROOT:-}%s tool=${KS_SYSCTL_TOOL:-} t" % baselinemod.SYSCTL_PATH,
+            "    [[ -n ${KS_BASELINE_SYSCTL:-} ]] || return 0",
+            '    mkdir -p "${f%/*}" || return 0',
+            '    printf %s "$KS_BASELINE_SYSCTL" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; return 0; }',
+            '    if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; return 0; fi',
+            '    { chmod 0644 "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || { rm -f "$f.kiwi-new"; return 0; }',
+            "    if [[ -z $tool ]]; then",
+            "        tool=sysctl",
+            "        for t in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do",
+            "            if [[ -x $t ]]; then tool=$t; break; fi",
+            "        done",
+            "    fi",
+            "    if [[ $tool == sysctl ]]; then",
+            '        sysctl -q -p "$f" >/dev/null || ks_warn "a value of its sysctl baseline did not take: sysctl -p $f says which"',
+            "    else",
+            '        "$tool" "$f" || ks_warn "a value of its sysctl baseline did not take: $tool $f says which"',
+            "    fi",
+            '    ks_say "its sysctl baseline as the network sets it now (${f##*/})"',
+            "}",
+            "ks_baseline_firewall() {",
+            "    local root=${KS_BASELINE_ROOT:-} f unit own why='' nft live list text closed want p",
+            "    own=$root%s" % baselinemod.OWN_PATH,
+            "    f=$root%s" % baselinemod.NFT_PATH,
+            "    unit=$root/etc/systemd/system/%s" % baselinemod.UNIT,
+            "    [[ -n ${KS_BASELINE_NFT:-} ]] || return 0",
+            "    if [[ ${KS_BASELINE_FIREWALL:-1} != 1 ]]; then why='firewall: false in its settings'",
+            "    elif systemctl is-active -q firewalld 2>/dev/null; then why='firewalld keeps it'",
+            "    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then why='ufw keeps it'",
+            "    fi",
+            "    if [[ -n $why ]]; then",
+            '        [[ -f $f || -f $unit ]] || return 0',
+            "        nft delete table %s 2>/dev/null || true" % baselinemod.TABLE,
+            "        systemctl disable -q %s 2>/dev/null || true" % baselinemod.UNIT,
+            '        rm -f "$f" "$unit" "$own"',
+            "        systemctl daemon-reload 2>/dev/null || true",
+            '        ks_say "its firewall from the network is gone ($why)"',
+            "        return 0",
+            "    fi",
+            "    if ! command -v nft >/dev/null 2>&1; then",
+            "        [[ ${KS_OS:-other} != other ]] || KS_OS=$(ks_detect_os)",
+            "        (ks_apt nftables) || true",
+            "        if ! command -v nft >/dev/null 2>&1; then",
+            '            ks_warn "no nft here, and nftables did not install: no firewall on it yet, the next apply tries again"',
+            "            return 0",
+            "        fi",
+            "    fi",
+            "    nft=$(command -v nft)",
+            "    # SSH: the network's port and every port sshd listens on now (a port on the move, one set by hand)",
+            "    live=$(sshd -T 2>/dev/null | awk '$1 == \"port\" {print $2}' || true)",
+            "    [[ -n $live ]] || live=22",
+            '    list=$(printf \'%s\\n\' "${KS_BASELINE_SSH:-22}" "$live" | grep -E \'^[0-9]+$\' | sort -nu | paste -sd, - | sed \'s/,/, /g\' || true)',
+            "    [[ -n $list ]] || list=22",
+            "    text=${KS_BASELINE_NFT//%s/$list}" % baselinemod.SSH_PORTS,
+            '    mkdir -p "${f%/*}" || return 0',
+            "    # its firewall comes on now: what listens here already stays open",
+            "    if [[ ! -f $f ]]; then",
+            '        ks_baseline_closed "$list" | sed "s/, /\\n/g" | sed -n "s/^\\(tcp\\|udp\\) \\([0-9]*\\)$/\\1:\\2/p" > "$own" || true',
+            '        [[ -s $own ]] || rm -f "$own"',
+            "    fi",
+            "    want=''",
+            "    if [[ -f $own ]]; then",
+            "        while read -r p; do",
+            '            [[ $p =~ ^(tcp|udp):([0-9]{1,5})$ ]] || continue',
+            '            want+="        ${BASH_REMATCH[1]} dport ${BASH_REMATCH[2]} accept comment \\"listened here before its firewall\\""$\'\\n\'',
+            '            KS_BASELINE_OPEN+=" $p"',
+            '        done < "$own"',
+            "    fi",
+            "    text=${text/%s$'\\n'/$want}" % _q(baselinemod.OWN_PORTS),
+            '    printf %s "$text" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; return 0; }',
+            '    if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]] && nft list table %s >/dev/null 2>&1; then'
+            % baselinemod.TABLE,
+            '        rm -f "$f.kiwi-new"',
+            "    else",
+            "        # checked, then loaded in one transaction: rules that do not load leave the ones it had",
+            '        if ! nft -c -f "$f.kiwi-new" || ! nft -f "$f.kiwi-new"; then',
+            '            rm -f "$f.kiwi-new"',
+            '            ks_warn "its firewall\'s new rules do not load (nft says why above): the rules it had stay"',
+            "            return 0",
+            "        fi",
+            '        { chmod 0644 "$f.kiwi-new" && mv -f "$f.kiwi-new" "$f"; } || rm -f "$f.kiwi-new"',
+            '        ks_say "its firewall as the network sets it now: SSH on $list, and what its apps need (nftables table kiwi)"',
+            '        [[ ! -f $own ]] || ks_say "its firewall leaves open what listened here before it: $(paste -sd, "$own" | sed "s/,/, /g; s/:/ /g")"',
+            '        closed=$(ks_baseline_closed "$list")',
+            '        [[ -z $closed ]] || ks_warn "these listen here for the network, and its firewall keeps them closed: $closed (switched off and on again, it leaves open what listens then)"',
+            "    fi",
+            "    # at every boot: before the network is up, after Debian's own nftables.service (which empties every table)",
+            "    want=$(printf '%s\\n' '[Unit]' 'Description=kiwi-server: what may reach this machine (its firewall)' \\",
+            "        'DefaultDependencies=no' 'After=nftables.service' 'Before=network-pre.target' 'Wants=network-pre.target' '' \\",
+            "        '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' \"ExecStart=$nft -f ${f#\"$root\"}\" '' \\",
+            "        '[Install]' 'WantedBy=multi-user.target')",
+            '    if [[ ! -f $unit || $(<"$unit") != "$want" ]]; then',
+            '        if mkdir -p "${unit%/*}" && printf \'%s\\n\' "$want" > "$unit"; then systemctl daemon-reload 2>/dev/null || true; fi',
+            "    fi",
+            "    systemctl is-enabled -q %s 2>/dev/null || systemctl enable -q %s 2>/dev/null || true" % (baselinemod.UNIT, baselinemod.UNIT),
+            "}",
+            "ks_baseline_closed() { # SSH_PORTS — what listens here for the network and is not open: \"tcp 8123, udp 5353\"",
+            '    local open=" ${KS_BASELINE_OPEN:-} " p',
+            "    for p in ${1//,/ }; do open+=\"tcp:$p \"; done",
+            "    # (published container ports are DNAT'd past this firewall; their placeholders are conmon's or docker-proxy's.",
+            "    # Without a process: WireGuard in the kernel, which is answered. rpcbind: NFS's, no service of a person's.",
+            "    # High UDP ports: a program's own questions)",
+            "    ss -Hlntup 2>/dev/null | awk -v open=\"$open\" '",
+            "        /\"(conmon|docker-proxy|rootlessport|aardvark-dns|rpcbind|rpc.statd)\"/ || !/users:/ { next }",
+            "        {",
+            "            n = split($5, a, \":\"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1)",
+            "            if (addr ~ /^(127\\.|\\[::1\\]|\\[::ffff:127\\.)/) next",
+            "            if ($1 == \"udp\" && (port == 68 || port == 546 || port >= 32768)) next",
+            "            hit = 0; m = split(open, o, \" \")",
+            "            for (i = 1; i <= m; i++) {",
+            "                split(o[i], b, \":\"); r = split(b[2], c, \"-\")",
+            "                if (b[1] == $1 && port + 0 >= c[1] + 0 && port + 0 <= c[r] + 0) { hit = 1; break }",
+            "            }",
+            "            if (!hit && !seen[$1 \" \" port]++) out = out (out == \"\" ? \"\" : \", \") $1 \" \" port",
+            "        }",
+            "        END { print out }' || true",
+            "}", ""]
+
+
 _DATA_PRINTS = collections.OrderedDict()      # sha256 of a role script -> its data print, the newest ones
 _DATA_KEPT = 4096
 _data_lock = threading.Lock()
@@ -460,6 +614,11 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if motd:        # (only when set: a machine without one keeps its data print)
         settings.append(_bash_var("KS_MOTD", motd))
     data += settings
+    # its security baseline (Debian, Armbian): what the network says in it is its modules' ports and admin.ssh_port,
+    # in the data print already, and `firewall: false`, which only when set (a machine with its firewall keeps its print)
+    base = baselinemod.applies(host)
+    if base and not baselinemod.firewall_on(host):
+        data.append("KS_BASELINE_FIREWALL=0")
     lines += [
         "#",
         "# Runs as root, once, on the first boot of the installed system "
@@ -476,7 +635,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         "# ---- generated settings ----------------------------------------------",
         "KS_VERSION=%s" % _q(version)] + settings + [
         "declare -A KS_FILES=()",
-    ] + window_file_lines(host)
+    ] + window_file_lines(host) + baseline_setting_lines(host, bundle)
     if folder:
         lines += ['KS_BUNDLE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")',
                   "KS_STACK_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_CLI,
@@ -524,6 +683,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += motd_lines()
     lines += window_lines()
     lines += os_updates_lines()
+    if base:
+        lines += baseline_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
@@ -537,10 +698,11 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     post = (host.cfg.get("post_script") or "").rstrip("\n")
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
-    # its maintenance window and its OS updates: alone (the machine agent, after a stack of its pieces), and after every
-    # apply
-    lines += ["}", "", "if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; exit 0; fi",
-              "ks_main \"$@\"", "ks_update_window", "ks_os_updates", ""]
+    # its maintenance window, its OS updates and (Debian, Armbian) its security baseline: alone (the machine agent, after a
+    # stack of its pieces), and after every apply
+    after = ["ks_update_window", "ks_os_updates"] + (["ks_baseline"] if base else [])
+    lines += ["}", "", "if [[ ${1:-} == --window ]]; then %s; exit 0; fi" % "; ".join(after),
+              "ks_main \"$@\""] + after + [""]
     data.append("post %s" % post)
     out = "\n".join(lines)
     # each part as one JSON string: a value with a line break in it stays one part

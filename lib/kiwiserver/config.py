@@ -210,6 +210,9 @@ DEFAULTS = {
     # the hardware watchdog, where the machine has one: a machine that hangs, also in the
     # middle of a restart, is reset by it (roles.render_script, ks_watchdog)
     "watchdog": True,
+    # Debian and Armbian: the machine's own firewall and its sysctl baseline (baseline.py, docs/design/debian-baseline.md):
+    # only SSH and what its modules open may reach it. false: no firewall from the network. Not on uCore and CoreOS
+    "firewall": True,
     # data disks beside the system disk: "LABEL=data /mnt/data" or {device, at, format}. Mounted
     # before the role and its services start; never erased (mounts_of, roles.render_script)
     "mounts": [],
@@ -631,6 +634,8 @@ class Host:
         errs += privacymod.problems(self.overrides, machine=True)
         if not isinstance(n.get("wol", False), bool):
             errs.append("network.wol must be true or false")
+        if not isinstance(c.get("firewall", True), bool):
+            errs.append("firewall must be true or false (got %r)" % (c.get("firewall"),))
         if n.get("mac") and not re.match(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$", str(n["mac"])):
             errs.append("network.mac must be like aa:bb:cc:dd:ee:ff")
         if n.get("vlans"):

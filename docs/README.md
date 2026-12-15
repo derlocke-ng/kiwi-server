@@ -69,6 +69,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [A public website](design/website.md) | the front page from a pinned repository of pages |
 | [The master's VPN server without wg-easy](design/wireguard-plain.md) | plain WireGuard as an option per master. Built |
 | [One look](design/look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
+| [The security baseline of a Debian machine](design/debian-baseline.md) | a firewall, an SSH guard and kernel settings on Debian and Armbian machines, what each opens and why. Built, not yet tested on real hardware |
 
 The source of these pages is the `docs/` folder of
 [derlocke-ng/kiwi-server](https://github.com/derlocke-ng/kiwi-server).

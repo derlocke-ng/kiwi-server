@@ -4850,7 +4850,8 @@ def cmd_apply(args):
                 except KiwiError:
                     pass
                 asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
-                if servers and unlock.wanted(h):
+                if servers:     # (also one that uses no Tang server itself: the first machine at home runs one and has none, and
+                    #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
                     openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
                 agentmod.after_apply(fleet, h, tgt, ms)     # reports to the control node every minute (the agent)
@@ -9523,6 +9524,10 @@ def cmd_unlock(args):
         util.say("%s unlocks automatically for the next %d minutes: if it waits at boot meanwhile, the runbook types its LUKS password "
                  "(reboot it now)" % (h.name, minutes))
         return
+    if getattr(args, "automated", None):
+        unlock_automated(fleet, hosts[0], args.automated, unlock.ring_servers(
+            fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+        return
     if args.manual or not unlock.wanted(hosts[0]):     # no ring bound: its key opens it
         unlock.type_key(hosts[0], address=args.address, port=args.port, timeout=args.timeout)
         return
@@ -9538,6 +9543,57 @@ def cmd_unlock(args):
             raise
         util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
+
+
+def unlock_automated(fleet, h, state, servers):
+    """Automated unlocking on or off for a machine whose Tang servers unlock others too (unlock.opens): stopping one of
+    them would keep the others waiting, so this machine's own Clevis binding goes, or comes back. The machine first, then
+    the fleet file: an answer that says off is one whose disk no Tang server opens."""
+    from . import fleettext
+    cfg = h.cfg["unlock"]
+    if not cfg.get("rings"):
+        raise KiwiError("%s has no Tang servers: its LUKS password unlocks it" % h.name)
+    if state == "off" and not unlock.wanted(h):
+        util.say("%s: automated unlocking is off already" % h.name)
+        return
+    # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
+    new = None
+    if unlock.wanted(h) != (state == "on"):     # worked out before the machine is touched; `unlock: { … }` on one line too
+        text = util.read_text(fleet.path)
+        import yaml
+        block = dict(((yaml.safe_load(text).get("hosts") or {}).get(h.name) or {}).get("unlock") or {},
+                     opens="by-itself" if state == "on" else "by-a-person")
+        new = fleettext.put(text, ("hosts", h.name, "unlock"), block)
+        if not new:
+            raise KiwiError("%s: unlock.opens could not be written into the fleet file" % h.name)
+    tgt = remote.reach(h)
+    was, cfg["opens"] = cfg.get("opens", "by-itself"), "by-itself"
+    who = {o.name: o for o, _r, _v, _p in unlock.openers(h, servers)}
+    cfg["opens"] = "by-itself" if state == "on" else "by-a-person"
+    try:
+        if state == "on":
+            unlock.bind(h, tgt, servers)
+        else:
+            if not luks.current_key(h):
+                raise KiwiError("%s: its LUKS password is not on record, so nothing would unlock it: Apply puts one on record" % h.name)
+            unlock.unbind_rings(h, tgt)
+            remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+            if unlock.ssh_only(h):      # its boot system's key on record: its password is sent there when you press Unlock disk
+                unlock.boot_ssh(h, tgt)
+        if new:
+            util.write_text(fleet.path, new, 0o600)
+    except KiwiError:
+        cfg["opens"] = was
+        raise
+    # the machines that open the way to it at boot: its boot system takes their keys since this binding
+    from . import opener as openermod
+    for name in sorted(who):
+        try:
+            openermod.after_apply(who[name], remote.reach(who[name]), servers)
+        except KiwiError as e:
+            util.warn("%s: its opener was not set up (%s): its next apply does it" % (name, str(e).splitlines()[-1][:160]))
+    util.say("automated unlocking %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
+                                                     "it waits at boot for you"))
 
 
 def cmd_ring(args):
@@ -10700,6 +10756,8 @@ def build_parser():
     s.add_argument("--window", action="store_true",
                    help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
+    s.add_argument("--automated", choices=("on", "off"),
+                   help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",

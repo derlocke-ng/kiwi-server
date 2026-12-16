@@ -2437,10 +2437,13 @@ TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "N
 value="ring-window"><input type="hidden" name="module" value="{{ m.switch }}"><button title="Its Tang server runs for the unlock window: reboot the machine
 right after, and if it waits at boot it unlocks within seconds">Unlock window: {{ m.window }} min</button></form>{% endif %}
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ 'ring-off' if m.switch_on else 'ring-on' }}">
-<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Automated unlocking off" if m.switch_on else "Automated unlocking on" }}</button></form></span>{% endif %}
+<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Automated unlocking off" if m.switch_on else "Automated unlocking on" }}</button></form></span>
+{% elif m.rings %}<span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
+value="{{ 'nbde-off' if m.auto else 'nbde-on' }}"><input type="hidden" name="host" value="{{ m.name }}"><button>{{ "Automated unlocking off" if m.auto
+else "Automated unlocking on" }}</button></form></span>{% endif %}
 {% if m.rings %}<details class="full small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
 {{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its own Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
-{% if not m.switch %}To switch its automated unlocking: a Tang server of its own in its Settings (NBDE).{% endif %}</details>{% endif %}</div>{% endfor %}</div>{% endif %}
+</details>{% endif %}</div>{% endfor %}</div>{% endif %}
 <p class="muted small">Automated unlocking off does not protect a machine that is off or stolen (a Tang server answers anyone who
 reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (NBDE).</p>
 {% endblock %}"""

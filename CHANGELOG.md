@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.
+  Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the
+  machine that runs the Tang server does the same while the control node is away. The master is bound by itself as soon as the first
+  machine at home runs. Networks that exist stay as they are.
+- **The second machine at home runs a Tang server too.** It unlocks the first one, which waited for its LUKS password at every restart
+  until now, and either of them unlocks the master. After a power cut that takes both, one LUKS password is still needed.
+- **NBDE: every machine with Tang servers has its switch.** Automated unlocking can be turned off and on for one machine that shares its
+  Tang servers with others; before, only a machine with a Tang server of its own had the switch.
+- **A Tang server that cannot open a disk gives way to the LUKS password.** The control node brought a waiting machine its Tang server and
+  stayed for good when the disk was not bound to it; after 90 seconds it sends the LUKS password now, where the boot system takes one.
+- **The first machine at home brings the master its Tang server too while the control node is away.** Until now only machines that use a
+  Tang server themselves did that.
+- **A machine from an older starter stick joins while it installs its first system update.** Taking it in failed with "Transaction in
+  progress"; it waits for the update now.
+
 ## 2.372.0 — a rented master restarts for its updates, a rebuilt control node keeps its network
 
 - **A rebuilt control node keeps the network it got** (kiwi-modules 0.187.0). After a lost first machine its network came back from the

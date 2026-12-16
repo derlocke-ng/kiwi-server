@@ -2072,9 +2072,12 @@ class UnlockDialog(Area):
                                 tooltip_text="Automated unlocking: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server")))
                 sw.connect("notify::active", lambda s, _p, ring=m["switch"]: self.ring(ring, "on" if s.get_active() else "off"))
                 row.add_suffix(sw)
-            elif m.get("rings"):
-                row.set_tooltip_text((row.get_tooltip_text() or "") + ". To switch its automated unlocking: a Tang server of its own "
-                                     "in its settings (NBDE)")
+            elif m.get("rings"):            # its Tang servers unlock others too: its own Clevis binding goes or comes back
+                sw = Gtk.Switch(active=bool(m.get("auto", True)), valign=Gtk.Align.CENTER,
+                                tooltip_text="Automated unlocking: its Tang servers unlock it at boot, or it waits for you")
+                sw.connect("notify::active", lambda s, _p, name=m["name"]: (
+                    self.win.nbde("on" if s.get_active() else "off", name), self.close()))
+                row.add_suffix(sw)
             g.add(row)
         self.page.add(g)
         note = Adw.PreferencesGroup(description="Automated unlocking off does not protect a machine that is off or stolen (a Tang server "
@@ -10985,6 +10988,8 @@ class Window(Adw.ApplicationWindow):
             run = rest.split(":")[0]
             if run == "window":         # the job's name on the control node; here the command it runs
                 return lambda: self.spawn(["unlock", path, host, "--window"], "%s: %s…" % (host, label))
+            if run in ("nbde-off", "nbde-on"):
+                return lambda: self.nbde(run[len("nbde-"):], host)
             if not host:                # the whole network (Check names)
                 return lambda: self.spawn([run, path], "%s…" % label)
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
@@ -11070,6 +11075,12 @@ class Window(Adw.ApplicationWindow):
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
+
+    def nbde(self, state, host):
+        """Automated unlocking of one machine whose Tang servers unlock others too, through the control node."""
+        self.spawn(["control", "run", self.doc.path, "nbde-" + state, host],
+                   "%s: automated unlocking %s…" % (host, state))
+        self.areas_stale.add("unlock")
 
     def ring(self, state, ring):
         """A switched Tang server through the control node: on, off, or on for the unlock window; NBDE asks again after it."""

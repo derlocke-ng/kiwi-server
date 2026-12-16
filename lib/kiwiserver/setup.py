@@ -133,7 +133,11 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         more.append("    armbian: { board: %s }" % board)
     # encrypted, as every machine: the network's ring at home opens it at boot (both on the LAN with
     # fixed addresses); without, the key for its screen (docs/design/encryption.md)
-    ring = net and ring_at_home(data)
+    at_home = rings_at_home(data) if net else {}
+    ring = ", ".join(at_home)
+    # the second machine at home runs a Tang server too, for the first one and the master (second_tang): where its disk is
+    # encrypted, since its Tang keys are on it
+    serves = "home" in at_home and "house" not in at_home and target != "armbian" and not (as_is and target == "debian")
     if net:
         more.append("    network: %s" % net)
     if target == "debian" and not as_is:
@@ -151,6 +155,10 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         more.append("    quiet: [disk-plain]")
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
     # with a person's computer, and the file no longer read)
+    if serves:
+        modules = [m for m in (preset_modules(preset) if modules is None else modules) if m != "tang"
+                   and not (modules is None and alone(data) and m == "vpn-client")] + ["tang"]
+        more.insert(0, '      tang: { rings: { house: "%s" } }' % AT_HOME["house"])       # (under its `node:`)
     if modules is not None:
         modules = [str(m) for m in modules if m]
         if not alone(data) and "vpn-client" not in modules:
@@ -166,6 +174,12 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
                 more.insert(0, "      backup: { servers: [\"https://backup.%s.%s\"], restore_test: weekly }"
                             % (server, (data.get("defaults") or {}).get("domain") or "home"))      # (under its `node:`)
     add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry, modules=modules)
+    if serves and not dry:
+        from . import fleettext
+        text = util.read_text(path)
+        for machine, unlock in second_tang(yaml.safe_load(text) or {}, name):
+            text = fleettext.put(text, ["hosts", machine, "unlock"], unlock) or text
+        util.write_text(path, text, 0o600)
     return name
 
 
@@ -266,14 +280,48 @@ def backup_server_of(data):
     return min(found)[2] if found else ""
 
 
-def ring_at_home(data):
-    """The ring the machines at home bind (`home`), when a machine with a fixed address serves it."""
-    for h in (data.get("hosts") or {}).values():
+# The Tang servers at home and their ports: the first machine's, and the second one's, which unlocks the first
+AT_HOME = {"home": "7500", "house": "7502"}
+# Where a master away from home finds one while it boots: at itself. The control node and the Tang server's own machine
+# bring it through SSH (docs/design/unlock.md, openers)
+FORWARDED = {ring: "http://127.0.0.1:" + port for ring, port in AT_HOME.items()}
+
+
+def rings_at_home(data):
+    """{Tang server: its machine}, of those the machines at home bind (AT_HOME), where a machine with a fixed address runs it."""
+    out = {}
+    for name, h in (data.get("hosts") or {}).items():
         node = (h or {}).get("node") if isinstance(h, dict) else None
-        if isinstance(node, dict) and "home" in ((node.get("tang") or {}).get("rings") or {}) \
-                and "/" in str((h.get("network") or {}).get("address") or ""):
-            return "home"
-    return ""
+        if isinstance(node, dict) and "/" in str((h.get("network") or {}).get("address") or ""):
+            for ring in (node.get("tang") or {}).get("rings") or {}:
+                if ring in AT_HOME:
+                    out[ring] = name
+    return {r: out[r] for r in AT_HOME if r in out}
+
+
+def master_unlock(rings):
+    """`unlock` of a master away from home: the Tang servers at home, one of them is enough."""
+    return {"ssh": True, "rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {"ssh": True}
+
+
+def second_tang(data, name):
+    """The second machine at home gets a Tang server too (`name`, with a fixed address and an encrypted disk; its own block
+    has it already): [(machine, its new `unlock`)] for the first machine, which had none to unlock it, and for the master."""
+    first = rings_at_home(data).get("home")
+    hosts = data.get("hosts") or {}
+    out = []
+    if not first or first == name:
+        return out
+    u = dict(hosts[first].get("unlock") or {})
+    target = hosts[first].get("target")
+    encrypted = target not in ("debian", "armbian") or (hosts[first].get(target) or {}).get("encrypt")     # (else nothing to unlock)
+    if not u.get("rings") and encrypted:
+        out.append((first, dict(u, rings=["house"])))
+    for n, h in hosts.items():
+        u = (h or {}).get("unlock") if isinstance(h, dict) else None
+        if isinstance(u, dict) and h.get("role") == "master" and u.get("rings") == ["home"] and u.get("via") == {"home": FORWARDED["home"]}:
+            out.append((n, dict(u, rings=["home", "house"], via=dict(FORWARDED))))
+    return out
 
 
 def remove_host(path, name):
@@ -412,7 +460,9 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines.append("    target: %s" % target)
     if role == "master":
         if target in ("", "debian"):        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
-            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true }"]
+            rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
+            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
+                ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
@@ -1094,6 +1144,7 @@ def make(answers, fleet_dir):
     except ValueError:
         prefix = 24
     ring_host = None    # the first machine at home with a fixed address: it serves the ring `home`
+    served = {}         # {Tang server at home: its machine} (AT_HOME)
     # A ring on the master for that first machine (`away`), only when the answers ask for it
     # (`master_ring: true`): a master is usually rented, and it then holds a key to the home. The first
     # run gave it to every network (2.169.0 to 2.332.0); the questions do not offer it.
@@ -1134,11 +1185,19 @@ def make(answers, fleet_dir):
                 ring_host = name
                 node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
                                                            if not (alone and x == "vpn-client")]) + ["tang"]
-                node["tang"] = {"rings": {"home": "7500"}}
+                node["tang"] = {"rings": {"home": AT_HOME["home"]}}
+                served["home"] = name
                 if master_ring:     # the master's ring `away` opens it, answering the home's address only
                     h["unlock"] = {"rings": ["away"]}
             else:
-                h["unlock"] = {"rings": ["home"]}
+                h["unlock"] = {"rings": [r for r in AT_HOME if r in served]}
+                if "house" not in served:       # the second machine runs one too: it unlocks the first
+                    served["house"] = name
+                    node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
+                                                               if not (alone and x == "vpn-client")]) + ["tang"]
+                    node["tang"] = {"rings": {"house": AT_HOME["house"]}}
+                    if not hosts[ring_host].get("unlock", {}).get("rings"):
+                        hosts[ring_host]["unlock"] = dict(hosts[ring_host].get("unlock") or {}, rings=["house"])
         if h["target"] == "debian":
             # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
             # key of its media, which `next` gives it over SSH in its boot system at its first start, as
@@ -1147,6 +1206,11 @@ def make(answers, fleet_dir):
             h["debian"] = {"encrypt": True}
             h["unlock"] = dict({"ssh": True}, **(h.get("unlock") or {}))
         hosts[name] = h
+    if ring_host and "unlock" in hosts.get(m, {}) and a.get("master_where") != "home":     # (one in RAM has no disk)
+        # a rented master opens with the Tang server at home too, brought to it at boot: one way for every machine, and the
+        # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
+        # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
+        hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
     if ring_host and master_ring:   # the ring `away` the first machine at home opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

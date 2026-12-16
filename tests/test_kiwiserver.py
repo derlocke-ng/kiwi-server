@@ -785,7 +785,9 @@ class TestStarter(Base):
         self.assertNotIn("unlock", mango)
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
-        self.assertTrue(all(m["debian"] == {"encrypt": True} and m["unlock"] == {"ssh": True} for m in masters))
+        self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
+        # opened by the Tang server at home, brought to it at boot (16 Dec 2026)
+        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
         asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
         self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
         self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
@@ -1409,7 +1411,7 @@ class TestAdopt(Base):
             adoptmod.coreos_files(h, "")
         # the starter encrypted it already (its TPM opens it): kept, and the network comes before the root
         script = adoptmod.coreos_files(h, "", root_encrypted=True)["adopt.sh"][0]
-        self.assertIn("rpm-ostree kargs --append-if-missing=rd.neednet=1", script)
+        self.assertIn("ostree_waits kargs --append-if-missing=rd.neednet=1", script)
         calls = []
 
         def runner(argv, **kw):
@@ -4425,13 +4427,15 @@ class TestSetup(Base):
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
-        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": ["home"]}))
+        # (a third machine: the second one has a Tang server too since 16 Dec 2026, one of them is enough; not on the router's address)
+        third = ["home", "house"] if name != "router" else ["home"]
+        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": third}))
         added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
         kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
         self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
         self.assertEqual(errors(path), [])
         plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
-        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home"]})
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home", "house"]})
         # a fixed address and no router's address: said at both questions, nothing made
         no_router = dict(base, nodes=[{"name": "mango", "preset": "cloud", "address": "192.168.1.30"}, {"name": "quince", "preset": "cloud"}])
         del no_router["lan_gateway"]
@@ -4722,8 +4726,9 @@ class TestSetup(Base):
         self.assertEqual(rc, 0, err)
         hosts = yaml.safe_load(util.read_text(dest))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
-        # encrypted, as every machine: its key given over SSH in its initramfs
-        self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]), ({"encrypt": True}, {"ssh": True}))
+        # encrypted, as every machine: its first key given over SSH in its initramfs, then the Tang server at home opens it
+        self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]),
+                         ({"encrypt": True}, {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
         for n in ("mango", "quince"):
             self.assertIs(hosts[n]["node"]["vpn"], True)
             self.assertEqual(hosts[n]["node"]["vpn-client"], {"wireguard_config": "secrets/%s.home.conf" % n})
@@ -9914,7 +9919,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         calls, a, b = self.fake_remote()
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             calls.append(("ssh", argv))
             return subprocess.CompletedProcess(argv, 255, b"kiwi-unlock-connected\n", b"Connection reset")
         with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61" or addr == "192.168.2.30"):
@@ -10008,7 +10013,7 @@ class TestUnlock(Base):
         _calls, a, b = self.fake_remote()
         now = [0.0]
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             now[0] += 1
             return subprocess.CompletedProcess(argv, 255, b"", b"Permission denied")
 
@@ -10112,7 +10117,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         _calls, a, b = self.fake_remote()
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.\n")
         with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), \
                 self.assertRaisesRegex(KiwiError, "no Tang server is forwarded to it.*--manual"):
@@ -15614,7 +15619,8 @@ class TestStoreKinds(StoreBase):
             self.assertTrue(c.locked())
             self.assertTrue(c.login(self.PW))
             return c, util.read_text(c._fleet_file("fleet.yaml"))
-        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}):
+        # (a login's thread for the key on an encrypted disk: late, on a busy computer, it took away the key this test puts there)
+        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}), mock.patch.object(type(self.control()), "arm_auto", lambda _self: None):
             c = self.control()
             c.set_password(self.PW)
             c.store.lock()
@@ -15666,7 +15672,6 @@ class TestStoreKinds(StoreBase):
             # what a controller pushes after a restart of the container is taken in, by the key on its own encrypted disk
             key = c._identity
             again = self.control()
-            again.arm_auto = lambda: None
             util.write_text(again.disk_key_file, key + "\n", 0o600)
             util.write_bytes(self.f.path + ".age", store.encrypt_bytes(c.store.recipients, (text + "# four, pushed\n").encode()), 0o600)
             self.assertEqual(again.reload_if_pushed(), "reloaded")
@@ -18298,7 +18303,8 @@ class TestWeb(WebBase):
         self.assertIn('value="ring-off">', body)
         self.assertIn('name="module" value="a-own"', body)
         self.assertNotIn('value="ring-window"', body)                           # it runs: no window
-        self.assertIn("a Tang server of its own in its Settings", body)                 # c has none
+        # c's Tang server unlocks others too: its own Clevis binding is what its switch takes away (16 Dec 2026)
+        self.assertIn('value="nbde-off"><input type="hidden" name="host" value="c">', body.replace("\n", " "))
         rows[0]["switch_on"] = False
         with mock.patch.object(self.c, "unlock_picture", lambda: rows):
             body = self.ask("/unlock")[1]
@@ -21908,7 +21914,8 @@ class TestFirstRunPage(StoreBase):
                                                        ("modules", "backup"), ("modules", "nonsense")], cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/lychee"))
         lychee = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["lychee"]
-        self.assertEqual(lychee["node"]["modules"], ["git", "backup"])          # (no master yet: no VPN connection)
+        # (no master yet: no VPN connection; the second machine at home runs a Tang server for the first one)
+        self.assertEqual(lychee["node"]["modules"], ["git", "backup", "tang"])
         status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
         # it runs Debian already: added as it is, then a job takes it over with its password, given once
@@ -23774,7 +23781,9 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(reported()["held"], ["km-pihole", "km-unknown"])        # its containers, as the machine says
         tick()
         self.assertTrue(os.path.exists(pending))                # not its window yet: it waits
-        window(-60, 10)                                         # its window, since a minute
+        # its window, since a minute: 30 minutes after the end of the one of the machine with its Tang server (windows.py), which a
+        # rented master has since 16 December 2026
+        window(-60 - 40 * 60, 10)
         tick()
         self.assertFalse(os.path.exists(pending))               # restarted in its window
         self.assertEqual(reported()["held"], [])

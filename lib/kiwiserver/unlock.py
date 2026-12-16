@@ -1260,11 +1260,26 @@ def grow(host, tgt, key=None):
     return bool(grown)
 
 
+# rpm-ostree does one thing at a time and refuses the next. A machine from a starter stick a few weeks old installs its first
+# update in its first minutes, which is when it is taken into the network: "Transaction in progress", and it failed (the lab,
+# 16 Dec 2026). Fifteen minutes are more than an update takes
+OSTREE_WAITS = r'''
+ostree_waits() {
+    local n=0 out
+    until out=$(rpm-ostree "$@" 2>&1); do
+        case $out in *"ransaction in progress"*) ;; *) printf '%s\n' "$out" >&2; return 1 ;; esac
+        [ "$n" -lt "${KIWI_OSTREE_TRIES:-180}" ] || { printf '%s\n' "$out" >&2; return 1; }
+        [ "$n" -gt 0 ] || echo "it installs a system update just now: waiting for it" >&2
+        n=$((n + 1)); sleep "${KIWI_OSTREE_SLEEP:-5}"
+    done
+}
+'''
+
 # CoreOS: the network in the initramfs, which only an install with a Tang binding asked for (its Ignition kargs): bound
 # later, the disk waited for its LUKS password at every boot, its Tang servers never reached (the lab's power cut,
 # 9 Dec 2026). stdin: the kargs, a line each (coreos._unlock_kargs). An ip= the machine has already stays as it is.
 # stdout: "updated" when kargs were added (they hold from the next boot on).
-BOOT_NETWORK_COREOS = r'''
+BOOT_NETWORK_COREOS = OSTREE_WAITS + r'''
 set -e
 cur=" $(rpm-ostree kargs 2>/dev/null) "
 add=()
@@ -1275,7 +1290,7 @@ while IFS= read -r k; do
     add+=("--append-if-missing=$k")
 done
 if [ ${#add[@]} -gt 0 ]; then
-    rpm-ostree kargs "${add[@]}" >/dev/null
+    ostree_waits kargs "${add[@]}" >/dev/null
     # written now, not at the next clean shutdown: rpm-ostree stages the change, and a power cut threw it away (the
     # lab, 9 Dec 2026: the disk waited for its password again)
     ostree admin finalize-staged >/dev/null 2>&1 || true
@@ -1601,10 +1616,16 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
 
 
+TANG_TAKES = 90     # seconds a Tang server that is there gets to open a disk: the boot system asks it every few seconds
+
+
 def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep):
     """Forward a ring into a machine's initramfs and stay until the disk has opened, which
     is when the initramfs and its SSH server go away. The machine learns nothing it can
-    use, and needs no key or tunnel of its own on the unencrypted boot partition."""
+    use, and needs no key or tunnel of its own on the unencrypted boot partition. A disk that is not bound to that Tang
+    server (set up before it ran, or its Tang keys are others) never opens so: after TANG_TAKES that is said, where its LUKS
+    password can be sent instead, and after `timeout` in any case (the lab, 16 Dec 2026: a new master waited for good, the
+    control node holding the line)."""
     name, forward = _forward(host, servers, ring)
     util.say("%s: waiting for its initramfs; forwarding the Tang server %s" % (host.name, name))
     addresses = [address] if address else remote.addresses(host)
@@ -1619,7 +1640,12 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
         for a in addresses:
             if not remote._answers(a, sshport):
                 continue
-            r = runner(_initramfs_ssh_argv(host, a, options, command), stdin=subprocess.DEVNULL, capture_output=True)
+            stay = max(5, min(deadline - clock(), TANG_TAKES if password_over_ssh(host) else timeout))
+            try:
+                r = runner(_initramfs_ssh_argv(host, a, options, command), stdin=subprocess.DEVNULL, capture_output=True, timeout=stay)
+            except subprocess.TimeoutExpired:
+                raise KiwiError("%s: the Tang server %s was there for %d s and its disk did not open: it is not bound to it"
+                                % (host.name, name, stay))
             if _key_not_on_record(r):
                 # with a ring, a machine that cannot prove which it is could open the real one's disk
                 raise util.Worded("%s: its initramfs at %s shows an SSH host key that is not on record, so no Tang server is forwarded to it. "
@@ -1744,6 +1770,7 @@ def picture(fleet, roles, ms):
         rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5),
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
+                     "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
@@ -1769,7 +1796,8 @@ def line(r):
     if not r["rings"]:
         return "Unlocked by you: Unlock disk, or its LUKS password at boot"
     if not r.get("auto", True):
-        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
+        return "Unlocked by you (automated unlocking off): " + (
+            "Unlock disk, or its LUKS password at boot" if r.get("over_ssh", True) else "its LUKS password at its screen")
     if r.get("switch") and not r.get("switch_on", True):
         return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
     who = []
@@ -1841,7 +1869,7 @@ def openers(host, servers):
     cfg = host.cfg.get("unlock") or {}
     chosen = cfg.get("openers")
     out = []
-    for r in _forwarded_rings(host) if cfg.get("rings") else []:
+    for r in _forwarded_rings(host) if wanted(host) else []:       # (automated unlocking off: nobody opens the way)
         server, port = servers.get(r, (None, 0))
         if server is None or isinstance(server, OperatorRing) or server is host or not _encrypted(server):
             continue

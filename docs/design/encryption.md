@@ -103,6 +103,20 @@ machine that has one. Tang servers that do not answer yet at an apply are bound 
 until then the disk is unlocked with its LUKS password.
 Tried in a local VM (`tests/drills/master-encrypt-vm.sh`).
 
+**The master binds `home` (16 December 2026).** Until then a new network's master had no Tang server, and the control node
+typed its LUKS password at every reboot. First-run setup and "Add a master" give a rented one `rings: [home]` with
+`via: {home: http://127.0.0.1:7500}` now: the control node brings the Tang server at home to it, and so does that Tang server's
+own machine (openers, [unlock.md](unlock.md)) while the control node is away. The master is set up before that Tang server runs; as soon as it
+answers, the control node binds the master's disk (`Control.bind_tick`, `unlock --automated on`); nothing else is applied. The LUKS
+password stays, for a person and for the case that no Tang server opens the disk.
+
+**A second Tang server at home (16 December 2026).** The second machine at home with a static IP address and an encrypted disk runs
+the Tang server `house` (port 7502). The first machine binds it, so it restarts for its updates without a person; the master binds
+`home` and `house`, and one of them is enough. Both machines at home off at once (a power cut) wait for each other: one LUKS
+password, typed at a screen or sent by Unlock disk, opens one, and that one opens the other. Two Tang servers in one home do not
+change what a thief of both machines gets; one machine carried away alone stays locked, which the first one did before too.
+Networks that exist get it with the next machine that is added.
+
 **Then:** a Tang server for the first machine too (the master's, answering only the home's
 address), and Debian machines at home. Both built: the Tang server `away` below; a Debian machine
 at home binds Tang servers as a CoreOS one does (damson on kiwi2, 17 November 2026).

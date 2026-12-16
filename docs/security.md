@@ -31,8 +31,8 @@ The secret store keeps `secrets/` encrypted when you are not using it.
   algorithms is not broken. Every controller that opens it needs age 1.3 or
   later; where there is none when the network is made, and when you choose it in
   the advanced settings, the keys are classic (X25519). Networks made before
-  2.344.0 have classic keys. In a terminal, `secrets init --hybrid-keys` makes
-  hybrid ones.
+  2.344.0 have classic keys. `secrets init` in a terminal does the same;
+  `--classic-keys` makes classic ones.
 - A secret store keeps its kind: a key added later is of the same kind, because
   age encrypts for one kind at a time.
 - A controller whose own age is older than 1.3 (Ubuntu 26.04 ships 1.2.1) still

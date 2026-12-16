@@ -32,7 +32,9 @@ jobs:
       # the command in the finished Flatpak: a made-up network made, checked and its secrets sealed and opened again
       - name: Try it
         run: |
-          flatpak install --system --noninteractive --bundle kiwi-server.flatpak || flatpak install --user --noninteractive kiwi-server.flatpak
+          flatpak install --system --noninteractive --bundle kiwi-server.flatpak
+          # (the runner's home belongs to another user, and the sandbox has no right to write there)
+          export HOME=/home/try; mkdir -p "$HOME"
           cat > "$HOME/answers.json" <<'JSON'
           {"timezone": "Europe/Berlin", "keyboard": "de", "locale": "de_DE.UTF-8", "lan_subnet": "192.168.77.0/24", "lan_gateway": "192.168.77.1",
            "master_where": "vps", "master_address": "203.0.113.9", "master_name": "sorbet", "exit": "direct", "store": false,

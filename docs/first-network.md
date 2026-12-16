@@ -175,7 +175,7 @@ On 15 and 16 December 2026, on virtual machines, with the starter stick and the 
 - **The first network** from empty disks, answered the way Kiwi answers, in 17 minutes: every service opens from the phone, and the
   backup at the outside provider is up to date.
 - **The second machine at home** from a starter stick: it unlocks the first one at boot, the first one unlocks it, and either of them the
-  master. Each restarted without a person; the master did too while the first machine was off.
+  master. The first one and the master restarted without a person, the master also while the first machine was off.
 - **The machine at another place**, adopted as it ran Debian, with the first machine's backups on it.
 - **The first machine lost** and replaced by another one: the network and a file in Nextcloud came back from the copies.
 

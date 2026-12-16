@@ -8289,6 +8289,11 @@ def make_app(control: Control):
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)
+        me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
+        if me:
+            net["viewer"] = me
+            for c in net["controllers"]:
+                c["me"] = c["name"] == me
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),

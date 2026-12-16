@@ -665,6 +665,33 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()                                                              # an order runs once
         self.assertEqual(self.read("said").count("systemd-run"), 1)
 
+    def test_a_restart_is_a_managed_desktops_and_tells_who_is_logged_in(self):
+        at = int(time.time())
+        self.w("bin/shutdown", "#!/bin/bash\necho \"shutdown $*\" >> %s/said\n" % self.t, 0o755)
+        self.w("bin/runuser", "#!/bin/bash\necho \"runuser $*\" >> %s/said\n" % self.t, 0o755)
+
+        def order(oid):
+            return "order %s restart - %d %s" % (oid, at, clientagent.order_signature(KEY, "desk", oid, "restart", "-", at))
+
+        def logged_in(text):
+            self.w("bin/loginctl", "#!/bin/bash\ncase $1 in list-sessions) printf '%s' ;; show-session) case \"$2 $4\" in"
+                   " '1 Class') echo greeter ;; '2 Class') echo user ;; '3 Class') echo user ;; '3 Seat') ;; *) echo seat0 ;; esac ;; esac\n" % text, 0o755)
+        logged_in("1 42 gdm seat0\\n")                                                 # the login screen is nobody
+        self.answer(order("r1"))
+        self.run_agent()
+        self.assertNotIn("shutdown", self.read("said") if os.path.exists(os.path.join(self.t, "said")) else "")
+        self.assertIn("kiwi-done r1 2 only a managed desktop restarts from here", self.read("run/sent.1"))
+        self.w("state/kind", "managed\n")
+        self.answer(order("r2"))
+        self.run_agent()
+        self.assertIn("shutdown -r +1", self.read("said"))
+        logged_in("1 42 gdm seat0\\n2 1001 mira seat0\\n3 1002 ssh-user\\n")             # (one over SSH has no seat)
+        self.answer(order("r3"))
+        self.run_agent()
+        self.assertIn("shutdown -r +5", self.read("said"))
+        last = max((f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("sent.")), key=lambda f: int(f.split(".")[1]))
+        self.assertIn("kiwi-done r3 0 restarts in 5 minutes: mira is logged in", self.read("run/" + last))
+
     def test_a_machines_order_signature_is_no_clients(self):
         at = int(time.time())
         self.assertNotEqual(machineagent.order_signature(KEY, "desk", "a", "update", "-", at),

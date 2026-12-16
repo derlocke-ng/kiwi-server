@@ -1710,6 +1710,9 @@ def desktop_row(d, masters=(), now=None):
     menu = ([{"label": "Update OS", "line": "Its OS update, now: rpm-ostree or apt", "do": "desk-order:update:%s" % d["name"]},
              {"label": "Apply profile", "line": "The network's CA and its VPN connection, set up again",
               "do": "desk-order:profile:%s" % d["name"]}] if agent.isdigit() and int(agent) >= 2 else [])     # (an older agent takes no orders)
+    again = desk_restart(d["name"], f, kind == "managed")
+    if again:
+        menu.insert(1, {"label": "Restart", "line": again["line"], "do": "desk-order:restart:%s" % d["name"], "ask": again["ask"]})
     menu += [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
               "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
@@ -1782,7 +1785,19 @@ def devices(net, q="", now=None):
 DESK_TABS = (("overview", "Overview", "computer-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
              ("history", "Jobs", "document-open-recent-symbolic"))
 KILLSWITCH_WORDS = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"}
-ORDER_WORDS = {"update": "OS update", "profile": "Apply profile"}
+ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}
+
+
+def desk_restart(name, facts, managed):
+    """A managed desktop's Restart, or None where its machine agent does not take one: {line, ask}. Whoever is logged in
+    is told on the screen and has five minutes (clientagent.py)."""
+    from . import clientagent
+    agent = str((facts or {}).get("agent") or "0")
+    if not managed or not agent.isdigit() or int(agent) < clientagent.RESTARTS:
+        return None
+    return {"line": "Its new system image starts with it" if facts.get("updates") == "staged" else "Whoever is logged in has 5 minutes to save",
+            "ask": ["Restart %s?" % name, "Whoever is logged in sees a notice and has 5 minutes to save. With nobody logged in it restarts "
+                    "within a minute.", "Restart"]}
 ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent, not answered yet"}
 DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                   "master, unless the group names another), and through the other while that one is unreachable. Its "
@@ -1854,6 +1869,9 @@ def desktop_overview(v, said, now):
     if said["takes"]:
         acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
                 row("Apply profile", "The network's CA and its VPN connection, set up again", go="desk-order:profile:" + name, act=True)]
+        again = desk_restart(name, f, (v.get("block") or {}).get("kind") == "managed")
+        if again:
+            acts.insert(1, row("Restart", again["line"], go="desk-order:restart:" + name, act=True, ask=again["ask"]))
     else:
         why = "Its machine agent is too old: a new enrolment code renews it" if rep else "When it reports to the control node"
         acts = [row("Update OS", why, off=True), row("Apply profile", why, off=True)]

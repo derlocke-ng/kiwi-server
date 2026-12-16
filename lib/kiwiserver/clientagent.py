@@ -23,8 +23,9 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 22
-ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
+VERSION = 23
+ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
+RESTARTS = 23                       # the first agent that takes a restart
 
 FACTS = r'''
 # what the control node keeps of this computer, one fact a line
@@ -575,6 +576,21 @@ profile() {     # the profile from the control node, signed with this computer's
     fi
     rm -f "$p" "$h"
 }
+people() {      # who is logged in at its screen (the login screen itself is none)
+    loginctl list-sessions --no-legend 2>/dev/null | while read -r s _uid who _rest; do
+        case $(loginctl show-session "$s" -p Class --value 2>/dev/null) in user|user-early) ;; *) continue ;; esac
+        [ -n "$(loginctl show-session "$s" -p Seat --value 2>/dev/null)" ] && echo "$who"
+    done | sort -u
+}
+notice() {      # a notification on each of their desktops
+    local who uid
+    people | while read -r who; do
+        uid=$(id -u "$who" 2>/dev/null) || continue
+        [ -S "/run/user/$uid/bus" ] || continue
+        runuser -u "$who" -- env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
+            notify-send -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
+    done
+}
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
     local kind id what target at sign said rc now
     while read -r kind id what target at sign; do
@@ -599,6 +615,17 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                 [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id); a new system image counts from the next start" ;;
             profile)
                 rm -f "$st/profile.sum"; profile; rc=0; said="applied again" ;;
+            restart)        # a managed desktop's only. Whoever is logged in is told and has five minutes to save
+                if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only a managed desktop restarts from here"; rc=2
+                elif [ -n "$(people)" ]; then
+                    said=$(shutdown -r +5 "$NETWORK restarts this computer in 5 minutes" 2>&1); rc=$?
+                    if [ $rc = 0 ]; then
+                        notice "This computer restarts in 5 minutes" "Your administrator asked for it. Save your work now."
+                        said="restarts in 5 minutes: $(people | tr '\n' ' ')is logged in"
+                    fi
+                else        # in a minute: the report that says so goes out first
+                    said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
+                fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
         say "order $id from the control node: $what: exit $rc"

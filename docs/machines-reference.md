@@ -820,7 +820,8 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   for a desktop added with `--full`, else `network`. On a managed desktop the network sets it:
   `killswitch_mode` in its block (`full` when not said), and its people cannot change it. The
   desktop's *Settings* in Kiwi Server and on the control page set it (*Kill switch*).
-- It takes two jobs: *Update OS* (rpm-ostree or apt) and *Apply profile*, buttons in the
+- It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
+  is told and has five minutes) and *Apply profile*, buttons in the
   Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
   shell command.
 

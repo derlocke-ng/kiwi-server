@@ -41,6 +41,7 @@ The computer's disk is erased.
 On its page under **Devices**:
 
 - **Update OS** fetches the newest system now. It counts from the next start, and the old system stays on the disk.
+- **Restart** starts it again. Whoever is logged in sees a notice and has five minutes to save.
 - **Apply profile** sets the VPN, the certificates and the logins up again.
 - **LUKS password** shows the disk's password, for a start where no Tang server answers.
 

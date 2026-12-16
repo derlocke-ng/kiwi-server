@@ -1103,7 +1103,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <label for="i_admin">Admin SSH key{{ info("An SSH public key that may log in as the local admin user kiwi. Empty: none.") }}</label><input id="i_admin" name="admin_key" value="{{ inst.admin_key or "" }}" placeholder="ssh-ed25519 AAAA… it@company">
 <div class="actions"><button class="primary">Save</button></div></form></div>
 {% else %}<div class="card"><h2 style="margin-top:0">Jobs</h2>{% if orders %}<table class="tbl"><tbody>
-{% for o in orders %}<tr><td>{{ {"update": "OS update", "profile": "Apply profile"}.get(o.what, o.what) }}</td>
+{% for o in orders %}<tr><td>{{ {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}.get(o.what, o.what) }}</td>
 <td class="sm">{{ when(o.at) }}</td><td>{{ {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting", "sent": "sent"}.get(o.state, o.state) }}</td>
 <td class="sm">{{ o.said or "" }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Nothing in the last hours.</p>{% endif %}</div>{% endif %}
 {% endblock %}""",
@@ -5218,10 +5218,11 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            if what in ("update", "profile"):
+            if what in ("update", "profile", "restart"):
                 control.order(name, what, user=u)
                 return desktop_page(request, name, said="Its machine agent takes the job with its next report, within a minute: %s." % (
-                    "the OS update starts" if what == "update" else "its profile is applied again"))
+                    {"update": "the OS update starts", "profile": "its profile is applied again"}.get(
+                        what, "it restarts, in 5 minutes when somebody is logged in")))
             if what == "join":
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return desktop_page(request, name, join=code)
@@ -7023,10 +7024,11 @@ def make_app(control: Control):
             if what == "computer-join":         # a new code for one that has not joined, or lost it
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return devices_page(request, join=code, joining=name)
-            if what in ("computer-update", "computer-profile"):     # an order for a person's computer's agent
+            if what in ("computer-update", "computer-profile", "computer-restart"):     # an order for a person's computer's agent
                 control.order(name, what.split("-", 1)[1], user=u)
                 return devices_page(request, ordered="%s's machine agent takes it with its next report, within a minute: %s." % (
-                    name, "the system's update starts" if what.endswith("update") else "its profile is applied again"))
+                    name, {"computer-update": "the system's update starts", "computer-profile": "its profile is applied again"}.get(
+                        what, "it restarts, in 5 minutes when somebody is logged in")))
             if what == "remove":
                 try:
                     control.remove_device(name, u)

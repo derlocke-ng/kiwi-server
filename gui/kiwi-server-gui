@@ -6862,7 +6862,7 @@ class DeviceDialog(Area):
         system's update now, or its profile applied again. The agent takes it with its next report, within
         a minute; the command waits for what came of it, beside the window."""
         win, path = self.win, self.win.doc.path
-        win.toast("Telling the control node: %s for %s…" % ("an OS update" if what == "update" else "its profile again", name))
+        win.toast("Telling the control node: %s for %s…" % ({"update": "an OS update", "restart": "a restart"}.get(what, "its profile again"), name))
 
         def work():
             rc, out, err = run_cli(win.cli, ["control", "order", path, name, what], timeout=300)
@@ -9792,7 +9792,7 @@ class Window(Adw.ApplicationWindow):
                     for x in reversed(lines):          # newest first: "02 Dec 05:53  NAME  STATE WHAT TARGET SAID"
                         when, rest = x[:12].strip(), (x[12:].split(None, 4) + ["", "", "", "", ""])[:5]
                         _host, state, what, _target, said = rest
-                        title = {"update": "Its OS update", "profile": "Its profile applied again"}.get(what, what)
+                        title = {"update": "Its OS update", "profile": "Its profile applied again", "restart": "Its restart"}.get(what, what)
                         word = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting",
                                 "sent": "sent, not answered yet"}.get(state, state)
                         h.add(Adw.ActionRow(title=title, subtitle=" · ".join(z for z in (when, word, said.strip()) if z),

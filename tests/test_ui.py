@@ -950,6 +950,12 @@ class PlacesTest(unittest.TestCase):
         acts = place["parts"][1]["rows"]
         self.assertEqual([(r["title"], r.get("go")) for r in acts], [("Update OS", "desk-order:update:annas-laptop"),
                                                                      ("Apply profile", "desk-order:profile:annas-laptop")])
+        v = made_up_desktop()                                                # a managed desktop with an agent that takes it: Restart, asked first
+        v["block"] = dict(v["block"], kind="managed")
+        v["report"]["facts"].update(agent="23", updates="staged")
+        again = ui.desktop_place(v)["parts"][1]["rows"][1]
+        self.assertEqual((again["title"], again["go"], again["sub"], again["ask"][2]),
+                         ("Restart", "desk-order:restart:annas-laptop", "Its new system image starts with it", "Restart"))
         never = ui.desktop_place(made_up_desktop("office-pc"))
         self.assertTrue(all(r.get("off") for r in never["parts"][1]["rows"]))       # (no report: nothing to order yet)
         sheet = ui.desktop_place(made_up_desktop(), "settings")["parts"][1]

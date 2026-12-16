@@ -10143,7 +10143,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server adopt <network> <machine> --as USER@ADDR
                                                 a board that runs Debian already becomes the machine, then it is applied
   kiwi-server adopt <network> <address> --code CODE --preset P [--name N]
-                                                a machine the starter stick runs, waiting at home: adopted and set up
+                                                a machine the starter stick runs, waiting on site: adopted and set up
                                                 (old name: take-in)
   kiwi-server serve <network> [--listen A:P]    the control node: the control page and API (--set-password first)
   kiwi-server accounts <network> invite|requests|accept|deny|create|link|list|delete …
@@ -10339,7 +10339,7 @@ def build_parser():
                    help="a node with --address: its default gateway (the router), when no machine of the network names it; "
                         "--gateway is its old name")
     s.add_argument("--lan-address", "--home", dest="home", action="store_true",
-                   help="a node at home as Add machine adds one (its LAN address: --address, or the router's); "
+                   help="a node on site as Add machine adds one (its LAN address: --address, or the router's); "
                         "--home is its old name")
     s.add_argument("--modules", metavar="A,B", help="with --home: its apps, in place of the preset's")
     s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then adopted (adopt)")
@@ -10827,7 +10827,7 @@ def build_parser():
                    help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
     s.add_argument("--tang", action="store_true",
-                   help="give the machines that wait for their LUKS password at boot the Tang servers at home, as a new network has "
+                   help="give the machines that wait for their LUKS password at boot the Tang servers on site, as a new network has "
                         "them; a second machine on site gets one for the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")

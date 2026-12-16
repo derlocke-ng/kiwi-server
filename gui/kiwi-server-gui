@@ -7067,8 +7067,8 @@ class DeviceDialog(Area):
         if pic is not None:
             box.append(pic)
         box.append(Gtk.Label(label="It puts %s on the VPN and makes it a controller, in one go.%s"
-                                   % (name, "" if data.get("vpn") else " The network has no VPN yet: the phone joins on your "
-                                                                         "home Wi-Fi."), wrap=True, xalign=0))
+                                   % (name, "" if data.get("vpn") else " The network has no VPN yet: the phone joins on the site's"
+                                                                         "Wi-Fi."), wrap=True, xalign=0))
         box.append(Gtk.Label(label="It works once, for fifteen minutes. Whoever scans it gets in as %s: do not send it around."
                                    % name, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
@@ -9145,7 +9145,7 @@ class Window(Adw.ApplicationWindow):
         devices = os.path.join(self.doc.dir, "secrets", "devices")
         alone = not any(self.value_of(h, "role", "bare") == "master" for h in self.doc.hosts())
         if alone:       # docs/design/no-master.md: no VPN to put a phone on yet
-            rows.append(("Your services open on site only", "The network has no master yet: away from home nothing "
+            rows.append(("Your services open on site only", "The network has no master yet: away from the site nothing"
                          "opens, and a phone finds the names when your router hands out the first machine as DNS.",
                          None, None))
         elif not (os.path.isdir(devices) and any(f.endswith(".conf") for f in os.listdir(devices))) and not self.locked():

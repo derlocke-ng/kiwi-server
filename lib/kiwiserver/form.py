@@ -85,7 +85,7 @@ BASE_GROUPS = [
         dict(path=("network", "site"), type="string", label="Site", default="home",
              help="Where the machine stands. Machines of one site with static IP addresses reach each other on their LAN; "
                   "a machine at another site (a branch office, for one) over the VPN, also when its LAN has the same numbers "
-                  "as home's. A name of your choice, e.g. office"),
+                  "as the main site's. A name of your choice, e.g. office"),
         dict(path=("network", "interface"), type="string", label="Network interface", default="",
              help="Empty: the first wired one"),
         dict(path=("network", "wol"), type="bool", label="Wake-on-LAN", default=False,

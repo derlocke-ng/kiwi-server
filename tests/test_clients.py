@@ -637,9 +637,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
         from kiwiserver import util
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            util.note("the control node answers at its address at home (192.168.2.30)")
+            util.note("the control node answers at its LAN address (192.168.2.30)")
         self.assertEqual(out.getvalue(), "")                 # `client list --porcelain` is JSON only
-        self.assertIn("at its address at home", err.getvalue())
+        self.assertIn("at its LAN address", err.getvalue())
 
     def test_managed_of_reads_the_block(self):
         self.assertIsNone(clientagent.managed_of({}, "https://id.x"))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Automated unlocking off for a machine with one Tang server** (NBDE): a machine whose only Tang server serves no other machine has its
+  switch now, without a setting. Off: that Tang server is stopped at once, and the machine waits for you after a restart
+  (*Unlock disk*, also in Kiwi). *Unlock window* lets it unlock itself for five minutes. A Tang server switched off no longer
+  counts as down (kiwi-stack 0.9.69).
 - **A lost first machine comes back without a file** (backlog 73): on a new machine, *Restore network…* takes the address of any other
   machine of the network, the recovery key and the control page's password, and fetches the newest network backup
   itself. Before, it asked for a file that lay on a machine nobody could log in to any more. Without the password the

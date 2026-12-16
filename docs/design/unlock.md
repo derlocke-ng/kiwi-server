@@ -71,6 +71,11 @@ node to type its LUKS password).
   again every few seconds: it is unlocked within seconds, with no SSH and no LUKS password typed.
 - Machines on the shared Tang servers are not switched: stopping a shared Tang server would stop
   everyone's.
+- **A machine whose only Tang server serves no other machine has its switch already** (the owner, 16 December
+  2026: damson, unlocked by crumble's Tang server alone, showed no switch): that Tang server is
+  stopped and started, nothing else has to be set. While it is stopped, an apply of the machine leaves
+  its Clevis binding as it is, and the apply of the machine the Tang server runs on does not count it
+  as down.
 - A Tang server answers anyone who reaches it while it runs; stopped, nobody. For a machine that is
   off or stolen, **off** now protects (its switch Tang server stays stopped), unlike unbinding.
 

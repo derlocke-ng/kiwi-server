@@ -1221,7 +1221,7 @@ control node remembers that address.</span></p>
 stopped until you start it or the machine reboots.</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Container</th><th>State</th><th></th></tr></thead><tbody>
 {% for s in m.facts.services %}<tr><td><b>{{ s.name }}</b>{% if s.image %}<br><span class="sm">{{ s.image.split("/")[-1] }}</span>{% endif %}</td>
-<td>{% if s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
+<td>{% if s.state == "switched-off" %}<span class="badge" title="Automated unlocking is off (NBDE)">off</span>{% elif s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
 <span class="badge {{ 'ok' if s.running and s.health != 'unhealthy' else 'bad' }}">{{ s.health or s.state }}</span>{% endif %}
 {% if not s.stack %}<br><span class="sm">not of its Compose project</span>{% endif %}</td>
 <td>{% if s.stack %}{% for act, label in (("restart", "Restart"), ("stop", "Stop"), ("start", "Start"), ("logs", "Log")) %}

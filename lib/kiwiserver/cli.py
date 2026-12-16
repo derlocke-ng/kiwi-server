@@ -4790,6 +4790,7 @@ def cmd_apply(args):
     book = threading.Lock()         # the fleet's own files: one machine's bookkeeping at a time
 
     def one(h, prefix):
+        from . import rings as ringsmod
         if getattr(args, "new_host_key", False) and args.ssh:
             adoptmod.forget_host_key(args.ssh)      # installed anew: the key it showed before is not its key
         tgt = remote.reach(h, args.ssh)
@@ -4832,7 +4833,6 @@ def cmd_apply(args):
                     one_time_places(fleet, h, tgt)
                 wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
                 if "tang" in (h.modules or []):
-                    from . import rings as ringsmod
                     ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
                 try:                            # its History: who applied what (kiwi-server history)
                     remote.run(tgt, "logger -t kiwi-role %s" % shlex.quote("applied: kiwi-server %s, from %s" % (
@@ -4893,7 +4893,9 @@ def cmd_apply(args):
                     ram_t.kept_now(fleet, h.name)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
-                if unlock.wanted(h):
+                if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
+                    util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
                     except KiwiError as e:
@@ -4955,7 +4957,9 @@ def cmd_apply(args):
                 if got != 0:
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
-            if unlock.wanted(h):
+            if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
+                util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+            elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
@@ -7225,7 +7229,7 @@ def copy_login(fleet, h, tgt):
     from . import copylogin
     public = copylogin.read(fleet.resolve_path("secrets")).get("key")
     if not public:
-        return                      # (nobody has logged in to the control page since 2.369.0, or there is none)
+        return                      # (nobody has logged in to the control page since 2.370.0, or there is none)
     try:
         copylogin.install(h, tgt, public)
         change_state(fleet, lambda state: copylogin.stored(state, h.name, public))
@@ -9536,8 +9540,8 @@ def cmd_ring(args):
     server = servers[args.ring][0]
     who = ringsmod.users(fleet, args.ring)
     if not who:
-        raise KiwiError("the Tang server %s is no machine's own Tang server (unlock.switch): stopping it would stop others' "
-                        "automated unlocking with it" % args.ring)
+        raise KiwiError("the Tang server %s unlocks more than one machine: stopping it would stop the others' automated unlocking "
+                        "too. A machine that is switched alone has a Tang server of its own (unlock.switch)" % args.ring)
     tgt = remote.reach(server, getattr(args, "ssh", None))
     if args.state == "window":
         minutes = args.minutes or max(int((fleet.hosts[n].cfg.get("unlock") or {}).get("window") or 5) for n in who)

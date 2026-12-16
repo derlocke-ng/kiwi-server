@@ -1637,7 +1637,7 @@ def picture(fleet, roles, ms):
     """Who opens whom, one row per machine: {name, way, threshold, rings: [{ring, server, path}],
     openers, needs, power_cut}. The same rows for the CLI, the page and the apps. Reads the
     fleet only; asks no machine."""
-    from . import recovery as recmod, roles as rolesmod
+    from . import recovery as recmod, rings as ringsmod, roles as rolesmod
     hosts = {h.name: h for h in fleet.hosts.values() if h.role in roles}
 
     def resolve(x):
@@ -1689,8 +1689,10 @@ def picture(fleet, roles, ms):
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
                           else "operator", "path": path})
-        sw = switch_ring(h)
+        sw = ringsmod.own(fleet, h)
         sw_server = servers.get(sw, (None, 0))[0] if sw else None
+        if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
+            sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
         sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
         way, auto = _way(h), wanted(h) and (not sw or sw_on)
         # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a

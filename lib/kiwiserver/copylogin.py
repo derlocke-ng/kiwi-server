@@ -186,6 +186,6 @@ def fetch(address, recovery, password, runner=subprocess.run):
         raise KiwiError("%s keeps no network backup: try another machine of the network" % where)
     if "Permission denied" in said[0]:
         raise util.NamedError("copy-login-refused", "%s does not let this recovery key and this password in together. The password is the control "
-                              "page's, as it was last. If both are right, that machine keeps no network backup, or only one from before 2.369.0: "
+                              "page's, as it was last. If both are right, that machine keeps no network backup, or only one from before 2.370.0: "
                               "try another machine of the network, or restore from a file" % where)
     raise KiwiError("%s does not answer on SSH port %d (%s). Is the address right, and the machine on?" % (where, port, said[0][:160]))

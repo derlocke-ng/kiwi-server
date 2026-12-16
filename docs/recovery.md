@@ -283,7 +283,7 @@ Every machine that keeps a network backup lets in one more SSH key for this,
 made from the recovery key and that password together. All it can do is hand over
 the newest network backup, which stays encrypted. Whoever finds your recovery
 key alone gets nothing with it. Machines learn the key with the first network
-backup after a login to the control page (since 2.369.0), and a new one when the
+backup after a login to the control page (since 2.370.0), and a new one when the
 password changes. The report names the machine and its address.
 
 Without that password, or when no machine can be reached: **From a file…**, with

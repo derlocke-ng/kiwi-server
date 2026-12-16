@@ -1252,7 +1252,7 @@ def container_rows(m):
     f, name, rows = m["facts"], m["name"], []
     for s in f.get("services") or []:
         kind = "ok" if s.get("asleep") else "bad" if not s["running"] else {"unhealthy": "warn", "starting": "warn"}.get(s.get("health"), "ok")
-        said = "asleep" if s.get("asleep") else "stopped" if not s["running"] else s.get("health") or "running"
+        said = "off" if s.get("state") == "switched-off" else "asleep" if s.get("asleep") else "stopped" if not s["running"] else s.get("health") or "running"
         menu = []
         if s.get("stack"):
             menu = [{"label": "Restart", "line": "", "do": "container:restart:%s:%s" % (s["name"], name)},
@@ -1580,8 +1580,12 @@ def nbde(machines, said, error="", waiting=()):
     for m in machines:
         inside = []
         for r in m.get("rings") or []:
-            inside.append(row("Tang server %s on %s" % (r["ring"], r["server"] or "nobody"), r["path"]))
-        if m.get("switch"):
+            alone = r["ring"] == m.get("switch")            # (the only one, and its alone: it is the switch)
+            inside.append(row("Tang server %s on %s" % (r["ring"], r["server"] or "nobody"),
+                              r["path"] + ((", running" if m.get("switch_on") else ", stopped") if alone else "")))
+        if m.get("switch") in [r["ring"] for r in m.get("rings") or []]:
+            pass
+        elif m.get("switch"):
             inside.append(row("Its own Tang server %s on %s" % (m["switch"], m.get("switch_server") or "nobody"),
                               "running" if m.get("switch_on") else "stopped"))
         elif m.get("rings"):

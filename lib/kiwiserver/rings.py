@@ -86,9 +86,39 @@ def after_apply(server, tgt):
         util.say("%s: automated unlocking off, Tang server%s stopped: %s" % (server.name, "s" if len(off) > 1 else "", ", ".join(sorted(off))))
 
 
+def own(fleet, host):
+    """The Tang server that switches this machine's automated unlocking, or "": one named for it (unlock.switch); or the only
+    one its disk is bound to, when no other machine uses that one. Stopped, it stops nobody else's unlocking then (the
+    owner, 23 Nov 2026: "just stop the tang servers"; 16 Dec: damson, opened by crumble's Tang server alone, had no switch)."""
+    def names(h):
+        u = (h.cfg.get("unlock") or {}) if h is not None else {}
+        return [str(r) for r in u.get("rings") or []], str(u.get("switch") or ""), u
+    rings, named, u = names(host)
+    if named:
+        return named
+    if len(rings) != 1 or u.get("opens") == "by-a-person":
+        return ""
+    for h in fleet.hosts.values():
+        if h.name != host.name:
+            others, sw, o = names(h)
+            if rings[0] in others + [sw] + [str(r) for r in o.get("control") or []]:
+                return ""
+    desks = getattr(fleet, "desktops", None) or {}
+    if any(rings[0] in str((d or {}).get("unlock") or "") for d in (desks.values() if isinstance(desks, dict) else [])):
+        return ""
+    return rings[0]
+
+
 def users(fleet, ring):
-    """The machines whose own ring this is (unlock.switch)."""
-    return sorted(h.name for h in fleet.hosts.values() if str((h.cfg.get("unlock") or {}).get("switch") or "") == ring)
+    """The machines whose own ring this is (own)."""
+    return sorted(h.name for h in fleet.hosts.values() if own(fleet, h) == ring)
+
+
+def switched_off(fleet, host, servers):
+    """Is its automated unlocking off right now, by its stopped Tang server? `servers`: unlock.ring_servers()."""
+    ring = own(fleet, host)
+    server = servers.get(ring, (None, 0))[0] if ring else None
+    return server is not None and hasattr(server, "module_settings") and ring in stopped(server)
 
 
 def write_stopped(fleet_path, server, now_stopped):

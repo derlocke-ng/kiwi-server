@@ -773,6 +773,8 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
             fi
             # one of a part with a standby runs only with its permission (kiwi-lease): not down
             [[ " ${STACK_LEASED:-} " == *" $s "* ]] && continue
+            # a Tang server switched off on purpose (automated unlocking off for its machine): not down
+            [[ $s == *-tang-* && -e ${KS_RINGS_STOPPED:-/etc/kiwi/rings-stopped}/${s#*-tang-} ]] && continue
             if [[ $STACK_RUNTIME == podman ]]; then
                 state=$(systemctl is-active "$s.service" 2>/dev/null || true)
                 if [[ $state == active ]]; then up+=("$s"); elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi

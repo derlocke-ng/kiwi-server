@@ -15552,6 +15552,72 @@ class TestStoreKinds(StoreBase):
         shutil.rmtree(keep)                                                 # the machine restarted: its memory is gone
         self.assertTrue(self.control().locked())
 
+    def test_a_restart_of_the_container_loses_no_change_of_the_settings(self):
+        """The lab, 16 Dec 2026: since the open store outlives a restart of the container (12 Dec), the new process did not
+        know the network's file: no change of it reached the disk any more, and the machine's next restart brought back the
+        settings from before the last update. A disk stayed locked: the Tang server that opens it was gone with them."""
+        rc, _out, err = self.run_cli("secrets", "init", self.f.path)
+        self.assertEqual(rc, 0, err)
+        keep = os.path.join(self.tmp, "machine-shm")
+        os.makedirs(keep, mode=0o700)
+        name = os.path.basename(self.f.path)
+
+        def change(c, line):                    # as a Save on the page: into the open file, then saved
+            path = c._fleet_file("fleet.yaml")
+            util.write_text(os.path.realpath(path), util.read_text(path) + line + "\n", 0o600)
+            if not c._pushed():
+                c.save_fleet()
+
+        def machine_restarts():                 # its memory is gone; the password opens what is on the disk
+            for n in os.listdir(keep):
+                shutil.rmtree(os.path.join(keep, n))
+            c = self.control()
+            self.assertTrue(c.locked())
+            self.assertTrue(c.login(self.PW))
+            return c, util.read_text(c._fleet_file("fleet.yaml"))
+        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}):
+            c = self.control()
+            c.set_password(self.PW)
+            c.store.lock()
+            shutil.copyfile(self.f.path, self.f.path + ".plain")
+            util.write_bytes(self.f.path + ".age", store.encrypt_bytes(c.store.recipients, util.read_bytes(self.f.path)), 0o600)
+            self.assertTrue(c.login(self.PW))
+            change(c, "# one, before the update")
+            again = self.control()                          # an update: the container starts anew, the store stays open
+            self.assertFalse(again.locked())
+            change(again, "# two, after it")
+            c, text = machine_restarts()
+            self.assertIn("# one, before the update", text)
+            self.assertIn("# two, after it", text)
+            # a new password after a restart of the container: the file opens with it, and no longer with the old one
+            again = self.control()
+            again.change_password(self.PW, self.PW + " new")
+            for n in os.listdir(keep):
+                shutil.rmtree(os.path.join(keep, n))
+            c = self.control()
+            self.assertIsNone(c.login(self.PW))
+            self.assertTrue(c.login(self.PW + " new"))
+            self.assertIn("# two, after it", util.read_text(c._fleet_file("fleet.yaml")))
+            c.change_password(self.PW + " new", self.PW)
+            # the process of an older release left no note: what is open is saved, the file on the disk is kept beside
+            ram = os.path.dirname(os.path.realpath(c._fleet_file("fleet.yaml")))
+            util.write_text(os.path.join(ram, name), util.read_text(os.path.join(ram, name)) + "# three, never saved\n", 0o600)
+            os.unlink(os.path.join(ram, c.NOTE))
+            before = util.read_bytes(self.f.path + ".age")
+            again = self.control()
+            self.assertEqual(util.read_bytes(os.path.join(again.dir, "fleet.yaml.age.before-2.369")), before)
+            self.assertIn("is saved to the disk again", str(again.audit_tail(3)))
+            c, text = machine_restarts()
+            self.assertIn("# three, never saved", text)
+            # what a controller pushes after a restart of the container is taken in, by the key on its own encrypted disk
+            key = c._identity
+            again = self.control()
+            again.arm_auto = lambda: None
+            util.write_text(again.disk_key_file, key + "\n", 0o600)
+            util.write_bytes(self.f.path + ".age", store.encrypt_bytes(c.store.recipients, (text + "# four, pushed\n").encode()), 0o600)
+            self.assertEqual(again.reload_if_pushed(), "reloaded")
+            self.assertIn("# four, pushed", util.read_text(again._fleet_file("fleet.yaml")))
+
     def test_a_store_with_combined_keys_is_combined_in_every_way_to_open_it(self):
         """Combined keys are an option, chosen when the store is made (the owner, 8 Dec 2026: never forced)."""
         self.needs_pq()

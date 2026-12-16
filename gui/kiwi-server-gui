@@ -12114,7 +12114,7 @@ class Window(Adw.ApplicationWindow):
             g.set_description("No Compose project on this machine")
         for s in f["services"]:
             kind = "ok" if s.get("asleep") else "bad" if not s["running"] else {"unhealthy": "warn", "starting": "warn"}.get(s["health"], "ok")
-            word = "asleep" if s.get("asleep") else "stopped" if not s["running"] else s["health"] or "running"
+            word = "off" if s.get("state") == "switched-off" else "asleep" if s.get("asleep") else "stopped" if not s["running"] else s["health"] or "running"
             row = plain_row(s["name"], s["status"] or s["state"], tooltip_text=s["image"] or None)
             row.add_prefix(dot(kind))
             row.add_suffix(pill(word, kind if kind != "ok" else "dim"))

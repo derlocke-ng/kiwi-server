@@ -428,6 +428,10 @@ class Control:
                                     "network again")
         except Exception as e:      # noqa: BLE001 - said; the page starts anyway
             util.warn("a restore that stopped half way could not be undone: %s" % e)
+        try:
+            self._adopt_open()
+        except Exception as e:      # noqa: BLE001 - said; the page starts anyway
+            util.warn("the open network data was not taken over from the process before: %s" % e)
 
     # ---- the password and the store ----------------------------------------------------
     @property
@@ -1093,6 +1097,57 @@ class Control:
             os.symlink(os.path.join(ram, name), path)
             self._saved[name] = hashlib.sha256(data).hexdigest()
             self._age[name] = util.sha256_file(path + ".age")
+        self._note_files()
+
+    # what _saved and _age say lies beside the open files, in RAM as they are: the open store outlives a restart of the
+    # container (KIWI_STORE_RAM, 12 Dec 2026), and a process that did not know these two saved no change of the network's
+    # settings any more and noticed no controller's push. A machine's restart then brought back the settings from before
+    # the last update (the lab, 16 Dec 2026: a Tang server added since was taken away, and a disk stayed locked)
+    NOTE = ".files.json"
+
+    def _note_files(self):
+        ram = os.path.join(self.store.runtime(), "fleet")
+        if os.path.isdir(ram):
+            util.write_text(os.path.join(ram, self.NOTE), json.dumps({"saved": self._saved, "age": self._age}) + "\n", 0o600)
+
+    def _adopt_open(self):
+        """A new process, and the store is open already: its files as the process before left them. A change it did not
+        save is saved now."""
+        if self.store is None or self.locked() or not os.path.islink(self._fleet_file("fleet.yaml")):
+            return                              # (closed; or the files are plain: serve on one's own computer)
+        ram = os.path.join(self.store.runtime(), "fleet")
+        try:
+            got = json.loads(util.read_text(os.path.join(ram, self.NOTE)))
+            self._saved = {str(k): str(v) for k, v in got["saved"].items()}
+            self._age = {str(k): str(v) for k, v in got["age"].items()}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            # a process from before 2.369.0 left no note: what is open is what the network runs on. The file on the disk
+            # may hold a controller's push nobody took in: it is kept beside, not lost
+            for name in FLEET_FILES:
+                path = self._fleet_file(name)
+                if os.path.islink(path) and os.path.isfile(path):
+                    self._saved[name] = ""
+                    if os.path.isfile(path + ".age"):
+                        self._age[name] = util.sha256_file(path + ".age")
+                        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+                        shutil.copyfile(path + ".age", os.path.join(self.dir, name + ".age.before-2.369"))
+            self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
+        if self._pushed():
+            self.reload_if_pushed()
+        else:
+            self.save_fleet()
+
+    def _key(self):
+        """The key that opens what a controller pushed: the login's, or after a restart of the container the one on this
+        machine's own encrypted disk. None: the next login."""
+        if not self._identity and os.path.isfile(self.disk_key_file):
+            identity = util.read_text(self.disk_key_file).strip()
+            try:
+                if storemod.public_of(identity) == self._control_key():
+                    self._identity = identity
+            except KiwiError:
+                pass
+        return self._identity
 
     def _pushed(self):
         """Did someone else replace an encrypted file on disk (`control push`)? The store
@@ -1121,6 +1176,7 @@ class Control:
             util.settle(tmp, path + ".age")
             self._saved[name] = hashlib.sha256(data).hexdigest()
             self._age[name] = util.sha256_file(path + ".age")
+            self._note_files()
 
     # ---- unlocking by itself: a ring on another machine ------------------------------
     # Opt-in (`unlock: { control: <ring> }` on the control node). After a login the key the
@@ -1605,6 +1661,7 @@ class Control:
             for n in self._saved:
                 if os.path.isfile(self._fleet_file(n) + ".age"):
                     self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
+            self._note_files()
             self._drop_move_key()
         finally:
             self.lock.release()
@@ -2089,7 +2146,7 @@ class Control:
         password changed with it, the old key opens nothing: locked until the new one logs in.
         `wait=False`: only when nothing else holds the lock now (a job about to start);
         `timeout`: seconds to wait for it at most."""
-        if self.locked() or not self._identity:
+        if self.locked() or not self._key():
             return None
         if not self._pushed():
             return None
@@ -3088,6 +3145,7 @@ class Control:
         os.remove(path)
         os.symlink(os.path.join(ram, name), path)
         self._saved[name] = ""                  # never saved yet: save_fleet encrypts it now
+        self._note_files()
 
     def save_federation(self, changes, user="admin"):
         """{partner: {share: [...], from: [...], exit: bool, internet: bool}} into federation.yaml.

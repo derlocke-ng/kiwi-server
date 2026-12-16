@@ -1260,11 +1260,26 @@ def grow(host, tgt, key=None):
     return bool(grown)
 
 
+# rpm-ostree does one thing at a time and refuses the next. A machine from a starter stick a few weeks old installs its first
+# update in its first minutes, which is when it is taken into the network: "Transaction in progress", and it failed (the lab,
+# 16 Dec 2026). Fifteen minutes are more than an update takes
+OSTREE_WAITS = r'''
+ostree_waits() {
+    local n=0 out
+    until out=$(rpm-ostree "$@" 2>&1); do
+        case $out in *"ransaction in progress"*) ;; *) printf '%s\n' "$out" >&2; return 1 ;; esac
+        [ "$n" -lt "${KIWI_OSTREE_TRIES:-180}" ] || { printf '%s\n' "$out" >&2; return 1; }
+        [ "$n" -gt 0 ] || echo "it installs a system update just now: waiting for it" >&2
+        n=$((n + 1)); sleep "${KIWI_OSTREE_SLEEP:-5}"
+    done
+}
+'''
+
 # CoreOS: the network in the initramfs, which only an install with a Tang binding asked for (its Ignition kargs): bound
 # later, the disk waited for its LUKS password at every boot, its Tang servers never reached (the lab's power cut,
 # 9 Dec 2026). stdin: the kargs, a line each (coreos._unlock_kargs). An ip= the machine has already stays as it is.
 # stdout: "updated" when kargs were added (they hold from the next boot on).
-BOOT_NETWORK_COREOS = r'''
+BOOT_NETWORK_COREOS = OSTREE_WAITS + r'''
 set -e
 cur=" $(rpm-ostree kargs 2>/dev/null) "
 add=()
@@ -1275,7 +1290,7 @@ while IFS= read -r k; do
     add+=("--append-if-missing=$k")
 done
 if [ ${#add[@]} -gt 0 ]; then
-    rpm-ostree kargs "${add[@]}" >/dev/null
+    ostree_waits kargs "${add[@]}" >/dev/null
     # written now, not at the next clean shutdown: rpm-ostree stages the change, and a power cut threw it away (the
     # lab, 9 Dec 2026: the disk waited for its password again)
     ostree admin finalize-staged >/dev/null 2>&1 || true
@@ -1755,6 +1770,7 @@ def picture(fleet, roles, ms):
         rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5),
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
+                     "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
@@ -1780,7 +1796,8 @@ def line(r):
     if not r["rings"]:
         return "Unlocked by you: Unlock disk, or its LUKS password at boot"
     if not r.get("auto", True):
-        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
+        return "Unlocked by you (automated unlocking off): " + (
+            "Unlock disk, or its LUKS password at boot" if r.get("over_ssh", True) else "its LUKS password at its screen")
     if r.get("switch") and not r.get("switch_on", True):
         return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
     who = []

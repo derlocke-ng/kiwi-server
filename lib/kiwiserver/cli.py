@@ -9557,6 +9557,15 @@ def unlock_automated(fleet, h, state, servers):
         util.say("%s: automated unlocking is off already" % h.name)
         return
     # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
+    new = None
+    if unlock.wanted(h) != (state == "on"):     # worked out before the machine is touched; `unlock: { … }` on one line too
+        text = util.read_text(fleet.path)
+        import yaml
+        block = dict(((yaml.safe_load(text).get("hosts") or {}).get(h.name) or {}).get("unlock") or {},
+                     opens="by-itself" if state == "on" else "by-a-person")
+        new = fleettext.put(text, ("hosts", h.name, "unlock"), block)
+        if not new:
+            raise KiwiError("%s: unlock.opens could not be written into the fleet file" % h.name)
     tgt = remote.reach(h)
     was, cfg["opens"] = cfg.get("opens", "by-itself"), "by-itself"
     who = {o.name: o for o, _r, _v, _p in unlock.openers(h, servers)}
@@ -9571,10 +9580,7 @@ def unlock_automated(fleet, h, state, servers):
             remote.run(tgt, unlock.INSTALL_KEY_ONLY)
             if unlock.ssh_only(h):      # its boot system's key on record: its password is sent there when you press Unlock disk
                 unlock.boot_ssh(h, tgt)
-        if cfg["opens"] != was:
-            new = fleettext.put(util.read_text(fleet.path), ("hosts", h.name, "unlock", "opens"), cfg["opens"])
-            if not new:
-                raise KiwiError("%s: unlock.opens could not be written into the fleet file" % h.name)
+        if new:
             util.write_text(fleet.path, new, 0o600)
     except KiwiError:
         cfg["opens"] = was

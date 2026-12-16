@@ -110,5 +110,31 @@ class TestTheSender(unittest.TestCase):
         self.assertTrue(unlock.takes_password(self.host("ucore")))
 
 
+class TestWhileItUpdates(unittest.TestCase):
+    """A machine from a starter stick a few weeks old installs its first update just when it is taken into the network: rpm-ostree
+    refused the second thing, and taking it in failed (the lab, 16 Dec 2026)."""
+    def run_it(self, says, fails):
+        tmp = tempfile.mkdtemp()
+        with open(os.path.join(tmp, "rpm-ostree"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/bash\necho x >> %s/asked\n[ $(wc -l < %s/asked) -gt %d ] && exit 0\necho 'error: %s' >&2\nexit 1\n" % (tmp, tmp, fails, says))
+        os.chmod(os.path.join(tmp, "rpm-ostree"), 0o755)
+        r = subprocess.run(["bash", "-c", "set -eu\n" + unlock.OSTREE_WAITS + "ostree_waits kargs --append-if-missing=rd.neednet=1 >/dev/null; echo done"],
+                           capture_output=True, text=True, env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], KIWI_OSTREE_SLEEP="0", KIWI_OSTREE_TRIES="5"))
+        with open(os.path.join(tmp, "asked"), encoding="utf-8") as fh:
+            return r.returncode, r.stdout, r.stderr, len(fh.readlines())
+
+    def test_it_waits_for_the_update(self):
+        busy = "Transaction in progress: deploy --lock-finalization"
+        rc, out, err, asked = self.run_it(busy, 3)
+        self.assertEqual((rc, out, asked), (0, "done\n", 4))
+        self.assertEqual(err.count("waiting for it"), 1)
+        rc, _out, err, asked = self.run_it(busy, 99)            # never longer than it may
+        self.assertEqual((rc, asked), (1, 6))
+        self.assertIn("Transaction in progress", err)
+        rc, _out, err, asked = self.run_it("no such karg", 99)      # anything else is said at once
+        self.assertEqual((rc, asked), (1, 1))
+        self.assertIn("ostree_waits()", unlock.BOOT_NETWORK_COREOS)
+
+
 if __name__ == "__main__":
     unittest.main()

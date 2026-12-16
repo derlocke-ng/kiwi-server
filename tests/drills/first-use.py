@@ -419,6 +419,49 @@ def grow3():
     keeps(T["node"])
 
 
+SECOND, SECOND_VM = "10.79.0.22", "kiwi-lab-core1"
+
+
+def second():
+    """A second mini PC at home from the starter stick: an older lab machine (lab-vm.sh) with an empty disk for this run only."""
+    edit = r"""
+import re, sys
+x = open(sys.argv[1]).read()
+x = re.sub(r"<source file='[^']*/core1\.qcow2'/>", "<source file='%(D)s/second.qcow2'/><boot order='2'/>", x)
+x = re.sub(r"\s*<boot dev='hd'/>", "", x)
+x = x.replace("</devices>", "<disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='%(D)s/%(I)s'/>"
+              "<target dev='sdz' bus='usb'/><readonly/><boot order='1'/></disk>"
+              "<serial type='tcp'><source mode='bind' host='127.0.0.1' service='4556'/><protocol type='raw'/><target port='1'/></serial></devices>")
+open(sys.argv[1], "w").write(x)
+""" % {"D": D, "I": STICK}
+    say(on("%(V)s destroy %(vm)s >/dev/null 2>&1; rm -f %(D)s/second.qcow2; qemu-img create -q -f qcow2 %(D)s/second.qcow2 40G; "
+           "%(V)s dumpxml --inactive %(vm)s > %(D)s/second.xml; echo %(E)s | base64 -d > %(D)s/second.py; python3 -I %(D)s/second.py %(D)s/second.xml; "
+           "rm -f %(D)s/second.py; %(V)s create %(D)s/second.xml --reset-nvram 2>&1 | head -2"
+           % {"V": V, "vm": SECOND_VM, "D": D, "E": base64.b64encode(edit.encode()).decode()}))
+    mac = on("%s domiflist %s | awk '/network/ {print $5}'" % (V, SECOND_VM))
+    ip = ""
+    for _ in range(100):
+        ip = on("for a in $(seq 100 250); do ping -c1 -W1 10.79.0.$a >/dev/null 2>&1 & done; wait; ip neigh show dev virbr-klab | "
+                "grep -i %s | awk '{print $1}' | grep -v : | head -1" % mac)
+        if ip and on("curl -sk -m 4 -o /dev/null -w '%%{http_code}' https://%s/api/setup" % ip) == "200":
+            break
+        time.sleep(4)
+    keep(second=ip)
+    say("the second machine waits at", ip)
+    on("sleep 20; %s send-key %s KEY_ENTER; sleep 2; %s screenshot %s %s/second.ppm" % (V, SECOND_VM, V, SECOND_VM, D))
+    print("       the setup code is on its screen (%s:%s/second.ppm): first-use.py second2 CODE" % (VMHOST, D))
+
+
+def second2(code):
+    """It joins the network; then both machines at home and the master have a Tang server to open them."""
+    s, r = call("POST", "/api/machines/take-in", {"address": T["second"], "code": code, "preset": "minimal", "name": "quince",
+                                                  "modules": ["reverse-proxy", "paste"]})
+    if s != 200:
+        sys.exit("taking it in: %s %s" % (s, r))
+    say("quince is taken in:", wait(r["job"]))
+    say("its Tang servers, each machine:", json.dumps({m["name"]: m.get("line") for m in call("GET", "/api/unlock")[1].get("machines", [])}))
+
+
 MARK = "/mnt/ncdata/admin/files/kiwi-drill.txt"
 
 
@@ -509,14 +552,14 @@ def place():
 
 def down():
     say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; "
-           "for n in deb2 gateb; do %s destroy kiwi-lab-$n; done 2>/dev/null; rm -f %s/*.qcow2 %s/*.xml %s/master.iso" % (V, V, V, D, D, D)))
+           "for n in deb2 gateb core1; do %s destroy kiwi-lab-$n; done 2>/dev/null; rm -f %s/*.qcow2 %s/*.xml %s/master.iso" % (V, V, V, D, D, D)))
     lab(GATE, "wg-quick down kiwi; rm -f /etc/wireguard/kiwi.conf; rm -rf /home/u12345/kiwi")
     tunnel()
 
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "help"
-    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "lose", "other", "back", "place", "down", "rest"):
+    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "second", "second2", "lose", "other", "back", "place", "down", "rest"):
         sys.exit(__doc__)
     if what == "rest":          # after the code: all the way
         for f in (master, phone, home, check, safe):

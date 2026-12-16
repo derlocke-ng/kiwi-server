@@ -1610,7 +1610,8 @@ def nbde(machines, said, error="", waiting=()):
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
             on = m.get("auto", True)
             r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", m["name"]),
-                           "tip": "Automated unlocking: its Tang servers unlock it at boot, or it waits for you"}
+                           "tip": "Automated unlocking: its Tang servers unlock it at boot, or it waits for %s" % (
+                               "you" if m.get("over_ssh", True) else "its LUKS password at its screen")}
         if inside:
             r["expand"] = inside
         rows.append(r)

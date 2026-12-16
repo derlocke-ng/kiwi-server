@@ -1411,7 +1411,7 @@ class TestAdopt(Base):
             adoptmod.coreos_files(h, "")
         # the starter encrypted it already (its TPM opens it): kept, and the network comes before the root
         script = adoptmod.coreos_files(h, "", root_encrypted=True)["adopt.sh"][0]
-        self.assertIn("rpm-ostree kargs --append-if-missing=rd.neednet=1", script)
+        self.assertIn("ostree_waits kargs --append-if-missing=rd.neednet=1", script)
         calls = []
 
         def runner(argv, **kw):

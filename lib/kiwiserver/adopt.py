@@ -204,7 +204,8 @@ def coreos_files(host, role_script, root_encrypted=False):
         raise KiwiError("%s: kernel arguments come with an install, not with a machine that runs" % host.name)
     out, lines = {}, [_COREOS_HEAD]
     if rings:       # what Ignition would set for rings: the network before the root, at the next start
-        lines.append("rpm-ostree kargs %s >/dev/null" % " ".join(
+        lines.append(unlock.OSTREE_WAITS)
+        lines.append("ostree_waits kargs %s >/dev/null" % " ".join(
             shlex.quote("--append-if-missing=%s" % k) for k in coreos._unlock_kargs(host, [True])))
     for d in storage.get("directories") or []:
         lines.append("install -d -m %04o %s" % (int(d.get("mode", 0o755)), shlex.quote(d["path"])))

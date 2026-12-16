@@ -252,6 +252,24 @@ class TestTheSwitch(Base):
         self.assertEqual(self.run_it("on", opens="by-a-person"), (["bind"], "by-itself"))
         self.assertEqual(self.run_it("on"), (["bind"], "by-itself"))        # not bound yet: bound now (Control.bind_tick)
 
+    def test_its_setting_on_one_line(self):
+        """As Add a machine writes it: `unlock: { rings: [home] }` (the lab: the machine was switched and the setting was not)."""
+        f = self.fleet()
+        text = util.read_text(f.path)
+        i = text.index("    unlock:")
+        block = yaml.safe_load(text)["hosts"]["sorbet"]["unlock"]
+        after = text[i:].split("\n")
+        n = next(k for k, ln in enumerate(after[1:], 1) if not ln.startswith("     "))
+        write(f.path, text[:i] + "    unlock: " + json.dumps(block) + "\n" + "\n".join(after[n:]))
+        f = config.Fleet.load(f.path)
+        h = f.hosts["sorbet"]
+        with mock.patch.object(luks, "current_key", lambda _h: "test-key"), mock.patch.object(cli.remote, "reach", lambda x: x.name), \
+                mock.patch.object(cli.remote, "run", lambda *_a, **_k: b""), mock.patch.object(unlock, "unbind_rings", lambda *_a: None), \
+                mock.patch.object(unlock, "boot_ssh", lambda *_a: None):
+            cli.unlock_automated(f, h, "off", {})
+        got = config.Fleet.load(f.path).hosts["sorbet"].cfg["unlock"]
+        self.assertEqual((got["opens"], got["rings"], got["via"]), ("by-a-person", ["home"], {"home": "http://127.0.0.1:7500"}))
+
     def test_the_tang_servers_machine_opens_the_way_too(self):
         """While the control node is away (the lab, 16 Dec 2026: 320 s and no end): the machine that runs the Tang server brings it to
         the master, also where it uses none itself. Its targets come with the binding, and go when the master is switched off."""
@@ -282,6 +300,11 @@ class TestTheSwitch(Base):
         self.assertEqual((row(m)["switch"]["on"], row(m)["switch"]["do"]), (True, "run:nbde-off:sorbet"))
         self.assertEqual((row(dict(m, auto=False))["switch"]["on"], row(dict(m, auto=False))["switch"]["do"]), (False, "run:nbde-on:sorbet"))
         self.assertNotIn("switch", row(dict(m, rings=[])))
+        # no SSH in its boot system: Unlock disk would not help, and neither the switch nor its line says so
+        self.assertIn("at its screen", row(dict(m, over_ssh=False))["switch"]["tip"])
+        off = {"way": "by a person", "rings": m["rings"], "auto": False}
+        self.assertIn("its LUKS password at its screen", unlock.line(dict(off, over_ssh=False)))
+        self.assertIn("Unlock disk", unlock.line(dict(off, over_ssh=True)))
         c = controlmod.Control(self.fleet().path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "ram"))
         self.assertEqual(c.argv("nbde-off", ["sorbet"])[-4:], ["unlock", c.fleet_path, "sorbet", "--automated", "off"][-4:])
 

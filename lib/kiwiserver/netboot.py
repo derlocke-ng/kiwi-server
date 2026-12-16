@@ -266,7 +266,7 @@ def newc(entries):
 
 def fcos_pxe(tc, stream, cache_dir):
     """The stream's live PXE files: ({kernel, initramfs, rootfs: {location, sha256, signature}}, its release)."""
-    r = tc.run(["curl", "-fsSL", "--retry", "3", "https://builds.coreos.fedoraproject.org/streams/%s.json" % stream],
+    r = tc.run(["curl", "-fsSL", "--retry", "5", "https://builds.coreos.fedoraproject.org/streams/%s.json" % stream],
                mounts=[cache_dir], capture=True)
     try:
         metal = json.loads(r.stdout)["architectures"]["x86_64"]["artifacts"]["metal"]
@@ -419,7 +419,7 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     arch = d.get("arch") or "amd64"
     base = "https://%s%s/dists/%s/main/installer-%s/current/images/" % (
         d.get("mirror") or "deb.debian.org", (d.get("directory") or "/debian").rstrip("/"), d.get("release") or "stable", arch)
-    r = tc.run(["curl", "-fsSL", "--retry", "3", base + "SHA256SUMS"], mounts=[cache_dir], capture=True)
+    r = tc.run(["curl", "-fsSL", "--retry", "5", base + "SHA256SUMS"], mounts=[cache_dir], capture=True)
     sums = {}
     for line in (r.stdout or "").splitlines():
         parts = line.split()

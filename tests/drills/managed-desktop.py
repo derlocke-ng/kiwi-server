@@ -168,10 +168,11 @@ def up():
     check(s == 200, "how it is installed: %s, its LUKS password kept by the network" % a.system)
     if a.ring:
         check(api("PUT", "/api/desktops/%s/settings" % a.name, {"rings": [a.ring]})[0] == 200, "its disk is for the Tang server " + a.ring)
-    api("POST", "/api/desktops/%s/media" % a.name, {"what": "make"})
     path = "/api/desktops/%s/media" % a.name
-    info = until(lambda: (lambda x: x if x.get("state") == "ready" else None)(api("GET", path + "?info=1")[1]), 1500, 15)
-    if not check(bool(info), "the control node made its install media"):
+    _s, got = api("POST", path, {"what": "make"})
+    job = until(lambda: (lambda j: j if j.get("state") not in ("running", "waiting", "queued") else None)(api("GET", "/api/jobs/%s" % got.get("job"))[1]), 1500, 15) or {}
+    if not check(job.get("state") == "ok" and api("GET", path + "?info=1")[1].get("state") == "ready", "the control node made its install media"):
+        print("         " + "\n         ".join(str(api("GET", "/api/jobs/%s/log" % got.get("job"))[1].get("text")).splitlines()[-4:]))
         return
     iso = os.path.join(box, "media.iso")
     got, _k = controlsync.api_for(fleet_dir, None)

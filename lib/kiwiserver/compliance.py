@@ -31,21 +31,21 @@ import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, providers, recovery, riseup, titles as titlesmod, util
+from . import VERSION, atrest, config, cyberrisiko, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
 TEXTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compliance_docs")
-DOCS = ("readme", "tom", "processing", "crypto", "backup", "procedure", "lists")
+DOCS = ("readme", "tom", "processing", "crypto", "backup", "procedure", "lists", "cyberrisiko")
 FILES = {
     "de": {"readme": "00-lies-mich.md", "tom": "01-technische-und-organisatorische-massnahmen.md",
            "processing": "02-verzeichnis-von-verarbeitungstaetigkeiten.md", "crypto": "03-kryptokonzept.md",
            "backup": "04-datensicherungskonzept.md", "procedure": "05-verfahrensdokumentation.md",
-           "lists": "06-maschinen-und-apps.md"},
+           "lists": "06-maschinen-und-apps.md", "cyberrisiko": "07-cyberrisikocheck.md"},
     "en": {"readme": "00-read-me.md", "tom": "01-technical-and-organisational-measures.md",
            "processing": "02-record-of-processing.md", "crypto": "03-crypto-concept.md",
            "backup": "04-backup-concept.md", "procedure": "05-verfahrensdokumentation.md",
-           "lists": "06-machines-and-apps.md"},
+           "lists": "06-machines-and-apps.md", "cyberrisiko": "07-cyberrisikocheck.md"},
 }
 FOLDER = {"de": "pruefunterlagen", "en": "audit-documents"}
 
@@ -515,14 +515,14 @@ def _join(items, last):
     return ", ".join(items[:-1]) + " " + last + " " + items[-1]
 
 
-def write(facts, lang):
-    """{file name: Markdown} of every document, in that language."""
+def write(facts, lang, checks=()):
+    """{file name: Markdown} of every document, in that language. `checks`: conformity.checks, for the CyberRisikoCheck's sheet."""
     if lang not in LANGS:
         raise KiwiError("the documents are written in %s, not %r" % (" or ".join(LANGS), lang))
     env = _env(lang)
     out = {}
     for doc in DOCS:
-        text = env.get_template(doc + ".md.j2").render(f=facts, files=FILES[lang])
+        text = env.get_template(doc + ".md.j2").render(f=facts, files=FILES[lang], points=cyberrisiko.answers(checks, lang))
         out[FILES[lang][doc]] = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
     return out
 
@@ -622,18 +622,22 @@ def leaks(docs, secrets):
 
 def checked(fleet, roles, ms):
     """{checks, score}: each measure the rules ask for, checked against the network (conformity.py)."""
-    from . import conformity, store as storemod
+    from . import conformity
     hosts = _resolve(fleet, roles, ms)
     with riseup.offline():
         facts = gather(fleet, roles, ms, hosts=hosts)
-    from . import auditchain
+    found = _checks(fleet, facts, hosts)
+    return {"checks": found, "score": conformity.score(found)}
+
+
+def _checks(fleet, facts, hosts):
+    from . import auditchain, conformity, store as storemod
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
     audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
     acc = fleet.resolve_path("secrets/accounts")
     people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
-    found = conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
-    return {"checks": found, "score": conformity.score(found)}
+    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
 
 
 def make(fleet, roles, ms, lang, now=None):
@@ -647,7 +651,8 @@ def make(fleet, roles, ms, lang, now=None):
         raise KiwiError("the apps of %s could not be worked out (%s). The documents would leave them out: "
                         "nothing was written. Correct its settings first%s"
                         % (name, why, "" if len(broken) == 1 else "; also %s" % ", ".join(n for n, _w in broken[1:])))
-    docs = write(gather(fleet, roles, ms, now, hosts), lang)
+    facts = gather(fleet, roles, ms, now, hosts)
+    docs = write(facts, lang, _checks(fleet, facts, hosts))
     found = leaks(docs, secret_values(fleet, hosts, ms))
     if found:
         raise KiwiError("a document would show a secret (%s in %s): nothing was written. This is a fault of "

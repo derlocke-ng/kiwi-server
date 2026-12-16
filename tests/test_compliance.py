@@ -188,7 +188,7 @@ class TestDocuments(Base):
 
     def test_a_document_that_would_show_a_secret_is_not_written(self):
         fleet, roles, ms = self.load()
-        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "the key is made-up-wg-password-78"}):
+        with mock.patch.object(compliance, "write", lambda facts, lang, *_more: {"a.md": "the key is made-up-wg-password-78"}):
             with self.assertRaises(KiwiError) as said:
                 compliance.make(fleet, roles, ms, "en")
         self.assertIn("sorbet.master.vpn-server.wg_password", str(said.exception))
@@ -283,7 +283,7 @@ class TestReview(Base):
         for text in ("03:30", "TLS 1.2 and 1.3", "kiwi-server 2.336.0", "Rz. 151 ff.", "Art. 32(1)(a)", "N = 2^16", "10:00-12:00"):
             self.assertEqual(compliance.addresses(text), [], text)
         fleet, roles, ms = self.load()
-        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "it answers at 198.51.100.4"}):
+        with mock.patch.object(compliance, "write", lambda facts, lang, *_more: {"a.md": "it answers at 198.51.100.4"}):
             with self.assertRaisesRegex(KiwiError, r"would show an address \(a\.md\)"):
                 compliance.make(fleet, roles, ms, "en")
 
@@ -338,7 +338,7 @@ class TestReview(Base):
         known = compliance.secret_values(fleet, recovery._resolved(fleet, roles, ms), ms)
         for value in ("Zm9vYmFyMadeUpDiskKey0123456789abcdef", "kept-in-the-store-pw-1", ("S" * 32).encode().hex(), "S" * 32):
             self.assertIn(value, known)
-        with mock.patch.object(compliance, "write", lambda facts, lang: {"a.md": "kept-in-the-store-pw-1"}):
+        with mock.patch.object(compliance, "write", lambda facts, lang, *_more: {"a.md": "kept-in-the-store-pw-1"}):
             with self.assertRaisesRegex(KiwiError, "secrets/pins.json"):
                 compliance.make(fleet, roles, ms, "en")
 
@@ -458,13 +458,13 @@ class TestCommand(Base):
         rc, out, err = self.run_cli("compliance", path, "--lang", "en", "--out", folder)
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(os.listdir(folder)), sorted(compliance.FILES["en"].values()))
-        self.assertIn("7 documents for audits", out + err)
+        self.assertIn("8 documents for audits", out + err)
         target = os.path.join(self.tmp, "docs.zip")
         rc, out, err = self.run_cli("compliance", path, "--zip", target)
         self.assertEqual(rc, 0, err)
         with zipfile.ZipFile(target) as z:
             names = z.namelist()
-            self.assertEqual(len(names), 7)
+            self.assertEqual(len(names), 8)
             self.assertTrue(all(re.match(r"^pruefunterlagen-\d{4}-\d{2}-\d{2}-de/[0-9]{2}-[a-z-]+\.md$", n) for n in names), names)
             self.assertIn("**Entwurf.**", z.read(names[0]).decode())
         with self.assertRaises(SystemExit):
@@ -504,3 +504,26 @@ class TestChecks(Base):
         met, of = got["score"]["DSGVO"]
         self.assertTrue(0 < met < of)
         self.assertEqual(set(got["score"]) - set(conformity.FAMILIES), set())
+
+    def test_the_cyberrisikocheck_says_what_the_network_answers_and_leaves_the_rest_to_a_person(self):
+        """Its 27 points (DIN SPEC 27076; the owner, 16 Dec 2026): each once, a measure behind each that the network answers,
+        the others named as a person's, on the page and in the sheet. Never the catalogue's own words."""
+        from kiwiserver import conformity, cyberrisiko, ui
+        fleet, roles, ms = self.load()
+        got = compliance.checked(fleet, roles, ms)
+        self.assertEqual([p[0] for p in cyberrisiko.POINTS], list(range(1, 28)))
+        keys = {c["key"] for c in got["checks"]}
+        for no, _de, _en, measures, *_ in cyberrisiko.POINTS:
+            self.assertEqual(set(measures) - keys, set(), no)
+            for m in measures:      # and the measure says the point's number itself
+                rules = dict(next(c for c in got["checks"] if c["key"] == m)["rules"])
+                self.assertIn(str(no), rules[conformity.CRC].replace("Nr. ", "").split(", "), (no, m))
+        place = ui.conformity(got, conformity.CRC)
+        theirs = next(p for p in place["parts"] if p.get("title") == "For a person to answer")
+        self.assertEqual(len(theirs["rows"]), 15)
+        self.assertFalse([p for p in ui.conformity(got, "NIS2")["parts"] if p.get("title") == "For a person to answer"])
+        for lang, blank in (("de", "_[auszufüllen]_"), ("en", "_[to be filled in]_")):
+            sheet = compliance.make(fleet, roles, ms, lang)[compliance.FILES[lang]["cyberrisiko"]]
+            rows = [l for l in sheet.splitlines() if re.match(r"\| \d+ \|", l)]
+            self.assertEqual(len(rows), 27)
+            self.assertEqual(len([l for l in rows if l.rstrip(" |").endswith(blank) and "| — |" in l]), 15, lang)

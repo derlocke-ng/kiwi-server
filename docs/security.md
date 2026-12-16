@@ -42,9 +42,8 @@ If a phone, a computer or a machine is lost or stolen, remove it first and then 
 
 ## If you run it for a company
 
-**Compliance** on the control page checks your network against what the GDPR, GoBD, NIS2 and the BSI's rules ask of the technology, and says
-what is open. **Documents for audits** under *Defaults* writes drafts of the documents an auditor asks for, in German or English. It is
-help for your own work, not a certificate.
+[For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network answers by itself, and which papers it
+writes for you.
 
 How long the network keeps logs with people's names in them is a setting under *Defaults*:
 [How long logs are kept](security-reference.md#how-long-logs-are-kept).

@@ -10,13 +10,15 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 from . import baseline, privacy
 
 # the rule families, as their own names (German law under its German names: they are the terms)
-FAMILIES = ("DSGVO", "GoBD", "NIS2", "BSI", "TR-02102", "CRA")
+CRC = "DIN SPEC 27076"           # (the CyberRisikoCheck, 27 points: cyberrisiko.py)
+FAMILIES = ("DSGVO", "GoBD", "NIS2", "BSI", "TR-02102", "CRA", CRC)
 LINKS = {"DSGVO": "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
          "GoBD": "https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Weitere_Steuerthemen/Abgabenordnung/2019-11-28-GoBD.html",
          "NIS2": "https://www.gesetze-im-internet.de/bsig_2025/__30.html",
          "BSI": "https://www.bsi.bund.de/DE/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/IT-Grundschutz/it-grundschutz_node.html",
          "TR-02102": "https://www.bsi.bund.de/dok/TR-02102",
-         "CRA": "https://eur-lex.europa.eu/eli/reg/2024/2847/oj"}
+         "CRA": "https://eur-lex.europa.eu/eli/reg/2024/2847/oj",
+         CRC: "https://www.bsi.bund.de/dok/crc"}
 
 
 def _set(hosts, name, module):
@@ -56,17 +58,17 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     unbacked = [b["machine"] for b in data if not (b.get("backed") and b.get("servers"))]
     add("backups", "Backups of all data", "open" if unbacked else "ok",
         "No backup: %s" % _names(unbacked) if unbacked else "%d machines with data" % len(data),
-        [("DSGVO", "Art. 32 (1c)"), ("NIS2", "§30 (3)"), ("BSI", "CON.3")], go="/backups")
+        [("DSGVO", "Art. 32 (1c)"), ("NIS2", "§30 (3)"), ("BSI", "CON.3"), (CRC, "Nr. 11, 12")], go="/backups")
     together = [b["machine"] for b in data if b.get("backed") and b.get("together")]
     add("offsite", "A copy at another place", "partly" if together else "ok",
         "Same site only: %s" % _names(together) if together else "Another site or offsite",
-        [("BSI", "CON.3"), ("NIS2", "§30 (3)")],
+        [("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
         "A fire or a theft takes the backup with the machine when both are at one site.", "/backups")
     backed = [b["machine"] for b in data if b.get("backed")]
     untested = [n for n in backed if str(_set(hosts, n, "backup").get("restore_test") or "off") == "off"]
     add("restore", "Restore tested", "open" if untested and len(untested) == len(backed) else "partly" if untested else "ok",
         "Not tested: %s" % _names(untested) if untested else "Weekly, by each machine",
-        [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", "§30 (3)")],
+        [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
         "backup.restore_test: weekly restores a snapshot into a scratch folder and checks it.", "/recovery")
     # what is kept and for how long
     logs, dns = privacy.days(fleet.defaults, "logs_days"), privacy.days(fleet.defaults, "dns_days")
@@ -89,29 +91,29 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     master = any(getattr(h, "role", "") == "master" for h in hosts.values())
     add("vpn", "From outside only encrypted", "ok" if master else "partly",
         "WireGuard, and SSH with keys" if master else "No master: at home only",
-        [("BSI", "NET.3.3")],
+        [("BSI", "NET.3.3"), (CRC, "Nr. 24, 26")],
         "Devices and machines reach the network over the VPN, its admins too.", "/devices")
     # (uCore has firewalld, Debian and Armbian the network's own rules; Fedora CoreOS comes without one: backlog 111)
     bare = [n for n, h in hosts.items() if str(getattr(h, "target", "")).startswith("coreos")
             or (baseline.applies(h) and not baseline.firewall_on(h))]
     add("firewall", "A firewall on every machine", "partly" if bare else "ok",
         "None of its own: %s" % _names(sorted(bare)) if bare else "Only the ports their apps need",
-        [("BSI", "NET.3.2")],
+        [("BSI", "NET.3.2"), (CRC, "Nr. 21, 22")],
         "Each machine's own. The router's is yours to check; at home the network needs no open port in it.", "/machines")
     # access
     groups = facts.get("groups") or []
     open_admin = facts.get("admin_from_mesh")
     add("access", "Admin services for admins", "partly" if open_admin else "ok",
         "Also for devices in no group" if open_admin else "Only groups with admin",
-        [("NIS2", "§30 (9)"), ("DSGVO", "Art. 32"), ("BSI", "ORP.4")],
+        [("NIS2", "§30 (9)"), ("DSGVO", "Art. 32"), ("BSI", "ORP.4"), (CRC, "Nr. 8")],
         "%d VPN groups with their own rules." % len(groups), "/access")
     acc = facts.get("accounts")
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
         "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
-        [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32")], "accounts.second_factor: a passkey or TOTP for every login.", "/accounts")
+        [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "accounts.second_factor: a passkey or TOTP for every login.", "/accounts")
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
-        [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111")],
+        [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
         "Accounts, Single sign-on, Control page (admins): each admin logs in with their account, the audit log names them.",
         "/accounts")
     days = privacy.days(fleet.defaults, "audit_days")
@@ -131,7 +133,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         "In every app, as one action" if acc else "Without accounts: in each app",
         [("DSGVO", "Art. 17")], go="/accounts")
     add("docs", "Documents for audits", "ok", "TOM, Art. 30 record, procedure",
-        [("DSGVO", "Art. 30"), ("GoBD", "Rz. 151"), ("BSI", "")],
+        [("DSGVO", "Art. 30"), ("GoBD", "Rz. 151"), ("BSI", ""), (CRC, "Nr. 13")],
         "Drafts written from the network: Settings, Documents. A person checks and signs them.", "/settings")
     processors = facts.get("processors") or []
     add("processors", "Processors listed", "ok", "%d: hoster, exit, offsite …" % len(processors) if processors else "None",
@@ -154,7 +156,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
     add("updates", "Updates in a window", "partly" if manual else "ok",
         "Off: %s" % _names(manual) if manual else "Every machine, by itself",
-        [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", "")], go="/settings")
+        [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings")
     add("incident", "Incident report", "ok", "From the audit log, any period",
         [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "
         "the reports ask for.", "/compliance/incident")

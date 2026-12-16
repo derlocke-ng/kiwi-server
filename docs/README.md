@@ -53,6 +53,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Backups](backups.md) | the network backup, each machine's data, restoring |
 | [Recovery](recovery.md) | what to do when data, a machine, the master, a device or a whole home is lost |
 | [Security](security.md) | the secret store, encrypted disks, SSH, reporting a vulnerability |
+| [For companies](companies.md) | what the GDPR, NIS2, DIN SPEC 27076 and others ask for, and what the network answers |
 
 ## Look it up
 

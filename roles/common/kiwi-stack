@@ -30,20 +30,27 @@ fi
 if [[ ${1:-} == address ]]; then
     # A machine installed from media gets its address from the installer. A board starts
     # from an image and asks the router (DHCP), and an address changed in the fleet file has
-    # to arrive somehow: this sets it where systemd-networkd runs the network (Armbian), and
-    # puts back what was there when the new address does not work, so a wrong one never
-    # leaves a machine nobody can reach. kiwi-server runs it detached, after the role.
+    # to arrive somehow: this sets it where systemd-networkd (Armbian) or NetworkManager (Fedora
+    # CoreOS, uCore) runs the network, and puts back what was there when the new address does not
+    # work, so a wrong one never leaves a machine nobody can reach. kiwi-server runs it detached,
+    # after the role.
     shift
     file=/etc/systemd/network/05-kiwi-lan.network      # sorts before netplan's files in /run: it wins for its card
     ifc=$(ip -o -4 route show default | awk '{print $5; exit}')
     [[ -n $ifc ]] || { echo "kiwi-stack: this machine has no default route, so no card to give the address to" >&2; exit 3; }
     state=$(networkctl status "$ifc" 2>/dev/null || true)      # not piped into grep -q: pipefail would count its early exit
+    by=networkd con=kiwi-static was=''                 # (the profile the install media write for a fixed address)
     if ! systemctl is-active --quiet systemd-networkd || [[ $state != *"(configured)"* ]]; then
-        echo "kiwi-stack: the network here is not run by systemd-networkd: this machine's address is set where it was installed" >&2
-        exit 3
+        was=$(nmcli -g GENERAL.CONNECTION device show "$ifc" 2>/dev/null || true)
+        if [[ -z $was ]]; then
+            echo "kiwi-stack: the network here is run by neither systemd-networkd nor NetworkManager: this machine's address is set where it was installed" >&2
+            exit 3
+        fi
+        by=nm file=/etc/NetworkManager/system-connections/$con.nmconnection
     fi
     if [[ $# -eq 0 ]]; then
-        echo "$ifc $(ip -o -4 addr show dev "$ifc" scope global | awk '{print $4}' | tr '\n' ' ')$([[ -f $file ]] && echo fixed || echo dhcp)"
+        how=dhcp; [[ $by == networkd && -f $file || $was == "$con" ]] && how=fixed
+        echo "$ifc $(ip -o -4 addr show dev "$ifc" scope global | awk '{print $4}' | tr '\n' ' ')$how"
         exit 0
     fi
     want=$1 gw=${2:-}
@@ -59,19 +66,29 @@ if [[ ${1:-} == address ]]; then
         exit 4
     fi
     old=$(cat "$file" 2>/dev/null || true)
-    {
+    if [[ $by == nm ]]; then
+        nmcli connection reload                         # (a profile an adoption put there a moment ago)
+        if [[ $(nmcli -t -f NAME connection show) != *"$con"* ]]; then
+            nmcli connection add type ethernet con-name "$con" ifname "$ifc" autoconnect yes >/dev/null
+        fi
+        nmcli connection modify "$con" ipv4.method manual ipv4.addresses "$want" ipv4.gateway "$gw" ipv4.dns "$*"
+    else {
         echo "# kiwi-server: this machine's fixed address at home (network.address in the fleet file)"
         printf '[Match]\nName=%s\n\n[Network]\nDHCP=no\nIPv6AcceptRA=yes\nAddress=%s\nGateway=%s\n' "$ifc" "$want" "$gw"
         for d in "$@"; do printf 'DNS=%s\n' "$d"; done
-    } > "$file.new"
-    chmod 0644 "$file.new"
-    # (on the disk first, then in place, as the library does. lib.sh is not loaded for this verb: it called
-    # the library's replace and failed since 0.9.9, the research of 13 Dec 2026)
-    sync -- "$file.new" 2>/dev/null || true
-    mv -f -- "$file.new" "$file"
-    sync -- "${file%/*}" 2>/dev/null || true
-    networkctl reload
-    networkctl reconfigure "$ifc"
+    } > "$file.new"; fi
+    if [[ $by == nm ]]; then
+        nmcli connection up "$con" ifname "$ifc" >/dev/null 2>&1 || true      # (whether it works is looked at below)
+    else
+        chmod 0644 "$file.new"
+        # (on the disk first, then in place, as the library does. lib.sh is not loaded for this verb: it called
+        # the library's replace and failed since 0.9.9, the research of 13 Dec 2026)
+        sync -- "$file.new" 2>/dev/null || true
+        mv -f -- "$file.new" "$file"
+        sync -- "${file%/*}" 2>/dev/null || true
+        networkctl reload
+        networkctl reconfigure "$ifc"
+    fi
     # it works when the card has the address and the router is there (seen on the wire: some do not answer pings)
     for _ in $(seq 1 20); do
         if mine; then
@@ -83,9 +100,18 @@ if [[ ${1:-} == address ]]; then
         fi
         sleep 2
     done
-    if [[ -n $old ]]; then printf '%s\n' "$old" > "$file"; else rm -f "$file"; fi
-    networkctl reload
-    networkctl reconfigure "$ifc"
+    if [[ $by == nm ]]; then
+        if [[ -n $old ]]; then
+            printf '%s\n' "$old" > "$file"; chmod 0600 "$file"; nmcli connection reload
+        else
+            nmcli connection delete "$con" >/dev/null 2>&1 || true
+        fi
+        nmcli connection up "$was" ifname "$ifc" >/dev/null 2>&1 || true
+    else
+        if [[ -n $old ]]; then printf '%s\n' "$old" > "$file"; else rm -f "$file"; fi
+        networkctl reload
+        networkctl reconfigure "$ifc"
+    fi
     echo "kiwi-stack: $want did not work on $ifc (the router $gw was not there): what it had before is back" >&2
     exit 4
 fi

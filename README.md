@@ -95,6 +95,12 @@ Plans and design: [docs/ROADMAP.md](docs/ROADMAP.md) and
 [the other pages in docs/](docs/README.md). Release notes:
 [CHANGELOG.md](CHANGELOG.md).
 
+## Made with AI
+
+Kiwi Server is developed with the help of AI: Anthropic's Claude and GitHub Copilot. Releases are tested and checked before
+they go out. Mistakes can still happen. If you find one, please [open an issue](https://github.com/derlocke-ng/kiwi-server/issues);
+for a security problem, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 GPL-3.0-or-later — see [LICENSE](LICENSE).

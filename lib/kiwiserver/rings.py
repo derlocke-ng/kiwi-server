@@ -109,6 +109,15 @@ def own(fleet, host):
     return rings[0]
 
 
+def fit(fleet):
+    """The machines a Tang server for others can run on: at home, at a fixed address, always on, and with an encrypted disk (its
+    Tang keys lie on it); the control node first."""
+    from . import machineagent, unlock
+    control = machineagent.control_host(fleet)
+    return sorted((h for h in fleet.hosts.values() if h.role == "node" and unlock._lan(h) and unlock._encrypted(h) and not h.cfg.get("asleep")),
+                  key=lambda h: (h is not control, h.name))
+
+
 def plan(fleet, servers):
     """What Tang servers at home could do for the machines that wait for their LUKS password at boot, as a new network has it
     from its start (setup.py): {"new": {Tang server: machine that would run it}, "unlock": {machine: its new `unlock`},
@@ -124,10 +133,8 @@ def plan(fleet, servers):
     if not asks:
         return out
     switches = {str((h.cfg.get("unlock") or {}).get("switch") or "") for h in fleet.hosts.values()}
-    # a Tang server's keys lie on its disk: only on an encrypted one, at home, at a fixed address, that is always on
-    fit = sorted((h for h in fleet.hosts.values() if h.role == "node" and unlock._lan(h) and unlock._encrypted(h) and not h.cfg.get("asleep")),
-                 key=lambda h: (h is not control, h.name))
-    there = {r: s for r, (s, _p) in servers.items() if s in fit and r not in switches and r not in stopped(s)}
+    can = fit(fleet)
+    there = {r: s for r, (s, _p) in servers.items() if s in can and r not in switches and r not in stopped(s)}
 
     def way(h, s):      # how this machine's boot system finds a Tang server on that one: "lan", "tunnel", or not at all
         mine, theirs = unlock._lan(h), unlock._lan(s)
@@ -140,7 +147,7 @@ def plan(fleet, servers):
         if any(way(h, s) for s in there.values()):
             continue
         name = next((r for r in AT_HOME if r not in servers and r not in out["new"]), None)
-        s = next((x for x in fit if way(h, x) and x not in out["new"].values()), None)
+        s = next((x for x in can if way(h, x) and x not in out["new"].values()), None)
         if s is not None and name:
             out["new"][name] = there[name] = s
     for h in asks:

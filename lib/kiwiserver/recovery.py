@@ -441,6 +441,13 @@ def unlock_checks(fleet, hosts, fleet_arg):
                               % (names(missing), h.name),
                               "Give a machine the tang app with that Tang server, or take the Tang server out of its NBDE settings.",
                               (("NBDE settings", _settings(h.name, "base:NBDE")),)))
+        elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines
+                           and unlockmod._site(x) in {unlockmod._site(fleet.hosts[m]) for m in machines}]:
+            # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine at home)
+            out.append(_check(cid, None, "If %s is lost, %s waits for its LUKS password at its next start."
+                              % (" or ".join(weak), h.name),
+                              "One more machine at home with an encrypted disk and a static IP address gets a Tang server and unlocks it too.",
+                              (("Unlock disk", "run:unlock:" + h.name),) if unlockmod.takes_password(h) else ()))
         elif weak:
             out.append(_check(cid, False, "If %s is lost, %s waits for unlock at its next start until someone types its LUKS password."
                               % (" or ".join(weak), h.name),
@@ -454,12 +461,13 @@ def unlock_checks(fleet, hosts, fleet_arg):
     return out
 
 
-def start_alone(fleet, hosts, servers, off=()):
+def start_alone(fleet, hosts, servers, off=(), on=()):
     """Which machines come up by themselves when every machine of the fleet starts at once,
     as after a power cut: (the ones that do, the ones that stay locked). A machine starts
     alone when its disk needs no ring, or when enough of its rings are on machines that
-    start alone. A ring that has to be forwarded needs the control node up and open. `off`:
-    machines that stay off."""
+    start alone. A ring that has to be forwarded needs the control node up and open. An encrypted
+    one without a ring waits for its password: from the control node where that sends it, else from a
+    person. `off`: machines that stay off; `on`: ones a person unlocked."""
     control = next((h for h in hosts.values() if "control" in (h.modules or [])), None)
     opens_control = set()       # the machines whose rings open the control node's keys after a restart (any one)
     if control is not None:
@@ -469,8 +477,13 @@ def start_alone(fleet, hosts, servers, off=()):
     needs = {}
     for h in fleet.hosts.values():
         cfg = h.cfg.get("unlock") or {}
-        rings = [str(r) for r in cfg.get("rings") or []]
+        rings = [str(r) for r in cfg.get("rings") or []] if not unlockmod.waits_for_a_person(h) else []
+        if h.name in on:
+            continue
         if not rings:
+            if unlockmod._encrypted(h):
+                sends = control is not None and control is not h and unlockmod.takes_password(h) and unlockmod.opened_unasked(h)
+                needs[h.name] = (1, [({control.name}, set(opens_control))] if sends else [])
             continue
         via, givers = cfg.get("via") or {}, []
         for r in rings:
@@ -499,6 +512,20 @@ def start_alone(fleet, hosts, servers, off=()):
     return up, sorted(n for n in needs if n not in up and n not in off)
 
 
+def passwords(fleet, hosts, servers, stuck):
+    """The machines a person unlocks after a power cut, so that all of `stuck` come up one after the other: those that no Tang
+    server unlocks, and one of those that unlock each other (two machines at home; the control node of them)."""
+    control = next((h.name for h in hosts.values() if "control" in (h.modules or [])), "")
+    first = [n for n in stuck if not unlockmod.wanted(fleet.hosts[n])]
+    left = start_alone(fleet, hosts, servers, on=first)[1]
+    while left:
+        # (the one that brings up the most; of equals the control node)
+        one = min(left, key=lambda n: (len(start_alone(fleet, hosts, servers, on=first + [n])[1]), n != control, n))
+        first.append(one)
+        left = start_alone(fleet, hosts, servers, on=first)[1]
+    return sorted(first, key=lambda n: (n != control, n))
+
+
 def power_cut_checks(fleet, hosts, fleet_arg):
     """After a power cut every machine of a home starts at once. Do they all come back?"""
     if not any((h.cfg.get("unlock") or {}).get("rings") for h in fleet.hosts.values()):
@@ -515,9 +542,13 @@ def power_cut_checks(fleet, hosts, fleet_arg):
     fix = ("Give one of them a Tang server on a machine whose own disk needs none: a small board without disk "
            "encryption that is always on does.")
     if stuck:
-        return [_check("power-cut", False, "After a power cut %s wait%s for unlock: each needs a Tang server on a machine "
-                       "that waits too. Someone has to type a LUKS password." % (names(stuck), "s" if len(stuck) == 1 else ""), fix,
-                       (("NBDE settings", _settings(sorted(stuck)[0], "base:NBDE")),))]
+        first = passwords(fleet, hosts, servers, stuck)
+        rest, one = [n for n in stuck if n not in first], len(first) == 1
+        return [_check("power-cut", None, "After a power cut that stops every machine, %s wait%s for %s%s." % (
+            names(first), "s" if one else "", "its LUKS password" if one else "their LUKS passwords",
+            "; %s unlock%s by %s then" % (names(rest), "s" if len(rest) == 1 else "", "itself" if len(rest) == 1 else "themselves") if rest else ""),
+            fix, tuple(("Unlock disk" if one else "Unlock %s" % n, "run:unlock:" + n) for n in first if unlockmod.takes_password(fleet.hosts[n]))
+            or (("NBDE settings", _settings(first[0], "base:NBDE")),))]
     # the machines that hold it together: with one of them off, others stay locked
     ringed = {s[0].name for s in servers.values() if not isinstance(s[0], unlockmod.OperatorRing)}
     weak = {}

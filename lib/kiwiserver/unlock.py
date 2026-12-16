@@ -1717,6 +1717,7 @@ def picture(fleet, roles, ms):
     servers = ring_servers(fleet, known)
     control = next((h for h in hosts.values() if "control" in (h.modules or [])), None)
     up, stuck = recmod.start_alone(fleet, hosts, servers)
+    first = recmod.passwords(fleet, hosts, servers, stuck) if stuck else []
     helpers = sorted({s[0].name for s in servers.values() if not isinstance(s[0], OperatorRing)}
                      | ({control.name} if control else set()))
     needs = {}
@@ -1779,7 +1780,9 @@ def picture(fleet, roles, ms):
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
         r["line"] = line(r)
-        r["attention"] = r["power_cut"] == "waits"
+        if r["name"] in stuck:
+            r["first"] = first          # a person unlocks those after a power cut, and this one follows
+        r["attention"] = r["power_cut"] == "waits" and not r.get("first")
     return rows
 
 
@@ -1824,10 +1827,17 @@ def summary(rows):
     for a person by its settings or starts empty in memory (the owner, 12 Dec 2026)."""
     def names(xs):
         return _either(xs, "and"), "s" if len(xs) == 1 else ""
-    stuck = [r["name"] for r in rows if r.get("power_cut") == "waits"]
-    you = [r["name"] for r in rows if r.get("power_cut") == "you"]
+    first = next((r["first"] for r in rows if r.get("first")), [])
+    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first]
+    if not follow:              # (nobody comes up after them: each is said as it is)
+        first = []
+    stuck = [r["name"] for r in rows if r.get("power_cut") == "waits" and r["name"] not in first + follow]
+    you = [r["name"] for r in rows if r.get("power_cut") == "you" and r["name"] not in first + follow]
     empty = [r for r in rows if r.get("power_cut") == "empty"]
     said = []
+    if first:
+        said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
+            "; %s unlock%s by %s then" % (names(follow) + ("itself" if len(follow) == 1 else "themselves",)) if follow else "")))
     if stuck:
         said.append("%s wait%s for you: no machine that could unlock %s is up" % (names(stuck) + ("it" if len(stuck) == 1 else "them",)))
     if you:

@@ -164,14 +164,19 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 | *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
 | *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
 | A service does not open | is this device on the VPN? *Devices* shows when it was last connected |
-| A machine at home waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins |
+| A machine at home waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines unlock by themselves then; *NBDE* says which one needs it |
 
 More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.
 
 ## What was tried
 
-On 15 December 2026, on virtual machines, with the released starter stick of 2.366.0: the first network from empty disks,
-answered the way Kiwi answers, until *Recovery* said that there are no gaps; it took 17 minutes. The backup at the outside
-provider came back unchanged, and the master came back by itself after a restart. Then a second machine at home and a
-machine at another place, both adopted as they ran Debian, each with the first machine's backups. Not yet tried from
-start to end: this guide on real hardware.
+On 15 and 16 December 2026, on virtual machines, with the starter stick and the program as of 2.373.0:
+
+- **The first network** from empty disks, answered the way Kiwi answers, in 17 minutes: every service opens from the phone, and the
+  backup at the outside provider is up to date.
+- **The second machine at home** from a starter stick: it unlocks the first one at boot, the first one unlocks it, and either of them the
+  master. The first one and the master restarted without a person, the master also while the first machine was off.
+- **The machine at another place**, adopted as it ran Debian, with the first machine's backups on it.
+- **The first machine lost** and replaced by another one: the network and a file in Nextcloud came back from the copies.
+
+Not tried: this guide on real hardware, and a power cut that stops both machines at home.

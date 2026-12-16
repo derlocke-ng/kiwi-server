@@ -7,6 +7,9 @@
 - **A removed machine's Tang servers go with it.** The machines it unlocked kept naming it ("Unlocked by nobody"), and no disk could be
   bound any more. They keep the Tang servers that are left; one that has none left is named, since it waits for its LUKS password again.
 - **A machine whose adoption from the starter stick failed offers *Adopt it again*.** Its card said to make install media.
+- **After a power cut: which machine waits for its LUKS password, and which follow.** NBDE and Recovery named two machines at home that
+  unlock each other as a fault ("no machine that could unlock them is up"), and a network with one machine at home got two gaps in
+  Recovery that nobody could close. They say now whose password is enough and who unlocks by themselves then.
 
 ## 2.373.0 — the Tang server at home unlocks the master, a second one the first machine
 

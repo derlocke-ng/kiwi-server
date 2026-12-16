@@ -441,7 +441,8 @@ def unlock_checks(fleet, hosts, fleet_arg):
                               % (names(missing), h.name),
                               "Give a machine the tang app with that Tang server, or take the Tang server out of its NBDE settings.",
                               (("NBDE settings", _settings(h.name, "base:NBDE")),)))
-        elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines]:
+        elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines
+                           and unlockmod._site(x) in {unlockmod._site(fleet.hosts[m]) for m in machines}]:
             # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine at home)
             out.append(_check(cid, None, "If %s is lost, %s waits for its LUKS password at its next start."
                               % (" or ".join(weak), h.name),

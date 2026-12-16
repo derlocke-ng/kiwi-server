@@ -26132,6 +26132,9 @@ class TestRecovery(Base):
         self.assertIsNone(checks["unlock:papaya"]["ok"])
         self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
         self.assertIn("One more machine at home", checks["unlock:papaya"]["fix"])
+        far = {"network": {"address": "192.168.2.31/24", "site": "friend"}, "role": "node",
+               "node": {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"]}}
+        self.assertIsNone(self.report(self.network(quince=far))[1]["unlock:papaya"]["ok"])      # (one at another place is not at home)
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node", "node": dict(node, modules=["vpn-client", "reverse-proxy"])})
         _r, checks = self.report(f)

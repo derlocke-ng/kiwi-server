@@ -645,7 +645,7 @@ admin account. The note says how a person gets in.
 
 The command prints the passwords on the screen. The control page and
 Kiwi Server show the same list and keep a password hidden until you ask for
-it: see [The control node](control.md#logins) and
+it: see [The control node](control-reference.md#logins) and
 [Kiwi Server](gui.md#a-machine).
 
 <a id="peoples-computers"></a>

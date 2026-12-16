@@ -342,7 +342,7 @@ class TestSteps(WebBase):
             self.assertEqual(self.c.not_taken_in(), {"sorbet"})         # it worked the second time
 
     def test_the_docs_name_the_route(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "control.md"), encoding="utf-8") as fh:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "control-reference.md"), encoding="utf-8") as fh:
             self.assertIn("| `GET /api/steps` |", fh.read())
 
 

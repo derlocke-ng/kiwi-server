@@ -3,7 +3,7 @@ makes per network (`secrets move-pq`, the control page's Controllers, the app's 
 a new key, the copy key comes from the new recovery key, other computers join again, and a failure on the
 way leaves the old store as it was; a move cut off by a crash is finished or undone at the next open; a
 computer that asks the control node and gets no answer keeps both keys until the node says how it ended
-(docs/security.md, docs/control.md)."""
+(docs/security.md, docs/control-reference.md)."""
 import contextlib
 import fcntl
 import hashlib

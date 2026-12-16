@@ -1,90 +1,51 @@
 # Using your network
 
-Your machines run. This page is about the days after: getting your own devices
-onto the network, opening its services, and keeping it well.
+Your machines run. These are the things you do from then on.
 
-## Get a device onto the network
+## Put your devices on the network
 
-The services of your network open by their web address (`cloud.papaya.home`)
-and only from a device that is on the network. There are three ways onto it.
-
-**Your controller, the computer you run Kiwi Server on.** A controller is a
-computer or phone that may manage the network: with Kiwi Server, the desktop
-app, or with Kiwi, the Android app. In Kiwi Server: the Devices area,
-*Connect…* (Home offers *Connect* when the controller is not on the network).
-In a terminal:
-
-```bash
-kiwi-server connect ~/kiwi/fleet.yaml
-```
-
-The controller is put on the VPN as a device of its own, with a connection
-that carries only your network. Everything else on it stays as it is.
-[This controller on the VPN](network.md#this-controller-on-the-vpn) says
-what it changes.
-
-**A phone, a tablet, another laptop.** On the VPN these are devices: each has a
-WireGuard config only. On an Android phone, Kiwi carries the phone's VPN: it
-makes the phone's WireGuard key and fetches its config from the control node.
-In Kiwi Server and on the control page: *Add smartphone or PC*
-([control.md](control.md#add-smartphone-or-pc)). In a terminal:
-
-```bash
-kiwi-server enroll ~/kiwi/fleet.yaml phone --qr
-```
-
-Scan the QR code in Kiwi on the phone (*More*, *VPN*, *Scan a device's QR code*), or
-with the WireGuard app on a device without Kiwi. To show the QR code again later, or
-to save it as an image, while the secret store is open
-(`kiwi-server secrets unlock`, see [Security](security.md#the-secret-store)):
-
-```bash
-kiwi-server qr ~/kiwi/secrets/devices/phone.conf
-kiwi-server qr ~/kiwi/secrets/devices/phone.conf --png > phone.png
-```
-
-**Everything at home at once.** A gateway node (a node with the gateway preset)
-is your home's DNS server (Pi-hole, which also blocks ads) and VPN gateway.
-Anything at home that uses that node's address as its DNS server and as its
-default gateway is on the network without any app, and reaches the Internet
-through the VPN. Set the two addresses on each of them, or in your router's DHCP
-settings for the whole home.
+Your services open only on devices that are on your VPN. [Add a phone or PC](add-devices.md) takes a few minutes for each.
 
 ## Open a service and log in
 
-Kiwi Server shows "Open a service" at the top of a machine's page, the control
-page in its *Services* area. A click opens the service in your browser.
+On the [control page](control.md), **Services** lists everything your network offers. Click a service to open it. In Kiwi on the phone and in
+Kiwi Server it is the same.
 
-The first time, a service asks for a user name and a password. They were made
-when its app was set up:
+The first time, a service asks for a name and a password:
 
-- Kiwi Server: *Logins…* on the machine's page;
-- the control page: the "Logins" card on the machine's page, "Show password";
-- a terminal:
+| Service | Where the login comes from |
+|---|---|
+| most of them | made at setup. Press *login* beside the service, then **Show password** |
+| Immich | the first person who opens it makes the admin account |
+| Vaultwarden | everyone makes their own |
+| all, if you use [accounts](accounts.md) | each person's own account |
 
-```bash
-kiwi-server logins ~/kiwi/fleet.yaml
-```
+## Let other people in
 
-Some services have no login to show: Immich lets the first person who opens it
-make the admin account, and in Vaultwarden everyone makes their own.
+Give them a device on the VPN and, if you use accounts, an invite code: [Accounts for people](accounts.md). **Access rules** decides which
+services they may open.
 
 ## Keep it well
 
-| What | Where |
+| You want to | Do this |
 |---|---|
-| Is everything running? | Home in Kiwi Server and on the control page, `kiwi-server status` |
-| Changed a setting | *Apply* on the machine (Kiwi Server, control page), `kiwi-server apply <machine>` |
-| Newer versions of the apps | *Update network* on the control page, `kiwi-server update [machine...]` |
-| Does every name answer after an update? | The name check, `kiwi-server check`: every name of the network from the master (the services of a machine without the VPN on that machine itself), and every public name from your controller as a stranger reaches it, its certificate checked |
-| A network backup (the network's settings and keys in one encrypted file) | *Download network backup* in the Backups area, `kiwi-server network backup`; keep it away from your machines, with the recovery key |
-| Restore data | *Restore…* in Kiwi Server, *Restore* on the control page; [Backups](backups.md) |
+| know whether everything runs | look at **Home** on the control page, or let it [tell you](status-page.md#get-told-when-something-is-wrong) |
+| have newer versions | press **Update network** when Home offers it |
+| be able to bring everything back | keep the recovery key on paper, and a copy of the network backup away from your machines: **Backups**, **Download network backup** |
+| bring back a file or an app's data | [Backups](backups.md) |
+| know whether you could recover today | **Recovery** on the control page, and [Recovery](recovery.md) |
 
-The commands take the network on this computer by themselves; with several,
-name its fleet file ([Commands without the fleet file](getting-started.md#commands-without-the-fleet-file)).
+## With commands
 
-The recovery key you wrote down at the start and a network backup are what
-restore everything when the controller or the control node is lost.
+On a computer with kiwi-server, the same things are:
 
-What happens when something breaks, and whether you could restore it today:
-[Recovery](recovery.md).
+```bash
+kiwi-server status                   # is everything running?
+kiwi-server logins                   # names and passwords of the services
+kiwi-server enroll phone --qr        # a QR code for a new device
+kiwi-server update                   # newer versions
+kiwi-server network backup           # a network backup
+```
+
+With several networks on one computer, name the fleet file as well:
+[Commands without the fleet file](getting-started.md#commands-without-the-fleet-file).

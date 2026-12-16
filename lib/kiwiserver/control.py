@@ -1452,7 +1452,7 @@ class Control:
         self.arm_auto()
         return self.login(new, address)
 
-    # ---- the store moved to combined keys (store.move_pq; docs/control.md) -------------------
+    # ---- the store moved to combined keys (store.move_pq; docs/control-reference.md) -------------------
     # A choice per network, never asked for. The page shows a new recovery key first and takes it
     # only once its last 8 characters are typed back with the password; a computer asks through the
     # API with its own new key and the recovery key's public half (the node never sees that secret).

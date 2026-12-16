@@ -67,7 +67,7 @@ class TestFirstRunApi(StoreBase):
         return self.call("POST", "/api/setup", body)
 
     def closed(self):
-        """(status, error) of each setup route, as docs/control.md says them: 409 once there is no first run here."""
+        """(status, error) of each setup route, as docs/control-reference.md says them: 409 once there is no first run here."""
         _secret, public = store.keygen(False)
         said = [self.call("GET", "/api/setup"), self.setup(None, public),
                 self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"}),

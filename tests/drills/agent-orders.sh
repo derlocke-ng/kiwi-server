@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Orders for a machine's agent, end to end (docs/control.md, "Orders for a machine's agent"): from
+# Orders for a machine's agent, end to end (docs/control-reference.md, "Orders for a machine's agent"): from
 # this computer through the control node's API, to the machine's agent with the answer to its next
 # report, and what came of it back with the one after. Restarts SERVICE on MACHINE once.
 #

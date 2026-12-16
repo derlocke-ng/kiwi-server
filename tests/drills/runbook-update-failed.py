@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The runbook's update-failed on a real Fedora CoreOS or uCore machine (runbook.py, docs/control.md "The runbook"): an OS
+"""The runbook's update-failed on a real Fedora CoreOS or uCore machine (runbook.py, docs/control-reference.md "The runbook"): an OS
 image in which an app does not run. The machine goes back to the image before by itself, and OS updates wait.
 
     tests/drills/runbook-update-failed.py CONTAINER PACKAGE -- ssh … core@MACHINE

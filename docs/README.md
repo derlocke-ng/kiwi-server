@@ -20,9 +20,12 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 
 | Page | What it covers |
 |---|---|
-| [Using your network](using.md) | your devices onto the VPN, opening an app, logins, keeping it well |
+| [Using your network](using.md) | opening a service, logins, keeping it well |
+| [Add a phone or PC](add-devices.md) | your devices onto the VPN, a lost one off it |
+| [Accounts for people](accounts.md) | one login for every service, inviting people, when someone leaves |
 | [Apps](apps.md) | every app a machine can run |
-| [The control node](control.md) | the control page in your browser |
+| [Status page and notifications](status-page.md) | whether everything works, and who is told when it does not |
+| [The control page](control.md) | look after your network in the browser |
 | [Kiwi Server](gui.md) | the desktop app |
 
 ## Machines and network
@@ -53,7 +56,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 
 ## For developers
 
-[Development](development.md), [testing on real hardware](testing-hardware.md), the [roadmap](ROADMAP.md) and the
+[The control node in detail](control-reference.md) with its API, [development](development.md), [testing on real hardware](testing-hardware.md), the [roadmap](ROADMAP.md) and the
 [design papers](design/README.md). You need none of them to use kiwi-server, and kiwi-network.eu does not show them.
 
 The source of these pages is the `docs/` folder of

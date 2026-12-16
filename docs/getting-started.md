@@ -70,7 +70,10 @@ with a network cable, it does this by itself:
 - A machine alone at home is unlocked with its LUKS password typed at its
   screen after a reboot (*LUKS password* among the machine's logins: *Logins…*
   in Kiwi Server, the *Services* tab on the control page; write it down). So it
-  never reboots by itself for updates; they start when you reboot it.
+  never reboots by itself for updates; they start when you reboot it. With *SSH in
+  the initramfs* on, in the machine's settings, Kiwi on a phone in the same network
+  sends the password, and nobody has to stand at its screen. It holds from the
+  machine's next reboot on.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take
   the starter stick out.

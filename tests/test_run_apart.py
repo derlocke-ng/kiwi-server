@@ -1,0 +1,110 @@
+"""A long script as a unit of its own on the machine (remote.run_apart, backlog 69): it goes on when the connection it was
+asked over goes away, and is followed again from where its output stopped."""
+import contextlib
+import io
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import remote  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+# the machine: ssh runs its last argument here. The Nth connection that follows is cut after $NET/cut seconds
+SSH = r'''#!/bin/bash
+cmd=${@: -1}; echo "${@: -2:1}" >> "$NET/asked"
+case "$cmd" in
+    *kiwi-unit-end*)
+        [ -e "$NET/cut" ] || exec bash -c "$cmd"
+        s=$(cat "$NET/cut"); rm -f "$NET/cut"; timeout "$s" bash -c "$cmd"; exit 255 ;;
+    *) [ ! -e "$NET/refuse" ] && exec bash -c "$cmd"; echo "Connection refused" >&2; exit 255 ;;
+esac
+'''
+SUDO = '#!/bin/bash\nexec "$@"\n'
+# systemd-run: the unit in the background, its pid in a file; systemctl answers from there
+SYSTEMD_RUN = r'''#!/bin/bash
+for a in "$@"; do case $a in --unit=*) u=${a#--unit=} ;; esac; done
+# (a parent of its own that waits for it, as systemd does: in a container nobody else takes a finished process away, and
+# `tail --pid` would go on waiting for it)
+setsid bash -c 'f=$1; shift; "$@" & echo $! > "$f.new"; mv "$f.new" "$f"; wait' sh "$NET/$u.pid" "${@: -3}" >/dev/null 2>&1 < /dev/null &
+for _ in $(seq 100); do [ -s "$NET/$u.pid" ] && exit 0; sleep .02; done
+exit 1
+'''
+SYSTEMCTL = r'''#!/bin/bash
+u=${@: -1}; u=${u%.service}; p=$(cat "$NET/$u.pid" 2>/dev/null)
+alive() { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+case $1 in show) alive && echo "$p" || echo 0 ;; is-active) alive ;; esac
+'''
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("setsid") and shutil.which("timeout"), "bash, setsid and timeout needed")
+class TestRunApart(unittest.TestCase):
+    def setUp(self):
+        self.net = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.net, True)
+        bin_ = os.path.join(self.net, "bin")
+        os.makedirs(bin_)
+        for name, text in (("ssh", SSH), ("sudo", SUDO), ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL)):
+            with open(os.path.join(bin_, name), "w") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        for p in (mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"], "NET": self.net, "KIWI_SSH_REUSE": "0"}),
+                  mock.patch.object(remote, "UNITS", os.path.join(self.net, "units"))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def put(self, name, text=""):
+        with open(os.path.join(self.net, name), "w") as fh:
+            fh.write(text)
+
+    def go(self, script, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = remote.run_apart("core@m", script, pause=0.05, **kw)
+        return got, out.getvalue().split("\n")[:-1]
+
+    def test_its_lines_and_its_exit(self):
+        self.assertEqual(self.go("echo one; echo; echo two >&2; exit 3"), ((3, "core@m"), ["one", "", "two"]))
+        self.assertEqual(self.go("printf 'no newline'", prefix="m"), ((0, "core@m"), ["m | no newline"]))
+
+    def test_the_connection_goes_and_it_goes_on(self):
+        """Every line once, in order, and the target that answers now comes back."""
+        self.put("cut", "0.6")
+        script = "for i in 1 2 3 4 5 6; do echo line $i; sleep .25; done; touch %s/through; exit 76" % self.net
+        (rc, tgt), lines = self.go(script, again=lambda: "core@elsewhere")
+        self.assertEqual((rc, tgt), (76, "core@elsewhere"))
+        self.assertTrue(os.path.exists(os.path.join(self.net, "through")))
+        said = [x for x in lines if x.startswith("line")]
+        self.assertEqual(said, ["line %d" % i for i in range(1, 7)])
+        self.assertEqual(len([x for x in lines if "the connection went away" in x]), 1)
+
+    def test_a_machine_that_restarted_meanwhile(self):
+        self.put("cut", "0.4")
+
+        def gone():
+            shutil.rmtree(os.path.join(self.net, "units"), True)
+            for f in os.listdir(self.net):
+                if f.endswith(".pid"):
+                    os.unlink(os.path.join(self.net, f))
+        with self.assertRaises(KiwiError) as e:
+            self.go("echo a; sleep 3", again=gone)
+        self.assertIn("restarted before it was through", str(e.exception))
+
+    def test_one_that_stays_away(self):
+        self.put("cut", "0.2")
+        t = iter(range(0, 100000, 600))
+        with mock.patch.object(remote, "FOLLOW_UNIT", "exit 255 # %(dir)s %(id)s %(end)s %(line)d kiwi-unit-end"), self.assertRaises(KiwiError) as e:
+            self.go("sleep 1", clock=lambda: next(t))
+        self.assertIn("has not answered for 15 minutes; what it does goes on there", str(e.exception))
+
+    def test_it_cannot_be_started(self):
+        self.put("refuse")
+        with self.assertRaises(KiwiError):
+            self.go("echo never")
+
+
+if __name__ == "__main__":
+    unittest.main()

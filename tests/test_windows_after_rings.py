@@ -355,7 +355,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         root = os.path.join(self.tmp, "coreos")
         path = "/etc/zincati/config.d/55-updates-strategy.toml"
         self.put(root, path)
-        h, text = self.script("coreos")
+        h, text = self.script("coreos", moved=False, updates={"time": "05:30"})
         self.assertEqual(self.step(text, root).splitlines(),
                          ["say its maintenance window as the network sets it now: 55-updates-strategy.toml",
                           "systemctl try-restart zincati.service"])
@@ -613,6 +613,45 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         _h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
         self.assertIn("KS_WINDOW_UPDATES=''", zincati)
         self.assertEqual(self.os_step(zincati, root), [])
+
+    def test_coreos_with_tang_servers_reboots_the_guarded_way(self):
+        """Backlog 70: Zincati asks nobody whether the Tang servers answer that open the disk again. A Fedora CoreOS with
+        some takes uCore's way: rpm-ostree stages, the window's own timer reboots, with its guards."""
+        timer, service = "/etc/systemd/system/kiwi-staged-reboot.timer", "/etc/systemd/system/kiwi-staged-reboot.service"
+        h, text = self.script("coreos")
+        self.assertTrue(coreos.stages(h))
+        root = os.path.join(self.tmp, "coreos-rings")
+        self.put(root, coreos.ZINCATI_WINDOW)                       # installed before it had Tang servers: under Zincati
+        for d in ("/var/lib/kiwi-server", "/etc/systemd/system"):
+            os.makedirs(root + d)
+        said = self.step(text, root)
+        self.assertIn("staged-reboot.sh", said)
+        self.assertIn("OnCalendar=Sun *-*-* 05:30:00", self.read(root, timer))
+        self.assertIn(coreos.STAGED_REBOOT_SCRIPT, self.read(root, service))
+        self.assertEqual(self.read(root, coreos.STAGED_REBOOT_SCRIPT), targets.window_restart_sh(h))
+        self.assertIn("\nKS_WINDOW_TIMER='kiwi-staged-reboot.timer'\nKS_WINDOW_ON='1'\n", text)
+        self.assertEqual(self.step(text, os.path.join(self.tmp, "another-way")), "")        # not Kiwi's: nothing is made
+        # Zincati goes, rpm-ostree stages from now on; a second run finds it so
+        t = "/usr/lib/systemd/system/rpm-ostreed-automatic.timer"
+        self.put(root, t)
+        self.put(root, coreos.RPM_OSTREED, "[Daemon]\n#AutomaticUpdatePolicy=none\n#IdleExitTimeout=60\n")
+        did = self.os_step(text, root, enabled=True)
+        self.assertIn("systemctl disable --now zincati.service", did)
+        self.assertEqual(self.read(root, coreos.RPM_OSTREED), "[Daemon]\nAutomaticUpdatePolicy=stage\n#IdleExitTimeout=60\n")
+        did = self.os_step(text, root, enabled=False)
+        self.assertNotIn("systemctl disable --now zincati.service", did)
+        self.assertIn("systemctl enable --now rpm-ostreed-automatic.timer", did)
+        # a new install has it from the start
+        bu = coreos.build_butane(h, "")
+        units = {u["name"]: u.get("enabled") for u in bu["systemd"]["units"]}
+        self.assertEqual((units["zincati.service"], units["rpm-ostreed-automatic.timer"], units["kiwi-staged-reboot.timer"]), (False, True, True))
+        paths = [f["path"] for f in bu["storage"]["files"]]
+        self.assertIn(coreos.RPM_OSTREED, paths)
+        self.assertNotIn(coreos.ZINCATI_WINDOW, paths)
+        # without Tang servers: Zincati, as before
+        h, text = self.script("coreos", moved=False)
+        self.assertFalse(coreos.stages(h))
+        self.assertEqual([u for u in coreos.build_butane(h, "")["systemd"]["units"] if u["name"] == "zincati.service"], [])
 
 
 @unittest.skipUnless(shutil.which("awk") and shutil.which("sh"), "awk or sh missing")

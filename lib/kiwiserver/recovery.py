@@ -187,7 +187,30 @@ def copy_check(fleet, state, applied, fleet_arg, now):
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
         return _check("copy", False, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
-    return _check("copy", True, "The network backup was stored %s ago, %s." % (age(now - newest), where), fix)
+    fetch = fetch_from(fleet, state)
+    from . import copylogin
+    alone = any("control" in (h.modules or []) for h in fleet.hosts.values()) and not copylogin.read(fleet.resolve_path("secrets"))
+    return _check("copy", True, "The network backup was stored %s ago, %s.%s" % (
+        age(now - newest), where, " A new machine can fetch it from %s (%s)." % fetch if fetch else
+        " Log in to the control page once with its password: from then on a new machine can fetch it itself." if alone else ""), fix)
+
+
+def fetch_from(fleet, state):
+    """(machine, address) a new machine can fetch the network backup from when the control node is lost (copylogin.py): a
+    master first, which answers from everywhere. None: no machine lets it in yet."""
+    from . import copylogin
+    kept = ((state.get("copy") or {}).get("hosts") or {})
+    found = []
+    for n in copylogin.ready(copylogin.read(fleet.resolve_path("secrets")), state, kept):
+        h = fleet.hosts.get(n)
+        if h is None or "control" in (h.modules or []):
+            continue
+        public = str((h.role_settings_raw.get("vpn-server") or {}).get("wg_host") or "")
+        address = public or _lan_ip(h)
+        if address:
+            port = int((h.admin or {}).get("ssh_port") or 22)
+            found.append((not public, n, address + ("" if port == 22 else ":%d" % port)))
+    return min(found)[1:] if found else None
 
 
 def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
@@ -761,7 +784,10 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]
     first = fleet.hosts.get(kept[0][1]) if kept else None
-    if first is not None and _lan_ip(first):
+    fetch = fetch_from(fleet, state)
+    if fetch:
+        back = "kiwi-server restore --fetch %s --into ~/kiwi" % fetch[1]
+    elif first is not None and _lan_ip(first):
         back = "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
     else:
         back = "kiwi-server restore <network backup>.tar --into ~/kiwi"
@@ -769,9 +795,12 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
-                "you": "Restore the network from a network backup, with the recovery key: on a new control node on its first "
-                       "page (I already have a network), or on a computer with Kiwi Server (Restore network…) "
-                       "or the command below. Then remove the lost one under Controllers and rotate the keys."
+                "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s), "
+                        "the recovery key and the control page's password. " % fetch if fetch else
+                        "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
+                        "on its page (Restore network…). ")
+                + "A computer with Kiwi Server can do it too (Restore network…). "
+                  "Then remove the lost one under Controllers and rotate the keys."
                 + (" The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
                 "how": [_how("Restore network", back, None, "restore-copy"),
                         _how("Download network backup", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy")]})

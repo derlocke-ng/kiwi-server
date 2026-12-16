@@ -51,6 +51,7 @@ pages:
   - design/ui.md: "Design: the control page, Kiwi Server and Kiwi as server management"
   - design/scale.md: "Design: many machines, and apps that move"
   - design/authority.md: "Design: one truth, permissions and policy"
+  - design/restore-from-a-machine.md: "Design: the network back from a copy a machine keeps"
   - design/runbook.md: "Design: a runbook, what happens in which case"
   - design/basics-twice.md: "Design: the network's basics twice"
   - design/no-master.md: "Design: a network without a master"

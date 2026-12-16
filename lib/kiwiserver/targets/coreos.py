@@ -139,6 +139,16 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
                     % (tries * pause // 60))
 
 
+ZINCATI_WINDOW = "/etc/zincati/config.d/55-updates-strategy.toml"
+RPM_OSTREED = "/etc/rpm-ostreed.conf"
+def stages(host):
+    """Its OS updates go uCore's way: rpm-ostree stages them, and its own timer reboots into them in its window, with the
+    guards every other machine has (the Tang servers that open its disk answer, no firmware update and no backup job
+    runs). uCore; and Fedora CoreOS whose disk opens through Tang servers (backlog 70): Zincati asks nobody whether
+    they answer, and a reboot while they do not leaves the machine waiting for its LUKS password."""
+    from .. import unlock
+    return host.target == "ucore" or (host.target == "coreos" and unlock.wanted(host))
+
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 def staged_reboot_sh(host):
     """uCore's restart in its update window (targets.window_restart_sh): into a staged deployment, or for an
@@ -268,13 +278,18 @@ def build_butane(host, role_script):
 
     # ---- updates ----------------------------------------------------------------
     u = host.updates()
-    if ucore:
+    if stages(host):
         if not u["enabled"]:
             units.append({"name": "rpm-ostreed-automatic.timer", "enabled": False})
+        if not ucore:           # (uCore's image has both already)
+            units.append({"name": "zincati.service", "enabled": False})
+            files.append(_file(RPM_OSTREED, "[Daemon]\nAutomaticUpdatePolicy=stage\n"))
+            if u["enabled"]:
+                units.append({"name": "rpm-ostreed-automatic.timer", "enabled": True})
         files.append(_file(STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), mode=0o755))
         units += staged_reboot_units(host)
     else:
-        files.append(_file("/etc/zincati/config.d/55-updates-strategy.toml", zincati_config(host)))
+        files.append(_file(ZINCATI_WINDOW, zincati_config(host)))
 
     # ---- uCore autorebase ------------------------------------------------------
     if ucore:

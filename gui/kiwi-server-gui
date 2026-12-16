@@ -5970,14 +5970,21 @@ class CopyDialog(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label=(
-            "Choose the network backup and type what opens it: your recovery key for a file named fleet-….tar, the "
-            "backup passphrase for an older fleet-….tar.enc."
+            "For a network whose control node is gone. Its other machines keep the network backup, encrypted."
             if restore else
             "One encrypted file with the network's settings and keys: for a USB stick in a drawer, or to move to "
             "another controller. It is not a backup of your files and photos; the machines back those up themselves."
             + (" Your recovery key opens it." if self.keyed else "")),
             wrap=True, xalign=0))
         g = Adw.PreferencesGroup()
+        self.source = self.machine = self.page_pw = None
+        if restore:         # (the control page's choice, and its fields)
+            self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file"]))
+            self.source.connect("notify::selected", lambda *_: self.pick())
+            g.add(self.source)
+            self.machine = Adw.EntryRow(title="Address of the machine (203.0.113.40, or 203.0.113.40:2222)")
+            self.machine.connect("changed", lambda *_: self.check())
+            g.add(self.machine)
         self.where = Adw.ActionRow(title="Network backup" if restore else "Folder", subtitle="Choose…", activatable=True)
         self.where.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
         self.where.connect("activated", lambda *_: self.choose())
@@ -5986,6 +5993,10 @@ class CopyDialog(Adw.Dialog):
         self.pw1.connect("changed", lambda *_: self.check())
         if not self.keyed:
             g.add(self.pw1)
+        if restore:
+            self.page_pw = Adw.PasswordEntryRow(title="Control page password, as it was last")
+            self.page_pw.connect("changed", lambda *_: self.check())
+            g.add(self.page_pw)
         self.pw2 = None
         if not restore and not self.keyed:
             self.pw2 = Adw.PasswordEntryRow(title="The backup passphrase again")
@@ -6002,6 +6013,20 @@ class CopyDialog(Adw.Dialog):
         self.go.connect("clicked", lambda *_: self.run())
         box.append(self.go)
         self.set_child(box)
+        if restore:
+            self.pick()
+
+    def fetches(self):
+        """Is it fetched from a machine (else: a file)?"""
+        return self.source is not None and self.source.get_selected() == 0
+
+    def pick(self):
+        there = self.fetches()
+        self.machine.set_visible(there)
+        self.page_pw.set_visible(there)
+        self.where.set_visible(not there)
+        self.pw1.set_title("Recovery key" if there else "Recovery key or backup passphrase")
+        self.check()
 
     def choose(self):
         dlg = Gtk.FileDialog(title="Network backup" if self.restore else "Where to put the network backup")
@@ -6024,6 +6049,9 @@ class CopyDialog(Adw.Dialog):
             self.go.set_sensitive(bool(self.file))
             return
         a = self.pw1.get_text()
+        if self.fetches():
+            self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and self.page_pw.get_text()))
+            return
         same = self.pw2 is None or a == self.pw2.get_text()
         self.go.set_sensitive(bool(self.file) and len(a) >= (1 if self.restore else 8) and same)
 
@@ -6038,13 +6066,16 @@ class CopyDialog(Adw.Dialog):
             into, n = os.path.expanduser("~/kiwi"), 2
             while os.path.exists(into) and os.listdir(into):
                 into, n = os.path.expanduser("~/kiwi-%d" % n), n + 1
-            args = ["restore", self.file, "--into", into] + (["--unsigned"] if getattr(self, "unsigned", False) else [])
+            args = (["restore", "--fetch", self.machine.get_text().strip(), "--into", into] if self.fetches()
+                    else ["restore", self.file, "--into", into] + (["--unsigned"] if getattr(self, "unsigned", False) else []))
         else:
             into, args = self.file, ["backup", win.doc.path, "--local", self.file]
 
+        typed = "%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else None      # (on its stdin, kept nowhere)
+
         def work():
-            if self.keyed:
-                rc, o, e = run_cli(win.cli, args, timeout=600)
+            if self.keyed or typed is not None:
+                rc, o, e = run_cli(win.cli, args, timeout=600, input=typed)
                 out = split_names(o + e, getattr(e, "names", ()))
             else:
                 rc, out = with_passphrase(win.cli, args, pw)
@@ -12083,7 +12114,7 @@ class Window(Adw.ApplicationWindow):
             g.set_description("No Compose project on this machine")
         for s in f["services"]:
             kind = "ok" if s.get("asleep") else "bad" if not s["running"] else {"unhealthy": "warn", "starting": "warn"}.get(s["health"], "ok")
-            word = "asleep" if s.get("asleep") else "stopped" if not s["running"] else s["health"] or "running"
+            word = "off" if s.get("state") == "switched-off" else "asleep" if s.get("asleep") else "stopped" if not s["running"] else s["health"] or "running"
             row = plain_row(s["name"], s["status"] or s["state"], tooltip_text=s["image"] or None)
             row.add_prefix(dot(kind))
             row.add_suffix(pill(word, kind if kind != "ok" else "dim"))

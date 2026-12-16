@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Automated unlocking off for a machine with one Tang server** (NBDE): a machine whose only Tang server serves no other machine has its
+  switch now, without a setting. Off: that Tang server is stopped at once, and the machine waits for you after a restart
+  (*Unlock disk*, also in Kiwi). *Unlock window* lets it unlock itself for five minutes. A Tang server switched off no longer
+  counts as down (kiwi-stack 0.9.69).
+- **A lost first machine comes back without a file** (backlog 73): on a new machine, *Restore network…* takes the address of any other
+  machine of the network, the recovery key and the control page's password, and fetches the newest network backup
+  itself. Before, it asked for a file that lay on a machine nobody could log in to any more. Without the password the
+  recovery key alone opens no door; *From a file* stays. Machines learn it with the first network backup after the next
+  login to the control page. In a terminal: `kiwi-server restore --fetch ADDRESS`.
+- **An apply outlives its connection** (backlog 69): it runs as a unit of its own on the machine. When it restarts the VPN it was asked
+  over, or the line drops, it goes on, and the one who asked finds it again and shows the rest. Before, the role
+  stopped at its next line of output, wherever it was.
+- **Fedora CoreOS reboots for updates only while its Tang servers answer** (backlog 70), as every other machine does: with Tang
+  servers its updates are staged by rpm-ostree and started by its maintenance window's own timer, not by Zincati.
+- A Fedora CoreOS or uCore machine that stood alone first and got its Tang servers later reboots in its maintenance window
+  again. It kept the mark "opens with its LUKS password only", and its OS updates waited for a person for good.
+- **The LUKS password over SSH on Fedora CoreOS and uCore** (backlog 71): with *SSH in the initramfs* on, Kiwi and *Unlock disk* send it
+  to a machine that waits at boot, as they do on Debian. It had to be typed at the machine's screen, the one machine
+  at home most of all.
+
 ## 2.369.0 — no settings lost after an update, Compliance one law at a time
 
 - **No change of the network's settings is lost any more when the control node's machine restarts.** Since 2.342.0 the open secret

@@ -785,6 +785,23 @@ class Control:
             util.warn("restore: the network is back, but %s" % e)
         return recovery, session
 
+    def restore_from(self, code, password, machine, key, address="?"):
+        """restore_run with the network backup one of the network's machines keeps (copylogin.py): `machine` is its
+        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps."""
+        from . import copylogin
+        if not self.fresh():
+            raise KiwiError("this machine has a network already")
+        if not self.setup_code_ok(code, address):
+            raise KiwiError("that is not the setup code")
+        try:
+            archive = copylogin.fetch(machine, key, password)
+        except KiwiError as e:
+            if util.named(e, "copy-login-refused", "does not let this recovery key"):      # guesses wait as a password's do
+                self.failures.setdefault(address, []).append(self.clock())
+                self.audit("admin", "a network backup was not fetched from %s: refused there" % machine, address=address)
+            raise
+        return self.restore_run(code, password, archive, key, address)
+
     def _restore_copy(self, archive, recovery, password, address, unsigned):
         """restore_run for a copy with its secret store, opened with the recovery key. The names left out."""
         from . import backup as backupmod
@@ -1114,7 +1131,16 @@ class Control:
                         self._age[name] = util.sha256_file(path + ".age")
                         os.makedirs(self.dir, mode=0o700, exist_ok=True)
                         shutil.copyfile(path + ".age", os.path.join(self.dir, name + ".age.before-2.369"))
-            self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
+            if self._pushed():
+                # a controller pushed since, and its version is taken in: what was changed here and never saved is kept too
+                # (kiwi2, 16 Dec 2026: one setting was only in memory)
+                for name in self._saved:
+                    util.write_bytes(os.path.join(self.dir, name + ".age.unsaved-2.369"),
+                                     storemod.encrypt_bytes(self.store.recipients, util.read_bytes(self._fleet_file(name))), 0o600)
+                self.audit("control", "a controller's network data is taken in; what was changed on this page before and never saved is kept "
+                                      "beside it (control/fleet.yaml.age.unsaved-2.369): look whether a setting is missing")
+            else:
+                self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
         if self._pushed():
             self.reload_if_pushed()
         else:
@@ -1330,11 +1356,28 @@ class Control:
             self.store.remove("control")
         self.store.add("control", public)
         util.write_text(self.salt_file, salt + "\n", 0o600)
+        self._note_copy_login(password)
 
     def _password_key(self, password, salt=None):
         """The age key a password makes with the salt: of the store's kind, so that age takes it."""
         salt = salt or util.read_text(self.salt_file).strip()
         return storemod.password_identity(password.strip(), salt, pq=self.store.pq())
+
+    def _note_copy_login(self, password):
+        """The key with which a new machine fetches the network backup comes from the recovery key and this password
+        (copylogin.py), and only here is the password known. Its public half is noted; the next network backup, made
+        soon when it is another than before (copy_tick), puts it on the machines. Never in the way of a login."""
+        from . import copylogin
+        try:
+            key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
+        except OSError:
+            return              # (a store from before 2.170.0: its network backups have no signature either)
+        try:
+            if copylogin.note(self.store.link, copylogin.pair(key, password)[1]):
+                self.store.sync()
+                self._copy_tried = -1e12
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("the key for fetching the network backup was not made: %s" % e)
 
     def change_password(self, old, new, user="admin"):
         """A new password for the page. The old one's key leaves the store: it opens nothing
@@ -1815,13 +1858,15 @@ class Control:
         """A network backup once a day, to where the network keeps them (the "backup" job, as the page's button): a
         Save that reaches the machines through their pieces makes none, and the newest copy is what a lost control
         node comes back from (recovery audit, 9 Dec 2026). None when one is not due; else the job."""
-        from . import fleetstate
+        from . import copylogin, fleetstate
         if self.locked() or os.environ.get("KIWI_NO_DAILY_COPY"):
             return None
         now = self.clock() if now is None else now
-        made = ((fleetstate.read(self.fleet_dir) or {}).get("copy") or {}).get("hosts") or {}
+        state = fleetstate.read(self.fleet_dir) or {}
+        made = (state.get("copy") or {}).get("hosts") or {}
         newest = max([int(t) for t in made.values() if isinstance(t, (int, float))] or [0])
-        if now - newest < self.COPY_EVERY or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
+        # also sooner: another password on the page, and the machines let in the key of the one before (copylogin.py)
+        if (now - newest < self.COPY_EVERY and not copylogin.waits(copylogin.read(self.store.link), state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
             return None
         self._copy_tried = now
         try:
@@ -2037,6 +2082,7 @@ class Control:
             return None
         self._identity = identity
         self._held_closed = False
+        self._note_copy_login(password)
         self.audit(who, "login", address=address)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return self._token("admin", int(now))
@@ -2045,6 +2091,11 @@ class Control:
         """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
         login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
         if not self.locked():
+            try:            # open already: nothing depends on the password, but the right one is worth a note (copylogin.py)
+                if password and storemod.public_of(self._password_key(password)) == self._control_key():
+                    self._note_copy_login(password)
+            except (KiwiError, OSError):
+                pass
             return True
         return self.login(password, address, who=who) is not None
 

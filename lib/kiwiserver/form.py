@@ -156,7 +156,8 @@ BASE_GROUPS = [
         dict(path=("unlock", "via"), type="map", label="Tang URLs", default={},
              help="One line per Tang server that is not on its LAN, like away=http://10.8.0.1:7501 (a machine at another site)"),
         dict(path=("unlock", "ssh"), type="bool", label="SSH in the initramfs", default=False,
-             help="An SSH server while it waits at boot, so that Unlock disk can unlock it"),
+             help="An SSH server while it waits at boot, so that Unlock disk, or Kiwi on a phone, can send its LUKS password. "
+                  "Fedora CoreOS and uCore have it from their next reboot on"),
         dict(path=("unlock", "ssh_from"), type="list", label="…only from", default=[],
              help="Addresses or networks, space separated. CoreOS only: Debian's SSH server at boot has no such limit"),
         dict(path=("unlock", "control"), type="list", label="Tang servers for the secret store", default=[],

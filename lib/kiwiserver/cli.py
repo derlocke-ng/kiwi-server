@@ -1799,7 +1799,7 @@ def cmd_list(args):
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
-                     "opens": unlock._way(h), "unlock_ssh": bool(h.cfg["unlock"].get("ssh")) and unlock.debian_like(h),
+                     "opens": unlock._way(h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.current_key(h)),
                      "vpn_ip": mesh_ip,
@@ -4790,6 +4790,7 @@ def cmd_apply(args):
     book = threading.Lock()         # the fleet's own files: one machine's bookkeeping at a time
 
     def one(h, prefix):
+        from . import rings as ringsmod
         if getattr(args, "new_host_key", False) and args.ssh:
             adoptmod.forget_host_key(args.ssh)      # installed anew: the key it showed before is not its key
         tgt = remote.reach(h, args.ssh)
@@ -4832,7 +4833,6 @@ def cmd_apply(args):
                     one_time_places(fleet, h, tgt)
                 wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
                 if "tang" in (h.modules or []):
-                    from . import rings as ringsmod
                     ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
                 try:                            # its History: who applied what (kiwi-server history)
                     remote.run(tgt, "logger -t kiwi-role %s" % shlex.quote("applied: kiwi-server %s, from %s" % (
@@ -4893,7 +4893,9 @@ def cmd_apply(args):
                     ram_t.kept_now(fleet, h.name)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
-                if unlock.wanted(h):
+                if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
+                    util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
                     except KiwiError as e:
@@ -4906,6 +4908,11 @@ def cmd_apply(args):
                             unlock.drop_standin(h, tgt)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
+                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine at home most of all
+                    try:
+                        unlock.boot_ssh(h, tgt)
+                    except KiwiError as e:
+                        util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
                 follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
@@ -4934,19 +4941,25 @@ def cmd_apply(args):
             only = not update and stack_only(fleet, h.name, script)
             util.say("%s: applying%s (the output below is the machine's)" % (h.name, ": only its stack changed" if only else ""))
             times = "KS_TIMES=1 " if os.environ.get("KIWI_APPLY_TIMES") == "1" else ""     # each step of the role with its time
-            rc = remote.run_stream(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix)
+            # a unit of its own there: an apply may restart the VPN its own connection runs through
+            def anew():
+                return remote.reach(h, args.ssh)
+            rc, tgt = remote.run_apart(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew)
             if rc == NOT_UP and update:
                 util.say("%s: newer container images into use: one may be what the container that is not up needs" % h.name)
-                remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix)
+                _rc, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew)
             if rc != 0:
                 raise KiwiError("the role script exited with %d — %s"
                                 % (rc, util.do("kiwi-role's log on its page says why", "journalctl -u kiwi-role on the machine")))
             if update:      # an apply fetches newer images; this brings them into use (only what changed restarts)
                 util.say("%s: newer container images into use" % h.name)
-                if remote.run_stream(tgt, UPDATE_IMAGES, prefix=prefix) != 0:
+                got, tgt = remote.run_apart(tgt, UPDATE_IMAGES, prefix=prefix, again=anew)
+                if got != 0:
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
-            if unlock.wanted(h):
+            if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
+                util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+            elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
@@ -4980,7 +4993,7 @@ def cmd_apply(args):
                 remote.run(tgt, unlock.INSTALL_KEY_ONLY)
             if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
                 try:
-                    unlock._initramfs_ssh(h, tgt)
+                    unlock.boot_ssh(h, tgt)
                 except KiwiError as e:
                     util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
@@ -7205,8 +7218,23 @@ def auto_backup(fleet):
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
             util.say("network backup on %s (%s)" % (h.name, name))
             recoverymod.record_copy(fleet, [h.name])
+            copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
+
+
+def copy_login(fleet, h, tgt):
+    """A machine that just got a network backup lets a new machine fetch it, with the recovery key and the control page's
+    password (copylogin.py). Every time, not only once: a machine installed anew or in RAM has forgotten it."""
+    from . import copylogin
+    public = copylogin.read(fleet.resolve_path("secrets")).get("key")
+    if not public:
+        return                      # (nobody has logged in to the control page since 2.370.0, or there is none)
+    try:
+        copylogin.install(h, tgt, public)
+        change_state(fleet, lambda state: copylogin.stored(state, h.name, public))
+    except KiwiError as e:
+        util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
 
 
 def cmd_backup(args):
@@ -7247,6 +7275,7 @@ def cmd_backup(args):
             kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
             util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
             recoverymod.record_copy(fleet, [h.name])
+            copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
         except KiwiError as e:
             if len(hosts) == 1:
                 raise
@@ -9450,7 +9479,7 @@ def cmd_unlock(args):
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         todo = [h for h in (fleet.select([args.host]) if args.host else fleet.hosts.values())
-                if unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and unlock._way(h) != "not encrypted"]
+                if unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
         failed = []
         for h in todo:
             try:
@@ -9494,7 +9523,7 @@ def cmd_unlock(args):
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
         # research of 13 Dec 2026)
-        if args.ring or not (unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and luks.current_key(h)):
+        if args.ring or not unlock.password_over_ssh(h):
             raise
         util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
@@ -9511,8 +9540,8 @@ def cmd_ring(args):
     server = servers[args.ring][0]
     who = ringsmod.users(fleet, args.ring)
     if not who:
-        raise KiwiError("the Tang server %s is no machine's own Tang server (unlock.switch): stopping it would stop others' "
-                        "automated unlocking with it" % args.ring)
+        raise KiwiError("the Tang server %s unlocks more than one machine: stopping it would stop the others' automated unlocking "
+                        "too. A machine that is switched alone has a Tang server of its own (unlock.switch)" % args.ring)
     tgt = remote.reach(server, getattr(args, "ssh", None))
     if args.state == "window":
         minutes = args.minutes or max(int((fleet.hosts[n].cfg.get("unlock") or {}).get("window") or 5) for n in who)
@@ -9609,7 +9638,7 @@ def keyring_way(st, name):
 def restore_copy(args, name, data, into):
     """A fleet with a store, from its copy: the recovery key opens it, and this computer gets
     a key of its own for the store."""
-    identity = backupmod.recovery_key(args.recovery_file, args.passphrase_file)
+    identity = getattr(args, "identity", "") or backupmod.recovery_key(args.recovery_file, args.passphrase_file)
     fleet_name, files = backupmod.restore_copy(data, identity, into, getattr(args, "unsigned", False))
     fleet_path = os.path.join(into, fleet_name)
     util.say("restored %d files from %s into %s" % (len(files), name, into))
@@ -9630,10 +9659,30 @@ def restore_copy(args, name, data, into):
     util.say("then: kiwi-server status %s" % typed_path(fleet_path))
 
 
+def fetch_secrets(recovery_file):
+    """(recovery key, the control page's password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
+    if sys.stdin.isatty():
+        import getpass
+        return backupmod.recovery_key(recovery_file, None), getpass.getpass("control page password (as it was last): ")
+    lines = sys.stdin.read().splitlines() + ["", ""]
+    if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
+        lines.insert(0, backupmod.recovery_key(recovery_file, None))
+    if not lines[0].strip() or not lines[1].strip():
+        raise KiwiError("restore --fetch needs the recovery key and the control page's password: typed, or a line each on stdin")
+    return "".join(lines[0].split()).upper(), lines[1]
+
+
 def cmd_restore(args):
-    if not args.archive and not args.ssh:
-        raise KiwiError("give a network backup file, or --ssh user@node to fetch one from a node")
-    if args.archive:
+    if not args.archive and not args.ssh and not args.fetch:
+        raise KiwiError("give a network backup file, or --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
+                        "has its SSH key)")
+    if args.fetch:
+        from . import copylogin
+        args.identity, pw = fetch_secrets(args.recovery_file)
+        data = copylogin.fetch(args.fetch, args.identity, pw)
+        name = "the network backup of %s" % args.fetch
+        util.say("fetched the newest network backup from %s" % args.fetch)
+    elif args.archive:
         name, data = os.path.basename(args.archive), util.read_bytes(args.archive)
     else:
         if args.list:
@@ -10664,6 +10713,9 @@ def build_parser():
     s = sub("restore", cmd_restore); s.add_argument("archive", nargs="?", help="a network backup file, instead of fetching one")
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
+    s.add_argument("--fetch", metavar="ADDRESS",
+                   help="fetch the newest network backup from this machine of the network, with the recovery key and the control page's "
+                        "password (203.0.113.40, or 203.0.113.40:2222 where its SSH has another port)")
     s.add_argument("--name", help="which network backup; default the newest")
     s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")

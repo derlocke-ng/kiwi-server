@@ -232,6 +232,11 @@ SyslogFacility AUTHPRIV
 CONFIG
 if ! cmp -s $d/sshd_config.new $d/sshd_config; then mv $d/sshd_config.new $d/sshd_config; changed=1; else rm $d/sshd_config.new; fi
 printf 'root:*:19000:0:99999:7:::\n' > $d/kiwi-shadow; chmod 0600 $d/kiwi-shadow
+cat > $d/kiwi-boot-unlock.new <<'UNLOCK'
+BOOT_UNLOCK_HERE
+UNLOCK
+chmod 0755 $d/kiwi-boot-unlock.new
+if ! cmp -s $d/kiwi-boot-unlock.new $d/kiwi-boot-unlock; then mv $d/kiwi-boot-unlock.new $d/kiwi-boot-unlock; changed=1; else rm $d/kiwi-boot-unlock.new; fi
 cat > $d/kiwi-sshd.conf <<'UNIT'
 [Service]
 ExecStartPre=/bin/sh -c 'grep -q ^root: /etc/shadow || cat /etc/kiwi-shadow >> /etc/shadow'
@@ -267,7 +272,9 @@ fi
 # shellcheck disable=SC2086
 rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
     ostree initramfs --enable --arg=--include --arg=$d/kiwi-shadow --arg=/etc/kiwi-shadow \
-        --arg=--include --arg=$d/kiwi-sshd.conf --arg=/etc/systemd/system/sshd.service.d/kiwi.conf $more
+        --arg=--include --arg=$d/kiwi-sshd.conf --arg=/etc/systemd/system/sshd.service.d/kiwi.conf \
+        --arg=--include --arg=$d/kiwi-boot-unlock --arg=/usr/bin/kiwi-boot-unlock \
+        --arg=--install --arg="/usr/lib/systemd/systemd-reply-password grep sed sleep" $more
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
 cut -d' ' -f1,2 $k.pub
 '''
@@ -340,7 +347,33 @@ printf '[Service]\n# a ring that does not answer is given up on after seconds, n
 # A machine without SSH in its initramfs: rpm-ostree carries the files in as they are
 # (initramfs-etc). One with it regenerates its initramfs anyway and takes them in there
 # (PREPARE_DRACUT_SSHD): rpm-ostree does not do both on one machine.
-PREPARE_DRACUT_SSHD = PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RING_TIMEOUT_FILES.strip())
+# in CoreOS's boot system: the LUKS password from stdin goes to whoever asks for it (systemd's password agents, as
+# Clevis answers them too). Once: the same password twice is no better, and systemd counts the tries
+BOOT_UNLOCK = r'''#!/bin/sh
+# kiwi-server: the disk's LUKS password, from stdin
+a=${KIWI_ASK:-/run/systemd/ask-password}; reply=${KIWI_REPLY:-/usr/lib/systemd/systemd-reply-password}
+IFS= read -r pw || [ -n "$pw" ] || { echo "no LUKS password came" >&2; exit 1; }
+given='' n=0
+while [ $n -lt 90 ]; do
+    n=$((n + 1)); asked=''
+    for f in "$a"/ask.*; do
+        [ -f "$f" ] || continue
+        grep -q '^Id=cryptsetup:' "$f" || continue
+        s=$(sed -n 's/^Socket=//p' "$f")
+        [ "$s" != "$given" ] || { asked=$s; continue; }
+        if [ -n "$given" ]; then echo "the LUKS password does not open the disk" >&2; exit 2; fi
+        echo "kiwi-unlock-given"
+        printf '%s' "$pw" | "$reply" 1 "$s" || { echo "systemd did not take the LUKS password" >&2; exit 1; }
+        given=$s asked=$s
+    done
+    if [ -n "$given" ] && [ -z "$asked" ] && [ -e "${KIWI_ROOT:-/dev/mapper/root}" ]; then echo "the disk is open"; exit 0; fi
+    sleep 1
+done
+if [ -n "$given" ]; then echo "the disk did not open within 90 s" >&2; else echo "nothing asked for a LUKS password within 90 s" >&2; fi
+exit 3'''
+GIVEN = "kiwi-unlock-given"
+PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RING_TIMEOUT_FILES.strip())
+                       .replace("BOOT_UNLOCK_HERE", BOOT_UNLOCK))
 RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + r'''
 set -- --track /etc/kiwi-curl/.curlrc --track /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
 [ -f /etc/systemd/system.conf.d/50-kiwi-watchdog.conf ] && set -- "$@" --track /etc/systemd/system.conf.d/50-kiwi-watchdog.conf
@@ -448,9 +481,10 @@ def wanted(host):
 
 
 def ssh_only(host):
-    """Encrypted, no ring, its LUKS password over SSH at boot (Debian, Armbian): its boot system's key goes on record at
+    """Encrypted, no ring, its LUKS password over SSH at boot: its boot system's key goes on record at
     every apply, as for a machine with rings (kiwi2, 13 Dec 2026: crumble-b's was from before its reinstall)."""
-    return bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and debian_like(host) and _way(host) != "not encrypted"
+    return (bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and host.target in ("debian", "armbian", "coreos", "ucore")
+            and _way(host) != "not encrypted")
 
 
 def waits_for_a_person(host):
@@ -907,7 +941,7 @@ def authorized_line(host):
         if forwards:
             options.append("port-forwarding")
             options += ['permitlisten="127.0.0.1:%d"' % forwarded_ring(host, r)[1] for r in forwards]
-        options.append('command="echo %s; sleep 900"' % _CONNECTED)
+        options.append('command="%s"' % _COREOS_COMMAND)
         allowed = host.cfg["unlock"].get("ssh_from") or []
         if allowed:
             options.append('from="%s"' % ",".join(str(a) for a in allowed))
@@ -965,21 +999,32 @@ def set_controller_key(fleet, name, public):
     return True
 
 
+# what the fleet's unlock key and a controller's may do in CoreOS's boot system: hand over the LUKS password, or wait
+_COREOS_COMMAND = "case $SSH_ORIGINAL_COMMAND in unlock) exec /usr/bin/kiwi-boot-unlock;; *) echo %s; sleep 900;; esac" % _CONNECTED
+
+
 def key_print(public):
     return hashlib.sha256(" ".join(str(public).split()[:2]).encode()).hexdigest()[:16]
 
 
-def controller_line(public):
-    """A controller's line in a Debian boot system: the command `unlock` and nothing else, never a forwarding."""
+def controller_line(public, coreos=False):
+    """A controller's line in a boot system: the command `unlock` and nothing else, never a forwarding."""
+    if coreos:
+        return 'restrict,command="%s" %s' % (_COREOS_COMMAND, " ".join(str(public).split()[:2]))
     return ('no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,'
             'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac" %s'
             % (_CONNECTED, " ".join(str(public).split()[:2])))
 
 
 def password_over_ssh(host):
-    """Does this machine's boot system take its LUKS password over SSH, and is one on record? (Debian and Armbian
-    with unlock.ssh: also one with Tang servers, for when none of them answers.)"""
-    return debian_like(host) and bool(host.cfg["unlock"].get("ssh")) and bool(luks.current_key(host))
+    """Does this machine's boot system take its LUKS password over SSH, and is one on record? (With unlock.ssh: also one
+    with Tang servers, for when none of them answers.)"""
+    return takes_password(host) and bool(luks.current_key(host))
+
+
+def takes_password(host):
+    """Its boot system has SSH, and the command that takes the password: every system with a disk of its own."""
+    return bool(host.cfg["unlock"].get("ssh")) and host.target in ("debian", "armbian", "coreos", "ucore")
 
 
 def _boot_key_of(host):
@@ -1012,7 +1057,8 @@ def kit(fleet, controller):
                          "password": luks.current_key(h),
                          "ready": bool(mine) and key_print(mine) in (installed.get(h.name) or []),
                          # its boot system's dropbear, and whether it offers a hybrid post-quantum key exchange
-                         "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name))})
+                         # (CoreOS's is OpenSSH, which prefers one)
+                         "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name)) if debian_like(h) else True})
     machines.sort(key=lambda m: m["name"])
     total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
     return {"made": int(time.time()), "sum": total, "machines": machines}
@@ -1030,6 +1076,14 @@ def initramfs_ip(host):
 
 def _known_hosts(host):
     return host.fleet.resolve_path("secrets/known_hosts.initramfs")
+
+
+def boot_ssh(host, tgt):
+    """SSH in the boot system of a machine without Tang servers (ssh_only). CoreOS brings up no network there unless its
+    boot is told to."""
+    if not debian_like(host):
+        remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode())
+    _initramfs_ssh(host, tgt)
 
 
 def _initramfs_ssh(host, tgt, servers=None):
@@ -1056,7 +1110,7 @@ def _initramfs_ssh(host, tgt, servers=None):
         lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
     util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
     # which controllers' keys its boot system has now: the kit says `ready` by it
-    if debian_like(host):
+    if takes_password(host):
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
         now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
         if got.get(host.name) != now:
@@ -1231,13 +1285,15 @@ def bind(host, tgt, servers, force=False):
     changed = _rebind(host, tgt, key, wanted_tree, force=force)
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
-    if not coreos and b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
+    # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
+    # had Tang servers; the first-use walk, 16 December 2026)
+    if b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
     if forwarded(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
-        remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer zincati.service 2>/dev/null || true")
+        remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
     remote.run(tgt, INSTALL_RINGS_ANSWER, RINGS_ANSWER.encode())
     leash = leash_script(host, wanted_tree)
@@ -1475,8 +1531,8 @@ def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60)
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
     on stdin without a line end: Debian passes stdin to cryptsetup as it is."""
-    if not debian_like(host):
-        raise KiwiError("%s: typing the LUKS password over SSH is built for Debian; on %s use the console" % (host.name, host.target))
+    if not takes_password(host):
+        raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
@@ -1491,6 +1547,10 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if _key_not_on_record(r):
                 r = _as_new_installation(host, a, sshport, runner)
             if r.returncode == 0:
+                util.say("%s: the disk is open; the machine goes on booting" % host.name)
+                return True
+            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b"") and _goes_away(a, sshport, clock, sleep):
+                # CoreOS: it handed over to the system, and took the session with it, before the last word came
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
@@ -1577,7 +1637,7 @@ def picture(fleet, roles, ms):
     """Who opens whom, one row per machine: {name, way, threshold, rings: [{ring, server, path}],
     openers, needs, power_cut}. The same rows for the CLI, the page and the apps. Reads the
     fleet only; asks no machine."""
-    from . import recovery as recmod, roles as rolesmod
+    from . import recovery as recmod, rings as ringsmod, roles as rolesmod
     hosts = {h.name: h for h in fleet.hosts.values() if h.role in roles}
 
     def resolve(x):
@@ -1629,8 +1689,10 @@ def picture(fleet, roles, ms):
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
                           else "operator", "path": path})
-        sw = switch_ring(h)
+        sw = ringsmod.own(fleet, h)
         sw_server = servers.get(sw, (None, 0))[0] if sw else None
+        if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
+            sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
         sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
         way, auto = _way(h), wanted(h) and (not sw or sw_on)
         # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
@@ -1783,6 +1845,6 @@ def authorized_lines(host, servers=None):
     lines = [authorized_line(host)]
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
-    if debian_like(host):           # each controller phone's own key: the command `unlock` only (the unlock kit)
-        lines += [controller_line(k) for _n, k in sorted(controller_keys(host.fleet).items())]
+    # each controller phone's own key: the command `unlock` only (the unlock kit)
+    lines += [controller_line(k, coreos=not debian_like(host)) for _n, k in sorted(controller_keys(host.fleet).items())]
     return lines

@@ -387,7 +387,19 @@ kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
 
 A network backup is the network's settings and keys as one encrypted file. The same first
 page has a second way in, for a network that exists already and whose controller or control
-node is gone: **Restore network…**, above the questions. It asks for five things:
+node is gone: **Restore network…**, above the questions. It fetches the newest network backup
+from one of the network's other machines, and asks for four things:
+
+| Field | What to give |
+|---|---|
+| Address of one of its machines | the rented server's, for example; `203.0.113.40:2222` where its SSH has another port than 22 |
+| Recovery key | the one shown when the network was made; it starts with `AGE-SECRET-KEY-` |
+| Control page password | as it was last; it stays the password |
+| Setup code | from `podman logs kn-control`, as for a new network |
+
+How a machine knows that it may hand it over: [The controller or control node is
+gone](recovery.md). Without that password, or when no machine can be reached, **From a file…**
+takes a network backup you have, and a new password:
 
 | Field | What to give |
 |---|---|

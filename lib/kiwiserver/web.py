@@ -540,12 +540,27 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most homes.</p>
 <details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose controller or control node is gone. You need two things: a <strong>network backup</strong>
+<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
+{% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+<form method="post" action="/setup/fetch" autocomplete="off">
+<label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
+Where its SSH has another port: 203.0.113.40:2222.</p>
+<input id="f-at" name="machine" value="{{ back_machine }}" autocapitalize="off" spellcheck="false" required>
+<label for="f-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
+<input id="f-key" name="recovery" autocomplete="off" required>
+<label for="f-pw">Control page password</label><p class="muted" style="margin:0 0 4px">The one the control page had last. It stays the password.</p>
+<input id="f-pw" type="password" name="password" autocomplete="current-password" required>
+<label for="f-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
+<input id="f-code" name="code" value="{{ back_code }}" required>
+<p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
+<div class="actions"><button class="primary">Restore network</button></div></form>
+<details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
+<p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Download network backup</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
-{% if back_error %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+{% if back_error and back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/restore" enctype="multipart/form-data" autocomplete="off">
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key" id="b-key-l">Recovery key</label><p class="muted" id="b-key-h" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -573,7 +588,7 @@ The password of the page you had before stops working.</p>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
 <span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
-<div class="actions"><button class="primary">Restore network</button></div></form></details>
+<div class="actions"><button class="primary">Restore network</button></div></form></details></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <form method="post" action="/setup" autocomplete="off">
 {% for step in steps %}<div class="card"><h2 style="margin-top:0">{{ step.step }}</h2>
@@ -1206,7 +1221,7 @@ control node remembers that address.</span></p>
 stopped until you start it or the machine reboots.</p>
 <div class="scroll"><table class="tbl"><thead><tr><th>Container</th><th>State</th><th></th></tr></thead><tbody>
 {% for s in m.facts.services %}<tr><td><b>{{ s.name }}</b>{% if s.image %}<br><span class="sm">{{ s.image.split("/")[-1] }}</span>{% endif %}</td>
-<td>{% if s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
+<td>{% if s.state == "switched-off" %}<span class="badge" title="Automated unlocking is off (NBDE)">off</span>{% elif s.asleep %}<span class="badge" title="Nobody played for a while; it starts when someone joins">idle</span>{% else %}
 <span class="badge {{ 'ok' if s.running and s.health != 'unhealthy' else 'bad' }}">{{ s.health or s.state }}</span>{% endif %}
 {% if not s.stack %}<br><span class="sm">not of its Compose project</span>{% endif %}</td>
 <td>{% if s.stack %}{% for act, label in (("restart", "Restart"), ("stop", "Stop"), ("start", "Start"), ("logs", "Log")) %}
@@ -3523,9 +3538,10 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code=""):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
-        the way back for a network that exists (back_error: what went wrong with that)."""
+        the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
+        to come from, None for a file)."""
         from . import setup as setupmod
         found, steps, first = first_run_questions(host)
         values = dict(values or {})
@@ -3541,7 +3557,7 @@ def make_app(control: Control):
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
-                    back_error=back_error, back_code=back_code)
+                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -3996,6 +4012,32 @@ def make_app(control: Control):
             async for _chunk in request.stream():
                 pass
 
+    @app.post("/setup/fetch")
+    async def setup_fetch(request: Request):
+        """A network back from the network backup one of its machines keeps (Control.restore_from)."""
+        if not control.fresh():
+            return login_page()
+        form = await request.form()
+        machine, code = (str(form.get(k, "")).strip() for k in ("machine", "code"))
+        try:
+            _recovery, token = await run_in_threadpool(control.restore_from, code, str(form.get("password", "")), machine,
+                                                       str(form.get("recovery", "")), address(request))
+        except KiwiError as e:
+            await asyncio.sleep(1)
+            said = str(e)
+            return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""),
+                                           said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine)
+        if not token:
+            return login_page()
+        return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
+    def network_is_back(request, r, token):
+        """The answer once the network is back: logged in, and a first look at the machines."""
+        control.look()
+        secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+        r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+        return r
+
     @app.post("/setup/restore")
     async def setup_restore(request: Request):
         """A network back from its copy, on a machine with nothing on it (Control.restore_run)."""
@@ -4068,11 +4110,7 @@ def make_app(control: Control):
             return login_page()
         # an older network backup had no secret store: this machine made one, and its recovery key is shown once
         r = page("recovery.html", recovery=recovery, restored=True) if recovery else RedirectResponse("/", status_code=303)
-        if token:
-            control.look()
-            secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
-            r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
-        return r
+        return network_is_back(request, r, token) if token else r
 
     @app.get("/login")
     def login_form():

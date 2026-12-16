@@ -1,0 +1,114 @@
+"""The LUKS password over SSH on Fedora CoreOS and uCore (backlog 71): what its boot system runs when the password comes,
+and what the sender makes of a session that ends with the boot system."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from kiwiserver import luks, remote, unlock  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+# systemd's side: the question goes once it is answered; the right password opens the disk, a wrong one brings the next question
+REPLY = r'''#!/bin/sh
+pw=$(cat); echo "$pw" >> "$NET/given"; rm -f "$NET"/ask/ask.*
+if [ "$pw" = right ]; then : > "$NET/root"; else printf '[Ask]\nId=cryptsetup:/dev/vda4\nSocket=%s/ask/sck.2\n' "$NET" > "$NET/ask/ask.2"; fi
+'''
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("sed"), "sh and sed needed")
+class TestWhatTheBootSystemRuns(unittest.TestCase):
+    def setUp(self):
+        self.net = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.net, True)
+        os.makedirs(os.path.join(self.net, "ask"))
+        for name, text in (("unlock", unlock.BOOT_UNLOCK), ("reply", REPLY), ("sleep", "#!/bin/sh\nexit 0\n")):
+            with open(os.path.join(self.net, name), "w") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(self.net, name), 0o755)
+
+    def ask(self, what="cryptsetup:/dev/vda4"):
+        with open(os.path.join(self.net, "ask", "ask.1"), "w") as fh:
+            fh.write("[Ask]\nPID=1\nId=%s\nSocket=%s/ask/sck.1\n" % (what, self.net))
+
+    def go(self, password):
+        env = dict(os.environ, PATH=self.net + ":" + os.environ["PATH"], NET=self.net, KIWI_ASK=self.net + "/ask", KIWI_REPLY=self.net + "/reply",
+                   KIWI_ROOT=self.net + "/root")
+        r = subprocess.run([self.net + "/unlock"], input=password, env=env, capture_output=True, text=True, timeout=30)
+        try:
+            with open(self.net + "/given") as fh:
+                given = fh.read().split()
+        except OSError:
+            given = []
+        return r.returncode, r.stdout, r.stderr, given
+
+    def test_the_right_one_opens(self):
+        self.ask()
+        rc, out, err, given = self.go("right")             # (no line end, as Kiwi and kiwi-server send it)
+        self.assertEqual((rc, err, given), (0, "", ["right"]))
+        self.assertEqual(out.split("\n")[:2], [unlock.GIVEN, "the disk is open"])
+
+    def test_a_wrong_one_is_given_once(self):
+        self.ask()
+        rc, _out, err, given = self.go("wrong\n")
+        self.assertEqual((rc, given), (2, ["wrong"]))
+        self.assertIn("does not open the disk", err)
+
+    def test_nobody_asks_or_for_something_else(self):
+        self.assertEqual(self.go("right")[0], 3)
+        self.ask("plymouth:something")
+        rc, _out, err, given = self.go("right")
+        self.assertEqual((rc, given), (3, []))
+        self.assertIn("nothing asked for a LUKS password", err)
+        self.assertEqual(self.go("")[0], 1)
+
+    def test_it_is_in_the_boot_system(self):
+        script = unlock.PREPARE_DRACUT_SSHD
+        self.assertIn(unlock.BOOT_UNLOCK, script)
+        self.assertIn("--arg=/usr/bin/kiwi-boot-unlock", script)
+        self.assertIn("systemd-reply-password grep sed sleep", script)
+        self.assertEqual(subprocess.run(["sh", "-n"], input=script, text=True, capture_output=True).stderr, "")
+
+
+class TestTheSender(unittest.TestCase):
+    def host(self, target="coreos", ssh=True):
+        return types.SimpleNamespace(name="papaya", hostname="papaya.home", target=target, admin={}, fleet=None,
+                                     cfg={"unlock": {"ssh": ssh, "rings": []}})
+
+    def send(self, results, away=True, host=None):
+        ran = []
+
+        def runner(argv, input=None, capture_output=True):
+            ran.append(input)
+            return types.SimpleNamespace(**dict({"stdout": b"", "stderr": b""}, **results.pop(0)))
+        t = iter(range(0, 10000, 50))
+        with mock.patch.object(luks, "current_key", lambda h: "the key"), mock.patch.object(remote, "addresses", lambda h: ["10.0.0.5"]), \
+                mock.patch.object(remote, "_answers", lambda a, p: True), mock.patch.object(unlock, "_initramfs_ssh_argv", lambda *a: ["ssh"]), \
+                mock.patch.object(unlock, "_goes_away", lambda *a, **k: away), mock.patch("builtins.print"):
+            return unlock.type_key(host or self.host(), runner=runner, clock=lambda: next(t), sleep=lambda s: None), ran
+
+    def test_the_session_goes_with_the_boot_system(self):
+        self.assertEqual(self.send([{"returncode": 0}]), (True, [b"the key"]))
+        self.assertEqual(self.send([{"returncode": 255, "stdout": unlock.GIVEN.encode() + b"\n"}]), (True, [b"the key"]))
+        # no session at all: tried again, nothing was given yet
+        self.assertEqual(self.send([{"returncode": 255}, {"returncode": 0}]), (True, [b"the key"] * 2))
+
+    def test_a_wrong_one_ends_it(self):
+        with self.assertRaises(KiwiError) as e:
+            self.send([{"returncode": 2, "stderr": b"the LUKS password does not open the disk\n"}])
+        self.assertIn("does not open the disk", str(e.exception))
+
+    def test_where_there_is_no_ssh(self):
+        for h in (self.host(ssh=False), self.host(target="coreos-ram")):
+            with self.assertRaises(KiwiError):
+                self.send([], host=h)
+        self.assertTrue(unlock.takes_password(self.host()))
+        self.assertTrue(unlock.takes_password(self.host("ucore")))
+
+
+if __name__ == "__main__":
+    unittest.main()

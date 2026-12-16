@@ -50,8 +50,12 @@ class UnlockKitTest(Base):
         self.assertTrue(mine.endswith(PHONE))
         for must in ("no-port-forwarding", "no-pty", "no-agent-forwarding", 'unlock) cryptroot-unlock;;'):
             self.assertIn(must, mine)
-        f.hosts["damson"].target = "coreos"                               # (no password over SSH there: no line)
-        self.assertEqual(len(unlock.authorized_lines(f.hosts["damson"])), 1)
+        f.hosts["damson"].target = "coreos"                               # OpenSSH there, and its own command
+        line = unlock.authorized_lines(f.hosts["damson"])[1]
+        self.assertTrue(line.startswith('restrict,command="case $SSH_ORIGINAL_COMMAND in unlock) exec /usr/bin/kiwi-boot-unlock;;'))
+        self.assertTrue(line.endswith(PHONE))
+        kit = unlock.kit(f, "phone")["machines"]
+        self.assertEqual([(m["name"], m["port"], m["password"], m["pq"]) for m in kit], [("damson", 22, "thediskkey", True)])
 
     def test_which_dropbear_offers_a_hybrid_post_quantum_key_exchange(self):
         self.assertTrue(unlock.pq_kex("2025.89"))           # mlkem768x25519

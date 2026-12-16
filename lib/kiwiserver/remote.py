@@ -432,6 +432,87 @@ def run_stream(tgt, script, runner=subprocess.run, prefix=""):
     return r.returncode
 
 
+# ---- a long script as a unit of its own on the machine (backlog 69) ---------------------------------------------------
+# An apply may restart what its own connection runs through (the VPN, the firewall, the network). Inside the SSH session
+# the script stopped at its next line of output then, wherever it was. As a unit it goes on, its output and its end are
+# kept in /run, and whoever asked finds it again.
+UNITS = "/run/kiwi-server/units"
+UNIT_END = "kiwi-unit-end"
+START_UNIT = r"""set -e
+install -d -m 0700 %(dir)s; umask 077
+find %(dir)s -type f -mmin +1440 -delete 2>/dev/null || true
+systemd-run --quiet --collect --unit=%(id)s bash -c %(body)s
+"""
+# from line N on, until the unit has ended; then its exit status, or "gone" where nothing of it is left (a restart)
+FOLLOW_UNIT = r"""f=%(dir)s/%(id)s
+pid=$(systemctl show -p MainPID --value %(id)s.service 2>/dev/null || echo 0)
+if [ -e $f.log ]; then
+    if [ "${pid:-0}" -gt 0 ]; then tail -n +%(line)d -f --pid=$pid $f.log; else tail -n +%(line)d $f.log; fi
+fi
+n=0; while [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service && [ $n -lt 50 ]; do sleep .2; n=$((n+1)); done
+printf '\n%(end)s %%s\n' "$(cat $f.rc 2>/dev/null || echo gone)"
+"""
+LOOK_AGAIN = 900        # seconds a machine may stay away before whoever asked gives up (its VPN, its network, a slow line)
+
+
+def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, sleep=time.sleep):
+    """`script` as root on the machine, as a unit of its own: (exit status, the target that answers now). Its output goes to
+    the terminal as it comes, each line under `prefix`. When the connection goes away the unit goes on; the machine
+    is looked for again, at `again()` (its addresses may have changed), and followed from where the output stopped."""
+    uid = "kiwi-apply-%s" % os.urandom(4).hex()
+    names = {"dir": UNITS, "id": uid, "end": UNIT_END}
+    body = "{ %s\n} > %s/%s.log 2>&1 < /dev/null; echo $? > %s/%s.rc.new; mv %s/%s.rc.new %s/%s.rc" % ((script,) + (UNITS, uid) * 4)
+    # (a script that ends with exit would end the unit's shell before it says how it ended: it gets one of its own)
+    body = body.replace("{ %s\n}" % script, "( %s\n)" % script, 1)
+    run(tgt, START_UNIT % dict(names, body=shlex.quote(body)))
+    seen, away, began = 0, None, time.time()
+    while True:
+        # (looked for again: a connection of its own, not the kept one, which may hang on the way that went away)
+        argv = ["ssh"] + (_reused(ssh_opts()) if away is None else ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(FOLLOW_UNIT % dict(names, line=seen + 1))]
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        except FileNotFoundError:
+            raise KiwiError("ssh is not installed")
+        end, blank = None, False
+        for line in p.stdout:
+            if line.startswith(UNIT_END + " "):
+                end = line.split()[1]
+                break
+            if not line.endswith("\n"):         # cut off in the middle: it comes whole the next time
+                break
+            if blank:                           # (the empty line before the end is the follower's own)
+                _line(prefix, "")
+                seen += 1
+            blank = line == "\n"
+            if not blank:
+                _line(prefix, line.rstrip("\n"))
+                seen += 1
+            away = None
+        p.stdout.close()
+        p.wait()
+        if end is not None:
+            _timed(tgt, script, began)
+            if end == "gone":
+                raise KiwiError("the machine restarted before it was through: what it did until then is in its log")
+            return int(end), tgt
+        if away is None:
+            away = clock()
+            _line(prefix, "(the connection went away: the machine goes on by itself, and is looked for again)")
+        elif clock() - away > LOOK_AGAIN:
+            raise KiwiError("the machine has not answered for %d minutes; what it does goes on there" % (LOOK_AGAIN // 60))
+        sleep(pause)
+        if again:
+            try:
+                tgt = again() or tgt
+            except KiwiError:
+                pass                            # not there yet
+
+
+def _line(prefix, text):
+    with _PRINT:
+        print("%s | %s" % (prefix, text) if prefix else text, flush=True)
+
+
 def put(tgt, data, path, mode="0600", runner=subprocess.run):
     """A file onto the machine, written as root, atomically."""
     q = shlex.quote(path)

@@ -150,6 +150,7 @@ machines).
 | operating system | installs updates | reboots |
 |---|---|---|
 | coreos | Zincati, continuously | only inside the maintenance window (`strategy = "periodic"`, local time) |
+| coreos whose disk opens through Tang servers | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers answer |
 | ucore | `rpm-ostreed-automatic.timer` stages them (the OS image's default) | `kiwi-staged-reboot.timer` reboots into a staged deployment in the maintenance window |
 | debian | unattended-upgrades, daily | `kiwi-reboot-if-required.timer` reboots in the maintenance window when `/var/run/reboot-required` exists |
 | coreos-ram | a new ISO from `kiwi-server build`, booted (by hand for now) | the boot from it is the update, `watch` applies the role again; containers update in the maintenance window as everywhere |

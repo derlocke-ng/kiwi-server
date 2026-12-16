@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Compliance, one law at a time**: a click on a law's number (NIS2 7/9) shows only what that law asks for, each with its article;
+  once more shows all. On the control page and in Kiwi Server.
+- Kiwi Server: the text of an ⓘ no longer opens highlighted. It can still be selected and copied.
+
 ## 2.368.0 — a first Nextcloud with all its apps, updates that always arrive
 
 - **The first machine's apps reach the Internet from their first second**: until its set-up was through, the starter stick's page

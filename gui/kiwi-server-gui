@@ -75,6 +75,7 @@ CSS = b"""
 row.entry > box.header > .editable-area > .edit-icon { -gtk-icon-size: 1px; min-width: 0; min-height: 0; padding: 0; margin: 0; opacity: 0; }
 .ks-tile { padding: 12px 16px; }
 button.ks-tile-button { padding: 0; font-weight: inherit; }
+button.ks-tile-button.on { box-shadow: inset 0 0 0 2px @accent_bg_color; }
 button.ks-side-count { padding: 1px 4px; min-height: 0; font-weight: inherit; }
 .ks-picture { padding: 12px; }
 .ks-tile-value { font-size: 1.7em; font-weight: 700; font-feature-settings: "tnum"; }
@@ -1951,9 +1952,12 @@ class ComplianceDialog(Area):
             got = {"error": "The checks could not be made: %s" % ((err.strip().splitlines() or ["no answer"])[-1])}
         GLib.idle_add(self.show, got)
 
-    def show(self, got):
-        place = uimod.conformity(got)
-        shared_column(self.stack, self.win.ui_draw(place["parts"]))
+    def show(self, got, only=""):
+        """`only`: one law's measures alone: its number was clicked (again: all)."""
+        place = uimod.conformity(got, only)
+        laws = next((p["tiles"] for p in place["parts"] if p["kind"] == "tiles"), [])
+        local = {t["go"]: (lambda _rest, law="" if t["on"] else t["label"]: GLib.idle_add(self.show, got, law)) for t in laws}
+        shared_column(self.stack, self.win.ui_draw(place["parts"], local=local))
         return False
 
 
@@ -4668,14 +4672,15 @@ def meter_row(title, fraction, text):
     return row
 
 
-def tile(value, label, kind=None, then=None, tip=None):
-    """A number with what it counts. With `then` it is a button: a click goes where the number comes from."""
+def tile(value, label, kind=None, then=None, tip=None, on=False):
+    """A number with what it counts. With `then` it is a button: a click goes where the number comes from. `on`: what is
+    shown is filtered by it."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["ks-tile"] + ([] if then else ["card"]))
     box.append(Gtk.Label(label=value, xalign=0, css_classes=["ks-tile-value"] + ([kind] if kind else [])))
     box.append(caption(label))
     if not then:
         return box
-    b = Gtk.Button(child=box, css_classes=["card", "ks-tile-button"], tooltip_text=tip)
+    b = Gtk.Button(child=box, css_classes=["card", "ks-tile-button"] + (["on"] if on else []), tooltip_text=tip)
     b.connect("clicked", lambda *_: then())
     return b
 
@@ -5131,10 +5136,16 @@ def help_button(text, link=None, info=False):
     b.update_property([Gtk.AccessibleProperty.LABEL], ["More about this"])
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10,
                   margin_start=12, margin_end=12)
-    box.append(Gtk.Label(label=text, wrap=True, max_width_chars=56, xalign=0, selectable=info))
+    said = Gtk.Label(label=text, wrap=True, max_width_chars=56, xalign=0, selectable=info)
+    box.append(said)
     if link:
         box.append(Gtk.LinkButton(uri=link, label="More in the docs", halign=Gtk.Align.START, css_classes=["flat"]))
-    b.set_popover(Gtk.Popover(child=box))
+    pop = Gtk.Popover(child=box)
+    if info:            # it takes no focus while it opens (a text cursor stood in front of it), and can be selected after
+        said.set_focusable(False)
+        pop.connect("map", lambda *_: GLib.timeout_add(200, lambda: said.set_focusable(True) or False))
+        pop.connect("closed", lambda *_: said.set_focusable(False))
+    b.set_popover(pop)
     return b
 
 
@@ -11214,7 +11225,7 @@ class Window(Adw.ApplicationWindow):
             elif p["kind"] == "tiles":
                 out.append(flow([tile(t["value"], t["label"], t.get("level"),
                                       (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
-                                      t.get("tip") or None) for t in p["tiles"]], p.get("most") or 4))
+                                      t.get("tip") or None, bool(t.get("on"))) for t in p["tiles"]], p.get("most") or 4))
             elif p["kind"] == "group":
                 g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
                 heads = [(b, self.ui_then(b["do"], b["label"], b.get("ask"))) for b in p.get("buttons") or []]
@@ -13501,6 +13512,9 @@ class Application(Adw.Application):
         icons = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "data", "icons")
         if os.path.isfile(os.path.join(icons, APP_ID + ".svg")):
             Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(os.path.realpath(icons))
+        # a text that can be selected marks itself whole when it gets the focus, and what opens gives the focus to the first
+        # thing in it: every ⓘ showed its text highlighted (the owner, 16 Dec 2026: "that's ugly")
+        Gtk.Settings.get_default().set_property("gtk-label-select-on-focus", False)
         apply_scheme(gui_conf().get("scheme", "system"))
         self.set_accels_for_action("win.preferences", ["<Control>comma"])
         provider = Gtk.CssProvider()

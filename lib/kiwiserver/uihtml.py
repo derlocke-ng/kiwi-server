@@ -277,7 +277,8 @@ def tiles(p, ctx):
         inner = '<b class="adw-tv%s">%s</b><span class="caption dim">%s</span>' % (
             (" " + t["level"]) if t.get("level") else "", esc(t["value"]), esc(t["label"]))
         if a and "href" in a:
-            out.append('<a class="adw-tile card" href="%s" title="%s">%s</a>' % (esc(a["href"]), esc(t.get("tip") or ""), inner))
+            out.append('<a class="adw-tile card%s" href="%s" title="%s"%s>%s</a>' % (
+                " on" if t.get("on") else "", esc(a["href"]), esc(t.get("tip") or ""), ' aria-current="true"' if t.get("on") else "", inner))
         else:
             out.append('<div class="adw-tile card">%s</div>' % inner)
     return '<div class="adw-tiles" style="--most:%d">%s</div>' % (p.get("most") or 4, "".join(out))
@@ -824,6 +825,7 @@ details.adw-exp{margin:0}details.adw-exp>summary{list-style:none;display:block;c
 @media (max-width:900px){.adw-tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
 .card{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
 .adw-tile{display:flex;flex-direction:column;gap:2px;padding:12px 16px;color:inherit;text-decoration:none;margin:0}
+a.adw-tile.on{box-shadow:inset 0 0 0 2px var(--adw-accent)}
 a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor 3%,transparent),color-mix(in srgb,currentColor 3%,transparent))}
 .adw-tv{font-size:1.7em;font-weight:700;font-variant-numeric:tabular-nums;line-height:normal}
 .adw-tv.ok{color:var(--adw-success)}.adw-tv.warn{color:var(--adw-warning)}.adw-tv.bad{color:var(--adw-error)}

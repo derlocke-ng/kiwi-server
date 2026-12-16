@@ -174,7 +174,7 @@ def up():
         if ip and on("curl -sk -m 4 -o /dev/null -w '%%{http_code}' https://%s/api/setup" % ip) == "200":
             break
         time.sleep(4)
-    keep(home=ip)
+    keep(home=ip, fixed=ip)
     say("the first machine waits for its network at", ip)
     tunnel(ip)
     on("%s screenshot kiwi-fu-home %s/home.ppm" % (V, D))
@@ -493,6 +493,7 @@ def place():
             break
         time.sleep(10)
     say("the control page on the VPN, by its name, after %.0f s: %s" % (time.time() - began, got))
+    keep(home=T.get("fixed") or T["home"])          # (it takes the network's fixed address at its end)
     over_vpn()
     say("log in:", call("POST", "/api/store/open", {"password": T["page"]}))
     check()

@@ -84,6 +84,29 @@ class TestTheControlNodesWord(Base):
             self.assertIsNone(c.opens_line("sorbet"))           # the Tang server is down: no word, no restart
 
 
+    def test_a_master_that_gets_its_luks_password_from_the_control_node(self):
+        """The master of every first network: no Tang server, SSH in its boot system. The control node sends the password."""
+        f = self.fleet(rings=[], via={})
+        h = f.hosts["sorbet"]
+        self.assertTrue(unlock.ssh_only(h) and unlock.opened_unasked(h))
+        self.assertEqual(rolesmod.window_timer(h)[1], "1")
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 1000.0, run_dir=os.path.join(self.tmp, "ram"))
+        line = lambda: c._reads.clear() or c.opens_line("sorbet")       # noqa: E731 - (the files' times are the same second)
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False):
+            self.assertIsNone(line())                           # neither its password nor its boot system's key is on record
+            write(os.path.join(self.tmp, "secrets", "luks", "sorbet.key"), "words of the disk\n")
+            self.assertIsNone(line())                           # it would not know whom it sends the password to
+            write(unlock._known_hosts(h), "[203.0.113.40]:2222 ssh-ed25519 AAAAbootkey\n")
+            self.assertEqual(line().split(" ")[:2], ["opens", "1000"])
+        # an update may restart it when its own guard agrees; without a control node a person has to be there, as before
+        from kiwiserver import careful
+        says = lambda *w: lambda tgt, script: (" ".join(w) + " asked\n").encode()      # noqa: E731
+        self.assertEqual(careful.kept_from_restart(h, "t", run=says()), "")
+        self.assertIn("someone unlocks it", careful.kept_from_restart(h, "t", run=says("key-only")))
+        alone = self.fleet(control=False, rings=[], via={}).hosts["sorbet"]
+        self.assertIn("someone unlocks it", careful.kept_from_restart(alone, "t", run=says()))
+
+
 class TestTheAgent(unittest.TestCase):
     setUp, run_agent = test_orders.TestAgentOrders.setUp, test_orders.TestAgentOrders.run_agent
 
@@ -123,6 +146,23 @@ class TestTheGuard(unittest.TestCase):
             # a Tang server it reaches by itself is asked itself: the word is for a forwarded one only
             write(kept, "%d\n" % time.time())
             self.assertEqual(self.answer([FORWARDED.replace("127.0.0.1", "192.168.2.30")], [], opens=[])[0], 1)
+
+
+    def test_the_guard_of_a_disk_with_its_password_only(self):
+        script = unlock.INSTALL_KEY_ONLY.split("<<'KIWI_EOF'\n", 1)[1].split("KIWI_EOF\n", 1)[0]
+        path, kept = os.path.join(self.tmp, "key-only"), os.path.join(self.tmp, "opener")
+        write(path, script)
+
+        def ask():
+            r = subprocess.run(["sh", path], capture_output=True, text=True, env=dict(os.environ, KIWI_OPENER=kept))
+            return r.returncode, r.stdout
+        rc, said = ask()
+        self.assertEqual(rc, 1)
+        self.assertIn("the control node does not say that it sends it: no restart", said)
+        write(kept, "%d\n" % (time.time() - 60))
+        self.assertEqual(ask(), (0, ""))
+        write(kept, "%d\n" % (time.time() - 600))
+        self.assertEqual(ask()[0], 1)
 
 
 if __name__ == "__main__":

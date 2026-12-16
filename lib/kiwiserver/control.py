@@ -4792,11 +4792,12 @@ class Control:
 
     def opens_line(self, name):
         """The line that tells a machine that this node would open its disk if it restarted now, `opens AT SIGNATURE`: for one
-        whose Tang server is forwarded to it at boot, while enough of those Tang servers answer here. Its maintenance window
-        restarts it only with that (unlock.RINGS_ANSWER). None for every other machine, and while they do not answer."""
+        whose Tang server is forwarded to it at boot, while enough of those Tang servers answer here; and for one that this
+        node sends its LUKS password to. Its maintenance window restarts it only with that (unlock.OPENER). None for every
+        other machine, and while those Tang servers do not answer."""
         from . import machineagent as agent
-        need, places = self._opens().get(name) or (0, [])
-        if not need or sum(1 for p in places if self._tang_there(p)) < need:
+        need, places = self._opens().get(name) or (None, [])
+        if need is None or sum(1 for p in places if self._tang_there(p)) < need:
             return None
         key = self._agent_keys().get(name)
         if not key:
@@ -4806,7 +4807,8 @@ class Control:
 
     def _opens(self):
         """{machine: (how many forwarded Tang servers its disk needs, [where each answers: [(address, port)]])} for the machines
-        this node opens unasked; kept while the fleet's files stay. The controller's own Tang server: [] (it is here)."""
+        this node opens unasked; kept while the fleet's files stay. The controller's own Tang server: [] (it is here). One
+        that gets its LUKS password over SSH: (0, []), when the password and its boot system's SSH key are on record."""
         from . import cli, config, remote, roles as rolesmod, unlock
 
         def read():
@@ -4815,7 +4817,13 @@ class Control:
             servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
             out = {}
             for h in fleet.hosts.values():
-                if not unlock.wanted(h) or not unlock.forwarded(h) or not unlock.opened_unasked(h):
+                if not unlock.opened_unasked(h):
+                    continue
+                if unlock.ssh_only(h):
+                    if unlock.takes_password(h) and unlock._password_on_record(h) and unlock._boot_key_of(h):
+                        out[h.name] = (0, [])
+                    continue
+                if not unlock.wanted(h) or not unlock.forwarded(h):
                     continue
                 rings = unlock._forwarded_rings(h)
                 places = [[] if isinstance(servers[r][0], unlock.OperatorRing) else [(a, servers[r][1]) for a in remote.addresses(servers[r][0])]

@@ -176,8 +176,9 @@ What keeps a reboot from taking a machine away:
   in its journal, and tries again in the next maintenance window. Without this a
   machine reboots into a locked disk on the night the machine with its Tang
   server is off.
-- **A master that the control node unlocks** cannot ask its Tang server itself:
-  the control node brings it at boot. The control node says with every report of
+- **A master that the control node unlocks**, with its LUKS password over SSH or
+  by bringing it a Tang server from home, cannot check that itself. The control
+  node says with every report of
   the master that it is there for it, and the master reboots only while the last
   word is at most five minutes old. In a network without a control node, or with
   `recovery: {unlock: false}`, such a machine does not reboot by itself.

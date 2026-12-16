@@ -284,6 +284,15 @@ cut -d' ' -f1,2 $k.pub
 # machine restarted for a kernel update in the night its only ring's machine was being
 # installed anew). The update reboots ask this first. Exit 0: go ahead.
 RINGS_ANSWER_PATH = "/usr/local/sbin/kiwi-rings-answer"
+# Both guards below (a disk with Tang servers, one with its LUKS password only) ask this first: did the control node say in the
+# last five minutes that it opens this disk at boot? It says so with the answer to each of the machine's reports, signed
+# (machineagent.py, opener_take; Control.opens_line)
+OPENER = r'''opener=${KIWI_OPENER:-/run/kiwi-server/opener}
+opener_there() {
+    at=$(head -c 20 "$opener" 2>/dev/null | tr -cd 0-9); now=$(date +%s)
+    [ -n "$at" ] && [ $((now - at)) -le 300 ] && [ $((at - now)) -le 120 ]
+}
+'''
 RINGS_ANSWER = r'''#!/bin/sh
 # kiwi-server: can the unlock rings of this machine's disks open them right now?
 # 0: yes, or no disk here opens through a ring. 1: one cannot; a restart would leave it waiting locked.
@@ -295,11 +304,7 @@ RINGS_ANSWER = r'''#!/bin/sh
 # said so in the last five minutes is there.
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
-opener=${KIWI_OPENER:-/run/kiwi-server/opener}
-forwarder() {
-    at=$(head -c 20 "$opener" 2>/dev/null | tr -cd 0-9); now=$(date +%s)
-    [ -n "$at" ] && [ $((now - at)) -le 300 ] && [ $((at - now)) -le 120 ]
-}
+KIWI_OPENER_THERE
 check() {
 for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
     list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
@@ -317,7 +322,7 @@ for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); 
             if [ "$ok" -ge "${need:-1}" ]; then fine=1; break; fi
         fi
     done
-    case $list in *'"url":"http://127.0.0.1:'*) if [ "$fine" = 0 ] && forwarder; then fine=1; fi ;; esac
+    case $list in *'"url":"http://127.0.0.1:'*) if [ "$fine" = 0 ] && opener_there; then fine=1; fi ;; esac
     [ "$fine" = 1 ] && continue
     said="kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
     return 1
@@ -331,7 +336,7 @@ until check; do
     sleep 30
 done
 exit 0
-'''
+'''.replace("KIWI_OPENER_THERE\n", OPENER)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -825,13 +830,21 @@ done
 
 # A disk that opens only with a key typed at its screen (no ring, no TPM): the machine must not
 # restart by itself for updates, or it waits at boot until someone comes. Updates are fetched and
-# staged; they start with the next restart, which is someone's (with the key at the screen).
+# staged; they start with the next restart, which is someone's (with the key at the screen). Unless the control node sends
+# the LUKS password to its boot system by itself (a master of every first network): then it restarts in its window while the
+# control node says that it is there (OPENER). Until 2.371.0 such a master never restarted for its updates.
 KEY_ONLY_PATH = "/usr/local/sbin/kiwi-key-only"
 INSTALL_KEY_ONLY = r'''
 set -eu
 install -d /usr/local/sbin
-printf '#!/bin/sh\necho "kiwi-server: this disk opens only with its key at the screen: no restart for updates by itself"\nexit 1\n' \
-    > %(path)s.new
+cat > %(path)s.new <<'KIWI_EOF'
+#!/bin/sh
+# kiwi-server: may this machine restart by itself? Its disk opens with its LUKS password only: yes while the control node says
+# that it sends it (exit 0), no otherwise (exit 1)
+%(opener)sopener_there && exit 0
+echo "kiwi-server: this disk opens with its LUKS password only, and the control node does not say that it sends it: no restart for updates by itself"
+exit 1
+KIWI_EOF
 chmod 0755 %(path)s.new
 mv %(path)s.new %(path)s
 changed=
@@ -857,7 +870,7 @@ if [ -f /etc/rpm-ostreed.conf ] && ! grep -q '^AutomaticUpdatePolicy=stage' /etc
     changed=1
 fi
 [ -z "$changed" ] || echo guarded
-''' % {"path": KEY_ONLY_PATH}
+''' % {"path": KEY_ONLY_PATH, "opener": OPENER}
 # a disk that opens by itself again (bound to its rings): it restarts for updates in its window again
 REMOVE_KEY_ONLY = ("removed=; for unit in kiwi-staged-reboot kiwi-reboot-if-required; do "
                    "f=/etc/systemd/system/$unit.service.d/key-only.conf; [ -f $f ] && { rm -f $f; removed=1; }; done; "
@@ -1363,9 +1376,10 @@ def forwarded(host):
 
 
 def opened_unasked(host):
-    """Does someone bring that Tang server without being asked? The network's control node does (watchdog.step), unless
-    the network or this machine says that a person opens it. Such a machine may restart for its updates while the control
-    node says it is there for it (Control.opens_line): a master, the machine on the Internet, kept them waiting for good."""
+    """Does someone open this disk at boot without being asked: bring the Tang server that is forwarded to it, or send its
+    LUKS password to its boot system? The network's control node does (watchdog.step), unless the network or this machine
+    says that a person opens it. Such a machine may restart for its updates while the control node says it is there for it
+    (Control.opens_line): a master, the machine on the Internet, kept them waiting for good."""
     from . import machineagent, watchdog
     fleet = getattr(host, "fleet", None)
     return (fleet is not None and machineagent.control_host(fleet) not in (None, host)

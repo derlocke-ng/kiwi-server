@@ -85,7 +85,7 @@ def ring_ports(host):
     return [str(p) for p in rings.values()] if isinstance(rings, dict) else []
 
 
-GUARDS_SCRIPT = ("[ -x %(key)s ] && echo key-only; "
+GUARDS_SCRIPT = ("[ -x %(key)s ] && ! %(key)s >/dev/null && echo key-only; "
                  "if [ -x %(rings)s ]; then %(rings)s >/dev/null 2>&1 || echo rings-silent; fi; echo asked")
 
 
@@ -100,7 +100,7 @@ def kept_from_restart(host, tgt=None, run=remote.run):
     # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
     if unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host):
         return "it waits at boot for a Tang server forwarded to it"
-    if unlock._way(host).startswith("by a person"):
+    if unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
         return person
     if tgt is None:
         return ""

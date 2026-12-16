@@ -1,0 +1,45 @@
+---
+# Kiwi Server as a Flatpak (packaging/flatpak/): built for every change of what goes into it, and kept with the run for a few
+# days as a file to install by hand. Nothing is published.
+name: Flatpak
+
+on:
+  pull_request:
+    paths: ["packaging/flatpak/**", "gui/**", "install.sh", "kiwi.manifest", ".github/workflows/flatpak.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
+        with:
+          manifest-path: packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
+          bundle: kiwi-server.flatpak
+          cache-key: flatpak-builder-${{ github.sha }}
+      # the command in the finished Flatpak: a made-up network made, checked and its secrets sealed and opened again
+      - name: Try it
+        run: |
+          flatpak install --system --noninteractive --bundle kiwi-server.flatpak || flatpak install --user --noninteractive kiwi-server.flatpak
+          cat > "$HOME/answers.json" <<'JSON'
+          {"timezone": "Europe/Berlin", "keyboard": "de", "locale": "de_DE.UTF-8", "lan_subnet": "192.168.77.0/24", "lan_gateway": "192.168.77.1",
+           "master_where": "vps", "master_address": "203.0.113.9", "master_name": "sorbet", "exit": "direct", "store": false,
+           "nodes": [{"name": "papaya", "preset": "cloud", "address": "192.168.77.30"}]}
+          JSON
+          run() { flatpak run --command=kiwi-server eu.kiwinetwork.KiwiServer "$@"; }
+          run version
+          run init "$HOME/net/fleet.yaml" --answers "$HOME/answers.json" > /dev/null
+          run validate "$HOME/net/fleet.yaml"
+          flatpak run --command=sh eu.kiwinetwork.KiwiServer -c 'age --version && ssh -V && command -v ssh-keygen openssl curl'

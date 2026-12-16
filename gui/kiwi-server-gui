@@ -6363,7 +6363,7 @@ class DeviceDialog(Area):
                         "VPN on it, and updates it when you ask.")
         self.people.set_header_suffix(help_button(
             "A desktop is enrolled with a one-time enrolment code, typed into Kiwi Agent there. From then on it reports to "
-            "the control node every minute, and shows here.", DOCS + "docs/machines.md#peoples-computers"))
+            "the control node every minute, and shows here.", DOCS + "docs/machines-reference.md#peoples-computers"))
         box.append(self.people)
         self.people_rows = []
         self.fill_people()
@@ -10771,7 +10771,7 @@ class Window(Adw.ApplicationWindow):
         g.set_header_suffix(info_button("With the network's SSH certificate authority (SSH CA), each machine shows a "
                                         "certificate for its SSH host key, and an SSH key signed here opens every machine for "
                                         "as long as you said, then no more. Someone who helps you for a week gets a "
-                                        "certificate for a week.", DOCS + "docs/security.md#ssh"))
+                                        "certificate for a week.", DOCS + "docs/security-reference.md#ssh"))
         if self.locked():       # (the section was left out without a word while the store was locked)
             g.set_description("The certificate authority is kept in the secret store, and it is closed.")
             row = Adw.ButtonRow(title="Open the secret store")

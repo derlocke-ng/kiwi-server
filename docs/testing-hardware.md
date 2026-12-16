@@ -135,3 +135,16 @@ Destroy the node (reinstall or delete the VM). Time from "gone" to "back":
 it need not be put on the VPN again (its WireGuard config is in `secrets/`), a fresh
 install plus `apply` brings the stack back; what is lost is the data the backup
 app will cover. Record the time and every manual step in docs/ROADMAP.md.
+
+## The guide *Your first network*: what was tried
+
+On 15 and 16 December 2026, on virtual machines, with the starter stick and the program as of 2.373.0:
+
+- **The first network** from empty disks, answered the way Kiwi answers, in 17 minutes: every service opens from the phone, and the
+  backup at the outside provider is up to date.
+- **The second machine at home** from a starter stick: it unlocks the first one at boot, the first one unlocks it, and either of them the
+  master. The first one and the master restarted without a person, the master also while the first machine was off.
+- **The machine at another place**, adopted as it ran Debian, with the first machine's backups on it.
+- **The first machine lost** and replaced by another one: the network and a file in Nextcloud came back from the copies.
+
+Not tried: this guide on real hardware, and a power cut that stops both machines at home.

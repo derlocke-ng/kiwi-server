@@ -105,7 +105,7 @@ registers `kiwi://` and takes it straight into joining.
   them first. No code is made until every master and that machine are known to have
   its rules: that apply ended well for each, or each was applied since the group was
   made. The group is never offered as a choice. Of the master itself it reaches only
-  the names (DNS) and ping ([network.md](../network.md#access-rules)).
+  the names (DNS) and ping ([network.md](../network-reference.md#access-rules)).
 - **Its name.** A device name ending in `-join` is a one-time VPN key's: no device or
   desktop may have one.
 - **Its time.** It is noted before it is made, so that a one-time VPN key made only in part is

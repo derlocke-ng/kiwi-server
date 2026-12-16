@@ -91,7 +91,7 @@ visitor's address from the master, so its limits count the visitor, not the mast
 the master first, then the node: the node asks for its certificate when it is
 applied, and the request has to find its way through the master. On the VPN the name leads
 straight to the node, for the devices that may reach that machine
-([Access rules](network.md#access-rules)).
+([Access rules](network-reference.md#access-rules)).
 
 A service is public when its web address is outside the network's domain; every other
 service of the node stays on the VPN.
@@ -147,7 +147,7 @@ document it and are not tried.
 - **Where players connect.** At home: the machine's LAN address and the game's port
   (`medlar.home:25565`). From the VPN: the same name; give the group the port in
   *Access rules* (`medlar:25565`,
-  [network.md](network.md#access-rules)). Unless you say so, nothing is
+  [network.md](network-reference.md#access-rules)). Unless you say so, nothing is
   opened to the Internet: a friend plays as a device on your VPN, in a group
   that reaches that one port and nothing else.
 - **Open to the Internet**: `public: true` at a server
@@ -285,7 +285,7 @@ keeps what it cannot read, and the link carries the key.
   the master. On a node the master passes the name on (TLS passthrough,
   [above](#a-nodes-service-open-to-the-internet)); tried so on a test node.
 - **For strangers without a public name**: `onion: { services: { paste: {} } }`,
-  an onion service ([network.md](network.md#onion-services)).
+  an onion service ([network.md](network-reference.md#onion-services)).
 
 `title`, `default_expire` (a week), `size_mb` (10) and `file_upload` are its
 settings. The pastes are in the machine's backup.
@@ -420,7 +420,7 @@ hosts:
 - **The page** is `https://pay.<machine>` on the VPN; `kiwi-server logins` has the
   admin's login (a mail address and a password, made at the first start; nobody
   else can register). With `onion`, `kiwi-server onion` gives the onion address
-  strangers open in Tor Browser ([network.md](network.md#onion-services)).
+  strangers open in Tor Browser ([network.md](network-reference.md#onion-services)).
 - **The Bitcoin node** talks to the Bitcoin network through the VPN, not through
   your home's line, and accepts no connections. It checks the whole chain once,
   which takes days on a small machine, and keeps the newest `prune_mb` (5000 MB)

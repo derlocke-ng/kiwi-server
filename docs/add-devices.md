@@ -35,7 +35,7 @@ The network can keep a computer's VPN, certificate, disk encryption and updates 
 | **Managed desktop** | the network sets its settings, and people log in with the network's accounts |
 
 The page shows an enrolment code. Type it into [Kiwi Agent](https://github.com/derlocke-ng/kiwi-agent) on that computer, under *Enrol…*.
-The code works once, within a day. [Desktops](machines.md#desktops) has the details.
+The code works once, within a day. [Desktops](machines-reference.md#desktops) has the details.
 
 ## Change or remove a device
 

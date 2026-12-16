@@ -1,0 +1,601 @@
+# Security in detail
+
+Everything, with the commands and settings. The short page for everyday use: [Security](security.md).
+
+## Mind
+
+- **Install media wipe the disk they are told to**, on boot, without a question.
+  Label them. `disk:` is required for `build` for that reason.
+- **The output holds secrets**: password hashes, WireGuard keys, TLS keys, the
+  LUKS password. Files are written 0600 and `output/` is in `.gitignore`;
+  treat the ISO files the same way.
+- **A role script runs as root** and does what the role says. Read
+  `kiwi-server script fleet.yaml <host> --offline` before trusting a role you
+  did not write, the same way you would read an installer.
+
+## The secret store
+
+The secret store keeps `secrets/` encrypted when you are not using it.
+
+- `kiwi-server secrets init fleet.yaml` turns it into `secrets.age`, puts your
+  controller key in the GNOME Keyring and shows you a recovery key once: save
+  that one somewhere safe. (A controller is a computer that manages the network;
+  its controller key is its own key to the secret store.)
+- `secrets unlock` opens it into memory (`--identity FILE` for the recovery
+  key; `--identity -` reads the key from stdin, as Kiwi Server's *Open with
+  recovery key…* does); `secrets lock` closes it.
+- A command run while it is closed refuses and says so.
+- It needs `age` (`brew install age`); `age` and `tar` alone can open it by
+  hand.
+- The first-run setup makes hybrid keys (classical and post-quantum combined):
+  each key that opens the secret store is one key of ML-KEM-768 and X25519
+  together, so the secret store stays protected as long as one of the two
+  algorithms is not broken. Every controller that opens it needs age 1.3 or
+  later; where there is none when the network is made, and when you choose it in
+  the advanced settings, the keys are classic (X25519). Networks made before
+  2.344.0 have classic keys. `secrets init` in a terminal does the same;
+  `--classic-keys` makes classic ones.
+- A secret store keeps its kind: a key added later is of the same kind, because
+  age encrypts for one kind at a time.
+- A controller whose own age is older than 1.3 (Ubuntu 26.04 ships 1.2.1) still
+  works with a secret store with hybrid keys: kiwi-server then runs age from its
+  toolchain image, or from the control node's container image, if podman or
+  docker has one of them. That container has no network and keeps no log, and
+  the keys pass only through its input and output. Without either image it says
+  so: `kiwi-server toolchain build` makes the toolchain image (in Kiwi Server:
+  Help, *Check tools*).
+- Before you make a secret store with hybrid keys, update kiwi-server on every
+  controller and the control node's container image: an older kiwi-server makes
+  classic keys and cannot add them to it.
+- A secret store with classic keys can be rekeyed to hybrid keys if you want
+  that. It is your choice per network, and nothing asks you to. See
+  [Rekey the secret store to hybrid keys](#rekey-the-secret-store-to-hybrid-keys).
+- While it is open, anything running as you can read it.
+
+### Rekey the secret store to hybrid keys
+
+A secret store made with classic keys stays classic and keeps working. If you
+want hybrid keys (classic X25519 together with post-quantum ML-KEM-768), you
+can rekey it once:
+
+- on the control page: **Controllers**, then **Rekey to hybrid…**
+- in Kiwi Server: **Controllers**, **Idle timeout**, then **Rekey to hybrid…**
+- in a terminal:
+
+  ```bash
+  kiwi-server secrets move-pq fleet.yaml
+  ```
+
+What happens:
+
+- You get a new recovery key, shown before anything changes. The rekey starts
+  only after you have typed its last 8 characters back. The old recovery key
+  then opens only the network backups made before the rekey.
+- The key that signs the network backups comes from the new recovery key, so
+  it changes too.
+- The controller you rekey from keeps its controller key, now a hybrid key, in
+  its keyring (and the same extra password, if its controller key has one). A
+  controller that keeps its controller key in a file (`--identity FILE`) gets
+  the new key in that file. The new key is added, and the line with the old key
+  stays, because the file may serve other tools too; remove that line by hand
+  once nothing else needs it. A link to the file stays a link. The control node
+  keeps its password; the password makes a new hybrid key with a new salt.
+- Every other controller can no longer open the secret store. Each one joins
+  again as controller with a controller invite and gets a hybrid key then. Kiwi,
+  the Android app, does the same: it makes a key of the secret store's kind
+  (`pq` in `GET /api/ca`), a hybrid one included.
+- Everything is made and checked before a file is replaced. If something fails
+  on the way, the old files are put back and nothing has changed. A rekey cut
+  off by a crash or a power cut is finished the next time the secret store
+  opens if its files were already being replaced, and undone otherwise. The file
+  `secrets.move.json` says how far it got; it holds no secret.
+- Closing the secret store (by hand, by the idle timeout, or with the screen
+  lock) waits until the rekey has ended.
+- The secret store as it was stays beside the new one (`secrets.age.classic`
+  and the other files that end in `.classic`) until you delete it. It opens with
+  the old keys.
+
+Where the rekey runs depends on how the controller stays in sync with the
+others:
+
+- **Joined as controller to a control node** (with a controller invite): the
+  control node does the rekey. Your controller sends its new public key, the
+  control password and the public half of the new recovery key. The recovery
+  key itself never leaves your controller. The secret store as it was stays on
+  the control node. You delete it there with **Delete it** on Controllers, or
+  from Kiwi Server: **Controllers**, **Idle timeout**, **Delete the store from
+  before the move…**.
+- **A synced folder, or the control node over SSH**: the rekey runs on your
+  controller. It first takes what is newer in the folder or on the control
+  node. If that fails, nothing changes. As its last step it sends the new
+  secret store there. The control node's secret store then closes, and opens
+  again when you log in on the control page with the same password. Until the
+  folder or the control node has the new secret store, your controller keeps
+  its old controller key as well, and opens their secret store with it; if
+  sending fails, it says so, and the next sync sends it. The secret store as it
+  was stays on your controller: **Controllers**, **Idle timeout**, **Delete the
+  store from before the move…**, or
+  `kiwi-server secrets move-pq fleet.yaml --delete-old`.
+
+If the control node does not answer whether it rekeyed (a timeout, or an error
+on its side), your controller keeps its old controller key and its new one, and
+asks the control node again until it says. Keep the new recovery key until
+then. The next sync asks by itself; if this controller's key has a password of
+its own, the next open asks, because only then is the new key at hand. In
+Kiwi Server, **Idle timeout** also shows **Ask the control node again**; in a
+terminal, run `kiwi-server secrets move-pq fleet.yaml` again. Only your
+controller can ask about its rekey, with its own controller key. The control
+node does not start a rekey while a job runs there: after 15 seconds it says it
+is busy, and nothing changes. If anything fails on the control node after the
+rekey happened, the rekey still counts as done.
+
+The rekey needs age 1.3 or later, on this controller or in one of the container
+images described above. Without one it refuses and changes nothing.
+
+### Idle timeout
+
+So that a controller left unlocked gives away as little as possible:
+
+- **After a while unused**: 30 minutes after your last command or action in
+  Kiwi Server (what Kiwi Server does by itself does not count).
+- **With the screen**: when your screen locks, every open secret store closes
+  too, what changed in it saved first. Nothing opens again by itself.
+- **With a password, if you want one**: the keyring opens with your login,
+  so anyone at your unlocked session could open the secret store. With a
+  password this controller's controller key opens it only together with that
+  password, asked each time the secret store opens (Kiwi Server asks too).
+
+```bash
+kiwi-server secrets autolock ~/kiwi/fleet.yaml --idle 15m      # or 1h, 8h, 0 for never
+kiwi-server secrets autolock ~/kiwi/fleet.yaml --screen off
+kiwi-server secrets password ~/kiwi/fleet.yaml                 # set or change; --off removes it
+```
+
+In Kiwi Server: **Controllers**, **Idle timeout** (the same three). The first
+two are this controller's choice for every network on it. A forgotten
+password: the recovery key still opens the secret store, or remove this
+controller and join as controller again. None of it helps against something
+already running as you when you open the secret store next.
+
+### The same network on another controller
+
+1. Copy or sync the network's folder (`fleet.yaml`, `secrets.age`,
+   `secrets.recipients`; `output/` is made again).
+2. Run `kiwi-server secrets join fleet.yaml laptop` there.
+3. Run the line it prints on a controller that can open the secret store. That
+   one encrypts the secret store for both.
+4. With the new `secrets.age` back on the laptop, `secrets unlock` works there
+   too.
+
+`secrets remove fleet.yaml laptop` takes a controller out again. A copy of the
+secret store it kept still opens with its controller key: treat a lost
+controller's secrets as known. A controller never saves over a `secrets.age`
+another one saved since it opened it; it says so and keeps its changes in
+memory until you take the other one's.
+
+## Generated passwords and the seed
+
+- **Service secrets you leave out are generated** from `secrets/seed`, the
+  same at every render, so the fleet file need not hold them.
+  `kiwi-server secrets show fleet.yaml <host> [setting]` prints one.
+  `kiwi-server logins fleet.yaml [host]` lists the ones a person types, with
+  the address and the user name: see
+  [Log in to a service](machines-reference.md#log-in-to-a-service).
+  `validate` warns about those still written in the file, and
+  `kiwi-server secrets keep fleet.yaml` moves them into the secret store,
+  unchanged (see [Fleet file](fleet.md)).
+- Taking one out on a running machine changes that password; Nextcloud's and
+  Portainer's are only read at their first start.
+- The seed is made on first use and backed up in the network backup. A machine
+  refuses an apply with a different seed: its databases keep the passwords
+  they were created with.
+
+## Encrypted disks
+
+**No password or private key goes to a machine whose disk is not encrypted.** A machine's
+passwords and private keys rest in files on its disk; on an encrypted disk nobody reads them
+while the machine is off, on a plain one whoever takes the disk does. So before `apply` sends a
+machine its role script, it asks the machine what its disk is, and a plain disk is refused. The
+same holds when a running machine is adopted, and for install media that carry the whole role
+(`--offline`): there kiwi-server goes by how the machine is set in the fleet file. A bare
+machine gets no password or private key, so its disk is not asked about.
+
+A plain disk can be accepted for one machine, by a person: mute its warning *The disk
+is not encrypted* (its setting `quiet: [disk-plain]`; on the control page and in Kiwi Server
+where the warning is shown, or the tick in *Add machine*). The machine then gets its passwords
+and private keys as before, and its page keeps the note.
+
+A Debian machine at home is always set up with an encrypted disk (`debian.encrypt`), as the
+master is. **Encrypted Debian disks** install with a one-time LUKS password. Type the one in
+`secrets/luks/<host>.once` at the first boot, and the first `apply` replaces
+it before anything secret reaches the machine. From then on the disk asks for the LUKS
+password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep a network
+backup. A master also gets a new volume key at that apply, which takes
+some minutes (`debian.reencrypt`).
+
+Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
+less, use `target: debian`.
+
+**The starter stick** encrypts too, before there is any Tang server (a service on another
+machine that lets the disk unlock at boot, see [NBDE](#nbde)): the machine's TPM 2.0 unlocks
+the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
+binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
+no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
+without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
+its LUKS password (no Tang server) means the machine no longer reboots by itself for updates:
+they are fetched and take effect with the next reboot, which someone does, with the LUKS
+password at the console. A disk that is not encrypted is a Warning on the control page's Home
+(under *Problems*), on the machine's page and in `status`.
+
+**kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
+when they answer at build time, else the TPM until the first apply. First-run setup picks the
+Tang servers: the first machine at home with a static IP address runs the Tang server `home`,
+and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
+password (a Tang server cannot unlock the machine it runs on). After a power cut someone types
+that one LUKS password; the rest follow. A machine added later with a static IP address is
+bound to `home` too. `encryption: false` on a machine keeps it plain, by choice.
+
+**The master** is encrypted as well (Debian): its first boot waits for the
+one-time LUKS password of its install media, which `kiwi-server next` gives it over SSH in its
+initramfs. After a reboot the control node gives it its LUKS password the same way, by
+itself.
+
+**A Debian machine at home** is set up the same way (`debian.encrypt` and SSH
+in its initramfs): `kiwi-server next` gives it the one-time LUKS password at its first
+boot. With a static IP address its first apply binds it to the Tang server at home; without
+one it is unlocked with its LUKS password, as the first machine at home is.
+
+**A master runs no Tang server for the machines at home** unless you ask for one. A master is
+usually a rented server. First-run setup can give it a Tang server (`away`) that unlocks the
+first machine at home after a power cut, answering only to the home's own address: with
+`master_ring: true` in the answers (`kiwi-server init --answers`). First-run setup does not
+offer it otherwise. Until 2.332.0 every new network with a machine at home got that Tang server.
+
+### NBDE
+
+A disk can unlock itself at boot with NBDE (Network-Bound Disk Encryption): Clevis binds the
+disk to one or more Tang servers, and at boot the disk unlocks when they answer. The `tang` app
+on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
+
+```yaml
+    papaya: { node: { modules: [vpn-client, tang] } }          # serves the ring infra on port 7500
+    lychee: { debian: { encrypt: true }, unlock: { rings: [infra], ssh: true } }
+```
+
+- On a Debian machine `apply` does the binding. A CoreOS machine is bound by
+  Ignition, so build its install media with the Tang server running.
+- Its LUKS password stays in another keyslot, in `secrets/luks/<host>.key`, so a
+  Tang server that is gone costs a trip to the console and not the disk.
+- A machine that cannot reach the Tang server at boot, such as a master on the
+  internet, is bound through `via: { infra: "http://127.0.0.1:7500" }` and
+  unlocked with `kiwi-server unlock <fleet> <host>`. That forwards the Tang
+  server in over SSH in its initramfs (`--manual` sends the LUKS password
+  instead: a remote unlock).
+- `kiwi-server status` says when a machine is Waiting for unlock like this,
+  which it knows by the SSH host key its initramfs shows.
+- A reinstalled machine shows a new SSH host key there: `unlock --manual` gives
+  it the one-time LUKS password of its new install media and nothing else, and
+  no Tang server is forwarded to it before its first apply.
+- **Rotate a Tang server's keys**: `kiwi-server rotate fleet.yaml ring house`
+  (in Kiwi Server and on the control page: a controller's ⋮, **Lost or stolen…**,
+  then **Rotate…** at the Tang server under **Tang keys**). The Tang server makes new Tang keys and keeps the old ones
+  hidden, every disk it unlocks is bound again to the new ones, and the old keys
+  go only when the last machine has changed. A machine that is off meanwhile is
+  unlocked with the old keys; the same command again takes it (`--waive NAME`
+  skips one that is gone for good). A control node whose secret store the Tang
+  server opens binds it to the new keys with the next login on its control page.
+  `kiwi-server rotate fleet.yaml` lists each Tang server and when its keys were
+  last rotated.
+- **The leash** (`unlock: { leash: 10 }`, or `true` for ten minutes): a
+  machine that saw the Tang servers of its own site since it booted, and then has not
+  reached them for that long, reboots into its locked state. A machine carried off
+  while running locks itself on the way. Unlocked by hand without its Tang servers, it
+  never saw them and stays up. It needs a Tang server on its own LAN; a Tang server on the
+  master far away does not count. A site without its network for that long
+  reboots its leashed machines too, so it is for the ones that hold something
+  worth it.
+- The SSH key for all this, `secrets/unlock_ed25519`, opens no running
+  machine and can only run the remote unlock; on CoreOS `unlock.ssh_from` also
+  says where from.
+- A machine at another site, which reaches no Tang server at boot on its own LAN, asks
+  its master instead, and kiwi-server sets that up by itself (since 2.236.0): the
+  master gets a Tang port forward, `vpn-server.unlock_relay`, for the Tang server (a port fixed
+  by the Tang server's name, 7600 to 7799, forwarded over the VPN to the Tang server's
+  machine), and the machine `unlock.via` to the master's public IP address on that port. The
+  master only forwards the port; it keeps no Tang key. Apply the master once after such a
+  machine is added, so that it forwards the port. Written by hand, `unlock.via` stays as it
+  is. A Tang server on the master itself (`tang` on the master) is possible, but puts its Tang
+  keys on a rented server.
+- **Openers** (since 2.248.0): a master at a hosting provider, which reaches its Tang servers
+  only through an SSH tunnel into its initramfs (`unlock.via` to `127.0.0.1`), is unlocked
+  not only by the control node: the machine of each of its Tang servers opens the tunnel for
+  its own Tang server, and checks once a minute whether the master is Waiting for unlock. Its
+  SSH key there allows nothing but offering that port: no shell, no password prompt. Only a
+  machine whose own disk is encrypted is an opener, since that SSH key lies on its disk.
+  `unlock.openers` names them, if not all should be; `kiwi-server unlock <fleet>`
+  shows the Clevis policy of every machine and its openers. Apply the master first, then the openers.
+- A Tang server taken out of a machine's `unlock.rings` is unbound from its disk with the
+  next apply too, once its LUKS password on record is checked to unlock that disk (since
+  2.234.0; before, the Clevis binding stayed and the Tang server still unlocked the disk).
+- **Automated unlocking on and off for one machine**: give it a switch Tang server of its own
+  (`unlock.switch: RING`, a Tang server of the tang app on another machine). Its disk is then
+  unlocked by its Tang servers **and** its switch Tang server. The switch in the *NBDE* area
+  of the control page and of Kiwi Server, or `kiwi-server
+  ring FLEET RING off|on`, stops or starts that Tang server at once, also while the machine is
+  off; `tang.stopped` keeps it so across reboots and applies. **An unlock window**
+  (`ring … window`, `unlock.window`, 5 minutes by default) runs it for that many minutes: a
+  machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
+  by itself (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
+  window opened). A stopped Tang server answers nobody, so this also holds for a machine that
+  is off or stolen; a running one answers anyone who reaches it. A machine without a Tang server
+  of its own has the same switch: there it removes the machine's Clevis binding from its disk, or
+  binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
+  run while you switch it.
+- `unlock.opens: by-a-person` removes a machine's Clevis bindings at its next apply instead
+  (no switch Tang server needed); the runbook then leaves it Waiting for unlock.
+- A Tang server cannot unlock the machine it runs on. The controller Tang server, named
+  `operator`, is served from the controller running kiwi-server while it is needed, for what
+  no other machine can unlock.
+- Back up the Tang keys: the `backup` app keeps them.
+
+## How long logs are kept
+
+Some logs name people: the addresses of devices and visitors, the names a device asked
+for, who logged in to the control page. The data protection rules of the EU (the GDPR)
+ask that such data is kept only as long as it is needed. The `privacy:` setting says how
+many days the network keeps these logs. You find it on the control page and in Kiwi Server
+under **Settings → Privacy**. In the fleet file it looks like this:
+
+```yaml
+defaults:
+  privacy:
+    logs_days: 7        # each machine: its journal, nginx's log files, fail2ban's banned addresses
+    dns_days: 7         # Pi-hole's query log: which device asked for which name
+    audit_days: 365     # the control page's audit log: who did what, and from which address
+```
+
+| Key | What is kept that many days | Not set |
+|---|---|---|
+| `logs_days` | The system journal of each machine. With podman the apps' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public services. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
+| `audit_days` | The control node's audit log, which the control page shows under *Audit log*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
+
+fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
+keeps an address for these days plus three times the address's last ban. An address that comes
+back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
+unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+
+`logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
+machine's value replaces the network's. `audit_days` is for the whole network only. When you
+take the days away again, the copies of the log files they kept are deleted, so nothing stays
+longer than before: fail2ban's when it starts after the next apply, nginx's at its next daily
+turn.
+
+A network that `kiwi-server init` or first-run setup on the control page makes gets 7, 7 and
+365. A network made before keeps every log as it was until you set these. The days reach a
+machine with its next apply: the journal's limit with the role, the apps' limits with its apps.
+The apps' limits need kiwi-modules with these settings (`dns.query_days`,
+`reverse-proxy.logs_days`, `fail2ban.logs_days`); with an older one only the journal and the
+audit log follow the setting.
+
+This is one part of what the GDPR asks. Which retention fits your organisation, and what else
+it needs, is for your data protection officer to decide.
+
+## The machine agents' reports
+
+The machine agent on each machine (the background service that reports to the control node)
+signs its report with a key of its own,
+`derive(seed, machine, "agent", "key")`, kept on the machine in `/etc/kiwi-server/agent/key`
+(root only, on its encrypted disk). The key can do one thing: say how that machine is. A
+machine that was broken into can lie about itself and about nothing else. The report is the
+output of the same script the control node runs over SSH for its status check; it holds no
+password and no private key. It travels over HTTPS with the network's CA certificate, on the
+VPN or the LAN. The machine agent takes no jobs from the answer: it changes nothing on the
+machine.
+
+## A warm standby's key
+
+A machine that keeps another machine's app ready as a warm standby
+([backups](backups-reference.md#warm-standby-for-an-app)) fetches its folders with an SSH key of its own
+(`secrets/standby/<machine>_ed25519`, on the machine with the warm standby in
+`/etc/kiwi-server/standby/key`). On the machine that runs that app the key is in
+root's `authorized_keys` with a forced command and `restrict`: whatever the machine with the
+warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts one
+request only: rsync reading one of the folders the warm standby keeps. Not writing, not another
+folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
+gets `PermitRootLogin forced-commands-only`. The machine with the warm standby trusts the
+machine by its SSH host key, which an apply puts on record.
+
+A machine with a warm standby that was broken into can read the apps it keeps ready. It cannot
+change them on the machine that runs them.
+
+## SSH
+
+- **The machines' SSH host keys** are kept in `secrets/known_hosts`. The first
+  contact accepts a new machine's host key; a changed host key (a reinstall) is refused
+  until you drop the old line (`ssh-keygen -R <host> -f secrets/known_hosts`).
+- **SSH off port 22**: `admin: { ssh_port: 41022 }` moves sshd at the next
+  apply without a lockout (both ports until the new one is proven).
+- **A firewall on Debian and Armbian machines**: only SSH and the ports of the
+  machine's apps are open, and new SSH connections from one address are limited
+  to 20 a minute ([Machines](machines-reference.md#firewall)).
+- **fail2ban**: the `fail2ban` app (on every master, and by itself on a
+  node whose services strangers reach) bans an address after five failed logins
+  in ten minutes, and drops an address opening more than 20 SSH connections a
+  minute. Its rules follow what fail2ban itself, Debian, YunoHost and mailcow
+  ship, so that using a service never gets anyone banned:
+  - **A first ban is 10 minutes**; each time the same address comes back it
+    grows, up to a week. Five bans in a day: out for a week, on every port.
+  - **Never banned**: the VPN, the network's own machines (the master sees
+    them at the VPN tunnels and tells its nodes), and, on machines at home, private addresses
+    (`fail2ban: { ignore_home: false }` turns that last one off).
+  - **SSH**: failed logins only (logins are by SSH key), not every connection
+    that closes early.
+  - **At public services** it reads each app's own log for failed logins: Forgejo
+    (ten tries), Vaultwarden, Nextcloud, Immich, Paperless (XMPP counts its own). It also bans
+    scanners, an address refused forty times outside the apps' own paths, and
+    a flood (600 refused requests in five minutes). A bad request alone (a
+    400) is never a reason: programs that work as they should send them too.
+  - **On a node behind the master** the ban is nginx's (it closes the connection), since only nginx
+    knows the visitor's address there.
+  - `tests/drills/fail2ban.py` proves all of this from a stranger's address.
+- **Rate limits**: a service that strangers reach (a public name, an onion
+  service) answers one address 20 times a second, with 80 at once; more gets
+  "429 Too Many Requests". A page's own files (scripts, styles, pictures,
+  fonts) are not counted, nor what sync clients and photo apps fetch in bulk
+  (WebDAV, previews, thumbnails). An onion service's visitors all look like one
+  address, so there the limit is the service's, three times as high.
+  `reverse-proxy: { rate_limit: 50 }` changes it, `0` switches it off. Services on
+  the VPN are not limited.
+- **An SSH CA** (`kiwi-server sshca fleet.yaml init`, kept as
+  `secrets/ssh_ca`): every apply then gives the machine a host certificate
+  for its names and addresses, so it is known at a new address without
+  trusting the first host key shown there, and its sshd takes user certificates.
+  - `sshca fleet.yaml sign ~/.ssh/id_ed25519.pub --days 30` signs an SSH key,
+    which then logs in on every machine for that long.
+  - `sshca fleet.yaml trust` puts the CA in your `~/.ssh/known_hosts`.
+  - On the control page: **Controllers**, **SSH CA**: **Create SSH CA** makes
+    the CA, and **Sign SSH key** signs a pasted public key; the certificate is
+    shown once, to save next to the key. In Kiwi Server: **Controllers**,
+    **SSH CA**.
+  - `admin.ssh_keys` keep working beside it; the remote unlock at boot keeps its
+    own SSH key.
+
+## TLS
+
+Every service of a machine goes through its reverse proxy (nginx). The proxy holds the
+certificate and decides how browsers and other programs may connect. The setting
+`reverse-proxy.tls_profile` chooses these rules:
+
+- **`standard`** (the default): TLS 1.2 and 1.3 with OpenSSL's own choice of ciphers and key
+  exchange. A browser that supports it gets X25519 combined with ML-KEM, which also protects
+  against decryption by a later quantum computer.
+- **`bsi`**: what the BSI's technical guideline TR-02102-2 (version 2026-01) recommends. Public
+  bodies in Germany follow it; others may have it in a contract.
+  - TLS 1.2 and 1.3 with AES-GCM only. ChaCha20, CBC and RSA key exchange are refused.
+  - Key exchange on the curves the guideline lists: P-256, P-384, P-521, Brainpool, and
+    ffdhe3072 and ffdhe4096. P-256 and P-384 combined with ML-KEM come first; the BSI intends
+    to recommend these two.
+  - Signatures with RSA-PSS or ECDSA, not with PKCS#1 v1.5.
+  - The server's order of ciphers and curves decides, not the client's.
+
+The guideline does not list X25519. A browser that combines ML-KEM only with X25519 therefore
+uses a classical curve alone under `bsi`, usually P-256. The guideline accepts that until the end of 2031. A client
+without AES-GCM or one of these curves cannot connect at all.
+
+For one machine:
+
+```yaml
+hosts:
+  papaya:
+    node:
+      reverse-proxy: { tls_profile: bsi }
+```
+
+For every machine of the network, in the defaults of both roles:
+
+```yaml
+defaults:
+  master: { reverse-proxy: { tls_profile: bsi } }
+  node: { reverse-proxy: { tls_profile: bsi } }
+```
+
+The control page and Kiwi Server show it among the reverse proxy's settings as *TLS profile*.
+
+**Known gaps.** These TLS servers keep their own settings and do not follow the profile:
+
+- XMPP (the `xmpp` app, ejabberd) on ports 5222, 5223 and 5269.
+- Kanidm (the `accounts` app): its own TLS behind the proxy, and LDAPS on the stack network
+  when `accounts.ldap` is on. People reach Kanidm through the proxy.
+- Portainer's own port, `127.0.0.1:9443` on the machine.
+- The starter's page (`kiwi-server serve --https`), which runs before the network exists.
+
+The network's CA also signs its certificates with RSA and PKCS#1 v1.5. TR-02102-2 lists that
+for certificates in TLS only until 2025.
+
+## Documents for audits
+
+An audit asks for documents that describe the network: how data is protected (the technical
+and organisational measures of GDPR Art. 32), which personal data is processed where (the
+record of processing activities of Art. 30), which algorithms are used, and how the backups
+work. kiwi-server writes drafts of them from the fleet file, in German or in English:
+
+| Document | What it holds |
+|---|---|
+| Technical and organisational measures | The encryption of each machine's disk and of what travels between machines; who reaches what (VPN groups, accounts, the control page, SSH); backups, offsite copies, warm standbys; restore; updates and their maintenance windows; the logs. Blanks for the organisational part. |
+| Record of processing activities | One activity per app with personal data (Nextcloud, Paperless, Immich, the accounts, XMPP, the VPN, the control page and others): the data, the people concerned, the machine and site, how long it is kept where a setting says so. The hosting provider from `vps.provider`, the exit provider, the DNS resolver and the place of the offsite copy. |
+| Crypto concept | The algorithms in use, each with a note on BSI TR-02102. |
+| Backup concept | What each machine backs up, when, to which machines, for how long (`keep_daily`, `keep_weekly`, `keep_monthly`), the offsite copy, and how each kind of loss is restored with the control page's buttons. |
+| Verfahrensdokumentation | An outline after GoBD Rz. 151 ff. for the apps where tax-relevant documents commonly are (Paperless, Nextcloud). |
+| Machines and apps | Every machine with its kind, operating system, site and whether its disk is encrypted, and the apps of each. |
+
+On the control page they are under *Defaults*, *Documents for audits*:
+choose the language, then *Download*. In Kiwi Server they are in the same place, with *Save the
+documents…*. Both give one zip file. From a terminal:
+
+```bash
+kiwi-server compliance ~/kiwi/fleet.yaml --lang en --out ~/audit-documents
+kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
+```
+
+- **They are drafts.** Every file says so. Your data protection officer, tax advisor or
+  security officer checks them and fills in what the network cannot know: who is
+  responsible, the purpose and legal basis of each activity, contracts, rooms and people.
+  Each blank is marked `_[to be filled in]_` (in German `_[auszufüllen]_`). Nothing in them is
+  legal advice.
+- **They are written from the fleet file.** A machine whose settings changed and that was not
+  applied since is described as the file says. Writing them opens no connection and changes
+  nothing: no machine, hosting provider or VPN provider is asked, a Riseup certificate is not
+  renewed, and a module source that this controller has not fetched yet stops them.
+- **They hold no secret:** no password, key, token, e-mail address or IP address. Of a place
+  at another provider they name the company or its domain only, since some services put a
+  token in the host name. Before anything is written, each document is compared with every
+  secret value of the network: the generated ones, what the secret store keeps, and the key
+  material in its files. A document that would show one of them, or any IP address, is not
+  written at all.
+- **They leave no machine out.** A machine whose apps cannot be worked out from its
+  settings stops them, with the reason, so that no document says it holds nothing.
+- **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
+  for its logs, a test of a restore by itself, or an archive that cannot be changed.
+
+## Vulnerabilities, fixes and the SBOM
+
+This section is about kiwi-server itself: how to report a security problem in it,
+which versions get fixes, and what each release tells you about its components.
+
+### Report a vulnerability
+
+Report it privately, never in a public issue. The
+[security policy](https://github.com/derlocke-ng/kiwi-server/blob/main/SECURITY.md)
+says how, and how fast you get an answer.
+
+### Which versions get security fixes
+
+Only the newest release. A fix comes as a new release, so update to it. The
+control image `ghcr.io/derlocke-ng/kiwi-server-control:2` is rebuilt with every
+change to kiwi-server's code on `main`, so it has the newest fixes of
+kiwi-server.
+
+### The SBOM of a release
+
+An SBOM (software bill of materials) lists every component a piece of software
+is made of, with its version. You need it to see whether a newly published
+vulnerability affects you. Each release has two SBOMs attached, as CycloneDX
+JSON files that Syft makes:
+
+| File | What it lists |
+|---|---|
+| `kiwi-server-<version>.cdx.json` | the source tree at the release tag, with the kiwi-modules, kiwi-stack and kiwi-template releases it carries |
+| `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
+
+They are made by the workflow `.github/workflows/sbom.yml`, after the release's
+control image is pushed.
+
+### Scans of the control image
+
+Trivy, a vulnerability scanner, checks the control image for known
+vulnerabilities once a week and after each release. It only reports: a finding
+does not stop a release. The findings with a medium, high or critical severity
+are in the repository's **Security** tab, under code scanning. The run's
+summary lists the high and critical ones. The workflow is
+`.github/workflows/image-scan.yml`.

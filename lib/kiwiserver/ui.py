@@ -1760,7 +1760,7 @@ def devices(net, q="", now=None):
     masters = machtable.masters_in_use(net.get("info") or {})
     drows = [desktop_row(d, masters, now) for d in net.get("desktops_seen") or []]
     parts.append({"kind": "slot", "name": "ordered", "where": "page"})
-    parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines.md#peoples-computers",
+    parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines-reference.md#peoples-computers",
                   "counts": [], "filter": None, "menu": [], "bar": None, "mark": "desktops",
                   "buttons": [button(areas.add_label("desktop"), "add:desktop", "flat", icon="list-add-symbolic")],
                   "cols": DESKTOP_COLS, "hide": {"medium": ("box", "updates"), "narrow": ("box", "updates", "os", "vpn", "disk")},
@@ -2753,7 +2753,7 @@ def controllers(net):
         parts.append(group("Rotate keys", [going],
                            info="A rotation is finished when every machine has the new keys. A machine that was off gets "
                                 "them when you continue; one that is gone can be skipped there."))
-    ca, link = net.get("sshca"), "docs/security.md#ssh"
+    ca, link = net.get("sshca"), "docs/security-reference.md#ssh"
     if net.get("locked"):
         parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=SSHCA_INFO, link=link,
                            desc="The certificate authority is kept in the secret store, and it is closed."))

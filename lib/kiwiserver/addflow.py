@@ -162,7 +162,8 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                       _f("provider_server", "Your server at %s" % pname, "server", provider=pid)]
         return picked + [
             _f("address", "Public IP address", required=not provider,
-               help="The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on site." + (" Picked above: filled in." if provider else "")),
+               help="The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on "
+                    "site." + (" Picked above: filled in." if provider else "")),
             _f("name", "Name", help="Empty: it is named after a fruit dish.", advanced=True)]
     if form == "standby":
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),

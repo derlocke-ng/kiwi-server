@@ -6,6 +6,11 @@
   network* are short pages, one per task, with the words on the buttons. The long page about the control node is now *The control node in
   detail*, for developers, with the API.
 
+## 2.375.0 — Docs for users: an index by task and a list of all apps
+
+- **The documentation is sorted by what you want to do**, with a new page **Apps**: all 37, what each does and where it runs. It is written from the modules themselves and cannot go out of date. The design papers have an index of their own; kiwi-network.eu will not show them any more.
+- **The link to how a module source of your own is made** leads to the module reference.
+
 ## 2.374.0 — NBDE sets up the Tang servers for networks that exist, and says which password a power cut needs
 
 - **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet.

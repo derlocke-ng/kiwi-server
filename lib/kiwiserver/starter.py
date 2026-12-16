@@ -790,6 +790,22 @@ def name_files():
     ]
 
 
+# A stick that is a few weeks old installs a system with an update waiting. Zincati fetched it at once and restarted the machine
+# three minutes after its first start, while its owner answered the questions or it was being set up (the lab, 16 Dec 2026).
+# Until a network gives it its own window, it restarts between 02:00 and 04:00 UTC only
+UPDATES_AT_NIGHT = """[updates]
+strategy = "periodic"
+
+[updates.periodic]
+time_zone = "UTC"
+
+[[updates.periodic.window]]
+days = [ "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" ]
+start_time = "02:00"
+length_minutes = 120
+"""
+
+
 def installed_butane(encrypted=True):
     """The installed system: a control node that waits to be set up. No password, no key but
     the starter key made at its first boot. `encrypted`: its root in LUKS, opened by the
@@ -801,6 +817,7 @@ def installed_butane(encrypted=True):
         f("/usr/local/bin/kiwi-starter-key", key_script(), mode=0o755),
         f("/usr/local/bin/kiwi-starter-screen", screen_script(), mode=0o755),
         f(DONE, done_script(), mode=0o755),
+        f(coreos_t.ZINCATI_WINDOW, UPDATES_AT_NIGHT),
     ]
     dirs = [{"path": KEY_DIR, "mode": 0o700}, {"path": FLEET_DIR, "mode": 0o700}]
     units = [

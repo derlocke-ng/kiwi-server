@@ -11,6 +11,11 @@
   published, the page makes no network backup by itself: an older one would have become the newest.
 - **A lost backup server gets its backups back by itself** from its offsite copy, once it is installed anew, and then restores its own
   apps (kiwi-modules 0.186.0). In a network with a single machine at home, that copy is the only one left.
+- **A new machine does not restart while you set it up.** A starter stick a few weeks old installs a system with an update waiting, and the
+  machine restarted for it about three minutes after its first start, in the middle of the questions. Until a network gives it its own
+  window, it restarts for updates at night only (02:00 to 04:00 UTC).
+- A fixed address arrives on Fedora CoreOS and uCore with the next apply (kiwi-stack 0.9.70), and at the end of the first machine's own
+  set-up: one that takes a lost machine's place answers at home under the address its name has.
 - **Kiwi Server no longer stands still** where it waited for a command or built everything at once: *New network* opens at once and
   says that it looks at this computer, *Add a machine* opens its forms without a wait, and a machine's settings build the section you
   look at first.

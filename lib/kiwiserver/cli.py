@@ -4745,7 +4745,7 @@ SELF_APPLY = ("if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; th
               "systemctl reset-failed kiwi-self-apply 2>/dev/null; systemd-run --collect --unit=kiwi-self-apply bash -c %s")
 
 
-def self_apply(update=False, role=None):
+def self_apply(update=False, role=None, address=None):
     """What the control node's own machine runs to apply itself (SELF_APPLY). At its end, however it
     ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
     showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
@@ -4753,6 +4753,10 @@ def self_apply(update=False, role=None):
     if update:
         body += "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED)
     body += "; [ $role != 0 ] || { [ ! -x %s ] || %s; role=$?; }" % (startermod.DONE, startermod.DONE)
+    if address:             # its fixed address at home, last (address.settle does it for every other machine): a machine that
+        ip, gateway, dns = address                  # came in a lost one's place had the one its router gave it (16 Dec 2026)
+        body += "; [ $role != 0 ] || ip -o -4 addr show scope global | grep -qF ' %s/' || /usr/local/bin/kiwi-stack address %s || true" % (
+            ip.split("/")[0], " ".join(shlex.quote(x) for x in [ip, gateway] + dns))
     return SELF_APPLY % shlex.quote("%s; systemctl start --no-block %s.service 2>/dev/null; exit $role"
                                     % (body, agentmod.UNIT))
 
@@ -4926,7 +4930,8 @@ def cmd_apply(args):
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
                 # asked a second time while it still applies itself (a second "Set it up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
-                out = remote.run(tgt, self_apply(update)).decode(errors="replace")
+                at_home = addressmod.wanted(h)
+                out = remote.run(tgt, self_apply(update, address=at_home if at_home and at_home[1] else None)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     util.say("%s: it is applying itself already: nothing started a second time%s"
                              % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))

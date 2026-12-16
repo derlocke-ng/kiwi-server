@@ -442,9 +442,11 @@ def other():
     say(on("%(V)s destroy kiwi-fu-home; %(V)s undefine kiwi-fu-home --nvram --tpm; rm -f %(D)s/home.qcow2; "
            "virt-install --connect qemu:///system --name kiwi-fu-home --memory 6144 --vcpus 4 --cpu host-passthrough --boot uefi "
            "--tpm backend.type=emulator,backend.version=2.0,model=tpm-crb --disk path=%(D)s/home.qcow2,size=100,bus=virtio "
-           "--disk path=%(D)s/kiwi-starter.iso,device=disk,bus=usb,readonly=on,boot.order=1 --osinfo fedora-unknown --import "
+           "--disk path=%(D)s/%(I)s,device=disk,bus=usb,readonly=on,boot.order=1 --osinfo fedora-unknown --import %(S)s"
            "--graphics vnc,listen=127.0.0.1 --noautoconsole --network network=kiwi-lab,model=virtio,mac=%(M)s 2>&1 | tail -1"
-           % {"V": V, "D": D, "M": NEW_MAC}))
+           # STICK=NAME: a stick of `build --starter --debug-shell` in the same folder instead: a root shell on port 4555 of the VM host
+           % {"V": V, "D": D, "M": NEW_MAC, "I": os.environ.get("STICK", "kiwi-starter.iso"),
+              "S": "--serial pty --serial tcp,host=127.0.0.1:4555,mode=bind,protocol=raw " if os.environ.get("STICK") else ""}))
     ip = ""
     for _ in range(100):
         ip = on("for a in $(seq 100 250); do ping -c1 -W1 10.79.0.$a >/dev/null 2>&1 & done; wait; ip neigh show dev virbr-klab | "

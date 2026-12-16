@@ -27,6 +27,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import types
 import unittest
 import urllib.error
@@ -885,6 +886,11 @@ class TestStarter(Base):
         self.assertIn("/etc/systemd/resolved.conf.d/50-kiwi-mdns.conf", files)
         script = files["/usr/local/bin/kiwi-starter-install"]["contents"]["inline"]
         self.assertIn('coreos-installer install "$disk" --offline -i "$IGNITION"', script)
+        # the installed one restarts for an update at night only, until a network gives it its own window (the same file)
+        there = {f["path"]: f for f in starter.installed_butane()["storage"]["files"]}
+        window = tomllib.loads(there[coreos_t.ZINCATI_WINDOW]["contents"]["inline"])["updates"]
+        self.assertEqual((window["strategy"], window["periodic"]["window"][0]["start_time"], len(window["periodic"]["window"][0]["days"])),
+                         ("periodic", "02:00", 7))
         self.assertIn("INSTALL_ARGS=()", script)
         self.assertIn("INSTALL_ARGS=(--append-karg systemd.debug_shell=ttyS1)", starter.install_script(debug_shell=True))
         if have("butane"):
@@ -1579,7 +1585,7 @@ class TestAdopt(Base):
         agent...). They run before that now, from the same place as every other machine's (cli.follow_ups)."""
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
         own = src[src.index('if os.environ.get("KIWI_CONTROL_HOST") == h.name:\n                # its disk first'):]
-        self.assertLess(own.index("follow_ups(tgt)"), own.index("remote.run(tgt, self_apply(update))"))
+        self.assertLess(own.index("follow_ups(tgt)"), own.index("remote.run(tgt, self_apply(update, "))
         steps = src[src.index("            def follow_ups(tgt):"):src.index('if os.environ.get("KIWI_CONTROL_HOST") == h.name:\n                # its disk first')]
         for step in ("partstandby.after_apply", "runbookmod.after_apply", "openermod.after_apply", "agentmod.after_apply",
                      "leasemod.after_apply", "backupmod.keep_wireguard"):
@@ -1607,6 +1613,20 @@ class TestAdopt(Base):
             did = util.read_text(os.path.join(work, "did")).splitlines()
             self.assertEqual(did[-2:], ["role", "systemctl start --no-block kiwi-agent.service"])
         self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply())
+        # its fixed address at home, last, when its card has another (it came in a lost machine's place, 16 Dec 2026)
+        write(os.path.join(work, "bin", "ip"), "#!/bin/bash\necho '2: enp1s0    inet 10.79.0.121/24 brd 10.79.0.255'\n")
+        write(os.path.join(work, "bin", "kiwi-stack"), '#!/bin/bash\necho "kiwi-stack $*" >> %s/did\nexit 4\n' % work)
+        for name in ("ip", "kiwi-stack"):
+            os.chmod(os.path.join(work, "bin", name), 0o755)
+
+        def moved(address, role="true"):
+            os.unlink(os.path.join(work, "did"))
+            cmd = cli.self_apply(role=role, address=(address, "10.79.0.1", ["10.79.0.1", "1.1.1.1"]))
+            r = subprocess.run(["bash", "-c", cmd.replace("/usr/local/bin/kiwi-stack", "kiwi-stack")], env=env, capture_output=True, text=True)
+            return r.returncode, [x for x in util.read_text(os.path.join(work, "did")).splitlines() if x.startswith("kiwi-stack")]
+        self.assertEqual(moved("10.79.0.119/24"), (0, ["kiwi-stack address 10.79.0.119/24 10.79.0.1 10.79.0.1 1.1.1.1"]))
+        self.assertEqual(moved("10.79.0.121/24"), (0, []))          # it has it
+        self.assertEqual(moved("10.79.0.119/24", role="false"), (1, []))
 
     def test_an_update_goes_on_when_only_a_container_is_not_up(self):
         """The first-use walk (15 December 2026): one container of Nextcloud's was down, every "Update network" ended at the

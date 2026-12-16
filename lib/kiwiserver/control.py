@@ -4788,6 +4788,70 @@ class Control:
         at = int(self.clock())
         return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
 
+    TANG_ASK = 60       # a Tang server's answer counts this many seconds (opens_line; every machine reports once a minute)
+
+    def opens_line(self, name):
+        """The line that tells a machine that this node would open its disk if it restarted now, `opens AT SIGNATURE`: for one
+        whose Tang server is forwarded to it at boot, while enough of those Tang servers answer here; and for one that this
+        node sends its LUKS password to. Its maintenance window restarts it only with that (unlock.OPENER). None for every
+        other machine, and while those Tang servers do not answer."""
+        from . import machineagent as agent
+        need, places = self._opens().get(name) or (None, [])
+        if need is None or sum(1 for p in places if self._tang_there(p)) < need:
+            return None
+        key = self._agent_keys().get(name)
+        if not key:
+            return None
+        at = int(self.clock())
+        return "opens %d %s" % (at, agent.opens_signature(key, name, at))
+
+    def _opens(self):
+        """{machine: (how many forwarded Tang servers its disk needs, [where each answers: [(address, port)]])} for the machines
+        this node opens unasked; kept while the fleet's files stay. The controller's own Tang server: [] (it is here). One
+        that gets its LUKS password over SSH: (0, []), when the password and its boot system's SSH key are on record."""
+        from . import cli, config, remote, roles as rolesmod, unlock
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            ms = cli.modset(fleet)
+            servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
+            out = {}
+            for h in fleet.hosts.values():
+                if not unlock.opened_unasked(h):
+                    continue
+                if unlock.ssh_only(h):
+                    if unlock.takes_password(h) and unlock._password_on_record(h) and unlock._boot_key_of(h):
+                        out[h.name] = (0, [])
+                    continue
+                if not unlock.wanted(h) or not unlock.forwarded(h):
+                    continue
+                rings = unlock._forwarded_rings(h)
+                places = [[] if isinstance(servers[r][0], unlock.OperatorRing) else [(a, servers[r][1]) for a in remote.addresses(servers[r][0])]
+                          for r in rings if r in servers]
+                out[h.name] = (int(h.cfg["unlock"]["threshold"]) - (len(h.cfg["unlock"]["rings"]) - len(rings)), places)
+            return out
+        return self._read_once("opens", read)
+
+    def _tang_there(self, addresses):
+        """Does a Tang server answer at one of these addresses from here? Asked once a minute at most."""
+        import urllib.request
+        if not addresses:
+            return True
+        seen = self.__dict__.setdefault("_tang_seen", {})
+        at, fine = seen.get(addresses[0], (-1e12, False))
+        if self.clock() - at >= self.TANG_ASK or self.clock() < at:
+            fine = False
+            for address, port in addresses:
+                try:
+                    with urllib.request.urlopen("http://%s:%d/adv" % (address, port), timeout=3) as r:
+                        fine = r.status == 200
+                except (OSError, ValueError):
+                    continue
+                if fine:
+                    break
+            seen[addresses[0]] = (self.clock(), fine)
+        return fine
+
     def piece(self, name, when, sign, kind):
         """(the piece as it travels, its signature) for the machine that asks, or (None, why not). The
         secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is (atrest.py):

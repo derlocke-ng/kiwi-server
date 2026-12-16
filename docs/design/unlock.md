@@ -87,6 +87,14 @@ node to type its LUKS password).
 - An opener checks once a minute whether the machine waits in its initramfs (Debian: port 2222
   answers with the host key on record; it is closed while the system runs). Then it opens the
   tunnel for its Tang server itself.
+- The machine restarts for its updates while the control node is there (16 December 2026). Its Tang server's address is
+  its own loopback, so it can prove nothing by asking; the control node asks the Tang server once a minute and, while it
+  answers, ends the answer to the machine's report with `opens TIME SIGNATURE`, signed with that machine's own key. The
+  machine agent keeps the time in `/run/kiwi-server/opener`, and `kiwi-rings-answer` takes it for five minutes. The same goes for a machine without Tang servers that gets its LUKS
+  password from the control node over SSH (the master of every first network; its guard is `kiwi-key-only`): there the
+  control node needs the password and the boot system's SSH key on record. What it
+  does not prove: that the Tang server still has the keys the disk is bound to. Then the machine waits at boot, and its
+  LUKS password over SSH opens it.
 - Each opener has its own SSH key, `secrets/openers/<opener>_ed25519`. Its line in the waiting
   machine's initramfs allows nothing but offering a port: `no-pty`, no agent forwarding, no X11, a
   forced command that only waits (dropbear 2025.89 has no rule for one remote port; local

@@ -778,6 +778,8 @@ class Renderer:
                 # an absolute exclude is a path on the host; restic sees it under /source
                 "exclude": [("/source" + e) if e.startswith("/") else e for e in values(b.get("exclude"), ctx, where)],
                 "no_restore": str(b.get("no_restore") or ""),
+                # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
+                "not_over": values(b.get("not_over"), ctx, where),
                 "before": before,
             })
         return sources

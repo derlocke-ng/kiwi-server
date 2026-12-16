@@ -89,7 +89,7 @@ HOW = r'''w=none
 for t in kiwi-reboot-if-required kiwi-staged-reboot; do
     [ "$(systemctl is-enabled "$t.timer" 2>/dev/null)" = enabled ] && w=window
 done
-if [ -x %(key)s ]; then w=key; elif [ "$w" = window ] && [ -x %(rings)s ]; then w="window rings"; fi
+if [ -x %(key)s ] && ! %(key)s >/dev/null; then w=key; elif [ "$w" = window ] && [ -x %(rings)s ]; then w="window rings"; fi
 ''' % {"key": KEY_ONLY, "rings": RINGS_ANSWER}
 
 # the look, in a unit of its own: a run of the probe is over in seconds, and the agent's unit takes what

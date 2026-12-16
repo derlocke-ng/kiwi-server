@@ -158,9 +158,8 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. A machine whose disk waits at boot for a Tang
-server someone forwards keeps its timer off either way. An older machine gets
-the current reboot rules below on its next apply.
+timer is off while updates are. An older machine gets the current reboot rules
+below on its next apply.
 
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them
@@ -177,6 +176,12 @@ What keeps a reboot from taking a machine away:
   in its journal, and tries again in the next maintenance window. Without this a
   machine reboots into a locked disk on the night the machine with its Tang
   server is off.
+- **A master that the control node unlocks**, with its LUKS password over SSH or
+  by bringing it a Tang server from home, cannot check that itself. The control
+  node says with every report of
+  the master that it is there for it, and the master reboots only while the last
+  word is at most five minutes old. In a network without a control node, or with
+  `recovery: {unlock: false}`, such a machine does not reboot by itself.
 - **Not in the same hour as its Tang servers.** A machine whose disk is unlocked
   by Tang servers starts its maintenance window 30 minutes after the windows of
   the machines that run them end, where the windows overlap. With the usual

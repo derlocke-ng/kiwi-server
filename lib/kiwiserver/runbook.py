@@ -234,7 +234,8 @@ update_failed() {   # AFTER TRIES: apps that ran before the restart into a new O
     fi
     # one more reboot only where its disk opens without a person: with its LUKS password only, everything would be down
     # until someone types it (the lab, 16 December 2026); bound to Tang servers, once enough of them answer
-    if [ -x "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" ]; then
+    # (or while the control node says that it sends the password: kiwi-key-only, exit 0)
+    if [ -x "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" ] && ! "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" >/dev/null; then
         [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: its disk opens with its LUKS password only, so going back is left to a person"; touch "$run/os.told"; }
         return 0
     fi

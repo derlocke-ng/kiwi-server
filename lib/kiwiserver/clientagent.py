@@ -86,6 +86,18 @@ echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)
 echo "agent %(version)s"
 '''
 
+# SELinux for the network's accounts on a managed desktop (see managed() below)
+CIL = """(type kanidm_unixd_var_run_t)
+(roletype object_r kanidm_unixd_var_run_t)
+(typeattributeset file_type (kanidm_unixd_var_run_t))
+(typeattributeset non_security_file_type (kanidm_unixd_var_run_t))
+(typeattributeset pidfile (kanidm_unixd_var_run_t))
+(filecon "/run/kanidm-unixd(/.*)?" any (system_u object_r kanidm_unixd_var_run_t ((s0) (s0))))
+(allow nsswitch_domain kanidm_unixd_var_run_t (dir (getattr search open)))
+(allow nsswitch_domain kanidm_unixd_var_run_t (sock_file (getattr open read write append)))
+(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))
+"""
+
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this computer's agent (docs/design/clients.md). Every minute it tells the control
 # node how this computer is. Signed with a key of its own, sent over the network's own HTTPS. Away
@@ -166,6 +178,10 @@ if [ "${1:-}" = leave ]; then
         [ -f "$f" ] || continue
         rm -f "$f"; echo "the network's CA is no longer trusted ($f)"
         update-ca-trust >/dev/null 2>&1 || update-ca-certificates >/dev/null 2>&1
+    done
+    for f in /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/*/stable/policies /etc/firefox/policies; do
+        ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
+        rm -f "$f"/kiwi-*.pem; grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer
@@ -278,11 +294,18 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
         authselect apply-changes >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
         changed=1
     fi
-    # SELinux (Fedora): kanidm-unixd runs unconfined, and logins (sshd, GDM, sudo: nsswitch_domain) may not reach its
-    # socket without a rule, so the network's people were refused at sign-in (lab, 7 Dec 2026). Kanidm brings none
-    if command -v semodule >/dev/null 2>&1 && ! semodule -l 2>/dev/null | grep -qx kiwi-kanidm; then
-        cil=$(mktemp -d) && printf '(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n' > "$cil/kiwi-kanidm.cil" \
-            && semodule -i "$cil/kiwi-kanidm.cil" 2>"$err" && changed=1 || say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"
+    # SELinux (Fedora): what looks up users (sshd, GDM, sudo: nsswitch_domain) may not reach kanidm-unixd's socket without
+    # a rule, and Kanidm brings none. The connection alone (agent 10) let people in by SSH, but the login screen may not
+    # write to a socket with the general label of /run either, and is refused without a word in the log (a managed
+    # desktop's first login, 16 Dec 2026). So the socket has a type of its own, as Fedora's policy does it for SSSD.
+    # phoenix-desktop has this module in its image (build/kiwi-kanidm2.cil: the same text)
+    mods=$(semodule -l 2>/dev/null)
+    if command -v semodule >/dev/null 2>&1 && ! printf '%%s\n' "$mods" | grep -qx kiwi-kanidm2; then
+        cil=$(mktemp -d) && cat > "$cil/kiwi-kanidm2.cil" <<'KIWI_CIL'
+%(cil)sKIWI_CIL
+        if semodule -i "$cil/kiwi-kanidm2.cil" 2>"$err"; then
+            changed=1; printf '%%s\n' "$mods" | grep -qx kiwi-kanidm && semodule -r kiwi-kanidm 2>/dev/null
+        else say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"; fi
         rm -rf "$cil"
     fi
     systemctl enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null
@@ -379,6 +402,29 @@ disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS p
         fi
     fi
 }
+browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its own beside the system's
+    # A Flatpak's Firefox reads its policies from the folder of its `systemconfig` extension, /app/etc/firefox for it;
+    # Debian's and Mozilla's own from /etc/firefox. A policies.json that is not ours is left as it is, and said once
+    local ca=$1 way dir in want
+    for way in flatpak system; do
+        if [ "$way" = flatpak ]; then
+            command -v flatpak >/dev/null 2>&1 || continue
+            dir=/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/$(uname -m)/stable; in=/app/etc/firefox
+        else
+            command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || continue
+            dir=/etc/firefox; in=/etc/firefox
+        fi
+        want="{\"policies\": {\"Certificates\": {\"Install\": [\"$in/policies/kiwi-$NETWORK.pem\"]}}}"
+        if [ -s "$dir/policies/policies.json" ] && ! grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$dir/policies/policies.json"; then
+            [ -e "$st/browsers.other" ] || { : > "$st/browsers.other"; say "Firefox has policies of its own here ($dir/policies/policies.json): the network's CA is not added to them"; }
+            continue
+        fi
+        cmp -s "$ca" "$dir/policies/kiwi-$NETWORK.pem" && [ "$(cat "$dir/policies/policies.json" 2>/dev/null)" = "$want" ] && continue
+        mkdir -p "$dir/policies" && install -m 0644 "$ca" "$dir/policies/kiwi-$NETWORK.pem" \
+            && printf '%%s\n' "$want" > "$dir/policies/policies.json" && chmod 0644 "$dir/policies/policies.json" \
+            && say "Firefox trusts the network's CA from its next start ($dir)"
+    done
+}
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
     local p=$1 ca f upd vpn con mode search tmp ks nd
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
@@ -389,6 +435,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         if [ -n "${f:-}" ] && [ "$(cat "$f" 2>/dev/null)" != "$ca" ]; then
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
+        [ -n "${f:-}" ] && [ -s "$f" ] && browsers "$f"
     fi
     # the CA it checks the control node with: the profile's, which came over a connection that CA's predecessor
     # checked (a rotated CA: both while the rotation is under way, then the new one; agent 19)
@@ -780,7 +827,7 @@ def install_script(fleet, name, url, ca):
     if not ca.strip():
         raise KiwiError("the network's CA is not there (secrets/ca/kiwiCA.pem): render or apply once first")
     facts = FACTS % {"version": VERSION}
-    script = SCRIPT % {"dir": DIR, "version": VERSION}
+    script = SCRIPT % {"dir": DIR, "version": VERSION, "cil": CIL}
     from . import machineagent
     return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": machineagent.control_lan(fleet, url),
                       "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",

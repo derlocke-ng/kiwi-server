@@ -195,6 +195,9 @@ chmod 0600 /etc/kiwi-client-join/url
 cat > /etc/systemd/system/kiwi-join-once.service <<'KIWI_EOF'
 %(unit)sKIWI_EOF
 systemctl enable kiwi-join-once.service
+# (the text installer switches a system to text starts, also one with a desktop: a managed desktop showed a console,
+# 16 December 2026)
+systemctl set-default graphical.target
 %(wifi)s%(disk)s%(sshd)s%(sign)s%%end
 """ % {"name": name, "lang": lang, "keymap": keymap, "timezone": timezone, "secret": secret, "img": img,
        "network": _network_lines(name, network, wifi), "disks": disks, "kargs": kargs,

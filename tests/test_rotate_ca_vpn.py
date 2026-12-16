@@ -321,7 +321,7 @@ class TestDesktopAgentFollows(unittest.TestCase):
         for tool, body in {"nmcli": nmcli, "ping": '[ -f %s/answers ] && grep -q "$(cat %s/answers)" %s' % (self.t, self.t, self.kf)}.items():
             write(os.path.join(self.t, "bin", tool), "#!/bin/sh\n" + body + "\n")
             os.chmod(os.path.join(self.t, "bin", tool), 0o755)
-        self.funcs = _functions(clientagent.SCRIPT % {"dir": "/x", "version": clientagent.VERSION}, ["wg_next"])
+        self.funcs = _functions(clientagent.SCRIPT % {"dir": "/x", "version": clientagent.VERSION, "cil": clientagent.CIL}, ["wg_next"])
 
     def tearDown(self):
         shutil.rmtree(self.t, ignore_errors=True)
@@ -347,7 +347,7 @@ class TestDesktopAgentFollows(unittest.TestCase):
         self.assertIn("takes the master's other WireGuard key now", util.read_text(os.path.join(self.t, "said")))
 
     def test_the_agent_checks_the_control_node_with_the_ca_its_profile_brings(self):
-        script = clientagent.SCRIPT % {"dir": "/x", "version": clientagent.VERSION}
+        script = clientagent.SCRIPT % {"dir": "/x", "version": clientagent.VERSION, "cil": clientagent.CIL}
         self.assertIn('"$(cat "$d/ca.pem" 2>/dev/null)" != "$ca"', script)
         self.assertGreaterEqual(clientagent.VERSION, 19)
 

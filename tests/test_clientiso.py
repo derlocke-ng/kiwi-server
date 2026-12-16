@@ -32,6 +32,7 @@ class TestClientIso(unittest.TestCase):
         self.assertIn("printf '%s' abcdefgh23456789 | clevis luks bind -y -k - -d", ks)    # phoenix: its rings from its first start
         self.assertNotIn("kiwi-client-disk", ks)                             # the password is nowhere on the disk
         self.assertIn('bootloader --append="rd.neednet=1 ip=dhcp"', ks)
+        self.assertIn("\nsystemctl set-default graphical.target\n", ks)          # (the text installer sets text starts)
         plain = clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA)
         self.assertIn("clearpart --all --initlabel --disklabel=gpt\n", plain)   # every disk; DHCP; its person's passphrase
         self.assertIn("network --bootproto=dhcp --device=link --activate --hostname=desk\n", plain)

@@ -4919,6 +4919,9 @@ def cmd_apply(args):
                             unlock.drop_standin(h, tgt)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
+                if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
+                                             or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
+                    unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
                 if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine at home most of all
                     try:
                         unlock.boot_ssh(h, tgt)
@@ -9512,7 +9515,7 @@ def cmd_unlock(args):
             return
         anew = ringsmod.write_plan(fleet, got)
         for name, by in sorted(got["by"].items()):
-            util.say("%s: unlocked by %s from now on, as soon as its disk is bound to them" % (name, " or ".join(by)))
+            util.say("%s: %s unlocks it at boot, once its disk is bound" % (name, " or ".join(by)))
         if anew:
             return main(["apply", args.fleet] + anew)
         return

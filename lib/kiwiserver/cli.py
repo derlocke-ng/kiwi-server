@@ -6930,7 +6930,9 @@ def cmd_client(args):
                     "takes its LUKS password from the install media" if secret is not None
                     else ("its disk unlocks by its Tang servers from its first start" if policy else
                           "its disk asks for its LUKS password at its first start (its page shows it), then the "
-                          "Tang servers unlock it") if luks else "asks for its LUKS password", days))
+                          "Tang servers unlock it" if (block.get("unlock") or {}).get("rings") else
+                          "its disk asks for its LUKS password at every start (its page shows it): no Tang server is "
+                          "chosen for it") if luks else "asks for its LUKS password", days))
         return
     if args.action == "invite":         # the one-time command for a computer without kiwi-server, from the control node
         if not controlsync.remote_of(fleet.dir):

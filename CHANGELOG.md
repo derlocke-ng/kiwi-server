@@ -5,6 +5,11 @@
 - **Docs written for users**: *The control page*, *Add a phone or PC*, *Accounts for people*, *Status page and notifications* and *Using your
   network* are short pages, one per task, with the words on the buttons. The long page about the control node is now *The control node in
   detail*, for developers, with the API.
+- **Short pages for *Machines*, *The network*, *Backups*, *Recovery*, *Security* and *Kiwi Server* too**, 300 to 740 words each. What the long
+  ones said is kept as *… in detail*, with every command and setting.
+- **Kiwi's *Controllers* says who the phone is**: logged in with its controller key. It said "logged in with the control page password", with a
+  *Log out* that did nothing for it.
+- **Bluefin is called Bluefin Classic** where a desktop's install media are made, as its project calls it since December.
 
 ## 2.375.0 — Docs for users: an index by task and a list of all apps
 

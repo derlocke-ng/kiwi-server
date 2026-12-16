@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.373.0 — the Tang server at home unlocks the master, a second one the first machine
 
 - **NBDE: *Set up* for networks that exist.** Where machines wait for their LUKS password at boot and a Tang server at home could unlock
   them, NBDE says which ones and sets it up with one button, as new networks have it since 2.373.0 (`kiwi-server unlock FLEET --tang`).

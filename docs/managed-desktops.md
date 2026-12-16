@@ -54,4 +54,5 @@ touched either way.
 
 - The network's accounts are for desktops with Fedora Silverblue, Bluefin or Phoenix Desktop. Windows and macOS are not managed.
 - At its first start the computer has to reach the control node: at a site of yours, not at a person's home.
+- When the connection is lost while the login screen is up, the first try may be refused. The second one works.
 - Firefox gets the network's certificates. Other browsers from Flathub have lists of their own and may warn.

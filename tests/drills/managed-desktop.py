@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A managed desktop from its install media to a person's Nextcloud, its update and the way back, on a VM.
 
-    tests/drills/managed-desktop.py FLEET up|login|update|back|down|all [--name office-1] [--group guests]
+    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|update|back|down|all [--name office-1] [--group guests]
         [--system phoenix] [--install-tag stable-20261209] [--person mira] [--ring RING] [--vmhost sh3]
 
 Needs a test network (never one that people use) with the apps Accounts and Nextcloud, single sign-on connected, a control
@@ -12,6 +12,9 @@ VMHOST's NAT (libvirt's `default` network): another site, whose router knows not
             keyboard, joined by itself. --install-tag: an older tag of the same image, so that there is an update to make
     login   the person (made here, no admin) logs in at the login screen: typed on the VM's keyboard. Then what they may:
             the services without a warning, no sudo, no software, and the sign-in to Nextcloud that leads to the accounts
+    offline started with the cable out: the person logs in all the same, with the password the desktop has seen before
+    restart Restart from the control node while the person is logged in: they are told, and it waits five minutes
+    apps    an app ticked in its settings is installed, and gone again when it is taken off
     update  Update OS from the control node, a restart, and the same person with the same files
     back    bootc rollback, a restart, and the same again
     down    the desktop, the person and the VM are gone
@@ -35,7 +38,7 @@ from kiwiserver import controlsync, util  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
-ap.add_argument("step", choices=["up", "login", "update", "back", "down", "all"])
+ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "update", "back", "down", "all"])
 for o, d in (("--name", "office-1"), ("--group", "guests"), ("--system", "phoenix"), ("--install-tag", ""), ("--person", "mira"),
              ("--ring", ""), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--shots", "")):
     ap.add_argument(o, default=d)
@@ -161,7 +164,7 @@ def restarted():
 
 def up():
     s, got = api("POST", "/api/add", {"kind": "managed", "name": a.name, "group": a.group, "traffic": "network", "vpn": True})
-    check(s in (200, 409), "added as a managed desktop")
+    check(s == 200 or listed() is not None, "added as a managed desktop")
     with open(key + ".pub") as f:
         s, _got = api("PUT", "/api/desktops/%s/install" % a.name, {"system": a.system, "keymap": "us", "disk": "all", "disk_key": "network",
                                                                   "admin_key": f.read().strip()})
@@ -268,6 +271,52 @@ def what_they_may():
     check("Certificates" in ff, "Firefox is told the network's CA")
 
 
+def offline():
+    """A laptop that starts away from every network: nobody can look in meanwhile, so what happened is read afterwards."""
+    nic = next((x.split()[0] for x in (virsh("domiflist %s" % vm) or "").splitlines() if x.split() and x.split()[0].startswith("vnet")), "")
+    desk("sudo systemd-run --quiet --on-active=8 systemctl reboot")
+    virsh("domif-setlink %s %s down" % (vm, nic))
+    time.sleep(75)
+    _s, got = api("GET", "/api/hosts/%s/luks-password" % a.name)
+    typed(((got.get("shown_once") or [{}])[0]).get("code") or "")        # (no Tang server answers without a network)
+    time.sleep(100)
+    press("KEY_ENTER")                  # the person, offered by name
+    time.sleep(7)
+    typed(util.read_text(os.path.join(box, "pw")))
+    time.sleep(40)
+    shot("5-offline")
+    virsh("domif-setlink %s %s up" % (vm, nic))
+    until(lambda: desk("echo up") == "up\n", 120)
+    said = desk("sudo journalctl -b -o short-monotonic --no-pager | grep -E 'session opened for user %s|carrier: link connected'" % a.person)
+    at = [float(x) for x in re.findall(r"^\[\s*([0-9.]+)\][^\n]*session opened for user", said, re.M)[:1]]
+    link = [float(x) for x in re.findall(r"^\[\s*([0-9.]+)\][^\n]*link connected", said, re.M)[:1]]
+    check(bool(at and link) and at[0] < link[0], "%s logged in on a desktop started with the cable out" % a.person)
+
+
+def restart():
+    was = desk("cat /proc/sys/kernel/random/boot_id")
+    s, _got = api("POST", "/api/orders", {"host": a.name, "what": "restart"})
+    check(s == 200, "Restart is ordered at the control node")
+    told = until(lambda: "restarts" in desk("sudo journalctl --since -3min -o cat --no-pager | grep -i 'restarts this computer\\|scheduled for' | tail -n 1")
+                 or desk("cat /run/systemd/shutdown/scheduled 2>/dev/null"), 150, 5)
+    shot("6-restart-notice")
+    check(bool(told), "%s is told, and it waits" % a.person)
+    t0 = time.time()
+    until(lambda: desk("true; echo up") != "up\n", 400, 5)
+    check(time.time() - t0 > 150, "it did not restart at once (%d s)" % (time.time() - t0))
+    opened()
+    check(bool(until(lambda: desk("cat /proc/sys/kernel/random/boot_id") not in ("", was), 120)), "it restarted")
+
+
+def apps():
+    app = "org.gnome.SimpleScan"
+    have = api("GET", "/api/desktops/%s/settings" % a.name)[1]["settings"]["apps"]
+    for wanted, words in ((sorted(set(have) | {app}), "a ticked app is installed for everyone"), (have, "an app taken off is gone again")):
+        check(api("PUT", "/api/desktops/%s/settings" % a.name, {"apps": wanted})[0] == 200, "its apps are saved: %s" % (", ".join(wanted) or "none"))
+        api("POST", "/api/orders", {"host": a.name, "what": "profile"})
+        check(bool(until(lambda: (app in desk("flatpak list --system --app --columns=application")) == (app in wanted), 600, 15)), words)
+
+
 def same(when):
     check(a.person in desk("getent passwd %s" % a.person), "%s: the desktop knows %s" % (when, a.person))
     check("written before the update" in desk("sudo cat /home/%s/Documents/note.txt" % a.person), "%s: their files are there" % when)
@@ -305,7 +354,7 @@ def down():
         os.unlink(os.path.join(box, f))
 
 
-for step in (["up", "login", "update", "back"] if a.step == "all" else [a.step]):
+for step in (["up", "login", "offline", "apps", "update", "back", "restart"] if a.step == "all" else [a.step]):
     print("== %s" % step, flush=True)
     globals()[step]()
 print("%s" % ("all passed" if not fails else "%d wrong" % fails))

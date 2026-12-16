@@ -163,15 +163,15 @@ class TestDesktopSettingsApi(NodeApi):
     def test_as_its_settings_show_them(self):
         st, out = self.call("GET", "/api/desktops/office/settings")
         self.assertEqual(st, 200, out)
-        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": []},
+        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": [], "apps": []},
                                "rings": machtable.rings_of(self.fleet_file())})
         self.assertEqual(self.call("GET", "/api/desktops/annas-laptop/settings")[1]["settings"],
-                         {"managed": False, "killswitch_mode": "", "rings": []})
+                         {"managed": False, "killswitch_mode": "", "rings": [], "apps": []})
 
     def test_saved_as_its_settings_save_them(self):
         st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", {"managed": True, "killswitch_mode": "network"})
         self.assertEqual(st, 200, out)
-        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": []})
+        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": [], "apps": []})
         self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "killswitch_mode": "network"})
         self.assertEqual(self.audit(), [("phone", "changed the settings of the desktop annas-laptop")])
         self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/settings", {"killswitch_mode": "full"})[1]["settings"]
@@ -183,7 +183,9 @@ class TestDesktopSettingsApi(NodeApi):
                                  ({"rings": "infra"}, "rings", "a list"),
                                  ({"managed": False, "killswitch_mode": "off"}, "killswitch_mode", "the kill switch of an unmanaged desktop"),
                                  ({"killswitch_mode": "half"}, "killswitch_mode", "full (full tunnel), network"),
-                                 ({"rings": ["away"]}, "rings", "no Tang server called away")):
+                                 ({"rings": ["away"]}, "rings", "no Tang server called away"),
+                                 ({"apps": "org.gimp.GIMP"}, "apps", "a list of Flatpak app ids"),
+                                 ({"apps": ["gimp"]}, "apps", "'gimp' is not a Flatpak app id")):
             st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", body)
             self.assertEqual((st, list(out["wrong"])), (400, [field]), body)
             self.assertIn(why, out["wrong"][field])

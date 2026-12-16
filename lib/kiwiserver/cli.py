@@ -6692,11 +6692,11 @@ def cmd_enroll(args):
         print(qrmod.text_blocks(text))
 
 
-DESK_SET = ("managed", "killswitch_mode", "rings") + formmod.DESK_INSTALL
+DESK_SET = ("managed", "killswitch_mode", "rings", "apps") + formmod.DESK_INSTALL
 
 
 def desk_values(pairs, password=None):
-    """`desktop set`'s KEY=VALUE words as a desktop's settings ({managed, killswitch_mode, rings}, as PUT
+    """`desktop set`'s KEY=VALUE words as a desktop's settings ({managed, killswitch_mode, rings, apps}, as PUT
     /api/desktops/NAME/settings takes them) and its install settings ({system, …, wifi}, as PUT …/install takes them).
     `managed=yes|no`; `rings=home,away` (empty or none: no Tang server); `network=dhcp` or ADDRESS/PREFIX,GATEWAY[,DNS…];
     `wifi=NAME` with its password from `password()` (never on a command line; empty keeps the one it has), `wifi=` none;
@@ -6717,7 +6717,7 @@ def desk_values(pairs, password=None):
             settings[k] = v == "yes"
         elif k == "killswitch_mode":
             settings[k] = v
-        elif k == "rings":
+        elif k in ("rings", "apps"):
             settings[k] = [r for r in re.split(r"[\s,]+", v) if r and r != "none"]
         elif k == "network" and v not in ("", "dhcp"):
             parts = [x for x in re.split(r"[\s,]+", v) if x]
@@ -6766,7 +6766,7 @@ def desk_set(args, fleet, name, have):
     block = dict(have.get(name) or {})
     if settings:
         block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=settings.get("managed"),
-                                        mode=settings.get("killswitch_mode"), rings=settings.get("rings"))
+                                        mode=settings.get("killswitch_mode"), rings=settings.get("rings"), apps=settings.get("apps"))
     if install:
         wifi = install.get("wifi")
         if wifi and not wifi.get("password"):       # (its name again with no password: the one it has, as on the page)
@@ -10475,7 +10475,7 @@ def build_parser():
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
     s.add_argument("values", nargs="*", metavar="KEY=VALUE",
                    help="set: its settings, as its Settings on the control page: managed=yes|no, killswitch_mode=full|network|off, "
-                        "rings=home,away, and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
+                        "rings=home,away, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
                         "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
                         "an empty value puts it back to its default")
     s.add_argument("--here", action="store_true", help="install: on this computer (sudo asks for its password)")

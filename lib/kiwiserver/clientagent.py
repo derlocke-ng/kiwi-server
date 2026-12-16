@@ -326,11 +326,20 @@ $sudo_rules"
 software() {    # PROFILE: a managed computer's software: the Flatpaks it has, and who may install
     local p=$1 apps lock admins rules want a g
     apps=$(sed -n 's/^apps //p' "$p"); lock=$(sed -n 's/^lock_software //p' "$p"); admins=$(sed -n 's/^admin_groups //p' "$p")
+    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
+    if [ -s "$st/apps" ] && command -v flatpak >/dev/null 2>&1; then
+        for a in $(cat "$st/apps"); do
+            case ",$apps," in *",$a,"*) continue ;; esac
+            if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
+                grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
+            else say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
+        done
+    fi
     if [ -n "$apps" ] && command -v flatpak >/dev/null 2>&1; then
         flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
         for a in $(printf '%%s' "$apps" | tr ',' ' '); do
             flatpak info --system "$a" >/dev/null 2>&1 && continue
-            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then say "$a is on it now (Flathub, for everyone)"
+            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
             else say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
         done
     fi
@@ -992,6 +1001,28 @@ def vpn_conf_path(fleet, name):
     return fleet.resolve_path("secrets/devices/%s.conf" % name)
 
 
+# what a managed desktop's settings offer to tick: apps that Flathub lists as published by their own makers (checked 16 Dec 2026)
+APPS = (("org.mozilla.firefox", "Firefox", "Web browser"), ("org.mozilla.thunderbird", "Thunderbird", "Email and calendar"),
+        ("org.libreoffice.LibreOffice", "LibreOffice", "Documents, spreadsheets, slides"),
+        ("org.onlyoffice.desktopeditors", "ONLYOFFICE", "Documents in Microsoft's formats"),
+        ("com.nextcloud.desktopclient.nextcloud", "Nextcloud", "Keeps a folder in step with Nextcloud"),
+        ("org.keepassxc.KeePassXC", "KeePassXC", "Passwords in a file"), ("com.bitwarden.desktop", "Bitwarden", "Passwords, works with Vaultwarden"),
+        ("org.gnome.SimpleScan", "Document Scanner", "Scans to PDF"), ("org.remmina.Remmina", "Remmina", "Remote desktop, RDP and VNC"),
+        ("org.gimp.GIMP", "GIMP", "Photos and images"))
+
+
+def app_ids(apps):
+    """A managed desktop's Flatpak apps as a list of ids, each checked (a list, or one text with commas, blanks or lines between)."""
+    out = []
+    for a in (re.split(r"[\s,]+", apps.strip()) if isinstance(apps, str) else apps or []):
+        if not a or a in out:
+            continue
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}", str(a)):
+            raise KiwiError("apps: %r is not a Flatpak app id (like org.mozilla.firefox)" % a)
+        out.append(str(a))
+    return out
+
+
 def managed_of(block, accounts_url):
     """A managed computer's part of its profile: where its people's accounts are, who may log in,
     who gets sudo. None for a personal one, or without the network's accounts."""
@@ -1007,13 +1038,9 @@ def managed_of(block, accounts_url):
             if not NAME.match(str(g)):
                 raise KiwiError("%s: %r is not a plain group name" % (key, g))
         return [str(g) for g in got]
-    apps = block.get("apps") or []
-    apps = [apps] if isinstance(apps, str) else apps
-    for a in apps:
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}", str(a)):
-            raise KiwiError("apps: %r is not a Flatpak app id (like org.mozilla.firefox)" % a)
+    apps = app_ids(block.get("apps"))
     return {"accounts": accounts_url, "login": groups("login_groups", "computers"), "admins": groups("admin_groups", "admins"),
-            "apps": [str(a) for a in apps], "lock": block.get("lock_software", True) is not False,
+            "apps": apps, "lock": block.get("lock_software", True) is not False,
             "dconf": dconf_files(block)}
 
 

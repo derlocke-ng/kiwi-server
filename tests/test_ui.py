@@ -969,6 +969,17 @@ class PlacesTest(unittest.TestCase):
         typed.update({"managed": "yes", "ring.lime-tang": "yes", "disk": "/dev/nvme0n1"})
         self.assertEqual(ui.desktop_changes(v["block"], v["install"], typed, v["rings"]),
                          ({"managed": True, "rings": ["lime-tang"]}, {"disk": "/dev/nvme0n1"}))
+        # a managed one has its apps too: ticked, or by their ids
+        block = {"kind": "managed", "apps": ["org.gimp.GIMP", "org.inkscape.Inkscape"]}
+        sheet = ui.desktop_place(dict(made_up_desktop(), block=block), "settings")["parts"][1]
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Apps", "Disk", "Installation"])
+        typed = {k: v[0] for k, v in sent_by(str(uihtml.draw([sheet], SheetCtx()))).items()}
+        self.assertEqual(typed["apps_more"], "org.inkscape.Inkscape")
+        self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]), ({}, {}))
+        typed.pop("app.org.gimp.GIMP")
+        typed.update({"app.org.mozilla.firefox": "yes"})
+        self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]),
+                         ({"apps": ["org.mozilla.firefox", "org.inkscape.Inkscape"]}, {}))
         jobs = ui.desktop_place(made_up_desktop(), "history")["parts"][1]
         self.assertEqual(jobs["rows"][0]["title"], "OS update")
         self.assertEqual(ui.desktop_place(made_up_desktop(orders=None, why="no answer"), "history")["parts"][1]["kind"], "status")

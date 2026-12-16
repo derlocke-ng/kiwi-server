@@ -449,11 +449,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
             '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
             '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
-    def run_managed(self):
+    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice"):
         import hashlib
         body = self.profile.decode().replace("network home", "network home\nkind managed\naccounts https://id.quince.home\n"
                                              "login_groups computers,staff\nadmin_groups admins\nlock_software yes\n"
-                                             "apps org.mozilla.firefox,org.libreoffice.LibreOffice", 1).encode()
+                                             "apps " + apps, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
@@ -542,6 +542,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("flatpak remote-add --system --if-not-exists flathub", said)
         self.assertIn("flatpak install --system -y --noninteractive flathub org.libreoffice.LibreOffice", said)
         self.assertNotIn("install --system -y --noninteractive flathub org.mozilla.firefox", said)     # there already
+        self.assertEqual(self.read("state/apps"), "org.libreoffice.LibreOffice\n")                      # what this put here
+        # taken off the list: what this put here goes, what was there before (Firefox) stays
+        self.w("bin/flatpak", 'echo "flatpak $*" >> %s/said\nexit 0\n' % self.t, 0o755)
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_managed(apps="")
+        said = self.read("said")
+        self.assertIn("flatpak uninstall --system -y --noninteractive org.libreoffice.LibreOffice", said)
+        self.assertNotIn("uninstall --system -y --noninteractive org.mozilla.firefox", said)
+        self.assertEqual(self.read("state/apps"), "")
         rules = self.read("sys/polkit-1/rules.d/49-kiwi-managed.rules")
         self.assertIn('!(subject.isInGroup("wheel") || subject.isInGroup("admins"))', rules)
         self.assertIn('"org.freedesktop.Flatpak."', rules)

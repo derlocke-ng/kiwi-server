@@ -1899,6 +1899,11 @@ def desktop_overview(v, said, now):
     return parts
 
 
+def desk_apps(block):
+    apps = (block or {}).get("apps") or []
+    return [a for a in re.split(r"[\s,]+", apps) if a] if isinstance(apps, str) else list(apps)
+
+
 def desktop_settings(v):
     """A desktop's Settings, one form: This desktop (managed, its VPN), Kill switch, Disk (its Tang servers), Installation."""
     name, block, inst = v["name"], v.get("block") or {}, v.get("install") or {}
@@ -1912,6 +1917,11 @@ def desktop_settings(v):
         mode = block.get("killswitch_mode") or "full"
         inner.append(group("Kill switch", [field("Mode", "mode", "choice", mode, options=[(k, KILLSWITCH_WORDS[k]) for k in ("full", "network", "off")])],
                            desc="The network sets it; its people cannot change it"))
+        from . import clientagent
+        have, known = [str(a) for a in desk_apps(block)], [a for a, _n, _l in clientagent.APPS]
+        inner.append(group("Apps", [field(label, "app." + a, "switch", a in have, sub=line) for a, label, line in clientagent.APPS] + [
+            field("More apps", "apps_more", "entry", ", ".join(a for a in have if a not in known), hint="app IDs from Flathub, like org.inkscape.Inkscape"),
+            field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. One that you take off is uninstalled; files stay.", key="apps"))
     else:
         added = KILLSWITCH_WORDS.get(v.get("added") or "network", v.get("added") or "").lower()
         inner.append(group("Kill switch", [row("Its person picks it", "On the desktop; it started with %s" % added, lines=0,
@@ -1951,7 +1961,7 @@ def desktop_settings(v):
 
 def desktop_changes(block, inst, typed, network_rings=()):
     """A desktop's Settings as sent (`typed`: {name: value}, a switch there only when on), back into what changed:
-    ({managed, mode, rings} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
+    ({managed, mode, apps, rings} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
     block, inst = block or {}, inst or {}
     managed = "managed" in typed
     settings = {}
@@ -1959,6 +1969,11 @@ def desktop_changes(block, inst, typed, network_rings=()):
         settings["managed"] = managed
     if managed and "mode" in typed and str(typed["mode"]) != (block.get("killswitch_mode") or "full"):
         settings["mode"] = str(typed["mode"])
+    if managed and "apps_shown" in typed:
+        from . import clientagent
+        apps = [a for a, _n, _l in clientagent.APPS if "app." + a in typed] + [a for a in re.split(r"[\s,]+", str(typed.get("apps_more") or "")) if a]
+        if sorted(apps) != sorted(str(a) for a in desk_apps(block)):
+            settings["apps"] = apps
     if "rings_shown" in typed:
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         rings = [r for r in network_rings if "ring." + r in typed]

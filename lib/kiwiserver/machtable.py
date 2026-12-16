@@ -148,11 +148,11 @@ def rings_of(data):
     return sorted(ring_holders(data))
 
 
-def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
+def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None):
     """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
     the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's
-    own on any other (clientagent.killswitch_policy); its rings are the network's. KiwiError says
-    what is wrong."""
+    own on any other (clientagent.killswitch_policy); its rings are the network's; `apps` the Flatpak ids a managed
+    one has. KiwiError says what is wrong."""
     b = dict(block or {})
     if managed is not None:
         if managed:
@@ -171,6 +171,15 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=()):
             raise KiwiError("the kill switch's mode is full (full tunnel), network (split tunnel) or off")
         else:
             b["killswitch_mode"] = mode
+    if apps is not None:
+        from . import clientagent
+        ids = clientagent.app_ids(apps)
+        if ids and b.get("kind") != "managed":
+            raise KiwiError("apps are put on managed desktops; on any other its person installs them")
+        if ids:
+            b["apps"] = ids
+        else:
+            b.pop("apps", None)
     if rings is not None:
         bad = [r for r in rings if r not in network_rings]
         if bad:

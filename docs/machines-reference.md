@@ -697,7 +697,8 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 ```
 
 The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
-managed desktop only) and `rings` (its Tang servers, separated by commas; empty for none). How
+managed desktop only), `rings` (its Tang servers, separated by commas; empty for none) and `apps`
+(a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
 commas), `wifi` and `admin_key`. An empty value puts a setting back to its default. `wifi=NAME`

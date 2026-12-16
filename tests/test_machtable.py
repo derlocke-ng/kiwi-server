@@ -202,6 +202,12 @@ class TestMachineTable(unittest.TestCase):
         for bad in (dict(managed=True, mode="loud"), dict(rings=["nowhere"])):
             with self.assertRaises(KiwiError, msg=bad):
                 mt.desk_settings({}, network_rings=rings, **bad)
+        # its apps: a managed desktop's, each id checked, once each
+        m = mt.desk_settings({"kind": "managed"}, apps="org.gimp.GIMP, org.gimp.GIMP\norg.mozilla.firefox")
+        self.assertEqual(m, {"kind": "managed", "apps": ["org.gimp.GIMP", "org.mozilla.firefox"]})
+        self.assertEqual(mt.desk_settings(m, apps=[]), {"kind": "managed"})
+        with self.assertRaisesRegex(KiwiError, "its person installs them"):
+            mt.desk_settings({}, apps=["org.gimp.GIMP"])
         self.assertEqual(mt.desk_settings({"unlock": {"rings": ["home"], "threshold": 1}}, rings=[], network_rings=rings),
                          {"unlock": {"threshold": 1}})                            # what else it has stays
         self.assertEqual(mt.rings_of({"hosts": {"a": {"node": {"modules": ["tang"], "tang": {"rings": {"home": "7500"}}}},

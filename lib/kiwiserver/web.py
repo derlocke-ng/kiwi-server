@@ -5078,8 +5078,8 @@ def make_app(control: Control):
 
     @app.get("/api/desktops/{name}/settings")
     def api_desktop_settings(request: Request, name: str):
-        """{desktop, settings: {managed, killswitch_mode, rings}, rings}: a desktop's settings as its Settings show them
-        (This desktop, Kill switch, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person picks
+        """{desktop, settings: {managed, killswitch_mode, rings, apps}, rings}: a desktop's settings as its Settings show them
+        (This desktop, Kill switch, Apps, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person picks
         it), `rings` (outside) the network's Tang servers it can be bound to."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
@@ -5088,20 +5088,20 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
-    DESK_KEYS = ("managed", "killswitch_mode", "rings")
+    DESK_KEYS = ("managed", "killswitch_mode", "rings", "apps")
 
     @app.put("/api/desktops/{name}/settings")
     async def api_desktop_settings_put(request: Request, name: str):
-        """{managed, killswitch_mode, rings} -> as GET: saved as its Settings save them (control.set_computer: the checks
+        """{managed, killswitch_mode, rings, apps} -> as GET: saved as its Settings save them (control.set_computer: the checks
         of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
         or false; `killswitch_mode` full, network or off, on a managed desktop only ("" or full: the managed desktop's
-        own); `rings` the Tang servers it is bound to, [] none. Kiwi Server's Save and `desktop set` send it."""
+        own); `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has. Kiwi Server's Save and `desktop set` send it."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None:
-            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings}", "wrong": {}}, status_code=400)
+            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings, apps}", "wrong": {}}, status_code=400)
         name = name.strip().lower()
         if not is_desktop(name):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
@@ -5112,16 +5112,18 @@ def make_app(control: Control):
             wrong["killswitch_mode"] = "full, network or off"
         if "rings" in body and not (isinstance(body["rings"], list) and all(isinstance(r, str) for r in body["rings"])):
             wrong["rings"] = "a list of the network's Tang servers by name"
+        if "apps" in body and not (isinstance(body["apps"], list) and all(isinstance(a, str) for a in body["apps"])):
+            wrong["apps"] = "a list of Flatpak app ids, like org.mozilla.firefox"
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
-        changes = {k: body[k] for k in ("managed", "rings") if k in body}
+        changes = {k: body[k] for k in ("managed", "rings", "apps") if k in body}
         if "killswitch_mode" in body:
             changes["mode"] = body["killswitch_mode"].strip()
         try:
             await run_in_threadpool(lambda: control.set_computer(name, user=who, **changes))
         except KiwiError as e:
             low = str(e).lower()
-            field = "killswitch_mode" if "kill switch" in low else "rings" if "tang server" in low else None
+            field = "killswitch_mode" if "kill switch" in low else "rings" if "tang server" in low else "apps" if "apps" in low else None
             return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 

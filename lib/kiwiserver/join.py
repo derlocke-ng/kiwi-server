@@ -14,6 +14,7 @@ apply's session must not follow it.
 import ipaddress
 import os
 import re
+import time
 import types
 
 from . import machineagent, remote, util, wgeasy, wgplain
@@ -77,6 +78,13 @@ def closed_group(groups):
     return ""
 
 
+def _within(address_, subnet):
+    try:
+        return ipaddress.ip_address(str(address_ or "").split("/")[0]) in ipaddress.ip_network(str(subnet), strict=False)
+    except ValueError:
+        return False
+
+
 def _groups(master):
     return ((getattr(master, "module_settings", None) or {}).get("vpn-server") or {}).get("groups") or {}
 
@@ -85,11 +93,10 @@ def _peer(fleet, master, wg_password, host, subnet, ssh, api):
     """The join peer made on the master, with an address in `subnet` ("": the master's own choice): its WireGuard config."""
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
-        c = c_api.client(peer_name(host))
-        if c is None:
-            c = c_api.create(peer_name(host))
-            if subnet:
-                c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()]))
+        c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
+        # (also one that an attempt before left without its address: outside every group it would reach everything)
+        if subnet and not _within(c.get("address"), subnet):
+            c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()]))
         return c_api.configuration(c["id"])
     if api or wgplain.plain(master):
         raw = create(api)
@@ -119,8 +126,17 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
 
 # ---- a desktop at a place where nothing of the network stands (`install.over_vpn` in its block; 17 Dec 2026)
 # Its first start has to reach the control node, and then its agent brings its own VPN connection. Until then a one-time peer does,
-# in the desktop's own VPN group, as a NetworkManager connection that leads to the control node and nowhere else.
+# in the desktop's own VPN group, as a NetworkManager connection that leads to the control node and nowhere else. Whoever finds the
+# media can use the key otherwise: it reaches what that group reaches, so a desktop in no group gets none, and the key ends with the
+# enrolment code (DESK_DAYS) when nobody has used it.
 DESK = "kiwi-join"
+DESK_DAYS = 14
+
+
+def desk_made(text):
+    """When a desktop's join peer was made (its config's first line), or 0."""
+    m = re.match(r"# made ([0-9]+)$", str(text or "").split("\n", 1)[0])
+    return int(m.group(1)) if m else 0
 
 
 def desk(name):
@@ -130,12 +146,8 @@ def desk(name):
 
 def group_subnet(groups, address_):
     """The subnet of the group an address is in, or ""."""
-    try:
-        ip = ipaddress.ip_address(str(address_).split("/")[0])
-    except ValueError:
-        return ""
     return next((str(g["subnet"]) for g in (groups or {}).values() if isinstance(g, dict) and g.get("subnet")
-                 and ip in ipaddress.ip_network(str(g["subnet"]), strict=False)), "")
+                 and _within(address_, g["subnet"])), "")
 
 
 def make_desk(fleet, master, wg_password, name, control_ip, ssh=None, api=None):
@@ -145,10 +157,17 @@ def make_desk(fleet, master, wg_password, name, control_ip, ssh=None, api=None):
         raise KiwiError("%s has no place on the VPN: add it with the VPN on, or switch Install over VPN off" % name)
     if not control_ip:
         raise KiwiError("the control node has no VPN address: a desktop can only be installed over the VPN when it has one")
+    subnet = group_subnet(_groups(master), address(util.read_text(own)))
+    if not subnet:
+        raise KiwiError("%s is in no VPN group, so the one-time key on its install media would open the whole network: give it a "
+                        "group first" % name)
     host = desk(name)
     dest = path(fleet, host)
-    if not os.path.isfile(dest):
-        util.write_text(dest, _peer(fleet, master, wg_password, host, group_subnet(_groups(master), address(util.read_text(own))), ssh, api), 0o600)
+    if os.path.isfile(dest):            # media made again: the key lives as long as the new enrolment code
+        raw = re.sub(r"\A# made [0-9]+\n", "", util.read_text(dest))
+        util.write_text(dest, "# made %d\n%s" % (time.time(), raw), 0o600)
+    else:
+        util.write_text(dest, "# made %d\n%s" % (time.time(), _peer(fleet, master, wg_password, host, subnet, ssh, api)), 0o600)
         util.say("%s: a one-time VPN key for its first start (%s); its install media carry it until then" % (name, peer_name(host)))
     return keyfile(util.read_text(dest), control_ip)
 

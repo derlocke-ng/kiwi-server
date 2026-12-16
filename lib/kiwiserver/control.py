@@ -5027,6 +5027,20 @@ class Control:
         self._desk_joined(name, body)
         return None
 
+    def join_tick(self):
+        """A desktop's install media that nobody has used: their one-time VPN key ends with the enrolment code, by the same job."""
+        from . import join as joinmod
+        folder, tail = os.path.join(self.fleet_dir, "secrets", "join"), ".desktop.conf"
+        if self.locked() or not os.path.isdir(folder):
+            return None
+        for f in sorted(x for x in os.listdir(folder) if x.endswith(tail)):
+            name, made = f[:-len(tail)], joinmod.desk_made(util.read_text(os.path.join(folder, f)))
+            if self.clock() - made < joinmod.DESK_DAYS * 86400 or self.clock() - self._reported_at.get("joined:" + name, 0) < 3600:
+                continue
+            self._reported_at["joined:" + name] = self.clock()
+            return self.start("desk-joined", [name], user="control")
+        return None
+
     def _desk_joined(self, name, body):
         """A desktop installed over the VPN that reports over its own connection needs its one-time key no more: a job takes
         it off the master. Asked again every ten minutes while it is there."""
@@ -6669,6 +6683,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # the one-time VPN key of install media that nobody used
+                    self.join_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the install media's one-time VPN keys: %s" % e)
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

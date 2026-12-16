@@ -8254,6 +8254,17 @@ class TestJoinOverVpn(Base):
                 joinmod.make_desk(f, gate, "pw", "annas-laptop", "", api="http://x")
             text = joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x")
             self.assertEqual(joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x"), text)
+            self.assertAlmostEqual(joinmod.desk_made(util.read_text(f.resolve_path("secrets/join/annas-laptop.desktop.conf"))), time.time(), delta=60)
+            # in no group the key would open everything: refused
+            write(f.resolve_path("secrets/devices/loose.conf"), "[Interface]\nAddress = 10.9.0.9/24\n")
+            with self.assertRaisesRegex(KiwiError, "in no VPN group"):
+                joinmod.make_desk(f, gate, "pw", "loose", "10.9.0.5", api="http://x")
+            self.assertEqual(len(made), 2)
+            # one that an attempt before left at the master's own choice of address is put into its group
+            with mock.patch.object(Api, "client", lambda self, name: {"id": "c1", "name": name, "address": "10.9.0.44"}):
+                write(f.resolve_path("secrets/devices/half.conf"), "[Interface]\nAddress = 10.9.1.7/24\n")
+                joinmod.make_desk(f, gate, "pw", "half", "10.9.0.5", api="http://x")
+            self.assertEqual(made.pop(), "10.9.1.4")
         self.assertEqual(made, ["join-annas-laptop", "10.9.1.4"])                   # once, and in its group
         self.assertIn("\nallowed-ips=10.9.0.5/32;\n", text)                         # the control node, nothing else
         self.assertIn("\naddress1=10.9.0.77/32\nnever-default=true\n", text)
@@ -24122,6 +24133,16 @@ class TestFirstRunPage(StoreBase):
             for _ in range(2):
                 self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")
         self.assertEqual(started, [("desk-joined", ["pentest-1"], {"user": "control"})])
+        # media nobody used: the key ends with the enrolment code
+        now, started[:] = int(self.c.clock()), []
+        self.c._reported_at.pop("joined:pentest-1")
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts))):
+            write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "# made %d\nAddress = 10.9.1.9/32\n" % (now - 13 * 86400))
+            self.c.join_tick()
+            self.assertEqual(started, [])
+            write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "# made %d\nAddress = 10.9.1.9/32\n" % (now - 15 * 86400))
+            self.c.join_tick(), self.c.join_tick()
+        self.assertEqual(started, [("desk-joined", ["pentest-1"])])
         self.assertEqual(self.c.argv("desk-joined", ["pentest-1"])[-4:], ["client", "joined", self.c.fleet_path, "pentest-1"])
         for d in ("join", "devices"):
             shutil.rmtree(os.path.join(sec, d))

@@ -20,7 +20,8 @@ The computer's disk is erased.
    decides what it reaches: [Who may open what](network.md#who-may-open-what).
 2. Open its **Settings**. Choose the operating system, the keyboard layout, and **Network-managed LUKS password**. At *Disk*, tick a Tang
    server at the computer's site: the disk then unlocks by itself at every start. Will it start at a person's home, with no machine of yours
-   near it? Then switch on **Install over VPN**.
+   near it? Then switch on **Install over VPN**. Its install media then carry a one-time VPN key, so keep the stick safe until it is used:
+   until then the key reaches what the desktop's group reaches.
 3. Press **Make install media…** on its page, then **Download**, and write the file to a USB stick.
 4. Start the computer from the stick. It installs without a question and switches itself off.
 5. Take the stick out and switch the computer on. It joins the network by itself, within two weeks after the media were made.

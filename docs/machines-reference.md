@@ -702,7 +702,7 @@ managed desktop only), `rings` (its Tang servers, separated by commas; empty for
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
 commas), `wifi`, `admin_key` and `over_vpn` (`yes`: for a place where no machine of the network stands; its
-install media carry a one-time VPN key that leads to the control node only). An empty value puts a setting back to its default. `wifi=NAME`
+install media carry a one-time VPN key in the desktop's own VPN group, deleted once it has enrolled or after 14 days). An empty value puts a setting back to its default. `wifi=NAME`
 reads the Wi-Fi's password from standard input, or asks for it in a terminal, so that it never
 stands on a command line. With a control node, the change is saved there and your computer's
 copy takes it from there.

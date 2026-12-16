@@ -1989,8 +1989,8 @@ def desktop_settings(v):
               sub="The Tang servers unlock the disk",
               info="Off: its person sets the LUKS password at the install."),
         field("Install over VPN", "over_vpn", "switch", bool(inst.get("over_vpn")), sub="For a place without a machine of yours",
-              info="Its install media carry a one-time VPN key that leads to the control node only. It is deleted once the desktop has enrolled. "
-                   "The desktop needs a place on the VPN."),
+              info="Its install media carry a one-time VPN key. It reaches what the desktop's VPN group reaches, and is deleted once the desktop has "
+                   "enrolled, or after 14 days."),
         field("Static IP address", "address", "entry", net.get("address", ""), hint="empty: from DHCP"),
         field("Default gateway", "gateway", "entry", net.get("gateway", "")),
         field("DNS servers", "dns", "entry", ", ".join(net.get("dns") or []), hint="empty: from DHCP"),

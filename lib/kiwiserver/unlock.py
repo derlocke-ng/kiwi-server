@@ -1774,7 +1774,10 @@ def picture(fleet, roles, ms):
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
+    could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
     for r in rows:
+        if could.get(r["name"]):
+            r["could"] = could[r["name"]]
         r["line"] = line(r)
         r["attention"] = r["power_cut"] == "waits"
     return rows

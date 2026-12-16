@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **NBDE: *Set up* for networks that exist.** Where machines wait for their LUKS password at boot and a Tang server at home could unlock
+  them, NBDE says which ones and sets it up with one button, as new networks have it since 2.373.0 (`kiwi-server unlock FLEET --tang`).
+
+## Unreleased
+
 - **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.
   Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the
   machine that runs the Tang server does the same while the control node is away. The master is bound by itself as soon as the first

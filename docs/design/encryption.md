@@ -115,7 +115,8 @@ the Tang server `house` (port 7502). The first machine binds it, so it restarts 
 `home` and `house`, and one of them is enough. Both machines at home off at once (a power cut) wait for each other: one LUKS
 password, typed at a screen or sent by Unlock disk, opens one, and that one opens the other. Two Tang servers in one home do not
 change what a thief of both machines gets; one machine carried away alone stays locked, which the first one did before too.
-Networks that exist get it with the next machine that is added.
+Networks that exist get both with *Set up* in NBDE (`rings.plan`, `kiwi-server unlock FLEET --tang`), which is there while a machine
+waits for its LUKS password and a Tang server at home could unlock it, or with the next machine that is added.
 
 **Then:** a Tang server for the first machine too (the master's, answering only the home's
 address), and Debian machines at home. Both built: the Tang server `away` below; a Debian machine

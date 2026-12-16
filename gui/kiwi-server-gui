@@ -10988,6 +10988,9 @@ class Window(Adw.ApplicationWindow):
             run = rest.split(":")[0]
             if run == "window":         # the job's name on the control node; here the command it runs
                 return lambda: self.spawn(["unlock", path, host, "--window"], "%s: %s…" % (host, label))
+            if run == "nbde-tang":
+                return lambda: (self.spawn(["control", "run", self.doc.path, run], "Setting up automated unlocking…"),
+                                self.areas_stale.add("unlock"))
             if run in ("nbde-off", "nbde-on"):
                 return lambda: self.nbde(run[len("nbde-"):], host)
             if not host:                # the whole network (Check names)

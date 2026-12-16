@@ -9504,6 +9504,18 @@ def cmd_unlock(args):
         if failed:
             raise KiwiError("failed: %s" % ", ".join(failed))
         return
+    if getattr(args, "tang", False):    # the Tang servers at home for the machines that wait for their LUKS password (rings.plan)
+        from . import rings as ringsmod
+        got = ringsmod.plan(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+        if not got["unlock"]:
+            util.say("every machine that can is unlocked by a Tang server already")
+            return
+        anew = ringsmod.write_plan(fleet, got)
+        for name, by in sorted(got["by"].items()):
+            util.say("%s: unlocked by %s from now on, as soon as its disk is bound to them" % (name, " or ".join(by)))
+        if anew:
+            return main(["apply", args.fleet] + anew)
+        return
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms)
         if args.porcelain:
@@ -10756,6 +10768,9 @@ def build_parser():
     s.add_argument("--window", action="store_true",
                    help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
+    s.add_argument("--tang", action="store_true",
+                   help="give the machines that wait for their LUKS password at boot the Tang servers at home, as a new network has "
+                        "them; a second machine at home gets one for the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")

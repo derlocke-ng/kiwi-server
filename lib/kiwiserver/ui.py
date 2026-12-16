@@ -1576,6 +1576,17 @@ def nbde(machines, said, error="", waiting=()):
     words, rest = lines_in([words])
     parts = [group("", [row("After a restart", words, lines=0, info=info_of(*rest),
                             icon=["emblem-ok-symbolic", "ok", ""] if state == "ok" else ["dialog-warning-symbolic", "warn", ""])])]
+    could = {m["name"]: m["could"] for m in machines if m.get("could")}
+    if could:
+        from .unlock import _either
+        listed = lambda names: _either(names, "and")        # noqa: E731
+        #               the Tang servers at home, as a new network has them from its start (rings.plan)
+        parts[0]["rows"].append(row(
+            "Automated unlocking", "%s %s for a LUKS password at boot. %s can unlock %s." % (
+                listed(could), "wait" if len(could) > 1 else "waits", listed(sorted({b for by in could.values() for b in by})),
+                "them" if len(could) > 1 else "it"),
+            lines=0, buttons=[button("Set up", "run:nbde-tang:", "suggested")],
+            info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
     rows = []
     for m in machines:
         inside = []

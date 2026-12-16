@@ -3326,34 +3326,42 @@ def settings_saved(host, saved, running, error="", warning=""):
 CONFORMITY_STATE = {"ok": ("met", "ok"), "partly": ("partly", "warn"), "open": ("open", "bad")}
 
 
-def conformity(v):
+def conformity(v, only=""):
     """Compliance at a glance (the owner, 12 Dec 2026: "a huge selling point in germany … all what is necessary"): per
     rule family how many measures hold, then what is open, then what holds. Facts about this network, never a seal.
-    `v`: {checks, score} of `kiwi-server compliance --checks` (compliance.checked), or {error}."""
+    `v`: {checks, score} of `kiwi-server compliance --checks` (compliance.checked), or {error}. `only`: one rule family, its
+    measures alone, each with the article it serves; its number is the button, and once more shows all (the owner, 16 Dec
+    2026: "click the huge x/y buttons and then only show the affected by that compliance law")."""
     parts = []
     if v.get("error"):
         parts.append(group("", [row(v["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
         return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts}
     score = v.get("score") or {}
     parts.append({"kind": "tiles", "most": 6, "tiles": [
-        {"value": "%d/%d" % (met, of), "label": fam, "level": "" if met == of else "warn", "go": ""}
+        {"value": "%d/%d" % (met, of), "label": fam, "level": "" if met == of else "warn", "on": fam == only,
+         "go": "/compliance" if fam == only else "/compliance?rule=%s" % fam,
+         "tip": "Show all" if fam == only else "Only what %s asks for" % fam}
         for fam, (met, of) in score.items()]})
+    only = only if only in score else ""
+    asked = [c for c in v.get("checks") or [] if not only or any(f == only for f, _w in c["rules"])]
 
     def rows(cs):
         out = []
         for c in cs:
             word, level = CONFORMITY_STATE.get(c["state"], ("?", "dim"))
             rules = " · ".join(("%s %s" % (f, w)).strip() for f, w in c["rules"])
-            out.append(row(c["title"], c["line"], pills=[(word, level)], lines=0, mark=("measure", c["key"]),
+            where = ", ".join(w for f, w in c["rules"] if only and f == only and w)
+            out.append(row(c["title"], "%s · %s" % (c["line"], where) if where else c["line"], pills=[(word, level)], lines=0, mark=("measure", c["key"]),
                            info=((c.get("info") + " " if c.get("info") else "") + rules)[:240],     # (look.md, Words: ⓘ ≤ 240)
                            go=c.get("go") or None))
         return out
-    todo = sorted((c for c in v.get("checks") or [] if c["state"] != "ok"), key=lambda c: c["state"] != "open")
-    done = [c for c in v.get("checks") or [] if c["state"] == "ok"]
+    todo = sorted((c for c in asked if c["state"] != "ok"), key=lambda c: c["state"] != "open")
+    done = [c for c in asked if c["state"] == "ok"]
+    of = only and ": " + only
     if todo:
-        parts.append(group("To do", rows(todo), desc="Open first, then partly met"))
+        parts.append(group("To do" + of, rows(todo), desc="Open first, then partly met"))
     if done:
-        parts.append(group("In place", rows(done)))
+        parts.append(group("In place" + of, rows(done)))
     parts.append({"kind": "note", "text": "Facts about this network, not a certificate. Your DPO or tax advisor confirms."})
     return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts,
             "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"},

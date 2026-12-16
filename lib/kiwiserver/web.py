@@ -7757,7 +7757,7 @@ def make_app(control: Control):
             got = control.compliance_checks()
         except (KiwiError, OSError) as e:
             got = {"error": "The checks could not be made: %s" % e}
-        return shared_place(request, "/compliance", uimod.conformity(got))
+        return shared_place(request, "/compliance", uimod.conformity(got, request.query_params.get("rule") or ""))
 
     @app.get("/unlock")
     def unlock_page(request: Request):

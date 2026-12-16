@@ -857,6 +857,29 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("not a certificate", place["parts"][-1]["text"])
         self.assertEqual(ui.conformity({"error": "no answer"})["parts"][0]["rows"][0]["title"], "no answer")
 
+    def test_compliance_a_laws_number_shows_its_measures_alone(self):
+        """The owner, 16 Dec 2026: "click the huge x/y buttons and then only show the affected by that compliance law"."""
+        got = madeup.compliance()
+        everything = ui.conformity(got)
+        laws = {t["label"]: t for t in everything["parts"][0]["tiles"]}
+        self.assertEqual(laws["NIS2"]["go"], "/compliance?rule=NIS2")
+        place = ui.conformity(got, "NIS2")
+        rows = [r for p in place["parts"] if p.get("rows") for r in p["rows"]]
+        mine = [c for c in got["checks"] if any(f == "NIS2" for f, _w in c["rules"])]
+        self.assertEqual(sorted(r["title"] for r in rows), sorted(c["title"] for c in mine))
+        self.assertEqual(len(rows), got["score"]["NIS2"][1])                    # as many as its number says
+        self.assertIn("§30", " ".join(r["sub"] if "sub" in r else str(r) for r in rows))        # and where it asks for them
+        self.assertEqual([p["title"] for p in place["parts"] if p["kind"] == "group"], ["To do: NIS2", "In place: NIS2"])
+        tiles = {t["label"]: t for t in place["parts"][0]["tiles"]}
+        self.assertEqual([(t["label"], t["go"]) for t in tiles.values() if t["on"]], [("NIS2", "/compliance")])     # again: all
+        self.assertEqual(ui.conformity(got, "nonsense"), everything)
+        from kiwiserver import uihtml
+
+        class Ctx:
+            def act(self, do, label=""):
+                return {"href": do} if do.startswith("/") else None
+        self.assertIn('class="adw-tile card on" href="/compliance" title="Show all" aria-current="true"', uihtml.tiles(place["parts"][0], Ctx()))
+
     def test_accounts_as_kiwi_server(self):
         place = ui.accounts(made_up_accounts())
         titles = [p.get("title") for p in place["parts"]]

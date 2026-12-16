@@ -9,6 +9,8 @@
   ones said is kept as *… in detail*, with every command and setting.
 - **Kiwi's *Controllers* says who the phone is**: logged in with its controller key. It said "logged in with the control page password", with a
   *Log out* that did nothing for it.
+- **Guides for single apps**: *Open a service to the Internet*, *Your own messenger*, *Game servers*, *Your own AI*.
+- **A Tang server switched off is named as that** in a machine's status, not among the running ones (kiwi-stack 0.9.71).
 - **Bluefin is called Bluefin Classic** where a desktop's install media are made, as its project calls it since December.
 
 ## 2.375.0 — Docs for users: an index by task and a list of all apps

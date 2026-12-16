@@ -1957,7 +1957,7 @@ def desktop_settings(v):
         have, known = [str(a) for a in desk_apps(block)], [a for a, _n, _l in clientagent.APPS]
         inner.append(group("Apps", [field(label, "app." + a, "switch", a in have, sub=line) for a, label, line in clientagent.APPS] + [
             field("More apps", "apps_more", "entry", ", ".join(a for a in have if a not in known), hint="app IDs from Flathub, like org.inkscape.Inkscape"),
-            field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. One that you take off is uninstalled; files stay.", key="apps"))
+            field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. Taken off, an app is uninstalled.", key="apps"))
     else:
         added = KILLSWITCH_WORDS.get(v.get("added") or "network", v.get("added") or "").lower()
         inner.append(group("Kill switch", [row("Its person picks it", "On the desktop; it started with %s" % added, lines=0,

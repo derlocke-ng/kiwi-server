@@ -24041,7 +24041,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(e.exception.code, 403)
         o = self.c.order("pentest-1", "update", user="admin")
         self.assertTrue(o.get("client"))
-        with self.assertRaisesRegex(KiwiError, "takes update, profile"):
+        with self.assertRaisesRegex(KiwiError, "no managed desktop: its person restarts it"):
             self.c.order("pentest-1", "restart", "kn-vault")
         lines = self.c.client_answer("pentest-1", b"facts\n")
         self.assertEqual(lines[1], "order %s update - %d %s" % (o["id"], o["at"], clientagent.order_signature(

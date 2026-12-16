@@ -486,7 +486,7 @@ class TestChecks(Base):
         got = compliance.checked(fleet, roles, ms)
         by = {c["key"]: c for c in got["checks"]}
         for key in ("disks", "store", "backups", "restore", "logs", "tls", "pq", "access", "2fa", "people", "audit",
-                    "erase", "docs", "processors", "archive", "updates", "incident", "security", "vpn", "firewall"):
+                    "erase", "docs", "processors", "archive", "updates", "incident", "security", "vpn", "firewall", "hostfw"):
             self.assertIn(key, by)
         for c in got["checks"]:
             self.assertIn(c["state"], ("ok", "partly", "open"), c["key"])
@@ -497,7 +497,9 @@ class TestChecks(Base):
             self.assertLessEqual(len(c["info"]), limits["info"], c["info"])
         # a machine with Fedora CoreOS has no firewall of its own (backlog 111), one with Debian has the network's
         bare = [h for h in fleet.hosts.values() if h.target.startswith("coreos")]
-        self.assertEqual(by["firewall"]["state"], "partly" if bare else "ok")
+        self.assertEqual(by["hostfw"]["state"], "partly" if bare else "ok")
+        # the network's firewall is the master with its groups, whatever runs on the machines behind it
+        self.assertEqual(by["firewall"]["state"], "ok")
         self.assertEqual(by["people"]["state"], "open")         # (one shared password: said as it is)
         self.assertEqual(by["archive"]["state"], "open")                 # (no yearly snapshots in the made-up network)
         self.assertEqual(by["store"]["state"], "open")          # (this made-up network has no secret store)

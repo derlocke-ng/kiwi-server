@@ -28,7 +28,7 @@ twelve technical ones:
 | 13 | it is written down how backups are made | yes: the network writes the document |
 | 14 | backups are kept elsewhere and tested | tested every week; elsewhere with an [offsite copy](backups.md#a-copy-at-another-place) |
 | 15 | updates are installed at once | yes: by themselves, every day |
-| 21, 22 | a firewall that lets through only what is needed | yes, on each machine with Debian, Armbian or uCore. Fedora CoreOS comes without one |
+| 21, 22 | a firewall that lets through only what is needed | yes: only the rented server is open to the Internet, and [access rules](network.md#who-may-open-what) decide what each group reaches |
 | 24 | the way in from outside is encrypted | yes: only over the VPN |
 | 26 | remote maintenance is encrypted | yes |
 

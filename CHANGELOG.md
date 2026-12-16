@@ -4,8 +4,8 @@
 
 - **DIN SPEC 27076 (CyberRisikoCheck) in Compliance**: twelve of its 27 points are technical, and the network answers them; the fifteen about
   people are listed as that. *Documents for audits* has a sheet with all of them. New page *For companies* in the docs.
-- **Compliance has two more checks**: a firewall on every machine (Fedora CoreOS comes without one and is named), and whether the way in from
-  outside is encrypted.
+- **Compliance has three more checks**: the network's firewall (one door from the Internet, and the access rules behind it), a firewall on each
+  machine as a second layer (Fedora CoreOS comes without one and is named), and whether the way in from outside is encrypted.
 - **First run: the VPN providers stand under a heading of their own**, below the two ways that need no account. Eleven choices in a row were
   too many for a first network.
 - Page texts no longer name keys of the network's file that the page has no field for.

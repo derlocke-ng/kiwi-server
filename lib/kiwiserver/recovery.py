@@ -188,8 +188,11 @@ def copy_check(fleet, state, applied, fleet_arg, now):
     if now - newest > COPY_LATE:
         return _check("copy", False, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
     fetch = fetch_from(fleet, state)
+    from . import copylogin
+    alone = any("control" in (h.modules or []) for h in fleet.hosts.values()) and not copylogin.read(fleet.resolve_path("secrets"))
     return _check("copy", True, "The network backup was stored %s ago, %s.%s" % (
-        age(now - newest), where, " A new machine can fetch it from %s (%s)." % fetch if fetch else ""), fix)
+        age(now - newest), where, " A new machine can fetch it from %s (%s)." % fetch if fetch else
+        " Log in to the control page once with its password: from then on a new machine can fetch it itself." if alone else ""), fix)
 
 
 def fetch_from(fleet, state):

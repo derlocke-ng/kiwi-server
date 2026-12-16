@@ -2025,6 +2025,11 @@ class Control:
         """The secret store opened with the page's password by a controller (Kiwi: POST /api/store/open), with the
         login's checks and its waiting after five wrong ones. True when it is open (already, or now)."""
         if not self.locked():
+            try:            # open already: nothing depends on the password, but the right one is worth a note (copylogin.py)
+                if password and storemod.public_of(self._password_key(password)) == self._control_key():
+                    self._note_copy_login(password)
+            except (KiwiError, OSError):
+                pass
             return True
         return self.login(password, address, who=who) is not None
 

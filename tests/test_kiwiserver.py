@@ -22951,6 +22951,12 @@ class TestFirstRunPage(StoreBase):
         self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the password stays the password
         mine = lambda: copylogin.read(os.path.join(folder, "secrets"))                           # noqa: E731
         self.assertEqual(mine()["key"], public)                                 # and the machines need nothing new
+        # who manages it with Kiwi never logs in to the page: the password Kiwi opens the store with is noted too
+        os.unlink(os.path.join(folder, "secrets", copylogin.FILE))
+        self.assertTrue(c2.open_store("not the password", "phone"))             # (open already)
+        self.assertEqual(mine(), {})
+        self.assertTrue(c2.open_store(self.PW, "phone"))
+        self.assertEqual(mine()["key"], public)
         # another password: another key, and a network backup soon that puts it on the machines
         fleetstate.change(folder, lambda st: st.setdefault("copy", {}).setdefault("hosts", {}).update(mango=int(time.time()) - 60))
         self.assertFalse(copylogin.waits(dict(mine(), at=int(time.time()) - 3600), fleetstate.read(folder)))

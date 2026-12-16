@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.371.0 — a lost first machine can be replaced, every command starts in half the time
 
 - **Every command starts in less than half the time** (0.18 s instead of 0.46 s here): the installer and the control image prepare
   Python's bytecode. Before, each command compiled the whole library again, in Kiwi Server, in a terminal and in every job of the

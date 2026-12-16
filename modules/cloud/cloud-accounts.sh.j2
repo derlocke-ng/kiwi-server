@@ -32,6 +32,10 @@ occ config:app:set --value=1 user_oidc allow_multiple_user_backends >/dev/null
 # and nobody becomes one of them by having the same name: a sign-in whose name a local user has is
 # refused instead of joined to that user (user_oidc's "soft auto provisioning", on by default)
 occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=false >/dev/null
+# the accounts live on the network itself, at a private address and under a name like .home or .internal. Nextcloud asks no such
+# host unless it is told to: the sign-in ended at "Could not reach the OpenID Connect provider" (a managed desktop's first
+# sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts
+occ_set config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=preferred_username --mapping-display-name=name --mapping-email=email --unique-uid=0 \

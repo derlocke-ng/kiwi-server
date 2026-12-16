@@ -26,6 +26,7 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start_script: start.sh.j2
+  groups_rules: groups.rules.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
@@ -40,6 +41,8 @@ derived:
 
 outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
+  # (start.sh loads it again when it changes: another rule restarts nothing)
+  groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755, when: plain }
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600, when: plain }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }

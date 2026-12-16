@@ -74,6 +74,15 @@ def apart(stream):
     return lambda tgt, script, prefix="", **k: (stream(tgt, script, prefix=prefix), tgt)
 
 
+
+def vpn_rules(files):
+    """The VPN server's start script with the groups' rules (groups.rules, which it loads) where it loads them, each in the
+    words of the command that would set it."""
+    start, groups = files["km-vpn-server/start.sh"][0], files["km-vpn-server/groups.rules"][0]
+    for chain, words in (("KIWI_GROUPS_NAT", "-t nat -A POSTROUTING"), ("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
+        groups = groups.replace("-A %s " % chain, "iptables %s " % words)
+    return start.replace("# the groups, and what each may reach: groups.rules beside this script.", groups, 1)
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
@@ -3276,7 +3285,7 @@ class TestModules(Base):
         self.assertIn("WIREGUARD_PRIVATE_KEY=k", env)
         self.assertIn("SERVER_COUNTRIES=Germany", env)
         self.assertNotIn("hostname", svcs["km-pihole"])   # not allowed together with network_mode
-        start = b.files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(b.files)
         self.assertIn("ip route add default via 172.64.0.2", start)
         self.assertIn("-s 172.64.0.0/24 -o wg0 -j MASQUERADE", start)
         # the default groups: guests reach the nodes and nothing else, before the wg0 accept-all
@@ -3372,7 +3381,7 @@ class TestModules(Base):
         self.assertEqual(b.compose["services"]["kn-portainer"]["command"], "--admin-password-file /run/kiwi/portainer-admin")
         host, role, spec = self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {
             "wg_host": "v", "wg_password": "w", "admin_from_mesh": False}})})
-        start = modmod.Renderer(self.ms).render(spec).files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(modmod.Renderer(self.ms).render(spec).files)
         self.assertIn("-A INPUT -i wg0 -p tcp --dport 51821 -j DROP", start)
 
     def test_client_groups_and_legacy_isolation(self):
@@ -3380,7 +3389,7 @@ class TestModules(Base):
                   "family": {"subnet": "10.8.5.0/24", "reach": ["m1"], "peers": True}}
         host, role, spec = self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {
             "wg_host": "v", "wg_password": "w", "groups": groups, "isolated_subnet": "10.8.1.0/24", "isolated_allow": ["10.9.9.9"]}})})
-        start = modmod.Renderer(self.ms).render(spec).files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(modmod.Renderer(self.ms).render(spec).files)
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.25 -j ACCEPT", start)      # sh3 by name
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.99 -j ACCEPT", start)      # an address as written
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP", start)      # no other clients
@@ -3475,7 +3484,7 @@ class TestModules(Base):
         self.assertEqual(b.compose["networks"]["knet-master"]["driver_opts"]["com.docker.network.driver.mtu"], "1500")
         self.assertIn("WIREGUARD_MTU=1376", b.compose["services"]["km-vpn-client"]["environment"])
         self.assertIn("WG_MTU=1376", b.compose["services"]["km-vpn-server"]["environment"])
-        start = b.files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(b.files)
         # wg0 is set after the iptables-nft shim, before the MSS rule
         self.assertLess(start.index("ip link set dev wg0 mtu 1376"), start.index("TCPMSS --set-mss 1336"))
         self.assertLess(start.index("iptables-nft"), start.index("ip link set dev wg0 mtu"))
@@ -3484,7 +3493,7 @@ class TestModules(Base):
         host, role, spec = self.spec("gate", role="master", target="debian",
                                      master=self.master(bridge_mtu=9000, wg_mtu=1420))
         self.assertEqual((spec.bridge_mtu, spec.wg_mtu), (9000, 1420))
-        start = modmod.Renderer(self.ms).render(spec).files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(modmod.Renderer(self.ms).render(spec).files)
         self.assertIn("ip link set dev wg0 mtu 1420", start)
         self.assertIn("TCPMSS --set-mss 1380", start)
         # the old single setting is the tunnels' MTU; the bridge keeps 1500, and a warning says so
@@ -6549,7 +6558,7 @@ class TestAccess(Base):
             "papaya": {"role": "node", "node": self.node_cloud(preset="cloud")}}})
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        start = r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files)
         self.assertIn("-s 10.8.5.0/24 -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT", start)
         self.assertIn("-s 10.8.5.0/24 -d 10.8.0.25 -j DROP", start)                 # no SSH, nothing else
         node = fleet.hosts["papaya"]
@@ -6650,7 +6659,7 @@ class TestAccess(Base):
         # the master lets the group to that address for the web only; the node refuses it the other names
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        start = r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(r.bundle(fleet.hosts["gate"], r.prepare(fleet.hosts["gate"])).files)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT", start)
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT", start)
         self.assertIn("-s 10.8.1.0/24 ! -d 10.8.0.0/16 -j DROP", start)          # no internet
@@ -15031,7 +15040,7 @@ class TestCli(Base):
         self.assertIn("KS_STACK_NO_RESOLVED_STUB=0", sh3)
         self.assertIn("KS_FILES[stack/kn-nginx/privkey.pem]=", sh3)
         _gate, gb = r.script(f.hosts["gate"])
-        start = gb.files["km-vpn-server/start.sh"][0]
+        start = vpn_rules(gb.files)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT", start)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.6 -j ACCEPT", start)
         self.assertEqual([w for w in f.hosts["lab"].warnings if "no disk" in w], ["no disk: set — configs render, but no install media can be built"])
@@ -24197,7 +24206,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(block["wifi"], {"ssid": "Home", "password": "wifi-pass-1"})    # an empty field keeps it
         self.assertIn("its operating system is one of", self.ask("/desktops/pentest-1/install", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        self.assertIn("Phoenix, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
+        self.assertIn("Phoenix Desktop, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
         luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
         self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
         self.assertIn(luks, mine)

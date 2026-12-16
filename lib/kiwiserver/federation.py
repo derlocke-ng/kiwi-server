@@ -117,7 +117,7 @@ def partners(fleet_dir):
         out[str(name)] = {k: spec.get(k) for k in KEYS}
     exits = [n for n, x in out.items() if x["exit"]]
     if len(exits) > 1:
-        raise KiwiError("%s: only one linked network can be this network's exit to the internet (exit: true for %s)"
+        raise KiwiError("%s: only one linked network can be this network's exit to the internet, and these are: %s. Take it from all but one"
                         % (p, ", ".join(exits)))
     return out
 

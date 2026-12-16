@@ -69,7 +69,7 @@ BASE_GROUPS = [
         dict(path=("admin", "password_hash"), type="string", label="…or a crypt hash", default="",
              help="$6$… — instead of a password"),
         dict(path=("admin", "ssh_keys"), type="lines", label="SSH public keys", default=[],
-             help="One per line: a key, or a path to a .pub file (~/.ssh/id_ed25519.pub)"),
+             help="One per line: the text of a .pub file, like ssh-ed25519 AAAA… name. Kiwi Server and commands also take the file's path"),
         dict(path=("admin", "groups"), type="list", label="Extra groups", default=[],
              help="Space separated, e.g. docker"),
         dict(path=("admin", "ssh_port"), type="int", label="SSH port", default=22,

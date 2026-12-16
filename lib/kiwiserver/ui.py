@@ -1307,8 +1307,9 @@ def machine_services(m, net, now=None):
                                                                                               for r in p.get("parts_table") or []]),
                                        dict(note_row((said + " Every other case: you are told, nothing is done.") if said else
                                                      "In every case you are told, and nothing is done."), lines=0)],
-                           info="How much the network needs an app: defaults.parts in the fleet file (need: must, normal, wait); "
-                                "what happens in which case: defaults.runbook.", key="when", where="page"))
+                           info="Decided beforehand: how much the network needs each app, and what happens in which case. The page has no "
+                                "fields for it yet; the guide says how the network's file is changed.",
+                           link="docs/control-reference.md#the-runbook", key="when", where="page"))
     if not parts:
         parts.append({"kind": "status", "icon": "view-app-grid-symbolic", "title": "No services to show",
                       "desc": "Not installed yet." if m["new"] else "The machine is unreachable, and none of its apps has a "

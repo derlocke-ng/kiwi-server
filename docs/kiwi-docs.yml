@@ -30,6 +30,7 @@ pages:
   - companies.md: For companies
   - routers.md: Routers
   - words.md: Words
+  - building-blocks.md: Building blocks
   - modules.md: Module reference
   - control-reference.md: The control node in detail
   - machines-reference.md: Machines in detail

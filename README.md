@@ -82,7 +82,7 @@ What the machines need, and each step: [docs/getting-started.md](docs/getting-st
 | [Install](docs/install.md) | kiwi or the checkout, what it needs, the build tools |
 | [Your first network](docs/first-network.md) | a guide: one rented server and one machine at home, then a second one, then one at another place |
 | [Getting started](docs/getting-started.md) | a new network, the first install media, apply, offline media, netcup servers |
-| [Example setups](docs/examples.md) | pictures of possible networks and what each machine and app does |
+| [Example setups](docs/examples.md) | four networks with pictures, from one office to two organisations |
 | [The fleet file](docs/fleet.md) | the settings, the role block, names and the domain |
 | [Roles and modules](docs/roles.md) | master and node, presets, a public hub, XMPP, [accounts](docs/roles-reference.md#accounts), the LAN cache, writing a role |
 | [The network](docs/network.md) | joining the VPN, DNS, app naming, the MTU, machines at another site, linked networks, [routers](docs/routers.md) |

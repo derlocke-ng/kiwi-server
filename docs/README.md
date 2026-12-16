@@ -14,7 +14,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Your first network](first-network.md) | a guide from what to buy to the first backup, then a second machine and one at another place |
 | [Other ways to start](getting-started.md) | from a Linux computer or the terminal, offline media, netcup servers |
 | [Install](install.md) | kiwi-server on your computer |
-| [Example setups](examples.md) | pictures of possible networks, and what each machine does |
+| [Example setups](examples.md) | four networks with pictures, from one office to two organisations |
 
 ## Every day
 
@@ -61,6 +61,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | What it covers |
 |---|---|
 | [Words](words.md) | one name per thing |
+| [Building blocks](building-blocks.md) | what each part is built on, what runs by itself, who can reach what |
 | [The fleet file](fleet.md) | the settings behind the pages |
 | [Roles and modules](roles.md) | what a master and a node are made of |
 | [Module reference](modules.md) | writing a module |

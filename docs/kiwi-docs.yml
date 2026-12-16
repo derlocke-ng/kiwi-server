@@ -11,6 +11,10 @@ pages:
   - accounts.md: Accounts for people
   - apps.md: Apps
   - status-page.md: Status page and notifications
+  - public-services.md: Open a service to the Internet
+  - messenger.md: Your own messenger
+  - game-servers.md: Game servers
+  - local-ai.md: Your own AI
   - examples.md: Example setups
   - gui.md: Kiwi Server, the Linux app
   - control.md: The control page
@@ -32,6 +36,7 @@ pages:
   - recovery-reference.md: Recovery in detail
   - security-reference.md: Security in detail
   - gui-reference.md: Kiwi Server in detail
+  - roles-reference.md: Roles and modules in detail
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap

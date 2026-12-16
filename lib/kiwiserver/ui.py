@@ -2609,7 +2609,7 @@ def accounts(v, now=None):
                            + (_requests(jwaiting, True, now) if jwaiting else []),
                            desc="They signed up at %s/join and wait for your answer." % site if site else "",
                            info="Accepted: the account is made, and the person sets their password with the reset link they see "
-                                "when they come back with their request code. No email.", link="docs/roles.md#accounts"))
+                                "when they come back with their request code. No email.", link="docs/roles-reference.md#accounts"))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]

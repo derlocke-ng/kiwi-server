@@ -1252,7 +1252,7 @@ that); the request finds it. What is wrong is kept with its time.
 - the game servers: *Running*, *Idle* (it starts when the first player joins) or *Stopped*, and
   where to connect, with a button to [the game page](#the-game-page);
 - "Get an account", to the sign-up page when the network has the
-  [accounts app](roles.md#accounts).
+  [accounts app](roles-reference.md#accounts).
 
 Each machine's own name leads to its own section of the page: `https://lychee.home` shows
 lychee's services, their state, and whether lychee is reachable, with a link to
@@ -1374,7 +1374,7 @@ To look at a website while writing it, run the page with `KIWI_SITE_HOST=localho
 
 People who are not admins can start and stop the game servers and read their
 logs at `https://play.<control node>`, so a server runs only while someone plays.
-They log in with their account of the network ([accounts](roles.md#accounts));
+They log in with their account of the network ([accounts](roles-reference.md#accounts));
 only the members of one account group get in, `games` unless you name another.
 
 1. In the control node's settings (`control:` block): `play_page: true`. Apply it.
@@ -1390,7 +1390,7 @@ only the members of one account group get in, `games` unless you name another.
    (`off` at the end takes them out).
 
 The page lists every game server of the network with where players connect and
-whether it is *Running*, *Idle* ([`sleep`](roles.md#game-servers)) or *Stopped*, with
+whether it is *Running*, *Idle* ([`sleep`](roles-reference.md#game-servers)) or *Stopped*, with
 **Start**, **Stop**, **Restart** and **Log**. `play_extra` adds other containers,
 as `machine/container` (`papaya/kn-jellyfin`). Each click is a job of the control
 node, in the machine's audit log with the person's name; one server takes a click

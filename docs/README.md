@@ -28,6 +28,15 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [The control page](control.md) | look after your network in the browser |
 | [Kiwi Server](gui.md) | the desktop app |
 
+## Guides for single apps
+
+| Page | What it covers |
+|---|---|
+| [Open a service to the Internet](public-services.md) | with a name of your own, or over Tor |
+| [Your own messenger](messenger.md) | XMPP for your people |
+| [Game servers](game-servers.md) | Minecraft and others, asleep while nobody plays |
+| [Your own AI](local-ai.md) | on your own machine |
+
 ## Machines and network
 
 | Page | What it covers |
@@ -57,7 +66,8 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 ## In detail
 
 Everything the short pages leave out, with the commands and settings: [machines](machines-reference.md), [the network](network-reference.md),
-[backups](backups-reference.md), [recovery](recovery-reference.md), [security](security-reference.md), [Kiwi Server](gui-reference.md).
+[backups](backups-reference.md), [recovery](recovery-reference.md), [security](security-reference.md), [Kiwi Server](gui-reference.md),
+[roles and modules](roles-reference.md).
 
 ## For developers
 

@@ -60,7 +60,7 @@ Your phone then opens a service of the other network by its name. You can even u
 ## Let strangers in without a VPN
 
 - **By a public name**, such as `cloud.example.org`. The Internet can then reach that service, so use it only where you need it:
-  [Roles and modules](roles.md#a-nodes-service-open-to-the-internet).
+  [Open a service to the Internet](public-services.md).
 - **Over Tor.** The service gets an address that anyone opens with Tor Browser. Your own address stays hidden:
   [Onion services](network-reference.md#onion-services).
 

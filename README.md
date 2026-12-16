@@ -84,7 +84,7 @@ What the machines need, and each step: [docs/getting-started.md](docs/getting-st
 | [Getting started](docs/getting-started.md) | a new network, the first install media, apply, offline media, netcup servers |
 | [Example setups](docs/examples.md) | pictures of possible networks and what each machine and app does |
 | [The fleet file](docs/fleet.md) | the settings, the role block, names and the domain |
-| [Roles and modules](docs/roles.md) | master and node, presets, a public hub, XMPP, [accounts](docs/roles.md#accounts), the LAN cache, writing a role |
+| [Roles and modules](docs/roles.md) | master and node, presets, a public hub, XMPP, [accounts](docs/roles-reference.md#accounts), the LAN cache, writing a role |
 | [The network](docs/network.md) | joining the VPN, DNS, app naming, the MTU, machines at another site, linked networks, [routers](docs/routers.md) |
 | [Machines](docs/machines.md) | operating systems, the output, first boot, updates, a master in RAM, Wake-on-LAN, suspended by day |
 | [The control node](docs/control.md) | kiwi-server on a node, with the control page; the machine agent on every machine; the start page, the status page and the front page for strangers |

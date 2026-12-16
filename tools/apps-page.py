@@ -52,6 +52,8 @@ def page():
         out.append("## %s\n\n%s%s\n" % (title, text + "\n\n" if text else "", "\n".join(rows)))
     out.append("""## More
 
+- Guides: [accounts](accounts.md), [messenger](messenger.md), [game servers](game-servers.md), [AI](local-ai.md), and
+  [opening a service to the Internet](public-services.md).
 - An app's settings, with their defaults: `kiwi-server modules -v`, or the app's page in Kiwi Server and on the control page.
 - Apps that are not in this list: [from another source](modules.md#modules-from-elsewhere), or
   [written by you](modules.md#adding-a-module).

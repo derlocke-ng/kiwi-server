@@ -3676,7 +3676,7 @@ class AccountsDialog(Area):
             if people is not None else "The accounts could not be asked: %s" % (perr or "no machine has the accounts app")))
         intro.set_header_suffix(help_button("The accounts app (Kanidm) keeps the people. Forgejo, Nextcloud, Paperless, "
                                             "Vaultwarden and Immich log them in with single sign-on once it is enabled (below) and applied.",
-                                            DOCS + "docs/roles.md#accounts"))
+                                            DOCS + "docs/roles-reference.md#accounts"))
         page.add(intro)
         for kind, label, extra in (("", "an account", []), ("j", "an XMPP address", ["--jabber"])):
             requests, _ = got[kind + "requests"]

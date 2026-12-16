@@ -131,6 +131,20 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual((self.read("nm"), self.read("trust")), ("", ""))
 
+    def test_a_system_without_a_place_for_cas_says_so(self):
+        """NixOS keeps them in its configuration: the CA was passed over without a word (found in the code, 16 Dec 2026)."""
+        import hashlib
+        os.rmdir(os.path.join(self.t, "anchors"))
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.run_agent()
+        self.assertIn("the network's CA is not trusted", self.read("logged"))
+        self.assertTrue(os.path.exists(os.path.join(self.t, "state", "ca.none")))
+        self.assertEqual(clientagent.parse("trust none\n")["trust"], "none")
+        os.mkdir(os.path.join(self.t, "anchors"))                                     # a folder for them: the mark goes
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_agent()
+        self.assertFalse(os.path.exists(os.path.join(self.t, "state", "ca.none")))
+
     def test_firefox_trusts_the_networks_ca(self):
         """Firefox has a list of authorities of its own: on a managed desktop every service of the network was "Not
         secure" in it (16 Dec 2026). A Flatpak's reads its policies from its systemconfig folder."""

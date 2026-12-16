@@ -13,7 +13,7 @@
       <li>Encrypted disks that unlock at boot without you, and backups on more than one machine</li>
       <li>Updates, status and recovery in one place</li>
     </ul>
-    <p>In the Flatpak, make install media on your network's control page: the programs for it are not in the sandbox.</p>
+    <p>In the Flatpak, your network's control node makes the install media for new machines, and the app fetches them.</p>
   </description>
   <launchable type="desktop-id">eu.kiwinetwork.KiwiServer.desktop</launchable>
   <url type="homepage">https://kiwi-network.eu</url>

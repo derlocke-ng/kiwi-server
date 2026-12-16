@@ -37,7 +37,7 @@ flatpak-builder --user --install --install-deps-from=flathub --force-clean build
 ```
 
 It holds the app and the command, with everything both need but the programs that make install media (butane, coreos-installer, xorriso, or
-podman with the build tools). Make install media on your network's control page instead. The Flatpak may read and write your home folder, where
+podman with the build tools). Your network's control node makes install media instead, and the app fetches them. The Flatpak may read and write your home folder, where
 your networks lie, and use your SSH agent and the keyring. The open secret store stays in the sandbox's memory and is gone when the app ends.
 
 ## What it needs

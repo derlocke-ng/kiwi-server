@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet. Install media are made on the
-  control page there.
+- **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet.
+- **Install media without programs for them.** On a computer that has neither podman nor the programs (a Flatpak, a fresh one), *Make install
+  media* has the network's control node make them and fetches them, checked (`kiwi-server build --on-node` asks for it). It asked to build
+  tools before, which needs podman.
 - **NBDE: *Set up* for networks that exist.** Where machines wait for their LUKS password at boot and a Tang server at home could unlock
   them, NBDE says which ones and sets it up with one button, as new networks have it since 2.373.0 (`kiwi-server unlock FLEET --tang`).
 - **A removed machine's Tang servers go with it.** The machines it unlocked kept naming it ("Unlocked by nobody"), and no disk could be

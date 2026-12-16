@@ -540,8 +540,7 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most homes.</p>
 <details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose control node is gone. Its other machines keep the network backup, encrypted; this machine
-fetches it from one of them.</p>
+<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
 {% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
@@ -4030,9 +4029,9 @@ def make_app(control: Control):
                                            said[:1].upper() + said[1:] + ("" if said.endswith((".", "?")) else "."), code, machine)
         if not token:
             return login_page()
-        return restored(request, RedirectResponse("/", status_code=303), token)
+        return network_is_back(request, RedirectResponse("/", status_code=303), token)
 
-    def restored(request, r, token):
+    def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
         control.look()
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
@@ -4111,7 +4110,7 @@ def make_app(control: Control):
             return login_page()
         # an older network backup had no secret store: this machine made one, and its recovery key is shown once
         r = page("recovery.html", recovery=recovery, restored=True) if recovery else RedirectResponse("/", status_code=303)
-        return restored(request, r, token) if token else r
+        return network_is_back(request, r, token) if token else r
 
     @app.get("/login")
     def login_form():
@@ -7796,7 +7795,7 @@ def make_app(control: Control):
             got = control.compliance_checks()
         except (KiwiError, OSError) as e:
             got = {"error": "The checks could not be made: %s" % e}
-        return shared_place(request, "/compliance", uimod.conformity(got))
+        return shared_place(request, "/compliance", uimod.conformity(got, request.query_params.get("rule") or ""))
 
     @app.get("/unlock")
     def unlock_page(request: Request):

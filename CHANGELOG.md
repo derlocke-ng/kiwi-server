@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A lost first machine comes back without a file** (backlog 73): on a new machine, *Restore network…* takes the address of any other
+  machine of the network, the recovery key and the control page's password, and fetches the newest network backup
+  itself. Before, it asked for a file that lay on a machine nobody could log in to any more. Without the password the
+  recovery key alone opens no door; *From a file* stays. Machines learn it with the first network backup after the next
+  login to the control page. In a terminal: `kiwi-server restore --fetch ADDRESS`.
 - **An apply outlives its connection** (backlog 69): it runs as a unit of its own on the machine. When it restarts the VPN it was asked
   over, or the line drops, it goes on, and the one who asked finds it again and shows the rest. Before, the role
   stopped at its next line of output, wherever it was.
@@ -12,6 +17,9 @@
 - **The LUKS password over SSH on Fedora CoreOS and uCore** (backlog 71): with *SSH in the initramfs* on, Kiwi and *Unlock disk* send it
   to a machine that waits at boot, as they do on Debian. It had to be typed at the machine's screen, the one machine
   at home most of all.
+- **Compliance, one law at a time**: a click on a law's number (NIS2 7/9) shows only what that law asks for, each with its article;
+  once more shows all. On the control page and in Kiwi Server.
+- Kiwi Server: the text of an ⓘ no longer opens highlighted. It can still be selected and copied.
 
 ## 2.368.0 — a first Nextcloud with all its apps, updates that always arrive
 

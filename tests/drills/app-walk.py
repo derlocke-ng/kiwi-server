@@ -925,6 +925,19 @@ def script(win):
     yield 500
     win.b_bell.popdown()
     yield 200
+    at("an ⓘ: its text is not marked when it opens")
+    info = gui.info_button("What this is.", None)
+    hold = Gtk.Window(child=info)
+    hold.present()
+    yield 300
+    info.popup()
+    yield 400
+    text = next(x for x in walk(info.get_popover()) if isinstance(x, Gtk.Label))
+    if not text.get_selectable() or not text.get_focusable() or text.get_selection_bounds()[0] or text.has_focus():
+        raise RuntimeError("the text of an ⓘ marks itself when it opens, has a text cursor, or cannot be selected any more")
+    info.popdown()
+    hold.destroy()
+    yield 200
 
     for host in hosts:                          # every machine: fine, wants a look, down, asleep
         at("%s (%s): its page" % (host, states[host]))

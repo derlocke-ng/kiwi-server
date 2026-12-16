@@ -1302,15 +1302,14 @@ class Control:
         """The key with which a new machine fetches the network backup comes from the recovery key and this password
         (copylogin.py), and only here is the password known. Its public half is noted; the next network backup, made
         soon when it is another than before (copy_tick), puts it on the machines. Never in the way of a login."""
-        from . import copylogin, fleetstate
+        from . import copylogin
         try:
             key = util.read_text(os.path.join(self.store.link, storemod.COPY_KEY)).strip()
         except OSError:
             return              # (a store from before 2.170.0: its network backups have no signature either)
         try:
-            public = copylogin.pair(key, password)[1]
-            if copylogin.wanted(fleetstate.read(self.fleet_dir)) != public:
-                fleetstate.change(self.fleet_dir, lambda state: copylogin.note(state, public))
+            if copylogin.note(self.store.link, copylogin.pair(key, password)[1]):
+                self.store.sync()
                 self._copy_tried = -1e12
         except (KiwiError, OSError, ValueError) as e:
             util.warn("the key for fetching the network backup was not made: %s" % e)
@@ -1801,7 +1800,7 @@ class Control:
         made = (state.get("copy") or {}).get("hosts") or {}
         newest = max([int(t) for t in made.values() if isinstance(t, (int, float))] or [0])
         # also sooner: another password on the page, and the machines let in the key of the one before (copylogin.py)
-        if (now - newest < self.COPY_EVERY and not copylogin.waits(state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
+        if (now - newest < self.COPY_EVERY and not copylogin.waits(copylogin.read(self.store.link), state)) or now - getattr(self, "_copy_tried", -1e12) < self.COPY_RETRY:
             return None
         self._copy_tried = now
         try:

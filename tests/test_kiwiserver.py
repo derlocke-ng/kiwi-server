@@ -21617,7 +21617,7 @@ class TestFirstRunPage(StoreBase):
                 return r.status, r.read().decode(), (r.headers.get("set-cookie") or "").split(";")[0]
         except urllib.error.HTTPError as e:
             with e:
-                return e.code, e.headers.get("location") or e.read().decode(), ""
+                return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
 
     def test_a_starter_is_taken_into_a_network_once_with_the_code_on_its_screen(self):
         """The waiting machine's side: the control node of a network that exists sends the code from
@@ -22905,6 +22905,60 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         for name in machines:
             self.assertIn(name, body)
+
+    def test_a_new_machine_fetches_the_network_backup_itself(self):
+        """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can
+        log in to any more. Address, recovery key and the control page's password are enough; no file, no new password."""
+        from kiwiserver import copylogin, fleetstate
+        _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        # the control node knows the key the machines must let in from the first login on: its public half, nothing else
+        public = copylogin.read(os.path.join(self.dir, "secrets")).get("key")
+        self.assertEqual(public, copylogin.pair(store.copy_key_from(recovery), self.PW)[1])
+        _s, _h, data = self.fetch("/backups/network.tar", cookie)
+        self.c.lock_store()
+        c2, folder, self.url = self.another_machine()
+        asked = []
+
+        def machine(argv, **kw):                # a machine of the network: lets in that one key, and hands over the backup
+            key = argv[argv.index("-i") + 1]
+            mine = subprocess.run(["ssh-keygen", "-y", "-f", key], capture_output=True, text=True).stdout.strip()
+            asked.append((argv[argv.index("--") + 1], argv[argv.index("-p") + 1], oct(os.stat(key).st_mode & 0o777)))
+            if mine != public:
+                return subprocess.CompletedProcess(argv, 255, b"", b"root@203.0.113.7: Permission denied (publickey).\n")
+            return subprocess.CompletedProcess(argv, 0, data, b"")
+        real = copylogin.fetch
+        form = {"machine": "203.0.113.7:2222", "recovery": recovery, "password": self.PW, "code": c2.setup_code()}
+        self.assertIn('action="/setup/fetch"', self.ask("/setup")[1])
+        with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)):
+            for wrong, says in ((dict(form, code="0000-0000"), "That is not the setup code."),
+                                (dict(form, password="a wrong password"), "does not let this recovery key and this password in together"),
+                                (dict(form, recovery="nonsense"), "That is not a recovery key"),
+                                (dict(form, machine="-oProxyCommand=x"), "That is no address")):
+                status, body, got = self.ask("/setup/fetch", wrong)
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn(says, body)
+                self.assertNotIn(recovery, body)
+                self.assertTrue(c2.fresh())
+            self.assertEqual(len(asked), 1)             # the wrong code, key and address reached nobody
+            status, where, cookie = self.ask("/setup/fetch", form)
+        self.assertEqual((status, where), (303, "/"))
+        self.assertTrue(cookie.startswith("kiwi_session="))
+        self.assertEqual(asked[-1], ("203.0.113.7", "2222", "0o600"))
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        c2.lock_store()
+        self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the password stays the password
+        mine = lambda: copylogin.read(os.path.join(folder, "secrets"))                           # noqa: E731
+        self.assertEqual(mine()["key"], public)                                 # and the machines need nothing new
+        # another password: another key, and a network backup soon that puts it on the machines
+        fleetstate.change(folder, lambda st: st.setdefault("copy", {}).setdefault("hosts", {}).update(mango=int(time.time()) - 60))
+        self.assertFalse(copylogin.waits(dict(mine(), at=int(time.time()) - 3600), fleetstate.read(folder)))
+        c2.change_password(self.PW, "another long password")
+        self.assertNotIn(mine()["key"], ("", public))
+        self.assertTrue(copylogin.waits(mine(), fleetstate.read(folder)))
+        with mock.patch.object(c2, "start", lambda action, hosts, user="": "job:" + action):
+            self.assertEqual(c2.copy_tick(), "job:backup")
 
     def test_the_setup_code_reaches_a_log_at_once(self):
         # a container's log is a pipe, not a terminal: what is printed must not wait in a buffer,

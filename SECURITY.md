@@ -10,8 +10,6 @@ fix is out before others learn about the problem.
   <https://github.com/derlocke-ng/kiwi-server/security/advisories/new>
   (the repository's **Security** tab, **Report a vulnerability**). Only the
   maintainers see it.
-- **By e-mail:** `SECURITY-CONTACT-PLACEHOLDER` (**placeholder**: the owner
-  fills in an address, or deletes this line, before this policy is merged).
 
 Please do not open a public issue, pull request or discussion about a
 vulnerability.

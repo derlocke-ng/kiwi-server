@@ -397,6 +397,13 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(store, "decrypt_file", mock.Mock(side_effect=KiwiError("age: no identity matched"))):
             self.assertEqual(self.raised(backup.open_copy, b"copy", "AGE-SECRET-KEY-1X"), "copy-key-wrong")
 
+    def test_copy_login_refused(self):
+        import subprocess
+        from kiwiserver import copylogin
+        no = lambda argv, **kw: subprocess.CompletedProcess(argv, 255, b"", b"root@h: Permission denied (publickey).\n")       # noqa: E731
+        with mock.patch.object(store, "is_identity", lambda k: True):
+            self.assertEqual(self.raised(copylogin.fetch, "203.0.113.40", "AGE-SECRET-KEY-1X", "pw", no), "copy-login-refused")
+
     def test_passphrase_wrong(self):
         with mock.patch.object(backup, "_openssl", mock.Mock(side_effect=KiwiError("openssl: bad decrypt"))):
             self.assertEqual(self.raised(backup.decrypt, b"Salted__x", "not it"), "passphrase-wrong")

@@ -270,20 +270,39 @@ What is rotated and what is not yet:
 nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
 
-**What you do.** Restore the network from a network backup, with the recovery
-key. On a control node the machines follow the restored network only when you
+**What you do.** Start a new machine from the starter stick and choose
+**Restore network…** on its page. It asks for three things and fetches the
+newest network backup itself:
+
+- the address of one of the network's other machines, for example the rented
+  server's (with `:PORT` where its SSH has another port than 22),
+- your recovery key,
+- the control page's password, as it was last. It stays the password.
+
+Every machine that keeps a network backup lets in one more SSH key for this,
+made from the recovery key and that password together. All it can do is hand over
+the newest network backup, which stays encrypted. Whoever finds your recovery
+key alone gets nothing with it. Machines learn the key with the first network
+backup after a login to the control page (since 2.369.0), and a new one when the
+password changes. The report names the machine and its address.
+
+Without that password, or when no machine can be reached: **From a file…**, with
+a network backup you downloaded before.
+
+On a control node the machines follow the restored network only when you
 publish it (Home's banner): first check whether an app was moved or a machine
 added since that network backup. Then remove the lost one and rotate the SSH keys
 and service secrets, as in the case above. The control node makes a network
 backup by itself every day, so the newest is at most a day old.
 
-- On a new control node: its first page, **I already have a network**
+- On a new machine: its first page, **Restore network…**
   ([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).
 - In Kiwi Server on a computer: the menu, **Restore network…**
-- In a terminal, from a machine that keeps network backups:
+- In a terminal, the same way, or with `--ssh core@192.168.1.30` from a computer
+  whose SSH key the machine lets in:
 
 ```bash
-kiwi-server restore --from core@192.168.1.30 --into ~/kiwi
+kiwi-server restore --fetch 203.0.113.40 --into ~/kiwi
 ```
 
 The report says which machine has the newest network backup. Keep one network

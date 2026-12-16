@@ -8,11 +8,12 @@ newest one, still encrypted. Whoever restores types both, and an address; nothin
 
 Derived, so nobody stores it: the recovery key gives the key that signs the network backups (store.copy_key_from, in the
 open store), that one is the salt, and the password goes through scrypt. The control node knows the password only at a
-login and when it is set: it notes the public half then (the network's state: nothing secret), and every network backup it
-stores puts that into place."""
+login and when it is set: it notes the public half then, in the secret store, and every network backup it stores puts that
+into place."""
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import shutil
@@ -27,7 +28,8 @@ from .util import KiwiError
 MARK = "kiwi-copy"                          # its line's comment in root's authorized_keys
 SEND_PATH = "/usr/local/sbin/kiwi-last-copy"
 SSHD = "/etc/ssh/sshd_config.d/00-kiwi-copy.conf"
-STATE = "copy_login"                        # in the network's state: {"key": its public line, "at": since when, "on": {machine: print}}
+FILE = "copy-login.json"                    # in secrets/: {"key": its public line, "at": since when}
+STATE = "copy_login"                        # in the network's state: {machine: the print of the key it lets in}
 COPY_MAX = 64 << 20                         # bytes of a network backup taken over SSH
 WAIT = 120                                  # seconds for all of it
 
@@ -101,36 +103,39 @@ def install(host, tgt, public, runner=None):
                            (authorized_line(public) + "\n").encode())
 
 
-def wanted(state):
-    """The public line the machines should let in, or ""."""
-    return str(((state or {}).get(STATE) or {}).get("key") or "")
+def read(secrets):
+    """{"key": the public line the machines should let in, "at": since when} from the open store (`secrets`: its folder),
+    or {}."""
+    try:
+        got = json.loads(util.read_text(os.path.join(secrets, FILE)))
+        return got if isinstance(got, dict) and got.get("key") else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def ready(state, names):
-    """Those of `names` from which a new machine can fetch the network backup now."""
-    key = wanted(state)
-    on = ((state or {}).get(STATE) or {}).get("on") or {}
-    return [n for n in names if key and on.get(n) == key_print(key)]
+def note(secrets, public, now=None):
+    """A password was typed that is right: its key is the one from now on. True when it is another than before."""
+    if read(secrets).get("key") == public:
+        return False
+    util.write_text(os.path.join(secrets, FILE), json.dumps({"key": public, "at": int(time.time() if now is None else now)}) + "\n", 0o600)
+    return True
 
 
-def waits(state):
+def ready(mine, state, names):
+    """Those of `names` from which a new machine can fetch the network backup now. `mine`: read(); `state`: the network's."""
+    on = (state or {}).get(STATE) or {}
+    return [n for n in names if mine.get("key") and on.get(n) == key_print(mine["key"])]
+
+
+def waits(mine, state):
     """Was no network backup stored since the key is another one? (One is made then; a machine that was off meanwhile
     gets the key with a later one.)"""
-    mine = (state or {}).get(STATE) or {}
     kept = [t for t in (((state or {}).get("copy") or {}).get("hosts") or {}).values() if isinstance(t, (int, float))]
     return bool(mine.get("key")) and bool(kept) and max(kept) < (mine.get("at") or 0)
 
 
-def note(state, public, now=None):
-    """A password was typed that is right: its key is the one from now on. True when it is another than before."""
-    if wanted(state) == public:
-        return False
-    state[STATE] = {"key": public, "at": int(time.time() if now is None else now), "on": (state.get(STATE) or {}).get("on") or {}}
-    return True
-
-
 def stored(state, name, public):
-    state.setdefault(STATE, {"key": public, "on": {}}).setdefault("on", {})[name] = key_print(public)
+    state.setdefault(STATE, {})[name] = key_print(public)
 
 
 # ---- on the new machine ---------------------------------------------------------------------------------------------

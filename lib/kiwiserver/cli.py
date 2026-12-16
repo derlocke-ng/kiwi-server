@@ -7223,7 +7223,7 @@ def copy_login(fleet, h, tgt):
     """A machine that just got a network backup lets a new machine fetch it, with the recovery key and the control page's
     password (copylogin.py). Every time, not only once: a machine installed anew or in RAM has forgotten it."""
     from . import copylogin
-    public = copylogin.wanted(fleet_state(fleet))
+    public = copylogin.read(fleet.resolve_path("secrets")).get("key")
     if not public:
         return                      # (nobody has logged in to the control page since 2.369.0, or there is none)
     try:
@@ -9634,7 +9634,7 @@ def keyring_way(st, name):
 def restore_copy(args, name, data, into):
     """A fleet with a store, from its copy: the recovery key opens it, and this computer gets
     a key of its own for the store."""
-    identity = backupmod.recovery_key(args.recovery_file, args.passphrase_file)
+    identity = getattr(args, "identity", "") or backupmod.recovery_key(args.recovery_file, args.passphrase_file)
     fleet_name, files = backupmod.restore_copy(data, identity, into, getattr(args, "unsigned", False))
     fleet_path = os.path.join(into, fleet_name)
     util.say("restored %d files from %s into %s" % (len(files), name, into))
@@ -9655,10 +9655,30 @@ def restore_copy(args, name, data, into):
     util.say("then: kiwi-server status %s" % typed_path(fleet_path))
 
 
+def fetch_secrets(recovery_file):
+    """(recovery key, the control page's password) for `restore --fetch`: typed; or both on stdin, a line each (an app)."""
+    if sys.stdin.isatty():
+        import getpass
+        return backupmod.recovery_key(recovery_file, None), getpass.getpass("control page password (as it was last): ")
+    lines = sys.stdin.read().splitlines() + ["", ""]
+    if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
+        lines.insert(0, backupmod.recovery_key(recovery_file, None))
+    if not lines[0].strip() or not lines[1].strip():
+        raise KiwiError("restore --fetch needs the recovery key and the control page's password: typed, or a line each on stdin")
+    return "".join(lines[0].split()).upper(), lines[1]
+
+
 def cmd_restore(args):
-    if not args.archive and not args.ssh:
-        raise KiwiError("give a network backup file, or --ssh user@node to fetch one from a node")
-    if args.archive:
+    if not args.archive and not args.ssh and not args.fetch:
+        raise KiwiError("give a network backup file, or --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
+                        "has its SSH key)")
+    if args.fetch:
+        from . import copylogin
+        args.identity, pw = fetch_secrets(args.recovery_file)
+        data = copylogin.fetch(args.fetch, args.identity, pw)
+        name = "the network backup of %s" % args.fetch
+        util.say("fetched the newest network backup from %s" % args.fetch)
+    elif args.archive:
         name, data = os.path.basename(args.archive), util.read_bytes(args.archive)
     else:
         if args.list:
@@ -10689,6 +10709,9 @@ def build_parser():
     s = sub("restore", cmd_restore); s.add_argument("archive", nargs="?", help="a network backup file, instead of fetching one")
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
+    s.add_argument("--fetch", metavar="ADDRESS",
+                   help="fetch the newest network backup from this machine of the network, with the recovery key and the control page's "
+                        "password (203.0.113.40, or 203.0.113.40:2222 where its SSH has another port)")
     s.add_argument("--name", help="which network backup; default the newest")
     s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")

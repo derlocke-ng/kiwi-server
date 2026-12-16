@@ -11,6 +11,7 @@
 #   backup-offsite.sh restore NAME DIR    one machine's repository from the copy into DIR
 #   backup-offsite.sh bring-back [NAME...]   a store installed anew: every repository the copy holds
 #                                     (or the ones named) that this store has not, from the copy
+#   backup-offsite.sh first           once, when this store is new: what the copy holds comes back by itself
 #   backup-offsite.sh forget NAME     a repository gone from this store on purpose: gone from the copy too
 #
 # The copy never loses a whole repository by itself: while the copy holds one this store has not (a store
@@ -22,6 +23,7 @@ dir={{ docker_dir }}/{{ container_prefix }}-backup-server
 data={{ data_path }}
 rt={{ runtime }}
 image={{ offsite_image }}
+own={{ container_prefix }}-backup.service      # this machine's own backups, where it has the backup app
 # shellcheck disable=SC1091
 set -a; . "$dir/offsite.env" || exit 1; set +a
 run=$(mktemp -d /run/kiwi-offsite.XXXXXX) || exit 1
@@ -88,6 +90,32 @@ lock=$dir/offsite.lock
 {% if offsite_bwlimit %}
 skip+=(--bwlimit "{{ offsite_bwlimit }}")
 {% endif %}
+{% raw %}
+bring_back() { # NAME...
+    # a repository this store has already is left as it is: the copy never replaces newer snapshots.
+    # It comes into a hidden folder and takes its name when whole: one cut off half way is not taken for
+    # one that is here (and the nightly copy, which waits for this lock, would not delete what it lacks)
+    local n rc=0
+    for n; do
+        [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
+        if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
+        echo "$n: from the copy"
+        rm -rf "$data/.$n.incoming"
+        if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
+                copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
+            rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
+            if [[ -e $data/$n ]]; then
+                echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming)"; rc=1
+            else
+                mv "$data/.$n.incoming" "$data/$n" || { echo "$n: did not come back"; rc=1; }
+            fi
+        else
+            echo "$n: did not come back"; rc=1
+        fi
+    done
+    return $rc
+}
+{% endraw %}
 case "${1:-}" in
     list)    rclone lsf --dirs-only kiwi:; exit $? ;;
     restore) [[ -n ${2:-} && -n ${3:-} ]] || { echo "usage: backup-offsite.sh restore NAME DIR"; exit 2; }
@@ -95,32 +123,29 @@ case "${1:-}" in
              exit $? ;;
 {% raw %}
     bring-back)
-             # a repository this store has already is left as it is: the copy never replaces newer snapshots.
-             # It comes into a hidden folder and takes its name when whole: one cut off half way is not taken for
-             # one that is here (and the nightly copy, which waits for this lock, would not delete what it lacks)
              exec 8>"$lock"; flock 8
              names=("${@:2}")
              if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||'); fi
              (( ${#names[@]} )) || { echo "the copy holds nothing"; exit 1; }
-             rc=0
-             for n in "${names[@]}"; do
-                 [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
-                 if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
-                 echo "$n: from the copy"
-                 rm -rf "$data/.$n.incoming"
-                 if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                         copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
-                     rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
-                     if [[ -e $data/$n ]]; then
-                         echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming)"; rc=1
-                     else
-                         mv "$data/.$n.incoming" "$data/$n" || { echo "$n: did not come back"; rc=1; }
-                     fi
-                 else
-                     echo "$n: did not come back"; rc=1
+             bring_back "${names[@]}"; exit $? ;;
+    first)   # a machine lost with its store: installed anew, the store is empty and the copy holds every backup. Nobody
+             # knew the command above (the lab, 16 Dec 2026). A store with a repository of its own is not asked
+             [[ -e $dir/offsite-first || -e $dir/offsite-last ]] && exit 0
+             exec 8>"$lock"; flock 8
+             if ! compgen -G "$data/*/config" >/dev/null; then
+                 rclone mkdir kiwi: || true
+                 there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read: tried again in ten minutes"; exit 1; }
+                 mapfile -t names < <(sed 's|/$||; /^$/d' <<< "$there")
+                 if (( ${#names[@]} )); then
+                     echo "this store is new, and the copy at the other place holds ${names[*]}: they come back"
+                     bring_back "${names[@]}" || exit 1
+                     echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
+                     flock -u 8
+                     systemctl start --no-block "$own" 2>/dev/null || true
                  fi
-             done
-             exit $rc ;;
+             fi
+             : > "$dir/offsite-first"
+             exit 0 ;;
     forget)  [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
              [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
              exec 8>"$lock"; flock 8

@@ -73,9 +73,9 @@ needed before the rebuild comes from the machine's newest backup onto another ma
 kind: `kiwi-server move fleet.yaml PART DEAD OTHER --gone`
 ([backups.md](backups.md#from-a-lost-machine)). What came after that backup is lost.
 
-A lost backup server (the backup-server app) with an offsite copy: installed anew and set up,
-`kiwi-server backups fleet.yaml MACHINE --from-offsite` restores its repositories from that
-offsite copy ([backups.md](backups.md#an-offsite-copy)).
+A lost backup server (the backup-server app) with an offsite copy gets its repositories back
+from that copy by itself, once it is installed anew and set up, and then restores its own apps
+([backups.md](backups.md#an-offsite-copy)).
 
 **What you do.** Install it anew under the same name: make its install
 media, start the machine from them (its disk is erased), then set it up. The

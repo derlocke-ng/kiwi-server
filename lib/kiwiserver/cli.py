@@ -2038,6 +2038,10 @@ def cmd_next(args):
                 util.say("%s: the master takes the names of %s first" % (", ".join(behind), h.name))
                 run("apply", path, *behind)
             script, _b = Renderer(fleet, roles, out_dir, make_tc(args), ms, media_dir_for(args, fleet)).script(h)
+            if h.name in (fleet_state(fleet).get("lost") or {}):    # restored: the SSH host key on record is the lost machine's
+                for a in ["127.0.0.1"] + remote.addresses(h):
+                    for port in {22, remote.ssh_port(h)}:
+                        adoptmod.forget_host_key(remote.with_port("core@" + a, port))
             tgt = adoptmod.run_coreos(h, "core@127.0.0.1", script, key=STARTER_KEY)
             os.environ["KIWI_CONTROL_HOST"] = h.name
             run("apply", path, h.name, "--ssh", tgt)

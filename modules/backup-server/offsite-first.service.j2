@@ -1,0 +1,19 @@
+[Unit]
+Description=Kiwi Network: a new backup store on {{ hostname }} gets back what its copy at another place holds
+Documentation=https://github.com/derlocke-ng/kiwi-server
+After=network-online.target kiwi-stack.service
+Wants=network-online.target
+ConditionPathExists=!{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-first
+ConditionPathExists=!{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-last
+
+[Service]
+# exec, not oneshot: boot does not wait for it
+Type=exec
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/backup-offsite.sh first
+Restart=on-failure
+RestartSec=600
+
+[Install]
+WantedBy=multi-user.target

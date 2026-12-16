@@ -256,9 +256,12 @@ holds and `kiwi/backup-offsite.sh restore lime.home DIR` restores one machine's
 repository into a folder, as restic left it. The key comes from the seed, so a
 network restored from its network backup can read the offsite copy.
 
-When the backup server itself was lost: install it anew under its name, set it
-up, then restore its repositories from the offsite copy, from your controller
-or the control node:
+When the backup server itself was lost: install it anew under its name and set it
+up. While it has no repository yet, it asks its offsite copy once and gets back every
+repository it holds; then the machine's own apps are restored from them. When the
+offsite server does not answer, it is asked again every ten minutes. A backup server
+that has a repository already is not asked. By hand, from your controller or the
+control node:
 
 ```bash
 kiwi-server backups ~/kiwi/fleet.yaml lychee --from-offsite             # every repository the copy holds
@@ -312,8 +315,9 @@ it names them.
 ### Restore tests
 
 A backup helps only if it can be restored. A machine can test this by itself
-once a week. Turn it on in the machine's backup settings. On the control page
-and in Kiwi Server the setting is **Restore test**; the default is `off`:
+once a week. A network made by the first-run setup has it on (`weekly`); in an
+older one, turn it on in the machine's backup settings. On the control page and in
+Kiwi Server the setting is **Restore test**; where nobody set it, it is `off`:
 
 ```yaml
     papaya: { node: { modules: [vpn-client, cloud, backup],

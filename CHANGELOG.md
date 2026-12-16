@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.372.0 — a rented master restarts for its updates, a rebuilt control node keeps its network
 
 - **A rebuilt control node keeps the network it got** (kiwi-modules 0.187.0). After a lost first machine its network came back from the
   newest network backup, and minutes later the machine's own restore put last night's copy over it: settings changed since went back,

@@ -53,6 +53,7 @@ ACTIONS = {
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
     "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
     "nbde-on": ("unlock", True),        # ...on again
+    "nbde-tang": ("unlock", False),     # the Tang servers at home for the machines that have none (rings.plan)
     "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
     "ring-on": ("unlock", False),       # ...running again
     "ring-window": ("unlock", False),   # ...running for a while
@@ -91,7 +92,7 @@ ACTIONS = {
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "remove",
+           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot", "mtu-write",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
@@ -2752,6 +2753,8 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["mtu", self.fleet_path, hosts[0], "--write"]
+        if action == "nbde-tang":
+            return list(self.kiwi) + ["unlock", self.fleet_path, "--tang"]
         if action in ("nbde-off", "nbde-on"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -4515,6 +4518,15 @@ class Control:
             for ext in (".json", ".log"):
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.jobs_dir, jid + ext))
+
+    def not_taken_in(self):
+        """The machines whose last task was to take them in from the starter stick, and it failed: they wait for that again, not
+        for install media (the lab, 16 Dec 2026: an update was being installed on one, and its card said to make a USB stick)."""
+        last = {}
+        for j in self.jobs(60):         # (the newest first)
+            if j.get("action") in ("adopt", "build", "setup", "apply", "netboot") and len(j.get("hosts") or []) == 1:
+                last.setdefault(j["hosts"][0], j)
+        return {n for n, j in last.items() if j["action"] == "adopt" and j.get("state") == "failed"}
 
     def jobs(self, n=20):
         names = sorted((f for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)[:n]

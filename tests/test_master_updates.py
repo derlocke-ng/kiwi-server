@@ -21,7 +21,7 @@ import test_kiwiserver  # noqa: E402
 import test_orders  # noqa: E402
 from test_kiwiserver import have, write  # noqa: E402
 from test_orders import KEY  # noqa: E402
-from kiwiserver import cli, config, control as controlmod, facts, luks, machineagent as agent, roles as rolesmod, setup as setupmod, \
+from kiwiserver import cli, config, control as controlmod, facts, luks, machineagent as agent, rings, roles as rolesmod, setup as setupmod, \
     ui, unlock, util  # noqa: E402
 
 FORWARDED = "1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://127.0.0.1:7500\"}]}}'"
@@ -231,6 +231,98 @@ class TestTwoTangServersAtHome(Base):
         path = self.fleet(rings=["home"], via={"home": "http://203.0.113.9:7600"}).path
         setupmod.add_home_machine(path, "minimal", "192.168.2.31", "quince", gateway="192.168.2.1")
         self.assertEqual(self.hosts()["sorbet"]["unlock"]["rings"], ["home"])
+
+
+class TestNetworksThatExist(Base):
+    """What a new network has from its start, offered where it is missing (backlog 149): rings.plan, NBDE's "Set up"."""
+    LUKS = {"debian": {"encrypt": True}, "unlock": {"ssh": True}}
+
+    def network(self, *more, home=None, **unlock_):
+        """sorbet opens with its password only; papaya is the control node; `more`: further machines at home."""
+        path = self.fleet(home=dict(self.LUKS, **(home or {}))).path
+        with open(path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["hosts"]["sorbet"]["unlock"] = dict({"ssh": True}, **unlock_)
+        raw["hosts"]["papaya"]["node"].pop("tang")
+        raw["hosts"]["papaya"]["node"]["modules"].remove("tang")
+        for i, (name, extra) in enumerate(more):
+            raw["hosts"][name] = dict({"target": "debian", "disk": "/dev/sda", "role": "node", "network": {"address": "192.168.2.%d/24" % (40 + i)},
+                                       "node": {"modules": ["vpn-client", "reverse-proxy"], "vpn_ip": "10.8.0.%d" % (3 + i)}}, **dict(self.LUKS, **extra))
+        write(path, yaml.safe_dump(raw))
+        return self.planned(path)
+
+    def planned(self, path):
+        f, roles = config.Fleet.load(path), rolesmod.discover()
+        servers = unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(roles[h.role], h, cli.modset(f)))
+        return f, rings.plan(f, servers)
+
+    def test_two_machines_at_home_and_a_master(self):
+        f, got = self.network(("quince", {}))
+        self.assertEqual(got["new"], {"home": "papaya", "house": "quince"})
+        self.assertEqual(got["by"], {"papaya": ["quince"], "quince": ["papaya"], "sorbet": ["papaya", "quince"]})
+        self.assertEqual(rings.write_plan(f, got), ["papaya", "quince"])
+        f, again = self.planned(f.path)
+        self.assertEqual(again["unlock"], {})                       # done: nothing more to offer
+        self.assertEqual(f.hosts["sorbet"].cfg["unlock"]["via"], {"home": "http://127.0.0.1:7500", "house": "http://127.0.0.1:7502"})
+        self.assertTrue(f.hosts["papaya"].cfg["unlock"]["ssh"])      # (what it had stays)
+        self.assertEqual(f.errors, [])
+
+    def test_one_machine_at_home(self):
+        _f, got = self.network()
+        self.assertEqual((got["new"], got["by"]), ({"home": "papaya"}, {"sorbet": ["papaya"]}))     # (nobody for papaya itself)
+
+    def test_where_nothing_is_offered(self):
+        _f, got = self.network(home={"debian": {}, "unlock": {}})           # papaya's disk is plain: no Tang keys on it
+        self.assertEqual(got["unlock"], {})
+        _f, got = self.network(("quince", {"debian": {}, "unlock": {}}))
+        self.assertEqual(got["by"], {"sorbet": ["papaya"]})
+        _f, got = self.network(("quince", {"network": {"address": "192.168.9.30/24", "site": "friend"}}))      # at another place
+        self.assertEqual(got["by"].get("papaya"), None)
+        f = self.fleet(home=self.LUKS)                                      # the master is bound; only papaya asks, and nobody is there
+        self.assertEqual(self.planned(f.path)[1]["unlock"], {})
+
+    def test_a_tang_server_that_is_there_is_used(self):
+        path = self.network(("quince", {}))[0].path
+        with open(path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["hosts"]["quince"]["node"].update(modules=["vpn-client", "reverse-proxy", "tang"], tang={"rings": {"infra": 7511}})
+        write(path, yaml.safe_dump(raw))
+        f, got = self.planned(path)
+        self.assertEqual((got["new"], got["by"]["papaya"], got["by"]["sorbet"]), ({"home": "papaya"}, ["quince"], ["quince", "papaya"]))
+        self.assertEqual(got["unlock"]["sorbet"]["via"], {"infra": "http://127.0.0.1:7511", "home": "http://127.0.0.1:7500"})
+        rings.write_plan(f, got)
+        self.assertEqual(config.Fleet.load(path).errors, [])
+
+    def test_a_removed_machines_tang_server_goes_with_it(self):
+        """The lab, 16 Dec 2026: the second machine at home was removed, and NBDE said "Unlocked by nobody" for good."""
+        f, got = self.network(("quince", {}))
+        rings.write_plan(f, got)
+        f, _again = self.planned(f.path)
+        servers = {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)}
+        blocks, words = rings.without(f, f.hosts["quince"], servers)
+        self.assertEqual(blocks, {"papaya": {"ssh": True}, "sorbet": {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
+        self.assertEqual(len(words), 1)
+        self.assertIn("papaya was unlocked by quince: it waits for its LUKS password", words[0])
+        self.assertEqual(rings.without(f, f.hosts["sorbet"], servers), ({}, []))        # (it runs none)
+        # two must answer and one is left: the owner decides, nothing is loosened by itself
+        with open(f.path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["hosts"]["sorbet"]["unlock"]["threshold"] = 2
+        raw["hosts"]["papaya"]["unlock"] = {"rings": ["home2"], "switch": "house", "ssh": True}
+        write(f.path, yaml.safe_dump(raw))
+        f = config.Fleet.load(f.path)
+        blocks, words = rings.without(f, f.hosts["quince"], {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)})
+        self.assertEqual(blocks, {})
+        self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "switched by a Tang server on quince" in words[0]), (2, True, True))
+
+    def test_its_row(self):
+        m = lambda name, **kw: dict({"name": name, "way": "by a person", "line": "Unlocked by you", "rings": []}, **kw)      # noqa: E731
+        head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Automated unlocking"]   # noqa: E731
+        got = head(m("sorbet", could=["papaya", "quince"]), m("papaya", could=["quince"]))
+        self.assertEqual(got[0]["sub"], "sorbet and papaya wait for a LUKS password at boot. papaya and quince can unlock them.")
+        self.assertEqual(got[0]["buttons"][0]["do"], "run:nbde-tang:")
+        self.assertEqual(head(m("sorbet", could=["papaya"]))[0]["sub"], "sorbet waits for a LUKS password at boot. papaya can unlock it.")
+        self.assertEqual(head(m("sorbet")), [])
 
 
 class TestTheSwitch(Base):

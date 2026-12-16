@@ -109,6 +109,133 @@ def own(fleet, host):
     return rings[0]
 
 
+def plan(fleet, servers):
+    """What Tang servers at home could do for the machines that wait for their LUKS password at boot, as a new network has it
+    from its start (setup.py): {"new": {Tang server: machine that would run it}, "unlock": {machine: its new `unlock`},
+    "by": {machine: [the machines that unlock it then]}}. Machines that have Tang servers, or where a person chose to unlock
+    (unlock.opens), stay as they are. Reads the fleet only; `servers`: unlock.ring_servers()."""
+    from . import machineagent, unlock
+    from .setup import AT_HOME
+    out = {"new": {}, "unlock": {}, "by": {}}
+    control = machineagent.control_host(fleet)
+    # (the control node last: the others ask first, so it runs `home`, as in a new network)
+    asks = [h for h in sorted(fleet.hosts.values(), key=lambda x: (x is control, x.name))
+            if unlock._encrypted(h) and not (h.cfg.get("unlock") or {}).get("rings")]
+    if not asks:
+        return out
+    switches = {str((h.cfg.get("unlock") or {}).get("switch") or "") for h in fleet.hosts.values()}
+    # a Tang server's keys lie on its disk: only on an encrypted one, at home, at a fixed address, that is always on
+    fit = sorted((h for h in fleet.hosts.values() if h.role == "node" and unlock._lan(h) and unlock._encrypted(h) and not h.cfg.get("asleep")),
+                 key=lambda h: (h is not control, h.name))
+    there = {r: s for r, (s, _p) in servers.items() if s in fit and r not in switches and r not in stopped(s)}
+
+    def way(h, s):      # how this machine's boot system finds a Tang server on that one: "lan", "tunnel", or not at all
+        mine, theirs = unlock._lan(h), unlock._lan(s)
+        if h is s:
+            return ""
+        if mine and theirs and theirs.ip in mine.network and unlock._site(h) == unlock._site(s):
+            return "lan"
+        return "tunnel" if h.role == "master" and unlock.takes_password(h) else ""
+    for h in asks:
+        if any(way(h, s) for s in there.values()):
+            continue
+        name = next((r for r in AT_HOME if r not in servers and r not in out["new"]), None)
+        s = next((x for x in fit if way(h, x) and x not in out["new"].values()), None)
+        if s is not None and name:
+            out["new"][name] = there[name] = s
+    for h in asks:
+        rings = []
+        for r, s in there.items():
+            if way(h, s) and s not in [there[x] for x in rings] and len(rings) < 2:
+                rings.append(r)
+        if not rings:
+            continue
+        ports, via = [], {}
+        for r in rings:
+            if way(h, there[r]) == "tunnel":
+                port = int(AT_HOME.get(r) or servers[r][1])
+                while port in ports:
+                    port += 1
+                ports.append(port)
+                via[r] = "http://127.0.0.1:%d" % port
+        out["unlock"][h.name] = dict({"rings": rings}, **({"via": via} if via else {}))
+        out["by"][h.name] = [there[r].name for r in rings]
+    out["new"] = {r: s.name for r, s in out["new"].items() if any(r in u["rings"] for u in out["unlock"].values())}
+    return out
+
+
+def write_plan(fleet, got):
+    """The plan into the fleet file. The machines that run a new Tang server: they need an apply; the disks are bound by the
+    control node once the Tang servers answer (Control.bind_tick)."""
+    from .setup import AT_HOME
+    import yaml
+    text = util.read_text(fleet.path)
+    raw = yaml.safe_load(text).get("hosts") or {}
+
+    def put(path, value):
+        nonlocal text
+        new = fleettext.put(text, path, value)
+        if not new:
+            raise KiwiError("%s: %s could not be written into the fleet file" % (path[1], ".".join(path[2:])))
+        text = new
+    for ring, name in got["new"].items():
+        h = fleet.hosts[name]
+        if "tang" not in h.modules:
+            put(("hosts", name, h.role, "modules"), list(h.modules) + ["tang"])
+        block = dict((raw[name].get(h.role) or {}).get("tang") or {})
+        put(("hosts", name, h.role, "tang"), dict(block, rings=dict(block.get("rings") or {}, **{ring: AT_HOME[ring]})))
+    for name, change in got["unlock"].items():
+        block = dict(raw[name].get("unlock") or {})
+        if change.get("via"):
+            change = dict(change, via=dict(block.get("via") or {}, **change["via"]))
+        put(("hosts", name, "unlock"), dict(block, **change))
+    from . import config
+    before = util.read_text(fleet.path)
+    util.write_text(fleet.path, text, 0o600)
+    errs = config.Fleet.load(fleet.path).errors
+    if errs:
+        util.write_text(fleet.path, before, 0o600)
+        raise KiwiError("nothing was changed: %s" % errs[0])
+    return sorted(set(got["new"].values()))
+
+
+def without(fleet, server, servers):
+    """`server` leaves the network, and its Tang servers with it: ({machine: its new `unlock`, or None where nothing of it is left},
+    [what a person has to know]). A Tang server that nobody runs unlocks nothing, and no disk could be bound any more while it
+    is named. Where fewer are left than must answer (unlock.threshold), that is the owner's to decide: said, not changed."""
+    import yaml
+    raw = yaml.safe_load(util.read_text(fleet.path)).get("hosts") or {}
+    gone = [r for r, (s, _p) in servers.items() if s is server]
+    out, words = {}, []
+    for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
+        block = dict((raw.get(h.name) or {}).get("unlock") or {})
+        if h is server or not gone:
+            continue
+        names, need = [str(r) for r in block.get("rings") or []], int(block.get("threshold") or 1)
+        left = [r for r in names if r not in gone]
+        if left != names and left and len(left) < need:
+            words.append("%s needs %d Tang servers at boot, and %s ran one of them: give it another one before its next reboot (NBDE in its "
+                         "settings)" % (h.name, need, server.name))
+        elif left != names:
+            via = {r: v for r, v in (block.get("via") or {}).items() if r not in gone}
+            for key, value in (("via", via), ("rings", left)):
+                if value:
+                    block[key] = value
+                else:
+                    block.pop(key, None)
+            if not left:
+                block.pop("threshold", None)
+                words.append("%s was unlocked by %s: it waits for its LUKS password at boot from now on. Apply takes the old binding off "
+                             "its disk" % (h.name, server.name))
+            out[h.name] = block or None
+        for key, what in (("switch", "its automated unlocking is switched by a Tang server on %s"),
+                          ("control", "its secret store opens with a Tang server on %s")):
+            value = block.get(key)
+            if any(str(r) in gone for r in (value if isinstance(value, list) else [value] if value else [])):
+                words.append("%s: %s: choose another one (NBDE in its settings)" % (h.name, what % server.name))
+    return out, words
+
+
 def users(fleet, ring):
     """The machines whose own ring this is (own)."""
     return sorted(h.name for h in fleet.hosts.values() if own(fleet, h) == ring)

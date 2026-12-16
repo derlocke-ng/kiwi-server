@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **NBDE: *Set up* for networks that exist.** Where machines wait for their LUKS password at boot and a Tang server at home could unlock
+  them, NBDE says which ones and sets it up with one button, as new networks have it since 2.373.0 (`kiwi-server unlock FLEET --tang`).
+- **A removed machine's Tang servers go with it.** The machines it unlocked kept naming it ("Unlocked by nobody"), and no disk could be
+  bound any more. They keep the Tang servers that are left; one that has none left is named, since it waits for its LUKS password again.
+- **A machine whose adoption from the starter stick failed offers *Adopt it again*.** Its card said to make install media.
+
 ## 2.373.0 — the Tang server at home unlocks the master, a second one the first machine
 
 - **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.

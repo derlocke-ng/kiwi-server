@@ -1637,9 +1637,13 @@ def cmd_remove(args):
             util.warn("%s still lists %s as a backup client (backup-server.clients)" % (x.name, h.hostname))
         if any(h.hostname in str(u) for u in (raw.get("backup") or {}).get("servers") or []):
             util.warn("%s still sends its backups to %s (backup.servers): its snapshots are on one backup server less from now on" % (x.name, name))
-        via = (x.cfg.get("unlock") or {})
-        if name in str(via.get("via") or "") or any(name == str(r.get("host")) for r in (via.get("rings") or []) if isinstance(r, dict)):
-            util.warn("%s unlocks its disk with the help of %s: give it another Tang server before its next reboot" % (x.name, name))
+    from . import rings as ringsmod
+    try:            # its Tang servers go with it: out of the other machines' unlocking too
+        unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:
+        unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
+    for x in words:
+        util.warn(x)
     # its place on the VPN
     if not is_master(h):
         master = None
@@ -1721,6 +1725,16 @@ def cmd_remove(args):
     except OSError:
         pass
     setupmod.remove_host(fleet.path, name)
+    if unlocks:
+        text = util.read_text(fleet.path)
+        for other, block in sorted(unlocks.items()):
+            where = ("hosts", other, "unlock")
+            text = (fleettext.put(text, where, block) if block else fleettext.drop(text, where)) or text
+        util.write_text(fleet.path, text, 0o600)
+        left = sorted(n for n, b in unlocks.items() if (b or {}).get("rings"))
+        if left:
+            util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
+                ", ".join(left), name, "it" if len(left) == 1 else "them"))
     util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
 
 
@@ -4919,6 +4933,9 @@ def cmd_apply(args):
                             unlock.drop_standin(h, tgt)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
+                if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
+                                             or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
+                    unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
                 if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine at home most of all
                     try:
                         unlock.boot_ssh(h, tgt)
@@ -9504,6 +9521,18 @@ def cmd_unlock(args):
         if failed:
             raise KiwiError("failed: %s" % ", ".join(failed))
         return
+    if getattr(args, "tang", False):    # the Tang servers at home for the machines that wait for their LUKS password (rings.plan)
+        from . import rings as ringsmod
+        got = ringsmod.plan(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+        if not got["unlock"]:
+            util.say("every machine that can is unlocked by a Tang server already")
+            return
+        anew = ringsmod.write_plan(fleet, got)
+        for name, by in sorted(got["by"].items()):
+            util.say("%s: %s unlocks it at boot, once its disk is bound" % (name, " or ".join(by)))
+        if anew:
+            return main(["apply", args.fleet] + anew)
+        return
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms)
         if args.porcelain:
@@ -10756,6 +10785,9 @@ def build_parser():
     s.add_argument("--window", action="store_true",
                    help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
+    s.add_argument("--tang", action="store_true",
+                   help="give the machines that wait for their LUKS password at boot the Tang servers at home, as a new network has "
+                        "them; a second machine at home gets one for the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")

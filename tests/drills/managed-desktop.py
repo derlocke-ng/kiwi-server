@@ -85,9 +85,12 @@ def desk(cmd, timeout=90):
     ip = re.search(r"(\d+\.\d+\.\d+\.\d+)/", virsh("domifaddr %s" % vm) or "")
     if not ip:
         return ""
-    r = subprocess.run(["ssh", "-n", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
-                        "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
-                        "kiwi@" + ip.group(1), cmd], capture_output=True, text=True, timeout=timeout)
+    try:        # (bootc status waits while an update is being written: no answer is "not yet", not an end)
+        r = subprocess.run(["ssh", "-n", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
+                            "kiwi@" + ip.group(1), cmd], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return ""
     return r.stdout
 
 

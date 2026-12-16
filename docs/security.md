@@ -11,7 +11,7 @@ What protects your network, what you have to do yourself, and where the limits a
 
 ## What the network does by itself
 
-- **Only one door.** The Internet reaches only the master, and there only the VPN and SSH with keys. Your home router needs no open port.
+- **Only one door.** The Internet reaches only the master, and there only the VPN and SSH with keys. No site's router needs an open port.
 - **Encrypted disks.** A machine whose disk is not encrypted gets no passwords or keys, unless you accept that for this machine.
 - **Encrypted backups.** They are encrypted before they leave a machine, and a machine cannot delete its old ones.
 - **Encrypted keys.** The network's passwords and keys are one encrypted file, the *secret store*. It opens into memory only.
@@ -33,7 +33,7 @@ Open **NBDE** on the control page. It shows which machine unlocks which, and has
 
 If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
 
-After a power cut at home all machines are off at once. The page says which one then needs its password from you.
+After a power cut at a site all its machines are off at once. The page says which one then needs its password from you.
 
 ## Keys that may be known
 
@@ -52,7 +52,7 @@ How long the network keeps logs with people's names in them is a setting under *
 
 - Nobody independent has audited Kiwi yet. One developer makes it, with the help of AI.
 - Whoever has your unlocked phone and can open Kiwi on it can manage the network.
-- While the control node runs, its memory holds the network's keys. That is why it belongs in your home and never on a rented server.
+- While the control node runs, its memory holds the network's keys. That is why it belongs at your own site and never on a rented server.
 - Your hosting provider can see the rented server. It holds the VPN's keys but none of your files.
 
 ## Report a problem

@@ -13,7 +13,7 @@ You need a domain, such as `example.org`.
 2. On the [control page](control.md), open the machine, then **Settings**. At the app, under *Exposure*, enter that name.
 3. Save. Apply the rented server first, then the machine.
 
-A certificate for the name is fetched by itself. Nothing is opened at your home: visitors reach the rented server, and it passes them on,
+A certificate for the name is fetched by itself. Nothing is opened at your sites: visitors reach the rented server, and it passes them on,
 still encrypted, so it cannot read along.
 
 Admin pages, such as Pi-hole's, cannot be opened this way.

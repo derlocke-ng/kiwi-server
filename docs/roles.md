@@ -7,7 +7,7 @@ What a machine is made of. You need this page only to understand the [fleet file
 | Role | What the machine is |
 |---|---|
 | `master` | the rented server: the VPN server, the names, Tor, and the way to the Internet. It keeps none of your files |
-| `node` | a machine at home. A *preset* chooses its first apps: `gateway`, `cloud`, both, or `minimal` |
+| `node` | a machine at one of your sites. A *preset* chooses its first apps: `gateway`, `cloud`, both, or `minimal` |
 | `bare` | only the system, with updates and SSH |
 
 ## Modules

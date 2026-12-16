@@ -1,6 +1,6 @@
 # Recovery
 
-Something is lost: an app's data, a machine, a phone, the whole home. For each case this page says what happens by itself and what you do.
+Something is lost: an app's data, a machine, a phone, a whole site. For each case this page says what happens by itself and what you do.
 
 ## Before anything happens
 
@@ -28,7 +28,7 @@ Do you need one of its apps right now? Another machine can take it from the back
 
 ## The master is lost
 
-Your machines at home keep running and keep their data, but nothing reaches them from outside until the master is back.
+The machines at your sites keep running and keep their data, but nothing reaches them from outside until the master is back.
 
 - **At netcup**: open the master's page, **Rebuild…**, **Install it at netcup**. Everything on that server is erased.
 - **Anywhere else**: choose **Rebuild…** and start the server from the install media it makes.
@@ -72,7 +72,7 @@ The machines keep running and keep backing up. Only changes have to wait.
 
 If it was stolen, rotate the keys as for a stolen controller.
 
-## A whole home is gone
+## A whole site is gone
 
 Go in this order:
 

@@ -1,7 +1,7 @@
 # The control page
 
 The control page is where you look after your network, in a browser. It shows how every machine is, says what needs a look, and has a
-button for what to do about it. It runs on a machine of yours at home, the *control node*, and opens only on your VPN.
+button for what to do about it. It runs on a machine at your own site, the *control node*, and opens only on your VPN.
 
 ![Home on the control page: a red line says that 2 of 9 machines are critical or unreachable; below it are the numbers of machines, containers, backups and devices, and a list of problems, each with a button](images/control-home.png)
 
@@ -62,7 +62,7 @@ The control page keeps your network's passwords and keys encrypted, and unlocks 
 ## You have no control node yet
 
 A new network gets one by itself. For an older one, open Kiwi Server on your controller, go to **Controllers**, and choose **Set up
-control node**. Pick a machine at home, never the rented server: whoever breaks into the control node has every password of the network.
+control node**. Pick a machine at your own site, never the rented server: whoever breaks into the control node has every password of the network.
 
 ## More
 

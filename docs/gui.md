@@ -11,7 +11,7 @@ With [kiwi-updater](https://kiwi-network.eu/docs/desktop/kiwi-updater/): `kiwi i
 
 ## Start a network
 
-Choose **Start a new network** on the first page. It asks where the rented server is, what your machine at home should do, and who should have
+Choose **Start a new network** on the first page. It asks where the rented server is, what your first machine on site should do, and who should have
 the keys. Each answer is checked before the next question. *Setup steps* then lists what is left, each with its button.
 
 ## Join a network that exists

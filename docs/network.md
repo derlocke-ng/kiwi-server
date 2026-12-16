@@ -1,10 +1,10 @@
 # The network
 
-All your machines and devices share one private network, a VPN. Wherever a phone or laptop is, it reaches your services as if it were at home,
+All your machines and devices share one private network, a VPN. Wherever a phone or laptop is, it reaches your services as if it were in the office,
 and nobody else does.
 
-Everything connects to the *master*, your rented server. It is the only machine that the Internet can see. Your machines at home open the
-connection themselves, so your home router needs no open ports.
+Everything connects to the *master*, your rented server. It is the only machine that the Internet can see. The machines at your sites open the
+connection themselves, so no site's router needs open ports.
 
 ## Which way you reach the Internet
 
@@ -31,9 +31,9 @@ Every device belongs to a *group*. A new network has five:
 | Group | For | May open |
 |---|---|---|
 | `devices` | your own devices | everything |
-| `family` | the people of the house | every app, but not what controls the network |
-| `guests` | visitors | the machines at home, but no other devices and no controls |
-| `routers` | a router that brings a whole home | everything except the controls |
+| `family` | everyone who uses the apps: staff, or a family | every app, but not what controls the network |
+| `guests` | visitors | the machines at your sites, but no other devices and no controls |
+| `routers` | a router that brings a whole site | everything except the controls |
 | `pentest` | someone who tests the network | nothing |
 
 **Access rules** on the [control page](control.md) shows for each group what it reaches now. Open a group, tick machines or single services,
@@ -42,17 +42,17 @@ and press *Save*. The machines that need the change then offer **Apply**.
 The *controls* are the control page, Pi-hole, the VPN server's page, Portainer and the backup server. A group opens them only with its own
 switch, *Admin services*.
 
-## A machine at another home
+## A machine at another site
 
-A machine can stand at your parents' or in an office. Add it like any other: it connects to the master by itself, whatever router it is
-behind. Two such machines can keep each other's backups.
+A machine can stand at a branch office, in a data centre or at someone's home. Add it like any other: it connects to the master by itself,
+whatever router it is behind. Machines at two sites can keep each other's backups, so each has an offsite copy.
 
 ## Link another network
 
-Two Kiwi networks, yours and a friend's, can open single services to each other.
+Two Kiwi networks, yours and a partner's, can open single services to each other. Each keeps its own master, keys and administrators.
 
-1. Under **Linked networks**, download your link file and send it to your friend. Nothing in it is secret.
-2. Your friend does the same. Each of you adds the other's file and presses **Link network**.
+1. Under **Linked networks**, download your link file and send it to the other network's administrator. Nothing in it is secret.
+2. They do the same. Each of you adds the other's file and presses **Link network**.
 3. Each ticks what the other may open. Nothing is open before that.
 
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.

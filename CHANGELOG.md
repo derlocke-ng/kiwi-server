@@ -21,6 +21,14 @@
 - **The LUKS password over SSH on Fedora CoreOS and uCore** (backlog 71): with *SSH in the initramfs* on, Kiwi and *Unlock disk* send it
   to a machine that waits at boot, as they do on Debian. It had to be typed at the machine's screen, the one machine
   at home most of all.
+
+## 2.369.0 — no settings lost after an update, Compliance one law at a time
+
+- **No change of the network's settings is lost any more when the control node's machine restarts.** Since 2.342.0 the open secret
+  store outlives an update of the control page. The page that came after it did not know the network's file: what was
+  saved on the page, in Kiwi or by a job stayed in memory, and the machine's next restart brought back the settings from
+  before that update. What a controller synced to it was not taken in either, and a new password did not open the file. The
+  first start of this release saves what is in memory; the file it replaces is kept on the control node.
 - **Compliance, one law at a time**: a click on a law's number (NIS2 7/9) shows only what that law asks for, each with its article;
   once more shows all. On the control page and in Kiwi Server.
 - Kiwi Server: the text of an ⓘ no longer opens highlighted. It can still be selected and copied.

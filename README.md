@@ -95,11 +95,13 @@ Plans and design: [docs/ROADMAP.md](docs/ROADMAP.md) and
 [the other pages in docs/](docs/README.md). Release notes:
 [CHANGELOG.md](CHANGELOG.md).
 
+## Made with AI
+
+Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release. Mistakes can still happen:
+please [tell us](https://github.com/derlocke-ng/kiwi-server/issues).
+
 ## License
 
 GPL-3.0-or-later — see [LICENSE](LICENSE).
 
 The icon is kiwi-server from [kiwi-icons](https://github.com/derlocke-ng/kiwi-icons).
-
-Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release. Mistakes can still happen:
-please [tell us](https://github.com/derlocke-ng/kiwi-server/issues).

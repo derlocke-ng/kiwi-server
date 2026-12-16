@@ -1265,8 +1265,8 @@ def unlock_tree(name, block, servers, facts):
     the machines): every ring it names (or `threshold` of them), and with `switch` its own ring as
     well, which the control node runs, stops or runs for a while: auto-unlock on, off, for N
     minutes. None without rings. `servers`: unlock.ring_servers; `facts(server, ring)`: (thumbprint,
-    advertisement). A computer finds a ring at boot at its machine's fixed address at home, or
-    where `unlock.via` says."""
+    advertisement). A computer finds a ring at boot at its machine's fixed address at home, one on the
+    master at the master's public address, or where `unlock.via` says."""
     import json
     from . import unlock as unlockmod
     u = (block or {}).get("unlock") or {}
@@ -1286,6 +1286,11 @@ def unlock_tree(name, block, servers, facts):
             where = str(via[ring])
         elif lan and unlockmod._site(server) == str(u.get("site") or "home"):
             where = "http://%s:%d" % (lan.ip, port)
+        elif "vpn-server" in (getattr(server, "modules", None) or []) and \
+                ((server.module_settings or {}).get("vpn-server") or {}).get("wg_host"):
+            # one on the master: at its public address, as for a machine at another site (unlock.url). Its port answers
+            # only the addresses that the network's own computers last connected from
+            where = "http://%s:%d" % (server.module_settings["vpn-server"]["wg_host"], port)
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address at home: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))

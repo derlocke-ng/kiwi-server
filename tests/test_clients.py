@@ -687,6 +687,12 @@ class TestClientProfileAndOrders(unittest.TestCase):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
                                                  servers, facts)["pins"]["tang"][0]["url"], "http://203.0.113.7:7600")
+        # one on the master, without an address at home: at the master's public address, as for a machine at another site (16 Dec
+        # 2026: the desktop's settings took it, and its disk was never bound)
+        gate = types.SimpleNamespace(name="gate", cfg={"network": {"dhcp": True}}, modules=["vpn-server", "tang"],
+                                     module_settings={"vpn-server": {"wg_host": "203.0.113.5"}})
+        self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["away"]}}, {"away": (gate, 7501)}, facts)
+                         ["pins"]["tang"][0]["url"], "http://203.0.113.5:7501")
         with self.assertRaisesRegex(KiwiError, "runs the Tang server nope"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["nope"]}}, servers, facts)
         self.assertTrue(unlockmod.OperatorRing)

@@ -453,17 +453,19 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make its install media</button></form>
+{% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
 {% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = "https://control." ~ m.hostname %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Set it up anyway</button></form></div>
-{% elif m.phase == "install" and m.here %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
-takes a few minutes; it downloads what it runs.</p>
+{% elif m.phase == "install" and m.here %}{% if m.lost %}<p><strong>This machine takes the place of {{ m.name }}.</strong></p><p>{{ lost_words % m.name }}</p>
+{% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
+takes a few minutes; it downloads what it runs.</p>{% endif %}
 <p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
 <code>https://control.{{ m.hostname }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('Set up {{ m.name }} now? The control page moves to https://control.{{ m.hostname }}, on your VPN.')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, "https://control." ~ m.hostname) }}{% else %}Set up {{ m.name }} now? The control page moves to https://control.{{ m.hostname }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master at home: write them to a USB stick).
@@ -3177,7 +3179,7 @@ def make_app(control: Control):
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
-                        "here": bool(h.get("here")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid", "wol": bool(h.get("wol")),
+                        "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid", "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
@@ -6472,6 +6474,9 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"published": control.publish_restored(who)}
 
+    LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
+    LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
+    LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
                  "network any more. Set it up anyway?")
 
@@ -6494,7 +6499,8 @@ def make_app(control: Control):
         return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
                                                           "name": m["name"]})
 
-    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words)
+    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
+                       look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -6537,6 +6543,8 @@ def make_app(control: Control):
         elif ph == "build":
             title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
             acts = [{"label": "Make its install media", "job": job("build")}]
+        elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
+            title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
             more["moves_to"] = to = "https://control.%s" % m["hostname"]
             title = "It is the machine this page runs on: nothing is installed again."
@@ -6546,6 +6554,10 @@ def make_app(control: Control):
             acts = [{"label": "Set it up", "job": job("setup", only=True),
                      "confirm": "Set up %s now? The control page moves to %s, on your VPN." % (name, to)},
                     {"label": "Devices", "href": "/devices"}]
+            if m.get("lost"):
+                title = "This machine takes the place of %s." % name
+                text = LOST_WORDS % name + "\n" + text.split("\n", 1)[1]
+                acts[0]["confirm"] = LOST_ASK % (name, to)
             reach = control.page_reach()
             more["reach"] = reach
             if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first

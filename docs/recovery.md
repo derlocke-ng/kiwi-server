@@ -289,11 +289,19 @@ password changes. The report names the machine and its address.
 Without that password, or when no machine can be reached: **From a file…**, with
 a network backup you downloaded before.
 
-On a control node the machines follow the restored network only when you
-publish it (Home's banner): first check whether an app was moved or a machine
-added since that network backup. Then remove the lost one and rotate the SSH keys
-and service secrets, as in the case above. The control node makes a network
-backup by itself every day, so the newest is at most a day old.
+Then, on the new machine's page:
+
+1. **Publish the restored network** (Home's banner): the machines follow it only
+   then. First check whether an app was moved or a machine added since that
+   network backup.
+2. **Set it up**, on the card *This machine takes the place of …*: it gets the
+   lost machine's name, its apps, and its data from the backups. The control page
+   moves to its name on your VPN, as at the first set-up. The lost machine must
+   stay switched off from then on.
+3. If it was stolen: rotate the SSH keys and the service secrets, as in the case above.
+
+The control node makes a network backup by itself every day, so the newest is at
+most a day old.
 
 - On a new machine: its first page, **Restore network…**
   ([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).

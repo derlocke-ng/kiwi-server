@@ -5,6 +5,10 @@
 - **Every command starts in less than half the time** (0.18 s instead of 0.46 s here): the installer and the control image prepare
   Python's bytecode. Before, each command compiled the whole library again, in Kiwi Server, in a terminal and in every job of the
   control page.
+- **After a lost first machine, the new one can take its place.** Once the network was restored on a machine from the starter
+  stick, its page said "It sets itself up now" and nothing ran. Now it asks you to look at your machines and publish the restored network,
+  and then offers **Set it up**: this machine gets the lost one's name, its apps and its data from the backups. Until you have
+  published, the page makes no network backup by itself: an older one would have become the newest.
 - **Kiwi Server no longer stands still** where it waited for a command or built everything at once: *New network* opens at once and
   says that it looks at this computer, *Add a machine* opens its forms without a wait, and a machine's settings build the section you
   look at first.

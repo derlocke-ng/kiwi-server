@@ -23045,6 +23045,8 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(mine()["key"], ("", public))
         self.assertTrue(copylogin.waits(mine(), fleetstate.read(folder)))
         with mock.patch.object(c2, "start", lambda action, hosts, user="": "job:" + action):
+            self.assertIsNone(c2.copy_tick())       # nobody has looked at the restored network yet: not before it is published
+            os.remove(os.path.join(c2.dir, c2.RESTORED))
             self.assertEqual(c2.copy_tick(), "job:backup")
 
     def test_the_setup_code_reaches_a_log_at_once(self):

@@ -215,7 +215,7 @@ def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), 
 # ---- how a desktop is installed (its install media read these; the owner, 7 Dec 2026: "what about others?
 # disk? network? and so on") -----------------------------------------------------------------
 INSTALL_DEFAULTS = {"system": "bluefin", "keymap": "us", "timezone": "", "lang": "en_US.UTF-8", "disk": "all",
-                    "disk_key": "network", "network": "dhcp"}
+                    "disk_key": "network", "network": "dhcp", "over_vpn": False}
 _IP = r"(?:\d{1,3}\.){3}\d{1,3}"
 
 
@@ -232,6 +232,10 @@ def desk_install(block, **changes):
         if value is None:
             continue
         value = value.strip() if isinstance(value, str) else value
+        if key == "over_vpn" and value != "":
+            if value not in (True, False, "yes", "no"):
+                raise KiwiError("installed over the VPN: yes or no")
+            value = value in (True, "yes")
         if value in ("", {}, []) or value == INSTALL_DEFAULTS.get(key):
             inst.pop(key, None)
             continue
@@ -270,7 +274,7 @@ def desk_install(block, **changes):
         if key == "admin_key":
             if "\n" in value or not re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\"]*)?$", value):
                 raise KiwiError("the admin SSH key is one SSH public key, like ssh-ed25519 AAAA… it@company")
-        if key not in ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key"):
+        if key not in ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key", "over_vpn"):
             raise KiwiError("a desktop's install has no setting %s" % key)
         inst[key] = value
     if inst:

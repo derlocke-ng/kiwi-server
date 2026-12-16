@@ -89,6 +89,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
+                       .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
         w("boot_id", "boot-1\n")
         for path in ("/etc/", "/usr/local/share", "/var/lib/"):
@@ -144,6 +145,26 @@ class TestClientProfileAndOrders(unittest.TestCase):
         os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "state", "ca.none")))
+
+    def test_its_one_time_way_onto_the_vpn_goes_once_its_own_works(self):
+        """Installed over the VPN (17 Dec 2026): kiwi-join came with the install media. It goes when the desktop's own connection
+        leads to the control node, and comes back when it does not."""
+        os.makedirs(os.path.join(self.t, "sys", "NetworkManager", "system-connections"))
+        self.w("sys/NetworkManager/system-connections/kiwi-join.nmconnection", "x\n")
+        self.w("state/vpn.name", "kiwi-home\n")
+        self.run_agent()
+        self.assertNotIn("kiwi-join", self.read("nm"))                                # its own is not up yet
+        self.w("bin/nmcli", "#!/bin/bash\necho \"nmcli $*\" >> %s/nm\ncase \"$*\" in *--active*) echo kiwi-home ;; esac\n" % self.t, 0o755)
+        whole = self.read("bin/curl")
+        self.w("bin/curl", whole.replace("#!/bin/bash\n", "#!/bin/bash\ncase \"$*\" in */api/client/ca*) exit 7 ;; esac\n", 1), 0o755)
+        self.run_agent()
+        nm = self.read("nm")
+        self.assertIn("connection down kiwi-join\nnmcli connection up kiwi-join", nm)  # it does not lead there: the one-time way stays
+        self.assertNotIn("delete kiwi-join", nm)
+        self.w("bin/curl", whole, 0o755)
+        self.run_agent()
+        self.assertIn("nmcli connection delete kiwi-join", self.read("nm"))
+        self.assertIn("its one-time way onto the VPN is gone", self.read("logged"))
 
     def test_firefox_trusts_the_networks_ca(self):
         """Firefox has a list of authorities of its own: on a managed desktop every service of the network was "Not
@@ -902,6 +923,10 @@ class TestClientAgent(unittest.TestCase):
         for net, said in (({"address": "192.168.1.30/24", "dhcp": False}, "control.papaya.home:443:192.168.1.30"), ({"dhcp": True}, "")):
             f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={}, cfg={"network": net})
             self.assertIn("LAN_AT=%s\n" % said, clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
+        # installed over the VPN: the control node's VPN address instead, its LAN is not there
+        f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={"vpn_ip": "10.9.0.5"}, cfg={"network": {"address": "192.168.1.30/24", "dhcp": False}})
+        f.raw["clients"]["pentest-1"] = {"install": {"over_vpn": True}}
+        self.assertIn("LAN_AT=control.papaya.home:443:10.9.0.5\n", clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
         self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin

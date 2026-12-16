@@ -746,8 +746,19 @@ ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] &
 { echo "name $NAME"; echo "control $URL"; echo "asked $now"; echo "answer $out"; [ -n "$ok" ] && echo "ok $ok"
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
+joined_over_vpn() {      # its install media's one-time way onto the VPN (kiwi-join) goes, once its own connection leads to the control node
+    local con
+    [ -e /etc/NetworkManager/system-connections/kiwi-join.nmconnection ] || return 0
+    con=$(cat "$st/vpn.name" 2>/dev/null)
+    [ -n "$con" ] && nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$con" || return 0
+    nmcli connection down kiwi-join >/dev/null 2>&1
+    if curl -sS "${lan_opt[@]}" --connect-timeout 5 --max-time 10 --cacert "$d/ca.pem" -o /dev/null "$URL/api/client/ca" 2>/dev/null; then
+        nmcli connection delete kiwi-join >/dev/null 2>&1 && say "its one-time way onto the VPN is gone: its own connection $con works"
+    else nmcli connection up kiwi-join >/dev/null 2>&1; fi
+}
 wg_next
 exit_watch
+joined_over_vpn
 if [ "$out" = 200 ]; then
     : > "$st/told"
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
@@ -869,7 +880,9 @@ def install_script(fleet, name, url, ca):
     facts = FACTS % {"version": VERSION}
     script = SCRIPT % {"dir": DIR, "version": VERSION, "cil": CIL}
     from . import machineagent
-    return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": machineagent.control_lan(fleet, url),
+    inst = (names(fleet).get(name) or {}).get("install") or {}
+    over = isinstance(inst, dict) and inst.get("over_vpn") is True
+    return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": (machineagent.control_vpn if over else machineagent.control_lan)(fleet, url),
                       "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",
                       "facts": facts, "path": SCRIPT_PATH, "script": script, "unit": UNIT, "service": SERVICE, "timer": TIMER}
 

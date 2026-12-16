@@ -82,6 +82,7 @@ ACTIONS = {
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
+    "desk-joined": ("client", True),    # a desktop installed over the VPN is in: its one-time VPN key goes: hosts [it]
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
     "export": ("accounts", False),      # a person's data as an AES-256 zip in control/exports/ (export.py): at, module as erase's;
@@ -91,7 +92,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot", "mtu-write",
@@ -2763,6 +2764,10 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--window"]
+        if action == "desk-joined":
+            if len(hosts) != 1:
+                raise KiwiError("which desktop?")
+            return list(self.kiwi) + ["client", "joined", self.fleet_path, hosts[0]]
         if action == "desk-build":  # a person's computer: Fedora's installer with its system and a join code
             if len(hosts) != 1:
                 raise KiwiError("which desktop?")
@@ -5019,7 +5024,26 @@ class Control:
             return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
+        self._desk_joined(name, body)
         return None
+
+    def _desk_joined(self, name, body):
+        """A desktop installed over the VPN that reports over its own connection needs its one-time key no more: a job takes
+        it off the master. Asked again every ten minutes while it is there."""
+        from . import clientagent, join as joinmod
+        conf = os.path.join(self.fleet_dir, "secrets", "join", joinmod.desk(name).hostname + ".conf")
+        own = os.path.join(self.fleet_dir, "secrets", "devices", name + ".conf")
+        if not os.path.isfile(conf) or not os.path.isfile(own) or self.clock() - self._reported_at.get("joined:" + name, 0) < 600:
+            return
+        mine = joinmod.address(util.read_text(own))
+        links = clientagent.parse(body.decode("utf-8", "replace"))["vpn"]
+        if any(x["link"] == joinmod.DESK for x in links) or not any(x["address"].split("/")[0] == mine for x in links):
+            return
+        self._reported_at["joined:" + name] = self.clock()
+        try:
+            self.start("desk-joined", [name], user="control")
+        except KiwiError as e:
+            util.warn("control: the one-time VPN key of %s: %s" % (name, e))
 
     def _client_profile(self, name):
         """(the client's profile, its sha256), kept while the fleet's files stay."""

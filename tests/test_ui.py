@@ -969,6 +969,7 @@ class PlacesTest(unittest.TestCase):
         typed.update({"managed": "yes", "ring.lime-tang": "yes", "disk": "/dev/nvme0n1"})
         self.assertEqual(ui.desktop_changes(v["block"], v["install"], typed, v["rings"]),
                          ({"managed": True, "rings": ["lime-tang"]}, {"disk": "/dev/nvme0n1"}))
+        self.assertEqual(ui.desktop_changes(v["block"], v["install"], dict(typed, over_vpn="yes"), v["rings"])[1], {"disk": "/dev/nvme0n1", "over_vpn": True})
         # a managed one has its apps too: ticked, or by their ids
         block = {"kind": "managed", "apps": ["org.gimp.GIMP", "org.inkscape.Inkscape"]}
         sheet = ui.desktop_place(dict(made_up_desktop(), block=block), "settings")["parts"][1]

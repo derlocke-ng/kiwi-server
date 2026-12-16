@@ -50,11 +50,17 @@ class TestClientIso(unittest.TestCase):
         self.assertIn("printf '%s\\n' 'control.papaya.home:443:192.168.1.30' > /etc/kiwi-client-join/at\n", ks)
         with self.assertRaises(KiwiError):
             clientiso.kickstart("desk", "x", URL, CA, at="x'; rm -rf /")
-        for at, dns, joined in (("control.papaya.home:443:192.168.1.30", False, True), ("", True, True), ("", False, False)):
+        # over the VPN: both addresses, and the one-time connection that leads to the control node only
+        ks = clientiso.kickstart("desk", clientiso.image("phoenix"), URL, CA, at="control.papaya.home:443:192.168.1.30 control.papaya.home:443:10.9.0.5",
+                                 tunnel="[connection]\nid=kiwi-join\n")
+        self.assertIn("printf '%s\\n' 'control.papaya.home:443:192.168.1.30' 'control.papaya.home:443:10.9.0.5' > /etc/kiwi-client-join/at\n", ks)
+        self.assertIn("cat > /etc/NetworkManager/system-connections/kiwi-join.nmconnection <<'KIWI_EOF'\n[connection]\nid=kiwi-join\nKIWI_EOF\nchmod 0600", ks)
+        for at, dns, joined in (("control.papaya.home:443:192.168.1.30", False, True), ("", True, True), ("", False, False),
+                                ("bad.example:443:192.168.9.9\ncontrol.papaya.home:443:10.9.0.5", False, True)):
             with tempfile.TemporaryDirectory() as t:
                 os.makedirs(t + "/join"), os.makedirs(t + "/bin")
                 for name, text in (("join/url", URL), ("join/at", at), ("join/ca.pem", CA),
-                                   ("bin/curl", "#!/bin/sh\ncase \"$*\" in *--resolve*) ;; *) %s ;; esac\necho 'echo hello > %s/ran'\n"
+                                   ("bin/curl", "#!/bin/sh\ncase \"$*\" in *192.168.9.9*) exit 7 ;; *--resolve*) ;; *) %s ;; esac\necho 'echo hello > %s/ran'\n"
                                     % ("true" if dns else "exit 6", t)),
                                    ("bin/sleep", "#!/bin/sh\n"), ("bin/systemctl", "#!/bin/sh\n")):
                     with open(os.path.join(t, name), "w") as f:

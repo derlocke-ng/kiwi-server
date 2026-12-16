@@ -1988,6 +1988,9 @@ def desktop_settings(v):
         field("Network-managed LUKS password", "disk_key", "switch", inst.get("disk_key") == "network",
               sub="The Tang servers unlock the disk",
               info="Off: its person sets the LUKS password at the install."),
+        field("Install over VPN", "over_vpn", "switch", bool(inst.get("over_vpn")), sub="For a place without a machine of yours",
+              info="Its install media carry a one-time VPN key that leads to the control node only. It is deleted once the desktop has enrolled. "
+                   "The desktop needs a place on the VPN."),
         field("Static IP address", "address", "entry", net.get("address", ""), hint="empty: from DHCP"),
         field("Default gateway", "gateway", "entry", net.get("gateway", "")),
         field("DNS servers", "dns", "entry", ", ".join(net.get("dns") or []), hint="empty: from DHCP"),
@@ -2027,6 +2030,8 @@ def desktop_changes(block, inst, typed, network_rings=()):
         key = "network" if "disk_key" in typed else "own"
         if key != inst.get("disk_key"):
             install["disk_key"] = key
+        if ("over_vpn" in typed) != bool(inst.get("over_vpn")):
+            install["over_vpn"] = "over_vpn" in typed
         net = inst.get("network") if isinstance(inst.get("network"), dict) else {}
         address, gateway, dns = (str(typed.get(k) or "").strip() for k in ("address", "gateway", "dns"))
         if (address, gateway, dns) != (net.get("address", ""), net.get("gateway", ""), ", ".join(net.get("dns") or [])):

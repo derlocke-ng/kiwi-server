@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.373.0 — the Tang server at home unlocks the master, a second one the first machine
 
 - **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.
   Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the

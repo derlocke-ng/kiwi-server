@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.370.0 — a lost first machine comes back, NBDE has its switch
 
 - **Automated unlocking off for a machine with one Tang server** (NBDE): a machine whose only Tang server serves no other machine has its
   switch now, without a setting. Off: that Tang server is stopped at once, and the machine waits for you after a restart

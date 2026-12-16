@@ -170,7 +170,7 @@ hosts:
       vpn-client:
         wireguard_config: secrets/sh3.home.conf
       cloud:
-        nextcloud_datadir: /mnt/nvme_2tb/docker/knnc-data
+        nextcloud_datadir: /mnt/data/nextcloud
         memory_limit: 8192M
         # collabora: true  talk: false  imaginary: true  clamav: false  fulltextsearch: false  whiteboard: false
         # database and service secrets are generated from secrets/seed — nothing to write here

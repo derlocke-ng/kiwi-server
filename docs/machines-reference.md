@@ -297,8 +297,8 @@ Once a machine runs, the fleet file stays the source. Change a setting, add
 an app, renew a certificate, then:
 
 ```bash
-kiwi-server apply fleet.yaml sh3            # re-render, send the role script over SSH, run it
-kiwi-server apply fleet.yaml sh3 --no-run   # only put it at /var/lib/kiwi-server/role.sh
+kiwi-server apply fleet.yaml papaya            # re-render, send the role script over SSH, run it
+kiwi-server apply fleet.yaml papaya --no-run   # only put it at /var/lib/kiwi-server/role.sh
 kiwi-server status fleet.yaml               # when each role was applied, uptime, kiwi-stack status
 ```
 
@@ -626,7 +626,7 @@ password. `kiwi-server logins` lists them, machine by machine:
 
 ```bash
 kiwi-server logins fleet.yaml               # every machine
-kiwi-server logins fleet.yaml sh3           # one machine
+kiwi-server logins fleet.yaml papaya           # one machine
 kiwi-server logins fleet.yaml --porcelain   # the same as JSON
 ```
 

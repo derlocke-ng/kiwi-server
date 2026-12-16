@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A managed desktop from its install media to a person's Nextcloud, its update and the way back, on a VM.
 
-    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|update|back|down|all [--name office-1] [--group guests]
+    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|ring|update|back|down|all [--name office-1] [--group guests]
         [--system phoenix] [--install-tag stable-20261209] [--person mira] [--ring RING] [--vmhost sh3]
 
 Needs a test network (never one that people use) with the apps Accounts and Nextcloud, single sign-on connected, a control
@@ -15,9 +15,13 @@ VMHOST's NAT (libvirt's `default` network): another site, whose router knows not
     offline started with the cable out: the person logs in all the same, with the password the desktop has seen before
     restart Restart from the control node while the person is logged in: they are told, and it waits five minutes
     apps    an app ticked in its settings is installed, and gone again when it is taken off
+    ring    with --ring: the disk is bound to that Tang server, and a restart opens it with nobody at the keyboard
     update  Update OS from the control node, a restart, and the same person with the same files
     back    bootc rollback, a restart, and the same again
     down    the desktop, the person and the VM are gone
+
+--over-vpn: `up` as for a person who works from home. The media are made with Install over VPN, and the control node's LAN address is
+taken out of them, so the one-time VPN key is the only way in; it must be gone afterwards, from the desktop and from the master.
 
 One PASS or FAIL line per check. Secrets stay in XDG_RUNTIME_DIR (a tmpfs); the disk's password goes from the control node
 to the VM's keyboard and is shown nowhere. Pictures of the screen are left in --shots (~/kiwi-vm/desktop/NAME).
@@ -38,10 +42,11 @@ from kiwiserver import controlsync, util  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
-ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "update", "back", "down", "all"])
+ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "ring", "update", "back", "down", "all"])
 for o, d in (("--name", "office-1"), ("--group", "guests"), ("--system", "phoenix"), ("--install-tag", ""), ("--person", "mira"),
              ("--ring", ""), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--shots", "")):
     ap.add_argument(o, default=d)
+ap.add_argument("--over-vpn", action="store_true")
 a = ap.parse_args()
 fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
 if not os.path.isfile(os.path.join(fleet_dir, "drills.yaml")):
@@ -170,7 +175,7 @@ def up():
     check(s == 200 or listed() is not None, "added as a managed desktop")
     with open(key + ".pub") as f:
         s, _got = api("PUT", "/api/desktops/%s/install" % a.name, {"system": a.system, "keymap": "us", "disk": "all", "disk_key": "network",
-                                                                  "admin_key": f.read().strip()})
+                                                                  "admin_key": f.read().strip(), **({"over_vpn": True} if a.over_vpn else {})})
     check(s == 200, "how it is installed: %s, its LUKS password kept by the network" % a.system)
     if a.ring:
         check(api("PUT", "/api/desktops/%s/settings" % a.name, {"rings": [a.ring]})[0] == 200, "its disk is for the Tang server " + a.ring)
@@ -183,20 +188,26 @@ def up():
     iso = os.path.join(box, "media.iso")
     got, _k = controlsync.api_for(fleet_dir, None)
     got.fetch(path, iso)
-    if a.install_tag:           # an older image of the same name: then its first update is a real one
+    if a.install_tag or a.over_vpn:     # an older image of the same name: then its first update is a real one
         ks = os.path.join(box, "ks.cfg")
         subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/ks.cfg", ks], capture_output=True)
         os.chmod(ks, 0o600)
         text = util.read_text(ks)
-        util.write_text(ks, re.sub(r"(ostreecontainer --url=\S+):\S+", r"\1:" + a.install_tag, text), 0o600)
+        if a.install_tag:
+            text = re.sub(r"(ostreecontainer --url=\S+):\S+", r"\1:" + a.install_tag, text)
+        if a.over_vpn:          # at a person's home the control node's LAN address is nobody, or somebody else
+            ways = re.findall(r"'([A-Za-z0-9.-]+:443:[0-9.]+)'", text)
+            check(len(ways) == 2 and "kiwi-join.nmconnection" in text, "its media carry a one-time way onto the VPN")
+            text = text.replace("'%s' " % ways[0], "", 1)
+        util.write_text(ks, text, 0o600)
     d = a.vmdir
     host("mkdir -p %s" % d)
     put = ["ssh", "-o", "BatchMode=yes", a.vmhost, "umask 077; cat > %s/%s.iso" % (d, a.name)]
-    if a.install_tag:           # (written straight to VMHOST: twice 1.3 GB is more than a tmpfs holds)
+    if a.install_tag or a.over_vpn:     # (written straight to VMHOST: twice 1.3 GB is more than a tmpfs holds)
         out = subprocess.Popen(["xorriso", "-indev", iso, "-outdev", "stdio:/dev/fd/1", "-boot_image", "any", "replay", "-map", ks, "/ks.cfg", "-end"],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         subprocess.run(put, stdin=out.stdout, check=True)
-        check(out.wait() == 0, "its media install %s, older than the newest" % a.install_tag)
+        check(out.wait() == 0, "its media are changed for this trial%s" % (": they install " + a.install_tag if a.install_tag else ""))
         os.unlink(ks)
     else:
         with open(iso, "rb") as f:
@@ -222,6 +233,11 @@ def up():
     opened()
     row = until(lambda: (lambda c: c if c and c["state"] == "on" and c["facts"].get("profile") else None)(listed()), 420)
     check(bool(row), "it joined by itself: the control node lists it, with its profile" + (": " + row["facts"].get("os", "") if row else ""))
+    if a.over_vpn:
+        check(bool(until(lambda: "kiwi-join" not in desk("nmcli -t -f NAME connection show; echo asked") and "asked" in desk("echo asked"), 240)),
+              "the one-time way is gone from it: its own connection works")
+        job = until(lambda: next((j for j in api("GET", "/api/jobs")[1].get("jobs") or [] if j["action"] == "desk-joined" and j["state"] != "running"), None), 240)
+        check(bool(job) and job["state"] == "ok", "the control node took the one-time key off the master")
     check("graphical.target" in desk("systemctl get-default") and desk("systemctl is-active gdm").strip() == "active", "it starts with its login screen")
     shot("1-login-screen")
 
@@ -318,6 +334,19 @@ def apps():
         check(api("PUT", "/api/desktops/%s/settings" % a.name, {"apps": wanted})[0] == 200, "its apps are saved: %s" % (", ".join(wanted) or "none"))
         api("POST", "/api/orders", {"host": a.name, "what": "profile"})
         check(bool(until(lambda: (app in desk("flatpak list --system --app --columns=application")) == (app in wanted), 600, 15)), words)
+
+
+def ring():
+    if not a.ring:
+        return check(False, "--ring names the Tang server")
+    check(api("PUT", "/api/desktops/%s/settings" % a.name, {"rings": [a.ring]})[0] == 200, "its disk is for the Tang server " + a.ring)
+    api("POST", "/api/orders", {"host": a.name, "what": "profile"})
+    if not check(bool(until(lambda: "tang" in desk("sudo clevis luks list -d $(sudo blkid -t TYPE=crypto_LUKS -o device | head -n 1)"), 240)), "the disk is bound to it"):
+        return
+    was = desk("cat /proc/sys/kernel/random/boot_id")
+    desk("sudo systemd-run --quiet --on-active=3 systemctl reboot")
+    time.sleep(40)
+    check(bool(until(lambda: desk("cat /proc/sys/kernel/random/boot_id") not in ("", was), 180, 5)), "it starts again with nobody at the keyboard")
 
 
 def same(when):

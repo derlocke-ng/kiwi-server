@@ -103,6 +103,13 @@ machine that has one. Tang servers that do not answer yet at an apply are bound 
 until then the disk is unlocked with its LUKS password.
 Tried in a local VM (`tests/drills/master-encrypt-vm.sh`).
 
+**The master binds `home` (16 December 2026).** Until then a new network's master had no Tang server, and the control node
+typed its LUKS password at every reboot. First-run setup and "Add a master" give a rented one `rings: [home]` with
+`via: {home: http://127.0.0.1:7500}` now: the control node brings the Tang server at home to it, and so does that Tang server's
+own machine (openers, [unlock.md](unlock.md)) while the control node is away. The master is set up before that Tang server runs; as soon as it
+answers, the control node applies the master once, which binds its disk (`Control.bind_tick`). The LUKS password stays, for a person and
+for the case that no Tang server opens the disk.
+
 **Then:** a Tang server for the first machine too (the master's, answering only the home's
 address), and Debian machines at home. Both built: the Tang server `away` below; a Debian machine
 at home binds Tang servers as a CoreOS one does (damson on kiwi2, 17 November 2026).

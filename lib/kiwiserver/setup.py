@@ -266,6 +266,11 @@ def backup_server_of(data):
     return min(found)[2] if found else ""
 
 
+# Where a master away from home finds the Tang server at home while it boots: at itself. The control node and the Tang server's
+# own machine bring it through SSH (docs/design/unlock.md, openers)
+FORWARDED = "http://127.0.0.1:7500"
+
+
 def ring_at_home(data):
     """The ring the machines at home bind (`home`), when a machine with a fixed address serves it."""
     for h in (data.get("hosts") or {}).values():
@@ -412,7 +417,9 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines.append("    target: %s" % target)
     if role == "master":
         if target in ("", "debian"):        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
-            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true }"]
+            ring = ring_at_home(data)       # the Tang server at home opens it, as every machine (FORWARDED)
+            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (
+                ', rings: [%s], via: { %s: "%s" }' % (ring, ring, FORWARDED) if ring else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
@@ -1147,6 +1154,11 @@ def make(answers, fleet_dir):
             h["debian"] = {"encrypt": True}
             h["unlock"] = dict({"ssh": True}, **(h.get("unlock") or {}))
         hosts[name] = h
+    if ring_host and "unlock" in hosts.get(m, {}) and a.get("master_where") != "home":     # (one in RAM has no disk)
+        # a rented master opens with the Tang server at home too, brought to it at boot: one way for every machine, and the
+        # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
+        # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
+        hosts[m]["unlock"].update(rings=["home"], via={"home": FORWARDED})
     if ring_host and master_ring:   # the ring `away` the first machine at home opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

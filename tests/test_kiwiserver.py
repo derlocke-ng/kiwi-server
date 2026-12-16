@@ -785,7 +785,9 @@ class TestStarter(Base):
         self.assertNotIn("unlock", mango)
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
-        self.assertTrue(all(m["debian"] == {"encrypt": True} and m["unlock"] == {"ssh": True} for m in masters))
+        self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
+        # opened by the Tang server at home, brought to it at boot (16 Dec 2026)
+        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": setupmod.FORWARDED}} for m in masters))
         asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
         self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
         self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
@@ -4722,8 +4724,9 @@ class TestSetup(Base):
         self.assertEqual(rc, 0, err)
         hosts = yaml.safe_load(util.read_text(dest))["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
-        # encrypted, as every machine: its key given over SSH in its initramfs
-        self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]), ({"encrypt": True}, {"ssh": True}))
+        # encrypted, as every machine: its first key given over SSH in its initramfs, then the Tang server at home opens it
+        self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]),
+                         ({"encrypt": True}, {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
         for n in ("mango", "quince"):
             self.assertIs(hosts[n]["node"]["vpn"], True)
             self.assertEqual(hosts[n]["node"]["vpn-client"], {"wireguard_config": "secrets/%s.home.conf" % n})
@@ -23774,7 +23777,9 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(reported()["held"], ["km-pihole", "km-unknown"])        # its containers, as the machine says
         tick()
         self.assertTrue(os.path.exists(pending))                # not its window yet: it waits
-        window(-60, 10)                                         # its window, since a minute
+        # its window, since a minute: 30 minutes after the end of the one of the machine with its Tang server (windows.py), which a
+        # rented master has since 16 December 2026
+        window(-60 - 40 * 60, 10)
         tick()
         self.assertFalse(os.path.exists(pending))               # restarted in its window
         self.assertEqual(reported()["held"], [])

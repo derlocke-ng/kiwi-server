@@ -107,6 +107,30 @@ class TestTheControlNodesWord(Base):
         self.assertIn("someone unlocks it", careful.kept_from_restart(alone, "t", run=says()))
 
 
+    def test_it_is_bound_once_the_tang_server_at_home_runs(self):
+        """A new network: the master is set up before the first machine at home, so its disk is not bound yet. As soon as the Tang
+        server answers, the control node applies the master once."""
+        f, now, up, jobs = self.fleet(), [10 ** 6], [False], []
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: now[0], run_dir=os.path.join(self.tmp, "ram"))
+        row = {"host": "sorbet", "state": "ok", "facts": {"encryption": "key"}}
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(c, "status", lambda: {"hosts": [row]}), \
+                mock.patch.object(c, "_tang_there", lambda p: up[0]), \
+                mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts, user)) or "job-1"):
+            self.assertIsNone(c.bind_tick())                    # it does not run yet
+            up[0] = True
+            self.assertEqual(c.bind_tick(), "job-1")
+            self.assertEqual(jobs, [("apply", ["sorbet"], "control")])
+            now[0] += 600
+            self.assertIsNone(c.bind_tick())                    # (not again at once, whatever came of it)
+            now[0] += c.BIND_AGAIN
+            row["facts"]["encryption"] = "bound"
+            self.assertIsNone(c.bind_tick())                    # it is bound: nothing to do, ever
+            row["facts"]["encryption"] = "key"
+            row["state"] = "gone"
+            self.assertIsNone(c.bind_tick())                    # not there: nothing to apply
+        self.assertEqual(len(jobs), 1)
+
+
 class TestTheAgent(unittest.TestCase):
     setUp, run_agent = test_orders.TestAgentOrders.setUp, test_orders.TestAgentOrders.run_agent
 

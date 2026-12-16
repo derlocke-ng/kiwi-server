@@ -4805,6 +4805,33 @@ class Control:
         at = int(self.clock())
         return "opens %d %s" % (at, agent.opens_signature(key, name, at))
 
+    BIND_AGAIN = 6 * 3600       # a disk whose binding did not work is tried again after this long
+
+    def bind_tick(self, now=None):
+        """A machine away from home whose disk is not bound to its Tang server at home yet: the master of a new network, set up
+        before that Tang server ran. Its own machine agent cannot bind it (the Tang server reaches it through this node only),
+        so it is applied from here once, as soon as the Tang server answers. The job, or None."""
+        if self.locked() or self.restored() is not None:
+            return None
+        now = self.clock() if now is None else now
+        tried = self.__dict__.setdefault("_bind_tried", {})
+        rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
+        for name, (need, places) in sorted(self._opens().items()):
+            row = rows.get(name) or {}
+            if not need or row.get("state") not in ("ok", "warn", "bad") or (row.get("facts") or {}).get("encryption") != "key" \
+                    or now - tried.get(name, -1e12) < self.BIND_AGAIN or sum(1 for p in places if self._tang_there(p)) < need:
+                continue
+            tried[name] = now
+            try:
+                jid = self.start("apply", [name], user="control")
+            except KiwiError as e:          # (a job runs: with a later look)
+                tried.pop(name)
+                util.warn("control: binding %s to its Tang server: %s" % (name, e))
+                return None
+            self.audit("control", "%s is bound to its Tang server at home, which answers now" % name, host=name)
+            return jid
+        return None
+
     def _opens(self):
         """{machine: (how many forwarded Tang servers its disk needs, [where each answers: [(address, port)]])} for the machines
         this node opens unasked; kept while the fleet's files stay. The controller's own Tang server: [] (it is here). One
@@ -6555,6 +6582,10 @@ class Control:
                     self.release_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the newest release: %s" % e)
+                try:                            # a new master's disk, once the Tang server at home runs
+                    self.bind_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the master's Tang server: %s" % e)
                 try:                            # old snapshots off the backup servers, once a week
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

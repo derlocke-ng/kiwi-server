@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.
+  Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the
+  machine that runs the Tang server does the same while the control node is away. The master is bound by itself as soon as the first
+  machine at home runs. Networks that exist stay as they are.
+
+## Unreleased
+
 - **A rebuilt control node keeps the network it got** (kiwi-modules 0.187.0). After a lost first machine its network came back from the
   newest network backup, and minutes later the machine's own restore put last night's copy over it: settings changed since went back,
   and the control node refused its own machine, because the lost one's SSH host keys had returned.

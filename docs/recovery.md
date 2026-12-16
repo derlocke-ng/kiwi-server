@@ -262,7 +262,7 @@ settings (**Offsite password**). Until then it can still fetch that copy and
 read it. Recovery names the backup servers with an offsite copy.
 
 What is rotated and what is not yet:
-[Rotate keys](control.md#rotate-keys).
+[Rotate keys](control-reference.md#rotate-keys).
 
 ## The controller or control node with the network data is lost
 
@@ -304,7 +304,7 @@ The control node makes a network backup by itself every day, so the newest is at
 most a day old.
 
 - On a new machine: its first page, **Restore network…**
-  ([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).
+  ([Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup)).
 - In Kiwi Server on a computer: the menu, **Restore network…**
 - In a terminal, the same way, or with `--ssh core@192.168.1.30` from a computer
   whose SSH key the machine lets in:

@@ -3,7 +3,7 @@
 Status: built. The control node serves the website since 2.201.0, and dlhost.eu's
 website has run on it since 2.203.0. It has the control page's frame since 2.205.0,
 images and the CDN since 2.207.0, and a container of its own since 2.211.0. How to
-set it up is in [The control node](../control.md#a-website-for-strangers).
+set it up is in [The control node](../control-reference.md#a-website-for-strangers).
 
 A network that offers services to the public needs a front page: what it is, which services
 there are and how to sign up, its terms. The model is the website of a small community that

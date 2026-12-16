@@ -109,7 +109,7 @@ on each master (*VPN addresses*); *Devices* shows each device's VPN address on
 each master and the master that carries its Internet, and for a desktop (a
 person's computer with Kiwi Agent) the master that its machine agent says
 carries its Internet now. The control page
-shows the same ([Two masters](control.md#two-masters)). With one master none of
+shows the same ([Two masters](control-reference.md#two-masters)). With one master none of
 this shows.
 
 *Problems* says, under each thing, what to do about it, with a button where an
@@ -302,7 +302,7 @@ the control node: without one, the desktops are listed by name.
 
 *Add smartphone or PC…* (on *Devices*, and in the menu's search) asks what the new thing
 is, then only what that kind needs, as the control page does
-([control.md](control.md#add-smartphone-or-pc)):
+([control.md](control-reference.md#add-smartphone-or-pc)):
 
 - *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
   manage the network). With it, the control node makes the phone's one QR code

@@ -10,7 +10,7 @@ pages:
   - apps.md: Apps
   - examples.md: Example setups
   - gui.md: Kiwi Server
-  - control.md: The control node
+  - control.md: The control page
   - fleet.md: The fleet file
   - roles.md: Roles and modules
   - network.md: The network
@@ -22,6 +22,7 @@ pages:
   - routers.md: Routers
   - words.md: Words
   - modules.md: Module reference
+  - control-reference.md: The control node in detail
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap

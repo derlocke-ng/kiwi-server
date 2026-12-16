@@ -14,7 +14,7 @@ button for what to do about it. It runs on a machine of yours at home, the *cont
 The page logs you out after 30 minutes without a click. If you lost the password, choose **I forgot the password** on the login page. It
 asks for your recovery key and lets you choose a new one.
 
-The Android app [Kiwi](https://github.com/derlocke-ng/kiwi-app) and the Linux app [Kiwi Server](gui.md) do the same work with the same
+The Android app [Kiwi](https://kiwi-network.eu/docs/server/kiwi/) and the Linux app [Kiwi Server](gui.md) do the same work with the same
 words.
 
 ## Where to find what

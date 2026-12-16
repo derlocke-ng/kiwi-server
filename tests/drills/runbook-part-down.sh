@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The runbook's part-down on a real machine (runbook.py, docs/control.md "The runbook"): a line for
+# The runbook's part-down on a real machine (runbook.py, docs/control-reference.md "The runbook"): a line for
 # PART on MACHINE (a podman machine) is put into the fleet file and applied; the container is killed
 # with systemd's own restart held off for that moment (a drop-in under /run, taken out again: the
 # stack's units restart for ever, so "failed" is a unit systemd gave up on); the machine's runbook

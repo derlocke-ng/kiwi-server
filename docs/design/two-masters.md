@@ -187,7 +187,7 @@ Not tried on machines yet.
 ### The control page's view (8 December 2026)
 
 The control page and Kiwi Server show both masters where it matters
-([control.md](../control.md#two-masters)): Home with each master's VPN subnet and whether it
+([control.md](../control-reference.md#two-masters)): Home with each master's VPN subnet and whether it
 answers, the Machines table with the VPN subnets, a machine's VPN address on each master, a
 device's VPN addresses and the master its WireGuard config names first, and a desktop's Internet as its machine
 agent reports it (machine agent 18: `exit_via`, the master's address; machine agent 17: `exit a|b`).

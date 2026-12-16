@@ -147,7 +147,7 @@ store. `kiwi-server secrets status` names the controller keys, and
 `kiwi-server secrets remove` takes one out.
 
 A new control node takes a network backup on its first page:
-[Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup).
+[Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup).
 
 Kiwi Server's dialogs still ask for a backup passphrase. For a network with a
 secret store the backup passphrase is not used when a network backup is saved,
@@ -164,7 +164,7 @@ Without one of the first two, a render or build warns and sends nothing.
 `kiwi-server restore` opens both kinds and tells them apart by itself. So does
 the first page of a new control node: it makes a secret store from the network
 backup's `secrets/` and shows the new recovery key once
-([Restore a network from a network backup](control.md#restore-a-network-from-a-network-backup)).
+([Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup)).
 This opens the older kind without kiwi-server:
 
 ```bash

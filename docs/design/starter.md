@@ -159,7 +159,7 @@ path:
    to write down, a token for the phone's next requests, and the network's domain, its
    control page address and its CA certificate.
 
-The routes and their answers are in [control.md](../control.md#from-kiwi). Restoring a
+The routes and their answers are in [control.md](../control-reference.md#from-kiwi). Restoring a
 network from a network backup (`/setup/restore`) stays on the page for now: a JSON route for
 it is planned.
 

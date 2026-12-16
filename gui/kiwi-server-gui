@@ -3764,7 +3764,7 @@ class AccountsDialog(Area):
             before = Adw.EntryRow(title="Erase someone deleted before: their account's name")
             before.set_show_apply_button(True)
             before.add_suffix(help_button("Delete takes the account only: their files, documents and photos stay in the apps. "
-                                       "This finds them by the account's name.", DOCS + "docs/control.md#erase-a-person-everywhere"))
+                                       "This finds them by the account's name.", DOCS + "docs/control-reference.md#erase-a-person-everywhere"))
             before.connect("apply", lambda e: e.get_text().strip() and EraseDialog(self, e.get_text().strip().lower()).present(self))
             g.add(before)
             page.add(g)
@@ -6160,7 +6160,7 @@ class CopyDialog(Adw.Dialog):
 
 class ControlSetupDialog(Adw.Dialog):
     """A home server that looks after the network when this computer is off: pick it, choose
-    the password of its page, and every step runs by itself (what docs/control.md does by hand)."""
+    the password of its page, and every step runs by itself (what docs/control-reference.md does by hand)."""
 
     def __init__(self, win):
         super().__init__(title="Control node", content_width=560)

@@ -2562,7 +2562,7 @@ def account_erase_place():
     return {"key": "account-erase", "title": "Erase someone deleted before", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
         {"kind": "form", "title": "", "do": "account-erase", "submit": button("Find their data", "account-erase", "suggested"),
          "info": "Delete takes the account only: their files, documents and photos stay in the apps. This finds them by the "
-                 "account's name.", "link": "docs/control.md#erase-a-person-everywhere",
+                 "account's name.", "link": "docs/control-reference.md#erase-a-person-everywhere",
          "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
 
 

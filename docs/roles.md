@@ -191,7 +191,7 @@ document it and are not tried.
   wakes a server, so a public one on a well-known port (Minecraft's 25565) is
   woken by the Internet's scanners again and again and is hardly ever idle.
 - **The people who play start and stop them** at the game page, without being
-  admins: [control.md](control.md#the-game-page).
+  admins: [control.md](control-reference.md#the-game-page).
 
 ## XMPP (ejabberd)
 
@@ -338,7 +338,7 @@ strangers should sign up.
   <fleet> …` does the same from a terminal.
 - **Delete takes the account only**: the person's data in Nextcloud, Paperless, Immich
   and Forgejo stays. *Erase everywhere* takes that too
-  ([control.md](control.md#erase-a-person-everywhere)).
+  ([control.md](control-reference.md#erase-a-person-everywhere)).
 - On the machine, `sudo sh ~/docker/kiwi/accounts.sh` makes accounts and their
   reset links (`create`, `reset`, `list`, `delete`, `jabber NAME on|off`). The sign-up
   page does it with a token of its own, which may make people and nothing else.

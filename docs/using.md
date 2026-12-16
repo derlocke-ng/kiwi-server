@@ -27,7 +27,7 @@ what it changes.
 WireGuard config only. On an Android phone, Kiwi carries the phone's VPN: it
 makes the phone's WireGuard key and fetches its config from the control node.
 In Kiwi Server and on the control page: *Add smartphone or PC*
-([control.md](control.md#add-smartphone-or-pc)). In a terminal:
+([control.md](control-reference.md#add-smartphone-or-pc)). In a terminal:
 
 ```bash
 kiwi-server enroll ~/kiwi/fleet.yaml phone --qr

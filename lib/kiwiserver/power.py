@@ -56,7 +56,7 @@ def what(host, roles, action):
     role = roles.get(host.role)
     return words(action, master=role is not None and role.node_type == "master",
                  control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
-                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.debian_like(host),
+                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host),
                  wol=bool((host.cfg.get("network") or {}).get("wol")), rented=bool(host.provider()))
 
 

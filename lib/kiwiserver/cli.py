@@ -1799,7 +1799,7 @@ def cmd_list(args):
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
-                     "opens": unlock._way(h), "unlock_ssh": bool(h.cfg["unlock"].get("ssh")) and unlock.debian_like(h),
+                     "opens": unlock._way(h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.current_key(h)),
                      "vpn_ip": mesh_ip,
@@ -4906,6 +4906,11 @@ def cmd_apply(args):
                             unlock.drop_standin(h, tgt)
                 elif h.target in ("coreos", "ucore"):
                     unlock.drop_standin(h, tgt)
+                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine at home most of all
+                    try:
+                        unlock.boot_ssh(h, tgt)
+                    except KiwiError as e:
+                        util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
                 follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
@@ -4984,7 +4989,7 @@ def cmd_apply(args):
                 remote.run(tgt, unlock.INSTALL_KEY_ONLY)
             if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
                 try:
-                    unlock._initramfs_ssh(h, tgt)
+                    unlock.boot_ssh(h, tgt)
                 except KiwiError as e:
                     util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
@@ -9454,7 +9459,7 @@ def cmd_unlock(args):
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         todo = [h for h in (fleet.select([args.host]) if args.host else fleet.hosts.values())
-                if unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and unlock._way(h) != "not encrypted"]
+                if unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
         failed = []
         for h in todo:
             try:
@@ -9498,7 +9503,7 @@ def cmd_unlock(args):
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
         # research of 13 Dec 2026)
-        if args.ring or not (unlock.debian_like(h) and h.cfg["unlock"].get("ssh") and luks.current_key(h)):
+        if args.ring or not unlock.password_over_ssh(h):
             raise
         util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)

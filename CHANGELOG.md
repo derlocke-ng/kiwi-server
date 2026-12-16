@@ -9,6 +9,9 @@
   servers its updates are staged by rpm-ostree and started by its maintenance window's own timer, not by Zincati.
 - A Fedora CoreOS or uCore machine that stood alone first and got its Tang servers later reboots in its maintenance window
   again. It kept the mark "opens with its LUKS password only", and its OS updates waited for a person for good.
+- **The LUKS password over SSH on Fedora CoreOS and uCore** (backlog 71): with *SSH in the initramfs* on, Kiwi and *Unlock disk* send it
+  to a machine that waits at boot, as they do on Debian. It had to be typed at the machine's screen, the one machine
+  at home most of all.
 
 ## 2.368.0 — a first Nextcloud with all its apps, updates that always arrive
 

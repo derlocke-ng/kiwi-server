@@ -10127,7 +10127,8 @@ class TestUnlock(Base):
         h.cfg["unlock"].update(via={"house": "http://127.0.0.1:7500"}, ssh=True, ssh_from=["192.0.2.0/24", "10.9.0.0/16"])
         line = unlock.authorized_line(h)
         self.assertTrue(line.startswith('restrict,port-forwarding,permitlisten="127.0.0.1:7500",'))
-        self.assertIn('command="echo kiwi-unlock-connected; sleep 900"', line)
+        self.assertIn('command="case $SSH_ORIGINAL_COMMAND in unlock) exec /usr/bin/kiwi-boot-unlock;; '
+                      '*) echo kiwi-unlock-connected; sleep 900;; esac"', line)
         self.assertIn('from="192.0.2.0/24,10.9.0.0/16"', line)
 
     def test_openssh_without_a_forwarded_ring_forwards_nothing(self):

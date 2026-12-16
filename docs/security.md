@@ -266,8 +266,8 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - A machine that cannot reach the Tang server at boot, such as a master on the
   internet, is bound through `via: { infra: "http://127.0.0.1:7500" }` and
   unlocked with `kiwi-server unlock <fleet> <host>`. That forwards the Tang
-  server in over SSH in its initramfs (`--manual` types the LUKS password in
-  instead, on Debian: a remote unlock).
+  server in over SSH in its initramfs (`--manual` sends the LUKS password
+  instead: a remote unlock).
 - `kiwi-server status` says when a machine is Waiting for unlock like this,
   which it knows by the SSH host key its initramfs shows.
 - A reinstalled machine shows a new SSH host key there: `unlock --manual` gives

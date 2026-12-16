@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.379.0 — Apps and Restart for managed desktops, example setups for organisations
 
 More for managed desktops, and shorter docs for organisations.
 

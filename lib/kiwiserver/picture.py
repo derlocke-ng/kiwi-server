@@ -30,7 +30,7 @@ TOP, BAR = 46, 34       # in a zone: where the first row starts, where the bar r
 
 
 def zone_label(site):
-    return "At home" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:] + " · over the Internet"
+    return "On site" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:] + " · over the Internet"
 
 
 def _zones(machines):

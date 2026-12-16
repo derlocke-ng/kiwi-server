@@ -14608,7 +14608,7 @@ class TestPicture(unittest.TestCase):
         for narrow in (False, True):
             lay = self.lay([("papaya", "home"), ("lychee", "home"), ("quince", "home"), ("kumquat", "away")],
                            standbys=["sorbet-b"], linked=["kiwi2"], width=860 if not narrow else 340, narrow=narrow)
-            self.assertEqual([z["label"] for z in lay["zones"]], ["At home", "Away · over the Internet"])
+            self.assertEqual([z["label"] for z in lay["zones"]], ["On site", "Away · over the Internet"])
             kinds = {b["name"]: b["kind"] for b in lay["boxes"]}
             self.assertEqual((kinds["sorbet"], kinds["sorbet-b"], kinds["kiwi2"], kinds["kumquat"]),
                              ("master", "standby", "linked", "machine"))
@@ -14647,7 +14647,7 @@ class TestPicture(unittest.TestCase):
             self.assertEqual(lit("sorbet"), everything, narrow)                                  # the master: all of it
             boxes, zones = lit("quince")
             self.assertEqual(boxes, {"quince", "sorbet"}, narrow)
-            self.assertEqual(zones, {"At home"}, narrow)                                          # its site, not the others
+            self.assertEqual(zones, {"On site"}, narrow)                                          # its site, not the others
             boxes, zones = lit("kiwi2")
             self.assertTrue({"kiwi2", "sorbet", "crumble", "damson"} <= boxes and "quince" not in boxes, (boxes, narrow))
             self.assertIn("kiwi2 · opened to you", zones)
@@ -18094,7 +18094,7 @@ class TestWeb(WebBase):
         self.assertEqual((narrow.count('stub up"'), narrow.count('stub off"')), (1, 1))
         wide = web.picture([m("a", "master", "ok")] + [m("n%d" % i, "node", "ok") for i in range(6)], 0, per_row=4)
         self.assertEqual(wide.count("<rect"), 8)                       # seven machines and the home they stand in
-        self.assertIn("At home", wide)
+        self.assertIn("On site", wide)
         self.assertEqual(web.bars({}), [])
         self.assertEqual(web.stats([], []), [])
 
@@ -21892,7 +21892,7 @@ class TestFirstRunPage(StoreBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&error="), where)    # back on its step
-        self.assertIn("inside+a+home+network", where)                            # said where it was asked
+        self.assertIn("inside+a+local+network", where)                            # said where it was asked
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/trifle"))

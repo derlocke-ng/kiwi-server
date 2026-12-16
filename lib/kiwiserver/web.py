@@ -6576,8 +6576,8 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
-            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master at "
-                                                              "home: write them to a USB stick)." if master
+            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
+                                                              "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
                 "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "

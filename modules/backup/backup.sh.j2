@@ -35,7 +35,7 @@ AUTO_RESTORE={{ 'yes' if (restore or 'auto') == 'auto' else 'no' }}
 HAD_BACKUPS={{ 'yes' if had_backups else 'no' }}   # the network saw a backup of this machine succeed (kiwi-server says)
 
 MODULES=({{ backup_sources | map(attribute='name') | join(' ') }})
-declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE UNDONE=()
+declare -A FREEZE FROZEN BULK EXCLUDE SERVICES NO_RESTORE NOT_OVER UNDONE=()
 {% for s in backup_sources %}
 FREEZE[{{ s.name }}]="{{ s.freeze | join(' ') }}"
 FROZEN[{{ s.name }}]="{{ s.frozen | join(' ') }}"
@@ -43,6 +43,7 @@ BULK[{{ s.name }}]="{{ s.bulk | join(' ') }}"
 EXCLUDE[{{ s.name }}]="{{ s.exclude | join(' ') }}"
 SERVICES[{{ s.name }}]="{{ s.services | join(' ') }}"
 NO_RESTORE[{{ s.name }}]="{{ s.no_restore }}"
+NOT_OVER[{{ s.name }}]="{{ s.not_over | join(' ') }}"
 {% endfor %}
 
 # What a module does before a run reads anything (its `before:`), one command a line. What it
@@ -433,9 +434,17 @@ restore_from() { # MACHINE [--at TIME] MODULE...
     return "$rc"
 }
 
-restore_all() { # every module this machine may restore
-    local m list=()
-    for m in "${MODULES[@]}"; do [[ -n ${NO_RESTORE[$m]} ]] || list+=("$m"); done
+restore_all() { # every module this machine may restore; not one whose data came another way and is newer (not_over)
+    local m f list=()
+    for m in "${MODULES[@]}"; do
+        [[ -z ${NO_RESTORE[$m]} ]] || continue
+        for f in ${NOT_OVER[$m]}; do
+            [[ -e $f ]] || continue
+            echo "backup: $m is left as it is: its data here is newer than its last backup (by hand: kiwi-stack restore $m)"
+            continue 2
+        done
+        list+=("$m")
+    done
     restore "${list[@]}"
 }
 

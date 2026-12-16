@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A rebuilt control node keeps the network it got** (kiwi-modules 0.187.0). After a lost first machine its network came back from the
+  newest network backup, and minutes later the machine's own restore put last night's copy over it: settings changed since went back,
+  and the control node refused its own machine, because the lost one's SSH host keys had returned.
+- **A master whose disk the control node opens restarts for its updates again.** Its Tang server stands at home and reaches it at boot only
+  when the control node brings it, so its maintenance window never restarted it: the updates of the one machine on the Internet
+  waited for a person. The control node says with every report that it is there for it, and the window restarts the master while it
+  does (five minutes at most since the last word). Without a control node, or with `recovery: {unlock: false}`, it waits for you as before.
+
 ## 2.371.0 — a lost first machine can be replaced, every command starts in half the time
 
 - **Every command starts in less than half the time** (0.18 s instead of 0.46 s here): the installer and the control image prepare

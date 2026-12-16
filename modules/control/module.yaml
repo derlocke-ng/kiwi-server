@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.4.0
+  version: 1.5.0
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -181,6 +181,9 @@ nginx:
 backup:
   # the fleet itself, its secrets encrypted: without it the network has no CA, no seed and no secrets
   paths: ["${DOCKERDIR}/{{ container_prefix }}-control"]
+  # a control node that has a network has it from its network backup or from a controller, both newer than last night's
+  # backup of this machine: that one put the settings from before back over them (the lab, 16 Dec 2026)
+  not_over: ["${DOCKERDIR}/{{ container_prefix }}-control/fleet.yaml.age", "${DOCKERDIR}/{{ container_prefix }}-control/fleet.yaml"]
 
 validate:
   - when: "public_status_hostname and (public_status_hostname ~ '.').endswith('.' ~ domain ~ '.')"

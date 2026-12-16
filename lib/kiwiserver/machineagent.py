@@ -309,6 +309,19 @@ zone_take() {
         return 0
     done < "$1"
 }
+# ---- its restart for updates (docs/design/unlock.md): a machine whose Tang server the control node forwards at boot restarts
+# in its window only while the control node says it is there for it, the line "opens AT SIGNATURE" (unlock.RINGS_ANSWER reads it)
+opener_take() {
+    local kind at sign want run=${KIWI_RUN:-/run/kiwi-server}
+    while read -r kind at sign; do
+        [ "$kind" = opens ] || continue
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'opens\n%s\n%s' "$NAME" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "the line that the control node opens this disk is not signed by it: left"; return 0; fi
+        mkdir -p "$run" && echo "$at" > "$run/opener.new" && mv -f "$run/opener.new" "$run/opener"
+        return 0
+    done < "$1"
+}
 # ---- netboot (docs/design/local-first.md, 2): on a machine with the netboot app the control node's answer
 # names the installers that wait for its LAN's machines (MAC=checksum; MAC=- one to drop). Each one it does
 # not hold yet it fetches, signed for this machine and sealed with its key, and hands to the app in memory;
@@ -543,6 +556,7 @@ if [ "$out" = 200 ]; then
     engine_ran=""
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_take "$resp"   # a master or a site's gateway: the network's names
+    opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
     (rings) || true     # its disk bound to the Tang servers its pieces name
@@ -636,6 +650,11 @@ def order_signature(key_text, name, oid, what, target, at):
     have it. 'order' first: a report's signature can never pass for one."""
     text = "order\n%s\n%s\n%s\n%s\n%s" % (name, oid, what, target, at)
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def opens_signature(key_text, name, at):
+    """What signs "the control node would open this disk now" for a machine: 'opens' first."""
+    return hmac.new(key_text.encode(), ("opens\n%s\n%s" % (name, at)).encode(), hashlib.sha256).hexdigest()
 
 
 def netboot_signature(key_text, name, at, listed):

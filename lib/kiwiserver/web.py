@@ -6172,6 +6172,13 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
+                # a machine whose disk this node opens at boot: it may restart for its updates while this comes
+                try:
+                    opens = await run_in_threadpool(control.opens_line, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    opens = None
+                if opens:
+                    lines.append(opens)
             return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
 

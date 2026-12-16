@@ -290,8 +290,16 @@ RINGS_ANSWER = r'''#!/bin/sh
 # Proved where clevis can: its rings give the disk's key now (clevis luks pass, the key thrown away at once). A Tang
 # server that only answers proved nothing: one that made new keys after a power cut answers and opens nothing (the
 # research of 13 Dec 2026). Without clevis-luks-pass: as before, enough of them answer.
+# A Tang server someone forwards to it at boot (its address is this machine itself) cannot be asked from here: the control
+# node forwards it, and says with every report's answer that it would do so now (machineagent.py, opener_take). One that
+# said so in the last five minutes is there.
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
+opener=${KIWI_OPENER:-/run/kiwi-server/opener}
+forwarder() {
+    at=$(head -c 20 "$opener" 2>/dev/null | tr -cd 0-9); now=$(date +%s)
+    [ -n "$at" ] && [ $((now - at)) -le 300 ] && [ $((at - now)) -le 120 ]
+}
 check() {
 for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
     list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
@@ -309,6 +317,7 @@ for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); 
             if [ "$ok" -ge "${need:-1}" ]; then fine=1; break; fi
         fi
     done
+    case $list in *'"url":"http://127.0.0.1:'*) if [ "$fine" = 0 ] && forwarder; then fine=1; fi ;; esac
     [ "$fine" = 1 ] && continue
     said="kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
     return 1
@@ -1291,7 +1300,7 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
-    if forwarded(host):
+    if forwarded(host) and not opened_unasked(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
         remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
@@ -1351,6 +1360,16 @@ def forwarded(host):
     by itself may be enough for the threshold, and then nobody has to be there."""
     cfg = host.cfg["unlock"]
     return len(cfg["rings"]) - len(_forwarded_rings(host)) < int(cfg["threshold"])
+
+
+def opened_unasked(host):
+    """Does someone bring that Tang server without being asked? The network's control node does (watchdog.step), unless
+    the network or this machine says that a person opens it. Such a machine may restart for its updates while the control
+    node says it is there for it (Control.opens_line): a master, the machine on the Internet, kept them waiting for good."""
+    from . import machineagent, watchdog
+    fleet = getattr(host, "fleet", None)
+    return (fleet is not None and machineagent.control_host(fleet) not in (None, host)
+            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host))
 
 
 def locked_advice(host, fleet_path, app=None):

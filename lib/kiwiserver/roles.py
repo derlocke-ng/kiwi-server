@@ -276,14 +276,14 @@ def _ansi_c(text):
 def window_timer(host):
     """(its reboot timer, whether the window step turns it on: "1", off: "0", or leaves it as it is: "-"). Off when its
     updates are; on when they are, unless unlock switched it off on purpose: a disk that waits at boot for a Tang
-    server someone forwards in must not restart unasked (unlock.bind, the same condition)."""
+    server a person forwards in must not restart unasked (unlock.bind, the same condition)."""
     from . import unlock
     from .targets import window_files
     timer = next((unit for _p, _t, _m, unit, _b in window_files(host) if unit.endswith(".timer")), "")
     if not host.updates()["enabled"]:
         return timer, "0"
     try:
-        held = unlock.wanted(host) and unlock.forwarded(host)
+        held = unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host)
     except (KeyError, TypeError, ValueError):
         held = True             # (settings nobody can read: validate says so; the timer is left as it is)
     return timer, "-" if held else "1"

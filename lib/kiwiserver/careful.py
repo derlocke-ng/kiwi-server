@@ -98,7 +98,7 @@ def kept_from_restart(host, tgt=None, run=remote.run):
     person = "its disk opens only when someone unlocks it"
     # (forwarded() counts rings against the threshold, so a machine without any ring "waits for one": only where it has
     # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
-    if unlock.wanted(host) and unlock.forwarded(host):
+    if unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host):
         return "it waits at boot for a Tang server forwarded to it"
     if unlock._way(host).startswith("by a person"):
         return person

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.378.0 — Managed desktops work from the stick to Nextcloud
 
 Managed desktops work from the stick to Nextcloud: one was installed, joined, used, updated and rolled back on a test network for the first
 time, and what stood in the way is fixed.

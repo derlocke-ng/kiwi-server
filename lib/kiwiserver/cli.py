@@ -4850,7 +4850,8 @@ def cmd_apply(args):
                 except KiwiError:
                     pass
                 asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
-                if servers and unlock.wanted(h):
+                if servers:     # (also one that uses no Tang server itself: the first machine at home runs one and has none, and
+                    #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
                     openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
                 agentmod.after_apply(fleet, h, tgt, ms)     # reports to the control node every minute (the agent)
@@ -9557,7 +9558,9 @@ def unlock_automated(fleet, h, state, servers):
         return
     # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
     tgt = remote.reach(h)
-    was, cfg["opens"] = cfg.get("opens", "by-itself"), "by-itself" if state == "on" else "by-a-person"
+    was, cfg["opens"] = cfg.get("opens", "by-itself"), "by-itself"
+    who = {o.name: o for o, _r, _v, _p in unlock.openers(h, servers)}
+    cfg["opens"] = "by-itself" if state == "on" else "by-a-person"
     try:
         if state == "on":
             unlock.bind(h, tgt, servers)
@@ -9576,6 +9579,13 @@ def unlock_automated(fleet, h, state, servers):
     except KiwiError:
         cfg["opens"] = was
         raise
+    # the machines that open the way to it at boot: its boot system takes their keys since this binding
+    from . import opener as openermod
+    for name in sorted(who):
+        try:
+            openermod.after_apply(who[name], remote.reach(who[name]), servers)
+        except KiwiError as e:
+            util.warn("%s: its opener was not set up (%s): its next apply does it" % (name, str(e).splitlines()[-1][:160]))
     util.say("automated unlocking %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
                                                      "it waits at boot for you"))
 

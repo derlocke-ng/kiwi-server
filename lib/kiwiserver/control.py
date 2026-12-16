@@ -4811,7 +4811,8 @@ class Control:
         at = int(self.clock())
         return "opens %d %s" % (at, agent.opens_signature(key, name, at))
 
-    BIND_AGAIN = 24 * 3600      # a disk whose binding did not work is tried again after this long
+    BIND_AGAIN = 1800       # a disk whose binding did not work (its machine restarted just then) is tried again after this
+    #                         long, then after twice as long each time, up to a day
 
     def bind_tick(self, now=None):
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
@@ -4828,14 +4829,18 @@ class Control:
             seen = row.get("facts") or {}
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
-            if not unbound or row.get("state") not in ("ok", "warn", "bad") or now - tried.get(name, -1e12) < self.BIND_AGAIN \
+            if not unbound:
+                tried.pop(name, None)
+                continue
+            at, times = tried.get(name, (-1e12, 0))
+            if row.get("state") not in ("ok", "warn", "bad") or now - at < min(86400, self.BIND_AGAIN * 2 ** max(0, times - 1)) \
                     or not all(self._tang_there(p) for p in places):
                 continue
-            tried[name] = now
+            tried[name] = (now, times + 1)
             try:
                 jid = self.start("nbde-on", [name], user="control")
             except KiwiError as e:          # (a later look tries it again)
-                tried.pop(name)
+                tried[name] = (at, times)
                 util.warn("control: binding %s to its Tang servers: %s" % (name, e))
                 return None
             return jid

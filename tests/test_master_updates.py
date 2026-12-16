@@ -142,6 +142,45 @@ class TestTheControlNodesWord(Base):
         self.assertEqual(len(jobs), 1)
 
 
+class TestADiskThatIsNotBound(Base):
+    def test_its_password_after_a_while(self):
+        """The lab, 16 Dec 2026: a new master restarted before its disk was bound. The control node brought it the Tang server, which
+        could not open it, and held that line for good: its LUKS password never got its turn."""
+        f, stays = self.fleet(), []
+        h = f.hosts["sorbet"]
+
+        def runner(argv, **kw):
+            stays.append(kw.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        ask = lambda: unlock.open_disk(h, {"home": (f.hosts["papaya"], 7500)}, runner=runner, clock=lambda: 0.0, sleep=lambda s: None)     # noqa: E731
+        with mock.patch.object(unlock, "_forward", lambda *_a: ("home", "7500:192.168.2.30:7500")), \
+                mock.patch.object(unlock.remote, "addresses", lambda _h: ["203.0.113.40"]), \
+                mock.patch.object(unlock.remote, "_answers", lambda *_a, **_k: True), \
+                mock.patch.object(unlock, "_initramfs_ssh_argv", lambda *_a: ["ssh"]):
+            for key, stay in (("test-key", unlock.TANG_TAKES), (None, 300)):       # (no password to send: the whole time)
+                with mock.patch.object(luks, "current_key", lambda _h, key=key: key), self.assertRaises(util.KiwiError) as e:
+                    ask()
+                self.assertIn("not bound to it", str(e.exception))
+                self.assertEqual(stays.pop(), stay)
+
+    def test_the_binding_is_tried_again(self):
+        """Its machine restarted just then (the lab): after half an hour, then after twice as long each time; at once when it was away."""
+        f, now, jobs = self.fleet(), [10 ** 6], []
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: now[0], run_dir=os.path.join(self.tmp, "ram"))
+        row = {"host": "sorbet", "state": "ok", "facts": {"encryption": "key"}}
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(c, "status", lambda: {"hosts": [row]}), \
+                mock.patch.object(c, "_tang_there", lambda p: True), mock.patch.object(luks, "current_key", lambda h: "test-key"), \
+                mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append(now[0]) or "job"):
+            for _ in range(24 * 6):
+                c.bind_tick()
+                now[0] += 600
+            self.assertEqual([round((t - jobs[0]) / 1800) for t in jobs], [0, 1, 3, 7, 15, 31])
+            row.update(state="down", facts={})
+            c.bind_tick()
+            row.update(state="ok", facts={"encryption": "key"})
+            self.assertEqual(c.bind_tick(), "job")
+
+
 class TestTwoTangServersAtHome(Base):
     """The second machine at home runs a Tang server too (the owner, 16 Dec 2026: "maybe second tang"): it unlocks the first one,
     which nothing unlocked before, and either of them the master."""
@@ -212,6 +251,24 @@ class TestTheSwitch(Base):
         self.assertEqual(self.run_it("off", opens="by-a-person"), ([], "by-a-person"))
         self.assertEqual(self.run_it("on", opens="by-a-person"), (["bind"], "by-itself"))
         self.assertEqual(self.run_it("on"), (["bind"], "by-itself"))        # not bound yet: bound now (Control.bind_tick)
+
+    def test_the_tang_servers_machine_opens_the_way_too(self):
+        """While the control node is away (the lab, 16 Dec 2026: 320 s and no end): the machine that runs the Tang server brings it to
+        the master, also where it uses none itself. Its targets come with the binding, and go when the master is switched off."""
+        from kiwiserver import opener
+        for state, targets in (("on", True), ("off", False)):
+            f, seen = self.fleet(home={"target": "ucore"}), {}
+            h, home = f.hosts["sorbet"], f.hosts["papaya"]
+            with mock.patch.object(luks, "current_key", lambda _h: "test-key"), mock.patch.object(cli.remote, "reach", lambda x: x.name), \
+                    mock.patch.object(cli.remote, "run", lambda *_a, **_k: b""), mock.patch.object(unlock, "bind", lambda *_a, **_k: None), \
+                    mock.patch.object(unlock, "_password_on_record", lambda _h: True), mock.patch.object(unlock, "unbind_rings", lambda *_a: None), \
+                    mock.patch.object(unlock, "boot_ssh", lambda *_a: None), \
+                    mock.patch.object(opener, "after_apply", lambda x, t, s: seen.__setitem__((x.name, t), opener.plan(x, s))):
+                cli.unlock_automated(f, h, state, {"home": (home, 7500)})
+            self.assertEqual(list(seen), [("papaya", "papaya")], state)
+            self.assertEqual(bool(seen[("papaya", "papaya")]), targets, state)
+            if targets:
+                self.assertIn("sorbet 203.0.113.40 2222 7500 127.0.0.1:7500", seen[("papaya", "papaya")][0])
 
     def test_never_without_its_password_on_record(self):
         with self.assertRaises(util.KiwiError):

@@ -9919,7 +9919,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         calls, a, b = self.fake_remote()
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             calls.append(("ssh", argv))
             return subprocess.CompletedProcess(argv, 255, b"kiwi-unlock-connected\n", b"Connection reset")
         with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61" or addr == "192.168.2.30"):
@@ -10013,7 +10013,7 @@ class TestUnlock(Base):
         _calls, a, b = self.fake_remote()
         now = [0.0]
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             now[0] += 1
             return subprocess.CompletedProcess(argv, 255, b"", b"Permission denied")
 
@@ -10117,7 +10117,7 @@ class TestUnlock(Base):
         f, h = self.tunnel_host()
         _calls, a, b = self.fake_remote()
 
-        def runner(argv, stdin=None, capture_output=True):
+        def runner(argv, stdin=None, capture_output=True, timeout=None):
             return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.\n")
         with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), \
                 self.assertRaisesRegex(KiwiError, "no Tang server is forwarded to it.*--manual"):

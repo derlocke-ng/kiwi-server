@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.377.0 — DIN SPEC 27076 in Compliance, and docs that speak to organisations
 
 - **DIN SPEC 27076 (CyberRisikoCheck) in Compliance**: twelve of its 27 points are technical, and the network answers them; the fifteen about
   people are listed as that. *Documents for audits* has a sheet with all of them. New page *For companies* in the docs.

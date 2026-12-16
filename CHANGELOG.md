@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.376.0 — Docs written for users
 
 - **Docs written for users**: *The control page*, *Add a phone or PC*, *Accounts for people*, *Status page and notifications* and *Using your
   network* are short pages, one per task, with the words on the buttons. The long page about the control node is now *The control node in

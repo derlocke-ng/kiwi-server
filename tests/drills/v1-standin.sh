@@ -1,5 +1,5 @@
 #!/bin/bash
-# A stand-in for a v1 Nextcloud, for rehearsing its takeover into v2 (notes/migration.md): AIO's
+# A stand-in for a v1 Nextcloud, for rehearsing its takeover into v2 (a v1 network moved to v2): AIO's
 # own containers under Docker, set up the manual way (github.com/nextcloud/all-in-one,
 # manual-install), with the parts sh3's v1 has switched on, its own secrets, and a user with
 # files. Run as root on a throwaway uCore machine of the test fleet (27 Nov 2026: mulberry).
@@ -7,7 +7,7 @@
 #                        once, or Nextcloud cannot read it: chcon -R -t container_file_t FOLDER
 #   v1-standin.sh data   a user "alice" with a note and a 3 MB file (its checksum kept)
 #   v1-standin.sh down   the containers go; the volumes and the data folder stay
-# The takeover after it, as rehearsed: notes/migration.md, "Rehearsed".
+# The takeover after it was rehearsed in November 2026.
 set -eu
 d=/var/lib/kiwi-v1; data=/var/mnt/v1-ncdata; dom=cloud.v1.test
 profiles="--profile collabora --profile talk --profile imaginary --profile fulltextsearch --profile whiteboard"

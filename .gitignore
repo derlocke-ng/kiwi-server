@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 *.swp
 CLAUDE.md
+# working notes: they name machines and addresses of the network they are written in
+/notes/
 # session files stay out; the kiwi-docs guide (a copy from kiwi-network) is committed
 .claude/*
 !.claude/skills/

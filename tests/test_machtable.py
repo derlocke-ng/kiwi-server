@@ -216,6 +216,13 @@ class TestMachineTable(unittest.TestCase):
                                                 "n": {"node": {"tang": {"rings": {"old": "7502"}}}}, "x": None}}), ["away", "home"])
         # the tang module without rings written serves its own default ring, as the app's ring picker says
         self.assertEqual(mt.ring_holders({"hosts": {"b": {"node": {"modules": ["vpn-client", "tang"]}}}}), {"infra": "b"})
+        # one that a desktop's boot cannot reach: said where it is ticked (the managed desktop's test drive, 16 Dec 2026)
+        self.assertEqual(mt.ring_gaps({"hosts": {
+            "a": {"network": {"address": "192.168.1.4/24"}, "node": {"modules": ["tang"], "tang": {"rings": {"home": "7500"}}}},
+            "b": {"network": {"dhcp": True}, "node": {"modules": ["tang"], "tang": {"rings": {"far": "7500"}}}},
+            "m": {"role": "master", "master": {"modules": ["vpn-server", "tang"], "vpn-server": {"wg_host": "203.0.113.7"},
+                                               "tang": {"rings": {"away": "7501"}}}}}}),
+            {"far": "On b, which has no static IP address: the desktop cannot reach it at boot"})
         # what "as it was added" is, in app and page alike: its VPN file says it
         import tempfile
         with tempfile.TemporaryDirectory() as d:

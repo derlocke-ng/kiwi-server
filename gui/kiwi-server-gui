@@ -9820,6 +9820,7 @@ class Window(Adw.ApplicationWindow):
         machtable.where(self.table_machines(), [row])
         conf = os.path.join(self.doc.dir, "secrets", "devices", name + ".conf")
         v = {"name": name, "row": row, "report": report, "block": block, "rings": machtable.rings_of(self.doc.data),
+             "ring_gaps": machtable.ring_gaps(self.doc.data),
              "on_vpn": os.path.isfile(conf), "links": ", ".join(x.get("link") or "" for x in f.get("vpn") or [] if x.get("link")),
              "added": machtable.added_mode(conf), "exit": machtable.desk_exit(f, machtable.masters_in_use(self.fleet_info)),
              "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),

@@ -234,7 +234,39 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
-            "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None}
+            "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
+            "engine": listed.get("engine") if (listed.get("engine") or {}).get("state") else None}     # (the control node's: engine_words)
+
+
+def engine_words(e):
+    """How a machine that keeps itself current stands to what the network says for it (pieces.state), in words."""
+    if e["state"] == "current":
+        return "Keeps itself current: it runs what the network says for it."
+    if e["state"] == "held":
+        n = len(e["held"])
+        return "%s restart%s in its maintenance window%s. Everything else of the change is in place." % (
+            ", ".join(e["held"]), "s" if n == 1 else "", " (%s)" % e["window"] if e["window"] else "")
+    if e["state"] == "failed":
+        return "What %s did not apply here%s: %s. %s" % (
+            "the network says for it" if e.get("first") else "changed",
+            " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why",
+            "It is not set up yet." if e.get("first") else "It runs what it ran before.")
+    if e.get("away"):
+        return "No report since %s: it follows once it is back." % e["away"]
+    if e.get("first"):
+        return "It sets itself up: it is fetching what the network says for it."
+    return "It is fetching what changed; it follows within a minute."
+
+def engine_row(m, listed=True):
+    """A machine whose change waits for its maintenance window, failed, or is being fetched: what waits, and its button (Now,
+    Try again). `listed`: among others, under its name."""
+    e, name = m["engine"], m["name"]
+    held = e["state"] == "held"
+    do = [button("Now", "held-now:" + name, "suggested", ask=["Restart now?", "%s on %s restart%s for a moment." % (
+        ", ".join(e["held"]), name, "s" if len(e["held"]) == 1 else ""), "Restart"])] if held else \
+        [button("Try again", "again:" + name)] if e["state"] == "failed" else []
+    return row(name if listed else "Restart waits" if held else "Its last change failed" if e["state"] == "failed" else "A change is on its way",
+               engine_words(e), dot="bad" if e["state"] == "failed" else "warn", go="/hosts/%s" % name if listed else None, lines=4, buttons=do)
 
 
 def tags(modules, facts=None):
@@ -450,6 +482,10 @@ def home(net):
         parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
+    # a machine that keeps itself current and does not stand where the network says: what waits for its window, or failed
+    behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] != "current"]
+    if behind:
+        parts.append(group("Changes", [engine_row(m) for m in behind], key="changes", where="page"))
     rel = net.get("release") or {}
     if rel.get("newer"):            # a newer kiwi-server release is out (control.release_tick): said, with its button
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
@@ -1826,7 +1862,7 @@ def desktop_place(v, tab="overview", now=None):
     report; Update OS and Apply profile), Settings (one form: managed, its kill switch, its Tang servers, how it is
     installed; desktop_changes() reads it back for both sides) and Jobs (its orders of the last hours).
     `v`: {name, row (machtable.desktops' row, its site worked out), report, block (the fleet file's), rings (the
-    network's Tang servers), on_vpn, links (the tunnels its report shows), added (its kill switch as it was added),
+    network's Tang servers), ring_gaps (machtable.ring_gaps), on_vpn, links (the tunnels its report shows), added (its kill switch as it was added),
     install (machtable.install_of), exit (the master it exits through now), locked, orders ([{what, at, state, said}] or
     None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's), media (its install
     media, made on the control node: bytes; the page's)}."""
@@ -1929,7 +1965,8 @@ def desktop_settings(v):
     un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
     bound = [str(r) for r in un.get("rings") or []]
     rings = list(v.get("rings") or [])
-    disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound) for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
+    gaps = v.get("ring_gaps") or {}
+    disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound, sub=gaps.get(r) or "") for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
     inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0)],
                        desc="Its Clevis binding (NBDE) to these Tang servers" if rings else "",
                        info="Its LUKS password opens it at its console too." if rings else ""))

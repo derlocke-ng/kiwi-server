@@ -148,6 +148,21 @@ def rings_of(data):
     return sorted(ring_holders(data))
 
 
+def ring_gaps(data):
+    """{ring: why} for the rings that a desktop cannot reach at boot (clientagent.unlock_tree): their machine has neither a
+    static IP address nor, as a master, a public one. Said beside the ring where it is ticked, before the install media are
+    made with it."""
+    hosts, out = (data or {}).get("hosts") or {}, {}
+    for ring, name in ring_holders(data).items():
+        h = hosts.get(name) or {}
+        net = h.get("network") if isinstance(h.get("network"), dict) else {}
+        block = h.get(h.get("role") or "node")
+        vpn = (block if isinstance(block, dict) else {}).get("vpn-server")
+        if not net.get("address") and not (h.get("role") == "master" and (vpn if isinstance(vpn, dict) else {}).get("wg_host")):
+            out[ring] = "On %s, which has no static IP address: the desktop cannot reach it at boot" % name
+    return out
+
+
 def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None):
     """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
     the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's

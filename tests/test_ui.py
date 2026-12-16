@@ -984,6 +984,21 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(jobs["rows"][0]["title"], "OS update")
         self.assertEqual(ui.desktop_place(made_up_desktop(orders=None, why="no answer"), "history")["parts"][1]["kind"], "status")
 
+    def test_home_says_which_change_waits_for_its_window_or_failed(self):
+        """Found by the managed desktop's test drive, 16 Dec 2026: a restart held until Sunday was on the page only, not in Kiwi."""
+        net = made_up_net()
+        self.assertNotIn("Changes", [p.get("title") for p in ui.home(net)["parts"]])
+        for m, e in zip(net["machines"], ({"whole": True, "state": "held", "held": ["vpn-server"], "window": "Sunday 03:30"},
+                                          {"whole": True, "state": "failed", "held": [], "tries": 2, "said": "no space left"},
+                                          {"whole": True, "state": "current", "held": []})):
+            m["engine"] = e
+        a, b = net["machines"][0]["name"], net["machines"][1]["name"]
+        rows = next(p for p in ui.home(net)["parts"] if p.get("title") == "Changes")["rows"]
+        self.assertEqual([r["title"] for r in rows], [a, b])
+        self.assertEqual(rows[0]["sub"], "vpn-server restarts in its maintenance window (Sunday 03:30). Everything else of the change is in place.")
+        self.assertEqual([x["buttons"][0]["do"] for x in rows], ["held-now:" + a, "again:" + b])
+        self.assertIn("no space left", rows[1]["sub"])
+
     def test_a_machines_banner_says_its_one_next_step(self):
         """The UX review of 8 Dec 2026: an unreachable machine or one waiting for unlock says so on top, with the one
         button that helps; Preview is not offered where it cannot work; each action once."""

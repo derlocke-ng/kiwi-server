@@ -770,7 +770,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
-{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list %}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list) %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
@@ -801,7 +801,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
-{% for m in machines if m.engine and m.engine.state != "current" %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
+{% for m in machines if m.engine and m.engine.state != "current" and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
 <span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
 <span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
 </div>{% endif %}
@@ -2810,25 +2810,7 @@ def make_app(control: Control):
     from . import clientagent as clientagentmod
     env.globals.update(clock_words=clientagentmod.clock_words)
 
-    def engine_words(e):
-        """What the page says of a machine that keeps itself current (pieces.state)."""
-        if e["state"] == "current":
-            return "Keeps itself current: it runs what the network says for it."
-        if e["state"] == "held":
-            n = len(e["held"])
-            return "%s restart%s in its maintenance window%s. Everything else of the change is in place." % (
-                ", ".join(e["held"]), "s" if n == 1 else "", " (%s)" % e["window"] if e["window"] else "")
-        if e["state"] == "failed":
-            return "What %s did not apply here%s: %s. %s" % (
-                "the network says for it" if e.get("first") else "changed",
-                " (tried %d time%s)" % (e["tries"], "" if e["tries"] == 1 else "s") if e["tries"] else "", e["said"] or "no word of why",
-                "It is not set up yet." if e.get("first") else "It runs what it ran before.")
-        if e.get("away"):
-            return "No report since %s: it follows once it is back." % e["away"]
-        if e.get("first"):
-            return "It sets itself up: it is fetching what the network says for it."
-        return "It is fetching what changed; it follows within a minute."
-    env.globals.update(engine_words=engine_words)
+    env.globals.update(engine_words=uimod.engine_words)
 
     def power_ask(m, action):
         """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
@@ -5160,9 +5142,10 @@ def make_app(control: Control):
         orders = list(reversed(control.orders(name)))[:40] if tab == "history" else []
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         try:
-            rings_here = machtable.rings_of(yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {})
+            whole = yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}
+            rings_here, ring_gaps = machtable.rings_of(whole), machtable.ring_gaps(whole)
         except (OSError, ValueError, yaml.YAMLError):
-            rings_here = []
+            rings_here, ring_gaps = [], {}
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
@@ -5176,7 +5159,7 @@ def make_app(control: Control):
             ", Wi-Fi %s" % inst["wifi"]["ssid"] if inst.get("wifi") else "")
         if not classic(request):            # Kiwi Server's desktop page (kiwiserver.ui.desktop_place)
             net = page_net()[0]
-            v = {"name": name, "row": d, "report": report, "block": block, "rings": rings_here, "on_vpn": os.path.isfile(conf),
+            v = {"name": name, "row": d, "report": report, "block": block, "rings": rings_here, "ring_gaps": ring_gaps, "on_vpn": os.path.isfile(conf),
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "orders": orders if tab == "history" else [], "luks": control.desk_password(name) if tab == "overview" else None,
@@ -8122,6 +8105,7 @@ def make_app(control: Control):
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
                 "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
+                "held-now": {"post": "/hosts/%s/now" % host}, "again": {"post": "/hosts/%s/again" % host},
                 "desk-code": {"post": "/desktops/%s/join" % host} if here.startswith("/desktops/")
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
@@ -8189,7 +8173,7 @@ def make_app(control: Control):
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
                       restored=control.restored())
         # (changes not applied yet: Home's own group now, for Kiwi too; not twice)
-        slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[]))),
+        slots = {"notices": lambda _p: markupsafe.Markup(env.get_template("notices.html").render(**dict(common, changed=[], shared_home=True))),
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}

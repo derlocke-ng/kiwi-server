@@ -1716,7 +1716,7 @@ machine does not have it.{% endif %}</small></span>
 <p class="muted small">Its modules' templates and scripts run as root on the machines that use them: add only sources you trust.
 Then a machine takes its modules in its settings, like the built-in ones.</p>
 <button class="primary">Add it</button></form>
-<p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/modules/" rel="noopener" target="_blank">Modules</a>.</p>
+<p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/kiwi-server/modules/#modules-from-elsewhere" rel="noopener" target="_blank">Modules</a>.</p>
 {% endblock %}""",
 
     "controllers.html": """{% extends "base.html" %}{% block main %}{% from "menus.html" import item %}

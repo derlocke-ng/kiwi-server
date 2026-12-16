@@ -7,6 +7,7 @@ pages:
   - first-network.md: Your first network
   - getting-started.md: Getting started
   - using.md: Using your network
+  - apps.md: Apps
   - examples.md: Example setups
   - gui.md: Kiwi Server
   - control.md: The control node
@@ -24,6 +25,7 @@ pages:
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap
+  - design/README.md: Design papers
   - design/decisions.md: "Design: standing decisions"
   - design/engine.md: "Design: machines that keep themselves current"
   - design/look.md: "Design: one look for Kiwi Server, the control page and Kiwi (draft)"

@@ -22,37 +22,19 @@ can run on the master if you want it there; none does by default.
 | `node` | a node: any set of apps behind the VPN client. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the VPN client and nginx to build on | per preset; `modules:` replaces the list |
 | `node-gw`, `node-cloud` | the gateway and cloud presets as roles of their own, for fleet files that use them | as above |
 
-The presets are the live v1 setups (kiwi-master, kiwi-node-gw and kiwi-cloud),
-taken apart into modules.
-
 ## Modules
 
-The modules are kiwi-v2's (`modules/<name>/module.yaml` plus Jinja
-templates) with the gaps filled:
+A module is the package an app is made from. [Apps](apps.md) lists all of them.
 
-- `start.sh` and `torrc` from the live master
-- the gateway script with the live routing rules
-- nginx blocks announced by each module and aggregated by the reverse proxy
-- Pi-hole 6 variables
-- three modules the live setups ran that v2 lacked: `portainer`, `sftp`,
-  `dhcp-relay`
+They are rendered on your control node or controller. The machine gets a Compose file and configuration files, and the command
+`kiwi-stack` (`start|stop|restart|update|status|logs|vpn-restart`) with the timers for updates.
 
-Rendering happens on your controller. The machine gets a Compose file and configuration
-files, unpacks them on first boot, and keeps a `kiwi-stack` command
-(`start|stop|restart|update|status|logs|vpn-restart`) plus the daily VPN
-restart and weekly update timers the v1 cron jobs did.
+What spans machines comes from the network data:
 
-Everything that spans machines comes from the fleet file:
-
-- the master's `start.sh` lets isolated devices on the VPN reach every node
-- every Pi-hole serves every machine and service name at its VPN address
-- the reverse proxies' certificates come from one CA (`kiwi-server ca
-  fleet.yaml` shows it). Machines that run the reverse proxy get a
-  `*.<hostname>` certificate signed by it, and every machine built trusts it.
-- the machines' WireGuard configs come from the master's VPN server (wg-easy):
-  `kiwi-server enroll <host>` fetches one into `secrets/<hostname>.conf`,
-  where the VPN client finds it without a line in the fleet file (or point
-  `vpn-client.wireguard_config` at any file)
+- every Pi-hole answers for every machine and app of the network, with its VPN address
+- every machine trusts the network's CA, and each reverse proxy gets its certificate from it (`kiwi-server ca fleet.yaml` shows it)
+- a machine's WireGuard config comes from the master's VPN server: `kiwi-server enroll <host>` fetches one into
+  `secrets/<hostname>.conf`, or point `vpn-client.wireguard_config` at another file
 
 [Modules](modules.md) is the module reference: the context a template sees,
 every module.yaml key, how to add one. `kiwi-server modules -v` lists what is

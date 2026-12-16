@@ -297,8 +297,8 @@ Once a machine runs, the fleet file stays the source. Change a setting, add
 an app, renew a certificate, then:
 
 ```bash
-kiwi-server apply fleet.yaml sh3            # re-render, send the role script over SSH, run it
-kiwi-server apply fleet.yaml sh3 --no-run   # only put it at /var/lib/kiwi-server/role.sh
+kiwi-server apply fleet.yaml papaya            # re-render, send the role script over SSH, run it
+kiwi-server apply fleet.yaml papaya --no-run   # only put it at /var/lib/kiwi-server/role.sh
 kiwi-server status fleet.yaml               # when each role was applied, uptime, kiwi-stack status
 ```
 
@@ -626,7 +626,7 @@ password. `kiwi-server logins` lists them, machine by machine:
 
 ```bash
 kiwi-server logins fleet.yaml               # every machine
-kiwi-server logins fleet.yaml sh3           # one machine
+kiwi-server logins fleet.yaml papaya           # one machine
 kiwi-server logins fleet.yaml --porcelain   # the same as JSON
 ```
 
@@ -701,7 +701,8 @@ managed desktop only), `rings` (its Tang servers, separated by commas; empty for
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
-commas), `wifi` and `admin_key`. An empty value puts a setting back to its default. `wifi=NAME`
+commas), `wifi`, `admin_key` and `over_vpn` (`yes`: for a place where no machine of the network stands; its
+install media carry a one-time VPN key in the desktop's own VPN group, deleted once it has enrolled or after 14 days). An empty value puts a setting back to its default. `wifi=NAME`
 reads the Wi-Fi's password from standard input, or asks for it in a terminal, so that it never
 stands on a command line. With a control node, the change is saved there and your computer's
 copy takes it from there.

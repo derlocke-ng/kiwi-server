@@ -5022,7 +5022,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(install_json(name), headers={"Cache-Control": "no-store"})
 
-    INSTALL_KEYS = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key")
+    INSTALL_KEYS = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key", "over_vpn")
     # machtable.desk_install's refusals, by the setting they are about
     INSTALL_WRONG = (("operating system", "system"), ("keyboard", "keymap"), ("time zone", "timezone"), ("language", "lang"),
                      ("luks password", "disk_key"), ("its disk", "disk"), ("dns servers", "network"), ("its network", "network"),
@@ -5030,7 +5030,7 @@ def make_app(control: Control):
 
     @app.put("/api/desktops/{name}/install")
     async def api_desktop_install_put(request: Request, name: str):
-        """{system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key} -> as GET: saved as its Settings'
+        """{system, keymap, timezone, lang, disk, disk_key, network, wifi, admin_key, over_vpn} -> as GET: saved as its Settings'
         Installation saves it. A key left out stays as it is, "" puts it back to its default; `network` is dhcp or
         {address, gateway, dns}; `wifi` {ssid, password} (an empty password keeps the one it has) or null for none."""
         who = bearer(request)

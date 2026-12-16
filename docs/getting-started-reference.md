@@ -129,7 +129,7 @@ themselves a minute after the LUKS password. By hand, the steps are:
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next
 kiwi-server validate fleet.yaml
 kiwi-server build fleet.yaml    # the ISOs (base images cached in ~/.cache/kiwi-server)
-sudo dd if=output/sh3/sh3.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=output/papaya/papaya.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 
 New machines are named after fruits, masters after fruit dishes:
@@ -230,7 +230,7 @@ The install media carry none of the role's secrets. The role and its apps come
 afterwards, over SSH:
 
 ```bash
-kiwi-server apply fleet.yaml sh3 --ssh core@<address>
+kiwi-server apply fleet.yaml papaya --ssh core@<address>
 ```
 
 A node's install media can be built before `enroll` wrote its WireGuard
@@ -240,9 +240,9 @@ config; `apply` checks the role's settings when it brings them.
 
 For a machine that cannot be reached over SSH:
 
-- `kiwi-server build fleet.yaml sh3 --offline` puts the whole role and its
+- `kiwi-server build fleet.yaml papaya --offline` puts the whole role and its
   secrets on the install media.
-- `kiwi-server script fleet.yaml sh3 --offline > sh3.sh` writes the same thing
+- `kiwi-server script fleet.yaml papaya --offline > papaya.sh` writes the same thing
   as a script to `sudo bash` on any installed Debian / CoreOS / uCore machine.
 
 Whoever holds one holds those secrets: keep it off a hosting provider's ISO

@@ -15,11 +15,11 @@ One command per machine or device, through the API of the master's VPN server (w
 an SSH tunnel to the master:
 
 ```bash
-kiwi-server enroll fleet.yaml sh3                     # a fleet host: secrets/sh3.home.conf, picked up at the next render
+kiwi-server enroll fleet.yaml papaya                     # a fleet host: secrets/papaya.home.conf, picked up at the next render
 kiwi-server enroll fleet.yaml phone --group devices --qr   # a device: secrets/devices/phone.conf, and the QR code
 kiwi-server enroll fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
 kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router — see routers.md
-kiwi-server enroll fleet.yaml sh3 --existing          # the config of a client that exists, again
+kiwi-server enroll fleet.yaml papaya --existing          # the config of a client that exists, again
 ```
 
 - `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a
@@ -343,7 +343,7 @@ To find out what a path really carries, connect the node or device and
 measure:
 
 ```bash
-kiwi-server mtu fleet.yaml m1 --ssh core@<address>          # a node
+kiwi-server mtu fleet.yaml lime --ssh core@<address>          # a node
 kiwi-server mtu fleet.yaml phone --ssh core@<master>        # a device from secrets/devices/
 ```
 

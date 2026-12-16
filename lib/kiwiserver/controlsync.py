@@ -114,10 +114,10 @@ def _store(fleet_dir):
     """This side's store, saved; it must be one, with a control password."""
     st = storemod.Store(fleet_dir)
     if not st.exists():
-        raise KiwiError("the control node takes the secrets only as the secret store: kiwi-server secrets init first")
+        raise KiwiError("the control node takes the secrets only as the secret store: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()               # what the open tree holds is in secrets.age now
     if not os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
-        raise KiwiError("no control password yet: kiwi-server serve <network> --set-password")
+        raise KiwiError("no control password yet: %s" % util.do("set the control page password first", "kiwi-server serve <network> --set-password"))
     return st
 
 
@@ -143,8 +143,8 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
         # anew): the two copies become one here, file by file, and that one goes there
         key = identity or storemod.keyring_key(st.store_id())
         if not key:
-            raise KiwiError("the control node's network data changed since the last sync (an apply or a new device there): "
-                            "kiwi-server control pull first, or push --force to overwrite it")
+            raise KiwiError("the control node's network data changed since the last sync (an apply or a new device there): %s"
+                            % util.do("Sync now, with the secret store open", "kiwi-server control pull first, or push --force to overwrite it"))
         _reconcile(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key, "the control node's network data", keep=keep)
     blobs = _blobs(fleet_dir, fleet_name, st)
     d = blobs_digest(blobs)
@@ -174,7 +174,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     changed_here = bool(here) and here_digest(fleet_dir, fleet_name) != here and not force
     there, their_stamp = remote_state(tgt, rdir)
     if not there:
-        raise KiwiError("%s holds no network data yet: kiwi-server control push" % host.name)
+        raise KiwiError("%s holds no network data yet: %s" % (host.name, util.do("Sync now, on a controller that has it", "kiwi-server control push")))
     if there == then:       # the node did not change either: its stamp says so too, or a push is refused
         if changed_here:
             return None         # nothing new there, only here: the push sends it (None: this copy is newer)
@@ -183,8 +183,8 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
         return 0
     key = identity or storemod.keyring_key(st.store_id())
     if not key:
-        raise KiwiError("pull needs the controller key, and the keyring has none: "
-                        "kiwi-server control pull <network> --identity FILE (the recovery key)")
+        raise KiwiError("pull needs the controller key, and the keyring has none: %s" % util.do(
+            "Join as controller…, or open the store with the recovery key", "kiwi-server control pull <network> --identity FILE (the recovery key)"))
     if changed_here:        # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
     n = _take(fleet_dir, fleet_name, st, _fetch(tgt, rdir), key)
@@ -452,7 +452,7 @@ def api_for(fleet_dir, key=None, timeout=None):
     for each call (default 60)."""
     r = remote_of(fleet_dir)
     if not r:
-        raise util.NamedError("not-joined", "this fleet file's folder is joined to no control node: kiwi-server control join")
+        raise util.NamedError("not-joined", "this fleet file's folder is joined to no control node: %s" % util.do("Join as controller…", "kiwi-server control join"))
     key = key or storemod.keyring_key(r["store"])
     if not key:
         raise KiwiError("the controller key is not in this controller's keyring: --identity FILE")
@@ -831,10 +831,10 @@ def compare(fleet_dir, fleet_name, got, key):
     from . import merge
     st = storemod.Store(fleet_dir)         # (a synced folder's fleet has no control password: not _store)
     if not st.exists():
-        raise KiwiError("this network has no secret store to compare: kiwi-server secrets init first")
+        raise KiwiError("this network has no secret store to compare: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()
     if not key:
-        raise KiwiError("this computer has no controller key for the network in its keyring: --identity FILE")
+        raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do("Join as controller…", "--identity FILE"))
     base = merge.load_base(fleet_dir, key)
     return merge.differences(base, _tree(fleet_dir, fleet_name, key), _there_tree(fleet_dir, got, key))
 
@@ -1599,7 +1599,7 @@ def folder_state(folder):
 def _plain_store(fleet_dir):
     st = storemod.Store(fleet_dir)
     if not st.exists():
-        raise KiwiError("only a secret store goes into a synced folder: kiwi-server secrets init first")
+        raise KiwiError("only a secret store goes into a synced folder: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()
     return st
 
@@ -1618,7 +1618,7 @@ def _push_dir(fleet_dir, fleet_name, folder, force=False, keep=None):
         key = storemod.keyring_key(st.store_id())
         if not key:
             raise KiwiError("the folder's network data changed since this controller last synced, and the controller key "
-                            "is not in the keyring: kiwi-server control pull first, or push --force")
+                            "is not in the keyring: %s" % util.do("Join as controller…", "kiwi-server control pull first, or push --force"))
         _reconcile(fleet_dir, fleet_name, st, _folder_files(folder), key, "the folder's network data", keep)
     blobs = _blobs(fleet_dir, fleet_name, st)
     os.makedirs(os.path.join(folder, "control"), exist_ok=True)
@@ -1660,7 +1660,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         changed_here = bool(here) and here_digest(fleet_dir, fleet_name) != here and not force
     there = folder_state(folder)
     if not there:
-        raise KiwiError("%s holds no network data yet: kiwi-server control push --dir, on a controller that has it" % folder)
+        raise KiwiError("%s holds no network data yet: %s, on a controller that has it" % (folder, util.do("Sync now", "kiwi-server control push --dir")))
     if there == then and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")):
         if changed_here:
             return None         # nothing new there, only here: the push sends it (None: this copy is newer)
@@ -1673,14 +1673,13 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
     key = key or storemod.keyring_key(st.store_id())
     if not key:
-        raise KiwiError("this computer has no controller key for the network in its keyring: --identity FILE, or join first "
-                        "(kiwi-server control join <network> --dir %s)" % folder)
+        raise KiwiError("this computer has no controller key for the network in its keyring: %s" % util.do(
+            "Join as controller…, with the synced folder", "--identity FILE, or join first (kiwi-server control join <network> --dir %s)" % folder))
     try:
         n = _take(fleet_dir, fleet_name, st, got, key)
     except KiwiError:
         raise util.NamedError("join-not-accepted", "this computer's controller key does not open the network data in %s: it is not "
-                              "accepted yet (on a controller: kiwi-server control accept), or it was "
-                              "removed" % folder)
+                              "accepted yet (on a controller: %s), or it was removed" % (folder, util.do("Controllers, Accept", "kiwi-server control accept")))
     _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key)
@@ -1708,8 +1707,8 @@ def request_join(fleet_dir, folder, name, key_file=None):
     held = storemod.keyring_get(st.store_id())
     if not key_file and held and storemod.held_pq(held) == st.pq():      # (the other kind: from before a move)
         raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
-                        "somewhere, or asked before): kiwi-server control pull %s --dir %s"
-                        % (os.path.join(fleet_dir, "fleet.yaml"), folder))
+                        "somewhere, or asked before): %s" % util.do("open its fleet file, then Sync now", "kiwi-server control pull %s --dir %s"
+                                                                    % (os.path.join(fleet_dir, "fleet.yaml"), folder)))
     secret, public = storemod.keygen(st.pq())
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)

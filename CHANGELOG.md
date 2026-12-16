@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Install over VPN for desktops**: for a person who works from home, where no machine of the network stands. The install media carry a
+  one-time VPN key in the desktop's own VPN group. It is deleted once the desktop has its own connection, or after 14 days.
+- **A machine's one-time VPN key reaches nothing.** It was in no group, so until the machine's first apply it reached everything on the VPN,
+  and with it whoever found the stick. Now it is in the group that reaches nothing; only the control node gets through to it
+  (kiwi-modules 0.189.0).
+- **A desktop whose system has no place for the network's CA says so** on its page and in its journal. It was passed over without a word.
+- **Kiwi Server's sync messages name its buttons**, not commands to type.
+
+## 2.379.0 — Apps and Restart for managed desktops, example setups for organisations
+
 More for managed desktops, and shorter docs for organisations.
 
 - **Apps in a managed desktop's settings**: tick Firefox, LibreOffice, Thunderbird and others, or name any app of Flathub. They are installed
@@ -10,6 +20,9 @@ More for managed desktops, and shorter docs for organisations.
 - **A desktop's disk can unlock with a Tang server on the master**, at its public address, as machines do. Where a desktop could not reach a
   Tang server at boot, its settings say so.
 - **Home says which change waits for its maintenance window, or failed**, with the button, in Kiwi too. Until now only the page did.
+- **A network update no longer stops over an apply that went well.** When a machine's apply was a blink slower to start than kiwi-server was to
+  look, it was called "restarted before it was through", and the machines after it were left out.
+- **Making install media survives a short outage**: half a minute of no answer from a download server or the DNS, not seven seconds.
 - **Example setups rewritten**: four networks with pictures, from one office to two organisations that share a service. *Other ways to start*
   is one short page; the details and the tables have pages of their own.
 

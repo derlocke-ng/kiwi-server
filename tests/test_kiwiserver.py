@@ -8180,6 +8180,12 @@ class TestJoinOverVpn(Base):
                 made.append(name)
                 return {"id": "c1", "name": name}
 
+            def clients(self):
+                return [{"id": "c0", "address": "10.9.2.2"}]
+
+            def set_address(self, cid, address):
+                made.append(address)
+
             def configuration(self, cid):
                 return TestJoinOverVpn.WG
 
@@ -8190,12 +8196,80 @@ class TestJoinOverVpn(Base):
             text = joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x")
             self.assertEqual(joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x"), text)
             self.assertEqual(made, ["join-nashi"])                         # once
+            # where the network has a group that reaches nothing, it is in that one (16 Dec 2026: in none, it reached everything)
+            made.clear()
+            os.remove(joinmod.path(f, h))
+            gate = f.hosts["gate"]
+            gate.module_settings = dict(gate.module_settings or {}, **{"vpn-server": {"groups": {
+                "devices": {"subnet": "10.9.3.0/24", "reach": ["all"]}, "open": {"subnet": "10.9.4.0/24"},
+                "pentest": {"subnet": "10.9.2.0/24", "reach": [], "peers": False}}}})
+            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(made, ["join-nashi"])                         # no control node: a controller applies it, which a closed group does not answer
+            made.clear()
+            os.remove(joinmod.path(f, h))
+            f.hosts["nashi"].modules = list(h.modules or []) + ["control"]
+            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(made, ["join-nashi", "10.9.2.3"])
             self.assertEqual(joinmod.joined_at(f, h), "10.9.0.77")
             joinmod.drop(f, f.hosts["gate"], "pw", h, api="http://x")
         self.assertEqual(gone, ["c1"])
         self.assertEqual(joinmod.joined_at(f, h), "")
         self.assertFalse(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: False))
         self.assertTrue(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: a == "10.8.0.31"))
+
+    def test_a_desktop_at_a_place_without_a_machine_of_the_network(self):
+        """Its media carry a one-time way to the control node only, in the desktop's own VPN group (17 Dec 2026)."""
+        f = self.site_fleet()
+        gate, made = f.hosts["gate"], []
+        gate.module_settings = dict(gate.module_settings or {}, **{"vpn-server": {"groups": {
+            "guests": {"subnet": "10.9.1.0/24", "reach": ["nodes"]}, "devices": {"subnet": "10.9.3.0/24", "reach": ["all"]}}}})
+
+        class Api:
+            def __init__(self, url, pw):
+                pass
+
+            def login(self):
+                return self
+
+            def client(self, name):
+                return None
+
+            def create(self, name):
+                made.append(name)
+                return {"id": "c1", "name": name}
+
+            def clients(self):
+                return [{"address": "10.9.1.2"}, {"address": "10.9.1.3"}]
+
+            def set_address(self, cid, address):
+                made.append(address)
+
+            def configuration(self, cid):
+                return TestJoinOverVpn.WG
+        with mock.patch.object(wgeasy, "WgEasy", Api):
+            with self.assertRaisesRegex(KiwiError, "no place on the VPN"):
+                joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x")
+            write(f.resolve_path("secrets/devices/annas-laptop.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.9.1.3/24\n")
+            with self.assertRaisesRegex(KiwiError, "control node has no VPN address"):
+                joinmod.make_desk(f, gate, "pw", "annas-laptop", "", api="http://x")
+            text = joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x")
+            self.assertEqual(joinmod.make_desk(f, gate, "pw", "annas-laptop", "10.9.0.5", api="http://x"), text)
+            self.assertAlmostEqual(joinmod.desk_made(util.read_text(f.resolve_path("secrets/join/annas-laptop.desktop.conf"))), time.time(), delta=60)
+            # in no group the key would open everything: refused
+            write(f.resolve_path("secrets/devices/loose.conf"), "[Interface]\nAddress = 10.9.0.9/24\n")
+            with self.assertRaisesRegex(KiwiError, "in no VPN group"):
+                joinmod.make_desk(f, gate, "pw", "loose", "10.9.0.5", api="http://x")
+            self.assertEqual(len(made), 2)
+            # one that an attempt before left at the master's own choice of address is put into its group
+            with mock.patch.object(Api, "client", lambda self, name: {"id": "c1", "name": name, "address": "10.9.0.44"}):
+                write(f.resolve_path("secrets/devices/half.conf"), "[Interface]\nAddress = 10.9.1.7/24\n")
+                joinmod.make_desk(f, gate, "pw", "half", "10.9.0.5", api="http://x")
+            self.assertEqual(made.pop(), "10.9.1.4")
+        self.assertEqual(made, ["join-annas-laptop", "10.9.1.4"])                   # once, and in its group
+        self.assertIn("\nallowed-ips=10.9.0.5/32;\n", text)                         # the control node, nothing else
+        self.assertIn("\naddress1=10.9.0.77/32\nnever-default=true\n", text)
+        self.assertNotIn("0.0.0.0", text)
+        self.assertTrue(os.path.isfile(f.resolve_path("secrets/join/annas-laptop.desktop.conf")))
 
     def test_apply_keeps_the_join_until_it_answers_on_its_own(self):
         f = self.site_fleet()
@@ -24048,6 +24122,30 @@ class TestFirstRunPage(StoreBase):
             key, "pentest-1", o["id"], "update", "-", o["at"])))
         self.c.client_answer("pentest-1", ("kiwi-done %s 0 started\n" % o["id"]).encode())
         self.assertEqual(self.c.orders("pentest-1")[-1]["state"], "ok")
+        # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
+        started, sec = [], os.path.join(self.c.fleet_dir, "secrets")
+        write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "Address = 10.9.1.9/32\n")
+        write(os.path.join(sec, "devices", "pentest-1.conf"), "[Interface]\nAddress = 10.9.1.3/24\n")
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw))):
+            self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\n")                                 # only the one-time one
+            self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\nvpn kiwi-home 10.9.1.3/24\n")      # both: its agent is at it
+            self.assertEqual(started, [])
+            for _ in range(2):
+                self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")
+        self.assertEqual(started, [("desk-joined", ["pentest-1"], {"user": "control"})])
+        # media nobody used: the key ends with the enrolment code
+        now, started[:] = int(self.c.clock()), []
+        self.c._reported_at.pop("joined:pentest-1")
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts))):
+            write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "# made %d\nAddress = 10.9.1.9/32\n" % (now - 13 * 86400))
+            self.c.join_tick()
+            self.assertEqual(started, [])
+            write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "# made %d\nAddress = 10.9.1.9/32\n" % (now - 15 * 86400))
+            self.c.join_tick(), self.c.join_tick()
+        self.assertEqual(started, [("desk-joined", ["pentest-1"])])
+        self.assertEqual(self.c.argv("desk-joined", ["pentest-1"])[-4:], ["client", "joined", self.c.fleet_path, "pentest-1"])
+        for d in ("join", "devices"):
+            shutil.rmtree(os.path.join(sec, d))
         page = self.ask("/devices", cookie=cookie)[1]                        # and on the Devices page
         self.assertIn("<h2 id=\"computers\">Desktops</h2>", page)
         self.assertIn("Kali GNU/Linux Rolling", page)

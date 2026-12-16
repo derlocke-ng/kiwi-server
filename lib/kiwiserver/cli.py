@@ -6788,7 +6788,7 @@ def cmd_client(args):
     from . import clientagent, controlsync
     if getattr(args, "values", None) and args.action != "set":
         raise KiwiError("KEY=VALUE goes with set: kiwi-server desktop set %s NAME KEY=VALUE…" % typed_path(args.fleet))
-    fleet, roles, ms = load(args, need_roles=args.action in ("policy", "iso"))
+    fleet, roles, ms = load(args, need_roles=args.action in ("policy", "iso", "joined", "remove"))
     have = clientagent.names(fleet)
     if args.action == "policy":         # its disk's clevis policy, as its profile carries it (the control node asks)
         if args.name not in have:
@@ -6907,12 +6907,19 @@ def cmd_client(args):
         m = re.search(r"echo\s+([A-Za-z0-9+/=]+)\s*\|\s*base64 -d.*?(https://[^\s);\"']+/api/client/join/[A-Za-z0-9_-]{16,64})", command)
         if not m:
             raise KiwiError("the control node's enrolment command is not of a kind this kiwi-server reads")
+        # at a place where nothing of the network stands: a one-time way onto the VPN, to the control node only
+        at, tunnel = agentmod.control_lan(fleet, m.group(2)), ""
+        if inst.get("over_vpn") is True:
+            way = agentmod.control_vpn(fleet, m.group(2))
+            master, wg_password, _mesh = _join_master(fleet, roles, ms)
+            tunnel = joinmod.make_desk(fleet, master, wg_password, name, way.rpartition(":")[2])
+            at = " ".join(x for x in (at, way) if x)
         ks = clientiso.kickstart(name, img, m.group(2), base64.b64decode(m.group(1)).decode(),
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
                                  admin_key=util.read_text(args.admin_key) if args.admin_key else inst.get("admin_key"),
                                  disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy,
-                                 at=agentmod.control_lan(fleet, m.group(2)))
+                                 at=at, tunnel=tunnel)
         out = args.output or "%s-%s.iso" % (name, system)
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:
@@ -6930,7 +6937,9 @@ def cmd_client(args):
                     "takes its LUKS password from the install media" if secret is not None
                     else ("its disk unlocks by its Tang servers from its first start" if policy else
                           "its disk asks for its LUKS password at its first start (its page shows it), then the "
-                          "Tang servers unlock it") if luks else "asks for its LUKS password", days))
+                          "Tang servers unlock it" if (block.get("unlock") or {}).get("rings") else
+                          "its disk asks for its LUKS password at every start (its page shows it): no Tang server is "
+                          "chosen for it") if luks else "asks for its LUKS password", days))
         return
     if args.action == "invite":         # the one-time command for a computer without kiwi-server, from the control node
         if not controlsync.remote_of(fleet.dir):
@@ -6957,6 +6966,8 @@ def cmd_client(args):
         util.say("%s's kiwi-client-agent reports to %s every minute; kiwi-server desktop list %s shows it"
                  % (name, agentmod.url(fleet, ms), typed_path(args.fleet)))
         return
+    if args.action == "joined":         # installed over the VPN, and its own connection works: its one-time key goes (the control node asks)
+        return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
             remote.run(args.ssh, clientagent.REMOVE)
@@ -6967,6 +6978,10 @@ def cmd_client(args):
                                 lambda _out: util.say("%s is unenrolled on the control node: its reports are refused from now "
                                                       "on, and its place on the VPN is gone" % name))
             return
+        try:
+            drop_desk_join(fleet, roles, ms, name)          # media made for it and never used: their key opens nothing any more
+        except (KiwiError, OSError) as e:
+            util.warn("the one-time VPN key of %s's install media is still on the VPN: %s" % (name, e))
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
         rest = {k: v for k, v in (raw.get("clients") or {}).items() if k != name}
@@ -7118,6 +7133,14 @@ def _join_master(fleet, roles, ms):
     vs = master.module_settings.get("vpn-server") or {}
     mesh = (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16"
     return master, vs.get("wg_password"), mesh
+
+
+def drop_desk_join(fleet, roles, ms, name):
+    """A desktop's one-time VPN key off the master, and its config away; nothing where it has none."""
+    host = joinmod.desk(name)
+    if os.path.isfile(joinmod.path(fleet, host)):
+        master, password, _mesh = _join_master(fleet, roles, ms)
+        joinmod.drop(fleet, master, password, host)
 
 
 def _make_join(fleet, roles, ms, h, ssh=None):
@@ -10470,7 +10493,7 @@ def build_parser():
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")
     s.add_argument("--update", action="store_true", help="afterwards, restart the containers a newer container image came for (kiwi-stack update)")
     s = sub("desktop", cmd_client, aliases=["client"])
-    s.add_argument("action", choices=["add", "invite", "install", "iso", "list", "remove", "policy", "set"])
+    s.add_argument("action", choices=["add", "invite", "install", "iso", "list", "remove", "policy", "set", "joined"])
     s.add_argument("fleet", metavar="network")
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
     s.add_argument("values", nargs="*", metavar="KEY=VALUE",

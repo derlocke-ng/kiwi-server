@@ -9,8 +9,8 @@ One `fleet.yaml` describes every machine. The full reference is the commented
 defaults:                          # every host, unless it says otherwise
   target: ucore                    # coreos | ucore | debian | armbian | coreos-ram (a master in RAM)
   role: bare                       # bare | master | node
-  domain: home                     # sh3 becomes sh3.home
-  names: machine                   # machine: paste.sh3.home | service: paste.home (network.md, Names by service)
+  domain: home                     # papaya becomes papaya.home
+  names: machine                   # machine: paste.papaya.home | service: paste.home (network.md, Names by service)
   timezone: Europe/Berlin
   disk: /dev/sda                   # WIPED by the ISO. Required for build, not for render
   admin:
@@ -28,32 +28,32 @@ defaults:                          # every host, unless it says otherwise
   debian: { release: trixie, partitioning: lvm }
 
 hosts:
-  gate:                            # the master, on Debian
+  sorbet:                          # the master, on Debian
     role: master
     target: debian
     master:                        # the role's block: stack settings, then one block per module
       vpn-client: { vpn_provider: mullvad, wireguard_private_key: …, wireguard_addresses: 10.66.1.2/32 }
       vpn-server: { wg_host: vpn.example.org, wg_password: … }
       dns: { pihole_password: … }
-  m1:                              # a gateway node
+  lime:                            # a gateway node
     role: node
     node:
       preset: gateway                # vpn-client, dns, dhcp-relay, reverse-proxy, gateway, portainer
       vpn_ip: 10.8.0.6
       pub_iface: eth0
-      vpn-client: { wireguard_config: secrets/m1.home.conf }   # the client config wg-easy issued (optional:
+      vpn-client: { wireguard_config: secrets/lime.home.conf } # the client config wg-easy issued (optional:
                                                               # secrets/<hostname>.conf is found by itself)
       dns: { pihole_password: … }
       downloader: { download_dir: /mnt/data/downloads, transmission_password: … }
       sftp: { sftp_password: … }
-  sh3:                             # a cloud node
+  papaya:                          # a node with the files
     role: node
     ucore: { image: ghcr.io/ublue-os/ucore-hci:stable }
     node:
       preset: cloud                  # vpn-client, reverse-proxy, cloud, vault, portainer
       vpn_ip: 10.8.0.25              # optional too: the config's Address is the mesh address
-                                     # (no vpn-client line: `kiwi-server enroll sh3` wrote secrets/sh3.home.conf)
-      cloud: { nextcloud_datadir: /mnt/nvme_2tb/docker/knnc-data, memory_limit: 8192M }
+                                     # (no vpn-client line: `kiwi-server enroll papaya` wrote secrets/papaya.home.conf)
+      cloud: { nextcloud_datadir: /mnt/data/nextcloud, memory_limit: 8192M }
 ```
 
 The console password lives in the fleet file only as its hash. A password typed on the
@@ -98,7 +98,7 @@ A password that a database or an account keeps no longer fits after that: change
   to the defaults.
 - File settings are paths relative to the fleet file. Their content is
   embedded into the machine's role script.
-- `kiwi-server show fleet.yaml sh3` prints what a machine ends up with,
+- `kiwi-server show fleet.yaml papaya` prints what a machine ends up with,
   secrets masked.
 - `kiwi-server roles -v` lists every role and module setting with its
   default.
@@ -130,7 +130,7 @@ Containers run as **podman quadlets** by default: every container is a systemd
 unit under `/etc/containers/systemd`, ordering and restarts come from
 systemd, `podman auto-update` pulls new container images, and the compose file stays
 next to them as the source and for review. `runtime: docker` in the role
-block keeps docker compose, as the v1 setups ran.
+block keeps docker compose.
 
 The cloud preset runs Nextcloud from the AIO project's own containers without
 the AIO master container: no docker socket, podman-native. Collabora, Talk,

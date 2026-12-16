@@ -177,17 +177,23 @@ def up():
     got, _k = controlsync.api_for(fleet_dir, None)
     got.fetch(path, iso)
     if a.install_tag:           # an older image of the same name: then its first update is a real one
-        ks, new = os.path.join(box, "ks.cfg"), os.path.join(box, "old.iso")
+        ks = os.path.join(box, "ks.cfg")
         subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/ks.cfg", ks], capture_output=True)
         os.chmod(ks, 0o600)
         text = util.read_text(ks)
         util.write_text(ks, re.sub(r"(ostreecontainer --url=\S+):\S+", r"\1:" + a.install_tag, text), 0o600)
-        subprocess.run(["xorriso", "-indev", iso, "-outdev", new, "-boot_image", "any", "replay", "-map", ks, "/ks.cfg", "-end"], capture_output=True)
-        os.replace(new, iso)
-        os.unlink(ks)
     d = a.vmdir
     host("mkdir -p %s" % d)
-    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", iso, "%s:%s/%s.iso" % (a.vmhost, d, a.name)], check=True)
+    put = ["ssh", "-o", "BatchMode=yes", a.vmhost, "umask 077; cat > %s/%s.iso" % (d, a.name)]
+    if a.install_tag:           # (written straight to VMHOST: twice 1.3 GB is more than a tmpfs holds)
+        out = subprocess.Popen(["xorriso", "-indev", iso, "-outdev", "stdio:/dev/fd/1", "-boot_image", "any", "replay", "-map", ks, "/ks.cfg", "-end"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        subprocess.run(put, stdin=out.stdout, check=True)
+        check(out.wait() == 0, "its media install %s, older than the newest" % a.install_tag)
+        os.unlink(ks)
+    else:
+        with open(iso, "rb") as f:
+            subprocess.run(put, stdin=f, check=True)
     os.unlink(iso)
     virsh("destroy %s" % vm), virsh("undefine %s --nvram --tpm" % vm)
     host("cd {d} && rm -f {n}.qcow2 && qemu-img create -q -f qcow2 {n}.qcow2 64G && chmod 666 {n}.qcow2 && chmod 644 {n}.iso && "

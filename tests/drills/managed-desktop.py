@@ -12,7 +12,7 @@ VMHOST's NAT (libvirt's `default` network): another site, whose router knows not
             keyboard, joined by itself. --install-tag: an older tag of the same image, so that there is an update to make
     login   the person (made here, no admin) logs in at the login screen: typed on the VM's keyboard. Then what they may:
             the services without a warning, no sudo, no software, and the sign-in to Nextcloud that leads to the accounts
-    offline the cable out: the person logs in all the same, with the password the desktop has seen before
+    offline started with the cable out: the person logs in all the same, with the password the desktop has seen before
     restart Restart from the control node while the person is logged in: they are told, and it waits five minutes
     apps    an app ticked in its settings is installed, and gone again when it is taken off
     update  Update OS from the control node, a restart, and the same person with the same files
@@ -272,23 +272,25 @@ def what_they_may():
 
 
 def offline():
-    """No network at all: nobody can look in meanwhile, so what happened is read afterwards."""
-    desk("sudo loginctl terminate-user %s" % a.person)
-    time.sleep(12)
+    """A laptop that starts away from every network: nobody can look in meanwhile, so what happened is read afterwards."""
     nic = next((x.split()[0] for x in (virsh("domiflist %s" % vm) or "").splitlines() if x.split() and x.split()[0].startswith("vnet")), "")
+    desk("sudo systemd-run --quiet --on-active=8 systemctl reboot")
     virsh("domif-setlink %s %s down" % (vm, nic))
-    time.sleep(20)
+    time.sleep(75)
+    _s, got = api("GET", "/api/hosts/%s/luks-password" % a.name)
+    typed(((got.get("shown_once") or [{}])[0]).get("code") or "")        # (no Tang server answers without a network)
+    time.sleep(100)
     press("KEY_ENTER")                  # the person, offered by name
     time.sleep(7)
     typed(util.read_text(os.path.join(box, "pw")))
-    time.sleep(45)
+    time.sleep(40)
     shot("5-offline")
     virsh("domif-setlink %s %s up" % (vm, nic))
     until(lambda: desk("echo up") == "up\n", 120)
-    when = desk("loginctl list-sessions --no-legend | grep seat0 | grep -w %s | head -n 1 | cut -d' ' -f1 | xargs -r loginctl show-session -p TimestampMonotonic --value; "
-                "journalctl -b -o short-monotonic --no-pager | grep -iE 'link (is )?(up|becomes ready)|carrier: link connected' | tail -n 1" % a.person).split("\n")
-    back = re.search(r"\[\s*([0-9.]+)\]", when[1] if len(when) > 1 else "")
-    check(when[0].strip().isdigit() and back is not None and int(when[0]) / 1e6 < float(back.group(1)), "%s logged in with the cable out" % a.person)
+    said = desk("sudo journalctl -b -o short-monotonic --no-pager | grep -E 'session opened for user %s|carrier: link connected'" % a.person)
+    at = [float(x) for x in re.findall(r"^\[\s*([0-9.]+)\][^\n]*session opened for user", said, re.M)[:1]]
+    link = [float(x) for x in re.findall(r"^\[\s*([0-9.]+)\][^\n]*link connected", said, re.M)[:1]]
+    check(bool(at and link) and at[0] < link[0], "%s logged in on a desktop started with the cable out" % a.person)
 
 
 def restart():

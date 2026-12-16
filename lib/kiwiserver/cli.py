@@ -7214,8 +7214,23 @@ def auto_backup(fleet):
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
             util.say("network backup on %s (%s)" % (h.name, name))
             recoverymod.record_copy(fleet, [h.name])
+            copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
+
+
+def copy_login(fleet, h, tgt):
+    """A machine that just got a network backup lets a new machine fetch it, with the recovery key and the control page's
+    password (copylogin.py). Every time, not only once: a machine installed anew or in RAM has forgotten it."""
+    from . import copylogin
+    public = copylogin.wanted(fleet_state(fleet))
+    if not public:
+        return                      # (nobody has logged in to the control page since 2.369.0, or there is none)
+    try:
+        copylogin.install(h, tgt, public)
+        change_state(fleet, lambda state: copylogin.stored(state, h.name, public))
+    except KiwiError as e:
+        util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
 
 
 def cmd_backup(args):
@@ -7256,6 +7271,7 @@ def cmd_backup(args):
             kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
             util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
             recoverymod.record_copy(fleet, [h.name])
+            copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
         except KiwiError as e:
             if len(hosts) == 1:
                 raise

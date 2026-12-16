@@ -4519,6 +4519,15 @@ class Control:
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.jobs_dir, jid + ext))
 
+    def not_taken_in(self):
+        """The machines whose last task was to take them in from the starter stick, and it failed: they wait for that again, not
+        for install media (the lab, 16 Dec 2026: an update was being installed on one, and its card said to make a USB stick)."""
+        last = {}
+        for j in self.jobs(60):         # (the newest first)
+            if j.get("action") in ("adopt", "build", "setup", "apply", "netboot") and len(j.get("hosts") or []) == 1:
+                last.setdefault(j["hosts"][0], j)
+        return {n for n, j in last.items() if j["action"] == "adopt" and j.get("state") == "failed"}
+
     def jobs(self, n=20):
         names = sorted((f for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)[:n]
         return [json.loads(util.read_text(os.path.join(self.jobs_dir, f))) for f in names]

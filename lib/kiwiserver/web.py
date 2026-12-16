@@ -438,6 +438,9 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
 {% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open its settings</a></div>
+{% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
+<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
+<input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt it again</button></form>
 {% elif m.phase == "enroll" and not m.master_ready %}<p>Its turn comes when the master is set up.</p>
 {% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
 <div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt it</a></div>
@@ -3171,6 +3174,7 @@ def make_app(control: Control):
         if moving:
             st = dict(st, hosts=[dict(h, problems=[x for x in h.get("problems") or [] if x.get("key") != "not-applied"])
                                  if h.get("host") in moving else h for h in st.get("hosts") or []])
+        again = control.not_taken_in() if any(h.get("phase") in ("enroll", "build", "install") for h in info.get("hosts") or []) else set()
         said = {h.get("host"): h for h in st.get("hosts") or []}
         waits = control.waiting()
         two = machtable.masters_in_use(info)
@@ -3182,7 +3186,8 @@ def make_app(control: Control):
                         "sites": h.get("sites") or [], "vpn_ip": h.get("vpn_ip") or "", "next": h.get("next") or "",
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
-                        "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid", "wol": bool(h.get("wol")),
+                        "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
+                        "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
@@ -5970,7 +5975,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         try:
             jid = control.start(action, [host] if host else [], user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "rotate-ca",
+                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept") else "",
                                 module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
@@ -6487,6 +6492,7 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
+    NOT_TAKEN_IN, AGAIN_WORDS = "It is not adopted yet: the last try failed.", "Leave it running as it is. Activity says what went wrong."
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
                  "network any more. Set it up anyway?")
 
@@ -6510,7 +6516,7 @@ def make_app(control: Control):
                                                           "name": m["name"]})
 
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
-                       look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -6536,6 +6542,9 @@ def make_app(control: Control):
             title, text, acts = "Its settings are not complete", m["next"], [settings]
         elif ph == "bare":
             title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
+        elif m.get("again"):
+            title, text = NOT_TAKEN_IN, AGAIN_WORDS
+            acts = [{"label": "Adopt it again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
         elif ph == "enroll" and not m["master_ready"]:
             title, text, acts = "Its turn comes when the master is set up.", "", []
         elif m.get("adopts"):

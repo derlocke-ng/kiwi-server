@@ -293,6 +293,28 @@ class TestNetworksThatExist(Base):
         rings.write_plan(f, got)
         self.assertEqual(config.Fleet.load(path).errors, [])
 
+    def test_a_removed_machines_tang_server_goes_with_it(self):
+        """The lab, 16 Dec 2026: the second machine at home was removed, and NBDE said "Unlocked by nobody" for good."""
+        f, got = self.network(("quince", {}))
+        rings.write_plan(f, got)
+        f, _again = self.planned(f.path)
+        servers = {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)}
+        blocks, words = rings.without(f, f.hosts["quince"], servers)
+        self.assertEqual(blocks, {"papaya": {"ssh": True}, "sorbet": {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
+        self.assertEqual(len(words), 1)
+        self.assertIn("papaya was unlocked by quince: it waits for its LUKS password", words[0])
+        self.assertEqual(rings.without(f, f.hosts["sorbet"], servers), ({}, []))        # (it runs none)
+        # two must answer and one is left: the owner decides, nothing is loosened by itself
+        with open(f.path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["hosts"]["sorbet"]["unlock"]["threshold"] = 2
+        raw["hosts"]["papaya"]["unlock"] = {"rings": ["home2"], "switch": "house", "ssh": True}
+        write(f.path, yaml.safe_dump(raw))
+        f = config.Fleet.load(f.path)
+        blocks, words = rings.without(f, f.hosts["quince"], {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)})
+        self.assertEqual(blocks, {})
+        self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "switched by a Tang server on quince" in words[0]), (2, True, True))
+
     def test_its_row(self):
         m = lambda name, **kw: dict({"name": name, "way": "by a person", "line": "Unlocked by you", "rings": []}, **kw)      # noqa: E731
         head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Automated unlocking"]   # noqa: E731

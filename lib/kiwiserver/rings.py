@@ -199,6 +199,43 @@ def write_plan(fleet, got):
     return sorted(set(got["new"].values()))
 
 
+def without(fleet, server, servers):
+    """`server` leaves the network, and its Tang servers with it: ({machine: its new `unlock`, or None where nothing of it is left},
+    [what a person has to know]). A Tang server that nobody runs unlocks nothing, and no disk could be bound any more while it
+    is named. Where fewer are left than must answer (unlock.threshold), that is the owner's to decide: said, not changed."""
+    import yaml
+    raw = yaml.safe_load(util.read_text(fleet.path)).get("hosts") or {}
+    gone = [r for r, (s, _p) in servers.items() if s is server]
+    out, words = {}, []
+    for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
+        block = dict((raw.get(h.name) or {}).get("unlock") or {})
+        if h is server or not gone:
+            continue
+        names, need = [str(r) for r in block.get("rings") or []], int(block.get("threshold") or 1)
+        left = [r for r in names if r not in gone]
+        if left != names and left and len(left) < need:
+            words.append("%s needs %d Tang servers at boot, and %s ran one of them: give it another one before its next reboot (NBDE in its "
+                         "settings)" % (h.name, need, server.name))
+        elif left != names:
+            via = {r: v for r, v in (block.get("via") or {}).items() if r not in gone}
+            for key, value in (("via", via), ("rings", left)):
+                if value:
+                    block[key] = value
+                else:
+                    block.pop(key, None)
+            if not left:
+                block.pop("threshold", None)
+                words.append("%s was unlocked by %s: it waits for its LUKS password at boot from now on. Apply takes the old binding off "
+                             "its disk" % (h.name, server.name))
+            out[h.name] = block or None
+        for key, what in (("switch", "its automated unlocking is switched by a Tang server on %s"),
+                          ("control", "its secret store opens with a Tang server on %s")):
+            value = block.get(key)
+            if any(str(r) in gone for r in (value if isinstance(value, list) else [value] if value else [])):
+                words.append("%s: %s: choose another one (NBDE in its settings)" % (h.name, what % server.name))
+    return out, words
+
+
 def users(fleet, ring):
     """The machines whose own ring this is (own)."""
     return sorted(h.name for h in fleet.hosts.values() if own(fleet, h) == ring)

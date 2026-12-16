@@ -88,12 +88,12 @@ def page_actions(name, card):
         hidden = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', inner))
         hidden.pop("csrf")
         a = {"label": label, "job": dict({"action": hidden.pop("action"), "hosts": [hidden.pop("host")]},
-                                         **({"only": True} if hidden.pop("only", "") else {}))}
+                                         **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {})))}
         assert not hidden, hidden
         asked = re.search(r"confirm\('([^']*)'\)", tag)
         if asked:
             a["confirm"] = html.unescape(asked.group(1))
-        if 'name="at"' in inner:
+        if 'name="at"' in inner and "at" not in a["job"]:        # (a field a person fills, not one the card knows)
             a["needs"] = ["at"]
         out[label] = a
     return out
@@ -324,6 +324,22 @@ class TestSteps(WebBase):
                     self.assertEqual(started[0], started[1], (name, a["label"]))
                     tried += 1
         self.assertEqual(tried, 8)            # fig, vps, plain, mango, lime, pear's two, and the master's in the first
+
+    def test_a_starter_machine_whose_adoption_failed(self):
+        """The lab, 16 Dec 2026: it installed its first system update just then, and its card said to make a USB stick for it."""
+        self.login()
+        hosts = [dict(h, address="192.168.2.44/24") if h["name"] == "plain" else h for h in LATER["hosts"]]
+        tasks = [{"id": "3", "action": "adopt", "hosts": ["plain"], "state": "failed"}, {"id": "2", "action": "build", "hosts": ["plain"], "state": "ok"},
+                 {"id": "1", "action": "adopt", "hosts": ["sorbet"], "state": "failed"}]
+        with mock.patch.object(self.c, "jobs", lambda n=20: tasks):
+            self.assertEqual(self.c.not_taken_in(), {"plain", "sorbet"})
+            steps, _order, home = self.steps(dict(LATER, hosts=hosts))
+        self.assertEqual((steps["plain"]["title"], steps["plain"]["actions"]), ("It is not adopted yet: the last try failed.", [
+            {"label": "Adopt it again", "job": {"action": "adopt", "hosts": ["plain"], "at": "192.168.2.44"}}]))
+        self.assertNotIn("sorbet", steps)                   # (set up since: nothing is said)
+        self.same_as_the_page(steps, home)
+        with mock.patch.object(self.c, "jobs", lambda n=20: [dict(tasks[0], state="ok")] + tasks):
+            self.assertEqual(self.c.not_taken_in(), {"sorbet"})         # it worked the second time
 
     def test_the_docs_name_the_route(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "control.md"), encoding="utf-8") as fh:

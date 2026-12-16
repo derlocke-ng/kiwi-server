@@ -1637,9 +1637,13 @@ def cmd_remove(args):
             util.warn("%s still lists %s as a backup client (backup-server.clients)" % (x.name, h.hostname))
         if any(h.hostname in str(u) for u in (raw.get("backup") or {}).get("servers") or []):
             util.warn("%s still sends its backups to %s (backup.servers): its snapshots are on one backup server less from now on" % (x.name, name))
-        via = (x.cfg.get("unlock") or {})
-        if name in str(via.get("via") or "") or any(name == str(r.get("host")) for r in (via.get("rings") or []) if isinstance(r, dict)):
-            util.warn("%s unlocks its disk with the help of %s: give it another Tang server before its next reboot" % (x.name, name))
+    from . import rings as ringsmod
+    try:            # its Tang servers go with it: out of the other machines' unlocking too
+        unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:
+        unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
+    for x in words:
+        util.warn(x)
     # its place on the VPN
     if not is_master(h):
         master = None
@@ -1721,6 +1725,16 @@ def cmd_remove(args):
     except OSError:
         pass
     setupmod.remove_host(fleet.path, name)
+    if unlocks:
+        text = util.read_text(fleet.path)
+        for other, block in sorted(unlocks.items()):
+            where = ("hosts", other, "unlock")
+            text = (fleettext.put(text, where, block) if block else fleettext.drop(text, where)) or text
+        util.write_text(fleet.path, text, 0o600)
+        left = sorted(n for n, b in unlocks.items() if (b or {}).get("rings"))
+        if left:
+            util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
+                ", ".join(left), name, "it" if len(left) == 1 else "them"))
     util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
 
 

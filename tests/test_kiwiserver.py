@@ -18613,7 +18613,7 @@ class TestWeb(WebBase):
                                  r'^attachment; filename="(pruefunterlagen|audit-documents)-\d{4}-\d{2}-\d{2}-%s\.zip"$' % lang)
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
                     texts = {n: z.read(n).decode() for n in z.namelist()}
-                self.assertEqual(len(texts), 7)
+                self.assertEqual(len(texts), 8)
                 for name, text in texts.items():
                     self.assertIn(draft, text, name)
                     self.assertNotIn("S" * 32, text, name)              # the store's seed

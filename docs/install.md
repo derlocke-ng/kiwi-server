@@ -27,6 +27,19 @@ git clone https://github.com/derlocke-ng/kiwi-server.git && cd kiwi-server
 kiwi-server doctor              # python, pyyaml, build tools, container runtime
 ```
 
+## As a Flatpak
+
+**Status: built and checked for every change, not published yet.** `packaging/flatpak/` holds the manifest. To build and install it yourself,
+you need `flatpak-builder`, the Flathub remote and about 3 GB for GNOME's SDK:
+
+```bash
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
+```
+
+It holds the app and the command, with everything both need but the programs that make install media (butane, coreos-installer, xorriso, or
+podman with the build tools). Make install media on your network's control page instead. The Flatpak may read and write your home folder, where
+your networks lie, and use your SSH agent and the keyring. The open secret store stays in the sandbox's memory and is gone when the app ends.
+
 ## What it needs
 
 - `python3` with PyYAML and Jinja2 (`pip install --user jinja2` if the OS

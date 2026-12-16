@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>eu.kiwinetwork.KiwiServer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Kiwi Server</name>
+  <summary>Run your own servers as one private network</summary>
+  <developer id="eu.kiwinetwork"><name>Kiwi Network</name></developer>
+  <description>
+    <p>Kiwi Server sets up and runs a private network of your own machines: a rented server as its VPN, machines at home with your apps, and your phones and computers as its devices.</p>
+    <ul>
+      <li>Nextcloud, Immich, Vaultwarden, Pi-hole and more, each on the machine you choose</li>
+      <li>Encrypted disks that unlock at boot without you, and backups on more than one machine</li>
+      <li>Updates, status and recovery in one place</li>
+    </ul>
+    <p>In the Flatpak, make install media on your network's control page: the programs for it are not in the sandbox.</p>
+  </description>
+  <launchable type="desktop-id">eu.kiwinetwork.KiwiServer.desktop</launchable>
+  <url type="homepage">https://kiwi-network.eu</url>
+  <url type="bugtracker">https://github.com/derlocke-ng/kiwi-server/issues</url>
+  <url type="vcs-browser">https://github.com/derlocke-ng/kiwi-server</url>
+  <content_rating type="oars-1.1"/>
+  <supports><control>pointing</control><control>keyboard</control></supports>
+</component>

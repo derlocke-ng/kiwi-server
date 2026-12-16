@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet. Install media are made on the
+  control page there.
 - **NBDE: *Set up* for networks that exist.** Where machines wait for their LUKS password at boot and a Tang server at home could unlock
   them, NBDE says which ones and sets it up with one button, as new networks have it since 2.373.0 (`kiwi-server unlock FLEET --tang`).
 - **A removed machine's Tang servers go with it.** The machines it unlocked kept naming it ("Unlocked by nobody"), and no disk could be

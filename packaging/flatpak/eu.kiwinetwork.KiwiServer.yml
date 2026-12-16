@@ -1,0 +1,58 @@
+# Kiwi Server as a Flatpak: the app and the kiwi-server command (docs/install.md, "As a Flatpak").
+#   flatpak-builder --user --install --force-clean build packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
+id: eu.kiwinetwork.KiwiServer
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
+command: kiwi-server-gui
+finish-args:
+  - --share=network            # SSH to your machines, the control node's page, the hosting provider
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=ssh-auth          # the keys in your SSH agent
+  - --talk-name=org.freedesktop.secrets     # the key of the secret store lies in the keyring
+  # a network's folder is where you put it (~/kiwi), and SSH reads ~/.ssh. The open secret store is not there: it is in the
+  # sandbox's own /run, in memory, and gone when the app ends
+  - --filesystem=home
+modules:
+  - name: pyyaml
+    buildsystem: simple
+    build-commands:
+      # pure Python (its C part is only faster)
+      - install -d /app/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages
+      - cp -r lib/yaml /app/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages/
+      - install -Dm644 LICENSE /app/share/licenses/pyyaml/LICENSE
+    sources:
+      - type: archive
+        url: https://files.pythonhosted.org/packages/e8/84/61687654a726c5a28b92f74c70745ee9bf769167e0222135399fe183abbe/pyyaml-6.0.5.tar.gz
+        sha256: 0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4
+  - name: age
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 -t /app/bin age age-keygen
+      - install -Dm644 LICENSE /app/share/licenses/age/LICENSE
+    sources:
+      - type: archive
+        only-arches: [x86_64]
+        url: https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+        sha256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+      - type: archive
+        only-arches: [aarch64]
+        url: https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-arm64.tar.gz
+        sha256: 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+  - name: kiwi-server
+    buildsystem: simple
+    build-commands:
+      - KIWI_SCOPE=user KIWI_PREFIX=/app XDG_DATA_HOME=/app/share KIWI_GUI=1 ./install.sh install
+      - install -Dm644 packaging/flatpak/eu.kiwinetwork.KiwiServer.metainfo.xml /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/kiwi-server/LICENSE
+      # what it is for, asked in the sandbox it is built for: the command, the store's age, the app's libraries
+      - python3 -c 'import yaml, jinja2, gi; gi.require_version("Adw", "1"); from gi.repository import Adw'
+      - PATH=/app/bin:$PATH kiwi-server version
+      - /app/bin/age --version
+    sources:
+      - type: dir
+        path: ../..
+        skip: [.git, tests, docs, .flatpak-builder, build]

@@ -8180,6 +8180,12 @@ class TestJoinOverVpn(Base):
                 made.append(name)
                 return {"id": "c1", "name": name}
 
+            def clients(self):
+                return [{"id": "c0", "address": "10.9.2.2"}]
+
+            def set_address(self, cid, address):
+                made.append(address)
+
             def configuration(self, cid):
                 return TestJoinOverVpn.WG
 
@@ -8190,6 +8196,20 @@ class TestJoinOverVpn(Base):
             text = joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x")
             self.assertEqual(joinmod.make(f, f.hosts["gate"], "pw", "10.9.0.0/16", h, api="http://x"), text)
             self.assertEqual(made, ["join-nashi"])                         # once
+            # where the network has a group that reaches nothing, it is in that one (16 Dec 2026: in none, it reached everything)
+            made.clear()
+            os.remove(joinmod.path(f, h))
+            gate = f.hosts["gate"]
+            gate.module_settings = dict(gate.module_settings or {}, **{"vpn-server": {"groups": {
+                "devices": {"subnet": "10.9.3.0/24", "reach": ["all"]}, "open": {"subnet": "10.9.4.0/24"},
+                "pentest": {"subnet": "10.9.2.0/24", "reach": [], "peers": False}}}})
+            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(made, ["join-nashi"])                         # no control node: a controller applies it, which a closed group does not answer
+            made.clear()
+            os.remove(joinmod.path(f, h))
+            f.hosts["nashi"].modules = list(h.modules or []) + ["control"]
+            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(made, ["join-nashi", "10.9.2.3"])
             self.assertEqual(joinmod.joined_at(f, h), "10.9.0.77")
             joinmod.drop(f, f.hosts["gate"], "pw", h, api="http://x")
         self.assertEqual(gone, ["c1"])

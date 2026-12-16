@@ -3,7 +3,7 @@
 Behind someone else's router nothing at home reaches a freshly installed machine, so its first
 apply cannot come over SSH from home. With `install: { over_vpn: true }` its install media carry
 a WireGuard config for a one-time join peer on the master (its own key and address, not the
-machine's VPN identity): the bare system comes up on the mesh with it, the control node or
+machine's VPN identity; in a group that reaches nothing): the bare system comes up on the mesh with it, the control node or
 kiwi-server applies it there, and once the machine answers at its own mesh address the join
 tunnel goes and the peer is removed from the master. A stick lost after that opens nothing.
 
@@ -15,7 +15,7 @@ import ipaddress
 import os
 import re
 
-from . import remote, util, wgeasy, wgplain
+from . import machineagent, remote, util, wgeasy, wgplain
 from .util import KiwiError
 
 TABLE = 4242
@@ -66,15 +66,33 @@ def tunnel_config(text, mesh):
     return "# kiwi-server: a one-time way onto the VPN for the first apply (install.over_vpn)\n" + "\n".join(out) + "\n"
 
 
+def closed_group(groups):
+    """The subnet of a group that reaches nothing (a new network's `pentest`), or "". A join peer needs nothing: the control
+    node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules 0.189.0).
+    In no group it would reach everything, with a stick lost in the post too."""
+    for _name, g in sorted((groups or {}).items()):
+        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin"):
+            return str(g["subnet"])
+    return ""
+
+
 def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
-    """The join peer on the master (made once) and its config in the fleet's secrets. Its text."""
+    """The join peer on the master (made once, in a group that reaches nothing where the network has one) and its config in
+    the fleet's secrets. Its text."""
     dest = path(fleet, host)
     if os.path.isfile(dest):
         return util.read_text(dest)
 
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
-        c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
+        c = c_api.client(peer_name(host))
+        if c is None:
+            c = c_api.create(peer_name(host))
+            # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
+            closed = closed_group(((getattr(master, "module_settings", None) or {}).get("vpn-server") or {}).get("groups")) \
+                if machineagent.control_host(fleet) is not None else ""
+            if closed:
+                c_api.set_address(c["id"], wgeasy.next_address(closed, [x.get("address") for x in c_api.clients()]))
         return c_api.configuration(c["id"])
     if api or wgplain.plain(master):
         raw = create(api)

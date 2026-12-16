@@ -19,7 +19,9 @@ The computer's disk is erased.
 1. On the [control page](control.md), press **+**, choose **PC or laptop**, then **Managed desktop**. Give it a name and a group. The group
    decides what it reaches: [Who may open what](network.md#who-may-open-what).
 2. Open its **Settings**. Choose the operating system, the keyboard layout, and **Network-managed LUKS password**. At *Disk*, tick a Tang
-   server at the computer's site: the disk then unlocks by itself at every start.
+   server at the computer's site: the disk then unlocks by itself at every start. Will it start at a person's home, with no machine of yours
+   near it? Then switch on **Install over VPN**. Its install media then carry a one-time VPN key, so keep the stick safe until it is used:
+   until then the key reaches what the desktop's group reaches.
 3. Press **Make install media…** on its page, then **Download**, and write the file to a USB stick.
 4. Start the computer from the stick. It installs without a question and switches itself off.
 5. Take the stick out and switch the computer on. It joins the network by itself, within two weeks after the media were made.
@@ -53,6 +55,7 @@ touched either way.
 ## Limits
 
 - The network's accounts are for desktops with Fedora Silverblue, Bluefin or Phoenix Desktop. Windows and macOS are not managed.
-- At its first start the computer has to reach the control node: at a site of yours, not at a person's home.
+- At its first start the computer has to reach the control node. At a site of yours it does. For a person's home, switch on
+  **Install over VPN** in its settings before you make its install media.
 - When the connection is lost while the login screen is up, the first try may be refused. The second one works.
 - Firefox gets the network's certificates. Other browsers from Flathub have lists of their own and may warn.

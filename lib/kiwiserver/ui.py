@@ -1925,6 +1925,9 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
+    if f.get("trust") == "none":
+        rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
+                        info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))
     rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
@@ -1985,6 +1988,9 @@ def desktop_settings(v):
         field("Network-managed LUKS password", "disk_key", "switch", inst.get("disk_key") == "network",
               sub="The Tang servers unlock the disk",
               info="Off: its person sets the LUKS password at the install."),
+        field("Install over VPN", "over_vpn", "switch", bool(inst.get("over_vpn")), sub="For a place without a machine of yours",
+              info="Its install media carry a one-time VPN key. It reaches what the desktop's VPN group reaches, and is deleted once the desktop has "
+                   "enrolled, or after 14 days."),
         field("Static IP address", "address", "entry", net.get("address", ""), hint="empty: from DHCP"),
         field("Default gateway", "gateway", "entry", net.get("gateway", "")),
         field("DNS servers", "dns", "entry", ", ".join(net.get("dns") or []), hint="empty: from DHCP"),
@@ -2024,6 +2030,8 @@ def desktop_changes(block, inst, typed, network_rings=()):
         key = "network" if "disk_key" in typed else "own"
         if key != inst.get("disk_key"):
             install["disk_key"] = key
+        if ("over_vpn" in typed) != bool(inst.get("over_vpn")):
+            install["over_vpn"] = "over_vpn" in typed
         net = inst.get("network") if isinstance(inst.get("network"), dict) else {}
         address, gateway, dns = (str(typed.get(k) or "").strip() for k in ("address", "gateway", "dns"))
         if (address, gateway, dns) != (net.get("address", ""), net.get("gateway", ""), ", ".join(net.get("dns") or [])):

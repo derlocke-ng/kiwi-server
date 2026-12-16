@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Install over VPN for desktops**: for a person who works from home, where no machine of the network stands. The install media carry a
+  one-time VPN key in the desktop's own VPN group. It is deleted once the desktop has its own connection, or after 14 days.
+- **A machine's one-time VPN key reaches nothing.** It was in no group, so until the machine's first apply it reached everything on the VPN,
+  and with it whoever found the stick. Now it is in the group that reaches nothing; only the control node gets through to it
+  (kiwi-modules 0.189.0).
+- **A desktop whose system has no place for the network's CA says so** on its page and in its journal. It was passed over without a word.
+- **Kiwi Server's sync messages name its buttons**, not commands to type.
+
 ## 2.379.0 — Apps and Restart for managed desktops, example setups for organisations
 
 More for managed desktops, and shorter docs for organisations.

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
-         "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media",
+         "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
          "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old snapshots",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
@@ -36,14 +36,14 @@ FAILED = {"update": "Update failed", "self-update": "Control node update failed"
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
           "switch": "Switchover failed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
           "rotate-ring": "Tang key rotation failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
-          "build": "Install media failed", "desk-build": "Install media failed", "firmware": "Firmware update failed",
+          "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",
-        "boot-keys": "Writing the boot systems' SSH keys", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
+        "boot-keys": "Writing the boot systems' SSH keys", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "desk-joined": "Removing the one-time VPN key of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
         "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server",

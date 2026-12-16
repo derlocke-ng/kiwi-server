@@ -216,6 +216,12 @@ class TestMachineTable(unittest.TestCase):
                                                 "n": {"node": {"tang": {"rings": {"old": "7502"}}}}, "x": None}}), ["away", "home"])
         # the tang module without rings written serves its own default ring, as the app's ring picker says
         self.assertEqual(mt.ring_holders({"hosts": {"b": {"node": {"modules": ["vpn-client", "tang"]}}}}), {"infra": "b"})
+        # installed over the VPN: yes or no, said either way, and gone when it is off
+        self.assertEqual(mt.desk_install({}, over_vpn="yes"), {"install": {"over_vpn": True}})
+        self.assertEqual(mt.desk_install({"install": {"over_vpn": True}}, over_vpn=False), {})
+        self.assertIs(mt.install_of({})["over_vpn"], False)
+        with self.assertRaisesRegex(KiwiError, "yes or no"):
+            mt.desk_install({}, over_vpn="maybe")
         # one that a desktop's boot cannot reach: said where it is ticked (the managed desktop's test drive, 16 Dec 2026)
         self.assertEqual(mt.ring_gaps({"hosts": {
             "a": {"network": {"address": "192.168.1.4/24"}, "node": {"modules": ["tang"], "tang": {"rings": {"home": "7500"}}}},

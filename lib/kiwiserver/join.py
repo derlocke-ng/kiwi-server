@@ -3,7 +3,7 @@
 Behind someone else's router nothing at home reaches a freshly installed machine, so its first
 apply cannot come over SSH from home. With `install: { over_vpn: true }` its install media carry
 a WireGuard config for a one-time join peer on the master (its own key and address, not the
-machine's VPN identity): the bare system comes up on the mesh with it, the control node or
+machine's VPN identity; in a group that reaches nothing): the bare system comes up on the mesh with it, the control node or
 kiwi-server applies it there, and once the machine answers at its own mesh address the join
 tunnel goes and the peer is removed from the master. A stick lost after that opens nothing.
 
@@ -14,8 +14,10 @@ apply's session must not follow it.
 import ipaddress
 import os
 import re
+import time
+import types
 
-from . import remote, util, wgeasy, wgplain
+from . import machineagent, remote, util, wgeasy, wgplain
 from .util import KiwiError
 
 TABLE = 4242
@@ -66,23 +68,53 @@ def tunnel_config(text, mesh):
     return "# kiwi-server: a one-time way onto the VPN for the first apply (install.over_vpn)\n" + "\n".join(out) + "\n"
 
 
-def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
-    """The join peer on the master (made once) and its config in the fleet's secrets. Its text."""
-    dest = path(fleet, host)
-    if os.path.isfile(dest):
-        return util.read_text(dest)
+def closed_group(groups):
+    """The subnet of a group that reaches nothing (a new network's `pentest`), or "". A join peer needs nothing: the control
+    node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules 0.189.0).
+    In no group it would reach everything, with a stick lost in the post too."""
+    for _name, g in sorted((groups or {}).items()):
+        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin"):
+            return str(g["subnet"])
+    return ""
 
+
+def _within(address_, subnet):
+    try:
+        return ipaddress.ip_address(str(address_ or "").split("/")[0]) in ipaddress.ip_network(str(subnet), strict=False)
+    except ValueError:
+        return False
+
+
+def _groups(master):
+    return ((getattr(master, "module_settings", None) or {}).get("vpn-server") or {}).get("groups") or {}
+
+
+def _peer(fleet, master, wg_password, host, subnet, ssh, api):
+    """The join peer made on the master, with an address in `subnet` ("": the master's own choice): its WireGuard config."""
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
         c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
+        # (also one that an attempt before left without its address: outside every group it would reach everything)
+        if subnet and not _within(c.get("address"), subnet):
+            c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()]))
         return c_api.configuration(c["id"])
     if api or wgplain.plain(master):
         raw = create(api)
         if wgplain.plain(master):
             wgplain.push_all(fleet, master, ssh)
-    else:
-        with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
-            raw = create(url)
+        return raw
+    with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
+        return create(url)
+
+
+def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
+    """The join peer on the master (made once, in a group that reaches nothing where the network has one) and its config in
+    the fleet's secrets. Its text."""
+    dest = path(fleet, host)
+    if os.path.isfile(dest):
+        return util.read_text(dest)
+    # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
+    raw = _peer(fleet, master, wg_password, host, closed_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
     text = tunnel_config(raw, mesh)
     if not address(text):
         raise KiwiError("%s: its one-time WireGuard config has no address" % host.name)
@@ -90,6 +122,68 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
     util.say("%s: a one-time VPN key for its first apply (%s at %s); its install media carry it "
              "until then" % (host.name, peer_name(host), address(text)))
     return text
+
+
+# ---- a desktop at a place where nothing of the network stands (`install.over_vpn` in its block; 17 Dec 2026)
+# Its first start has to reach the control node, and then its agent brings its own VPN connection. Until then a one-time peer does,
+# in the desktop's own VPN group, as a NetworkManager connection that leads to the control node and nowhere else. Whoever finds the
+# media can use the key otherwise: it reaches what that group reaches, so a desktop in no group gets none, and the key ends with the
+# enrolment code (DESK_DAYS) when nobody has used it.
+DESK = "kiwi-join"
+DESK_DAYS = 14
+
+
+def desk_made(text):
+    """When a desktop's join peer was made (its config's first line), or 0."""
+    m = re.match(r"# made ([0-9]+)$", str(text or "").split("\n", 1)[0])
+    return int(m.group(1)) if m else 0
+
+
+def desk(name):
+    """A desktop as the functions here take a machine: its peer is join-NAME, its config secrets/join/NAME.desktop.conf."""
+    return types.SimpleNamespace(name=name, hostname=name + ".desktop")
+
+
+def group_subnet(groups, address_):
+    """The subnet of the group an address is in, or ""."""
+    return next((str(g["subnet"]) for g in (groups or {}).values() if isinstance(g, dict) and g.get("subnet")
+                 and _within(address_, g["subnet"])), "")
+
+
+def make_desk(fleet, master, wg_password, name, control_ip, ssh=None, api=None):
+    """A desktop's join peer (made once) as NetworkManager's keyfile, for its install media."""
+    own = fleet.resolve_path("secrets/devices/%s.conf" % name)
+    if not os.path.isfile(own):
+        raise KiwiError("%s has no place on the VPN: add it with the VPN on, or switch Install over VPN off" % name)
+    if not control_ip:
+        raise KiwiError("the control node has no VPN address: a desktop can only be installed over the VPN when it has one")
+    subnet = group_subnet(_groups(master), address(util.read_text(own)))
+    if not subnet:
+        raise KiwiError("%s is in no VPN group, so the one-time key on its install media would open the whole network: give it a "
+                        "group first" % name)
+    host = desk(name)
+    dest = path(fleet, host)
+    if os.path.isfile(dest):            # media made again: the key lives as long as the new enrolment code
+        raw = re.sub(r"\A# made [0-9]+\n", "", util.read_text(dest))
+        util.write_text(dest, "# made %d\n%s" % (time.time(), raw), 0o600)
+    else:
+        util.write_text(dest, "# made %d\n%s" % (time.time(), _peer(fleet, master, wg_password, host, subnet, ssh, api)), 0o600)
+        util.say("%s: a one-time VPN key for its first start (%s); its install media carry it until then" % (name, peer_name(host)))
+    return keyfile(util.read_text(dest), control_ip)
+
+
+def keyfile(text, control_ip):
+    """A WireGuard config as a NetworkManager connection that carries nothing but the way to the control node."""
+    got = {k.lower(): v for k, v in re.findall(r"^\s*(PrivateKey|Address|PublicKey|PresharedKey|Endpoint)\s*=\s*(\S+)", str(text or ""), re.M)}
+    missing = [k for k in ("privatekey", "address", "publickey", "endpoint") if not got.get(k)]
+    if missing:
+        raise KiwiError("the one-time WireGuard config has no %s" % ", ".join(missing))
+    psk = "preshared-key=%s\npreshared-key-flags=0\n" % got["presharedkey"] if got.get("presharedkey") else ""
+    return ("[connection]\nid=%(id)s\ntype=wireguard\ninterface-name=%(id)s\nautoconnect=true\n\n[wireguard]\nprivate-key=%(key)s\nmtu=1280\n\n"
+            "[wireguard-peer.%(peer)s]\nendpoint=%(endpoint)s\n%(psk)spersistent-keepalive=25\nallowed-ips=%(to)s/32;\n\n"
+            "[ipv4]\nmethod=manual\naddress1=%(address)s/32\nnever-default=true\n\n[ipv6]\nmethod=disabled\n"
+            % {"id": DESK, "key": got["privatekey"], "peer": got["publickey"], "endpoint": got["endpoint"], "psk": psk,
+               "to": ipaddress.ip_address(str(control_ip)), "address": got["address"].split("/")[0].rstrip(",")})
 
 
 def drop(fleet, master, wg_password, host, ssh=None, api=None):

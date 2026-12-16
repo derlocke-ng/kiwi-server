@@ -759,6 +759,19 @@ def control_lan(fleet, where):
         return ""
 
 
+def control_vpn(fleet, where):
+    """"NAME:443:ADDRESS" with the control node's VPN address, for a desktop that is installed over the VPN; "" without one."""
+    import ipaddress
+    import urllib.parse
+    from . import remote
+    c = control_host(fleet)
+    name = urllib.parse.urlsplit(where or "").hostname or ""
+    try:
+        return "%s:443:%s" % (name, ipaddress.ip_address(str(remote._mesh_address(c) or "").split("/")[0])) if c is not None and name else ""
+    except ValueError:
+        return ""
+
+
 def lan_at(fleet, host, where):
     """A second way to the control node for this machine's agent: "NAME:443:ADDRESS", the control node's static LAN
     address, where the machine stands on that LAN (its own static address in the same network, or the same site

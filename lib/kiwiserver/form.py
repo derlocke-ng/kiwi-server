@@ -969,7 +969,7 @@ def _at(block, path):
 
 
 # a desktop's install settings as PUT /api/desktops/NAME/install takes them (machtable.desk_install)
-DESK_INSTALL = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key")
+DESK_INSTALL = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "network", "wifi", "admin_key", "over_vpn")
 
 
 def _desktop_bodies(name, a, b):

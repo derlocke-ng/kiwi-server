@@ -15,7 +15,14 @@
 {% set tor_port = '9050' if tor_port and not tor_port.isdigit() else tor_port %}
 {% set dns_cfg = module_config.get('dns') or {} %}
 {% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
+{# the control node by its page's name: it may be answered from every group, also from one that reaches nothing (a machine's one-time
+   way onto the VPN for its first apply: the control node comes to it over SSH). Only answers: nothing can be opened to it by this #}
+{% set control_ips = [] %}
+{% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = control_ips.append(ip) %}{% endfor %}
 {% set rules %}
+{% for ip in control_ips | unique %}
+-A KIWI_GROUPS_FWD -d {{ ip }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+{% endfor %}
 {% for gname, g in all_groups.items() %}
 {% set subnet = g.get('subnet') %}
 {% set reach = g.get('reach', ['all']) or [] %}

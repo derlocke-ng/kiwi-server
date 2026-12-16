@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.369.0 — no settings lost after an update, Compliance one law at a time
 
 - **No change of the network's settings is lost any more when the control node's machine restarts.** Since 2.342.0 the open secret
   store outlives an update of the control page. The page that came after it did not know the network's file: what was

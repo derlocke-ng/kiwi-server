@@ -9836,7 +9836,8 @@ def build_on_node(args):
     fleet, _roles, _ms = load(args)
     if os.environ.get("KIWI_CONTROL_HOST") or not controlsync.remote_of(fleet.dir):
         if asked:
-            raise KiwiError("this network's control node is not known here: kiwi-server control join")
+            raise util.Worded("this network's control node is not known here: kiwi-server control join",
+                              "this computer has not joined the network's control node: Join as controller")
         return False
     hosts = fleet.select(args.hosts)
     folder = media_dir_for(args, fleet)

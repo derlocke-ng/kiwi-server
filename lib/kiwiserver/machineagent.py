@@ -742,6 +742,23 @@ def fresh_report_at(folder, name, now=None):
         return None
 
 
+def control_lan(fleet, where):
+    """"NAME:443:ADDRESS" for a computer whose place nobody knows (a desktop): the control page's name at the control
+    node's static LAN address; "" without one. On another LAN that address may be someone else's: the certificate does
+    not fit there, and nothing is said to it."""
+    import ipaddress
+    import urllib.parse
+    c = control_host(fleet)
+    net = ((c.cfg.get("network") or {}) if c is not None else {})
+    name = urllib.parse.urlsplit(where or "").hostname or ""
+    if net.get("dhcp", True) or not net.get("address") or not name:
+        return ""
+    try:
+        return "%s:443:%s" % (name, ipaddress.ip_interface(str(net["address"])).ip)
+    except ValueError:
+        return ""
+
+
 def lan_at(fleet, host, where):
     """A second way to the control node for this machine's agent: "NAME:443:ADDRESS", the control node's static LAN
     address, where the machine stands on that LAN (its own static address in the same network, or the same site

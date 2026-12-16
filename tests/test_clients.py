@@ -72,7 +72,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
             w("bin/" + name, "#!/bin/bash\n" + body % {"t": self.t}, 0o755)
         self.w("bin/lsblk", "exit 0\n", 0o755)          # no disk of this computer is ever looked at
         # every path of the system the script touches lies in the test's folder
-        self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION})
+        self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
                        .replace("/usr/local/share/ca-certificates", self.t + "/no-certificates")
@@ -84,6 +84,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/polkit-1", self.t + "/sys/polkit-1")
                        .replace("/etc/dconf", self.t + "/sys/dconf")
                        .replace("/etc/kiwi-killswitch", self.t + "/sys/kiwi-killswitch")
+                       .replace("/app/etc/firefox", "/app-firefox")
+                       .replace("/var/lib/flatpak", self.t + "/sys/flatpak")
+                       .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
@@ -127,6 +130,25 @@ class TestClientProfileAndOrders(unittest.TestCase):
         os.remove(os.path.join(self.t, "trust"))
         self.run_agent()
         self.assertEqual((self.read("nm"), self.read("trust")), ("", ""))
+
+    def test_firefox_trusts_the_networks_ca(self):
+        """Firefox has a list of authorities of its own: on a managed desktop every service of the network was "Not
+        secure" in it (16 Dec 2026). A Flatpak's reads its policies from its systemconfig folder."""
+        import hashlib
+        import json
+        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        self.w("bin/flatpak", "#!/bin/bash\nexit 0\n", 0o755)
+        self.run_agent()
+        there = "sys/flatpak/extension/org.mozilla.firefox.systemconfig/%s/stable/policies/" % os.uname().machine
+        self.assertEqual(json.loads(self.read(there + "policies.json")),
+                         {"policies": {"Certificates": {"Install": ["/app-firefox/policies/kiwi-home.pem"]}}})
+        self.assertEqual(self.read(there + "kiwi-home.pem").strip(), self.ca)
+        # policies that someone else wrote stay as they are, and it is said once
+        self.w(there + "policies.json", '{"policies": {"DisableTelemetry": true}}\n')
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_agent()
+        self.assertIn("DisableTelemetry", self.read(there + "policies.json"))
+        self.assertIn("policies of its own", self.read("logged"))
 
     def test_a_newer_agent_installs_itself_when_its_profile_says_so(self):
         import hashlib
@@ -417,6 +439,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("bin/visudo", "exit 0\n", 0o755)
         self.w("bin/semodule", 'echo "semodule $*" >> %(t)s/said\ncase $1 in -l) cat %(t)s/modules 2>/dev/null ;;'
                ' -i) cp "$2" %(t)s/cil; basename "$2" .cil >> %(t)s/modules ;; esac\n' % {"t": self.t}, 0o755)
+        self.w("modules", "kiwi-kanidm\n")
         self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
         self.w("bin/authselect", (
             'echo "authselect $*" >> %(t)s/said\n'
@@ -462,7 +485,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertRegex(auth, r"account +required +pam_deny\.so")
         self.assertNotIn("pam_permit", auth)
         # SELinux: logins may reach Kanidm's client (its socket belongs to an unconfined service)
-        self.assertEqual(self.read("cil"), "(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n")
+        # and write to that socket, which has a type of its own: the login screen was refused without it (16 Dec 2026)
+        self.assertEqual(self.read("cil"), clientagent.CIL)
+        self.assertIn("(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n", clientagent.CIL)
+        self.assertIn("(allow nsswitch_domain kanidm_unixd_var_run_t (sock_file (", clientagent.CIL)
+        self.assertIn("semodule -r kiwi-kanidm\n", self.read("said"))         # (an older agent's half rule goes)
         nss = self.read("sys/authselect/custom/kanidm/nsswitch.conf")
         self.assertIn('passwd:     {if "with-tlog":kanidm }files altfiles {if not "with-tlog":kanidm }systemd', nss)
         self.assertNotIn("sss", nss.replace("sudoers:    files sss", ""))   # every line in use asks Kanidm
@@ -711,7 +738,7 @@ class TestClientAgent(unittest.TestCase):
                       " --data-binary) b=${2#@}; shift ;; esac; shift; done\ncp \"$b\" %(t)s/run/sent; printf 200\n" % {"t": self.t}, 0o755)
         w("bin/logger", "#!/bin/bash\necho \"$*\" >> %s/run/logged\n" % self.t, 0o755)
         w("bin/flock", "#!/bin/bash\nexit 0\n", 0o755)
-        self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION})
+        self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client").replace("/var/lib/kiwi-client", self.t + "/state"))
 
     def run_agent(self):
@@ -814,12 +841,16 @@ class TestClientAgent(unittest.TestCase):
     def test_the_install_script_carries_everything_but_the_key(self):
         f = FakeFleet({"pentest-1": {}})
         s = clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")
-        self.assertIn("URL=https://control.papaya.home\nNAME=pentest-1\n", s)
+        self.assertIn("URL=https://control.papaya.home\nNAME=pentest-1\nLAN_AT=\n", s)         # (no control node with a static address here)
+        from types import SimpleNamespace as NS
+        for net, said in (({"address": "192.168.1.30/24", "dhcp": False}, "control.papaya.home:443:192.168.1.30"), ({"dhcp": True}, "")):
+            f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={}, cfg={"network": net})
+            self.assertIn("LAN_AT=%s\n" % said, clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
         self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin
         self.assertIn("key=$(cat)", s)
-        for text in (s, clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": 1}, clientagent.FACTS % {"version": 1}):
+        for text in (s, clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": 1, "cil": clientagent.CIL}, clientagent.FACTS % {"version": 1}):
             r = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
         with self.assertRaisesRegex(KiwiError, "no control node"):

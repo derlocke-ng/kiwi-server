@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 21
+VERSION = 22
 ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
 
 FACTS = r'''
@@ -86,6 +86,18 @@ echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)
 echo "agent %(version)s"
 '''
 
+# SELinux for the network's accounts on a managed desktop (see managed() below)
+CIL = """(type kanidm_unixd_var_run_t)
+(roletype object_r kanidm_unixd_var_run_t)
+(typeattributeset file_type (kanidm_unixd_var_run_t))
+(typeattributeset non_security_file_type (kanidm_unixd_var_run_t))
+(typeattributeset pidfile (kanidm_unixd_var_run_t))
+(filecon "/run/kanidm-unixd(/.*)?" any (system_u object_r kanidm_unixd_var_run_t ((s0) (s0))))
+(allow nsswitch_domain kanidm_unixd_var_run_t (dir (getattr search open)))
+(allow nsswitch_domain kanidm_unixd_var_run_t (sock_file (getattr open read write append)))
+(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))
+"""
+
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this computer's agent (docs/design/clients.md). Every minute it tells the control
 # node how this computer is. Signed with a key of its own, sent over the network's own HTTPS. Away
@@ -97,6 +109,10 @@ d=%(dir)s
 VERSION=%(version)s
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
+# a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS), where the site's DNS does not know the
+# network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22)
+lan_opt=()
+[ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
 luks() { lsblk -rpno NAME,FSTYPE 2>/dev/null | awk '$2 == "crypto_LUKS" {print $1; exit}'; }
 slots() { clevis luks list -d "$1" 2>/dev/null | cut -d: -f1 | sort; }
 if [ "${1:-}" = bind ]; then
@@ -162,6 +178,10 @@ if [ "${1:-}" = leave ]; then
         [ -f "$f" ] || continue
         rm -f "$f"; echo "the network's CA is no longer trusted ($f)"
         update-ca-trust >/dev/null 2>&1 || update-ca-certificates >/dev/null 2>&1
+    done
+    for f in /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/*/stable/policies /etc/firefox/policies; do
+        ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
+        rm -f "$f"/kiwi-*.pem; grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer
@@ -274,11 +294,18 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
         authselect apply-changes >/dev/null 2>"$err" || { say "authselect: $(tail -n 1 "$err" | cut -c1-160)"; return 1; }
         changed=1
     fi
-    # SELinux (Fedora): kanidm-unixd runs unconfined, and logins (sshd, GDM, sudo: nsswitch_domain) may not reach its
-    # socket without a rule, so the network's people were refused at sign-in (lab, 7 Dec 2026). Kanidm brings none
-    if command -v semodule >/dev/null 2>&1 && ! semodule -l 2>/dev/null | grep -qx kiwi-kanidm; then
-        cil=$(mktemp -d) && printf '(allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))\n' > "$cil/kiwi-kanidm.cil" \
-            && semodule -i "$cil/kiwi-kanidm.cil" 2>"$err" && changed=1 || say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"
+    # SELinux (Fedora): what looks up users (sshd, GDM, sudo: nsswitch_domain) may not reach kanidm-unixd's socket without
+    # a rule, and Kanidm brings none. The connection alone (agent 10) let people in by SSH, but the login screen may not
+    # write to a socket with the general label of /run either, and is refused without a word in the log (a managed
+    # desktop's first login, 16 Dec 2026). So the socket has a type of its own, as Fedora's policy does it for SSSD.
+    # phoenix-desktop has this module in its image (build/kiwi-kanidm2.cil: the same text)
+    mods=$(semodule -l 2>/dev/null)
+    if command -v semodule >/dev/null 2>&1 && ! printf '%%s\n' "$mods" | grep -qx kiwi-kanidm2; then
+        cil=$(mktemp -d) && cat > "$cil/kiwi-kanidm2.cil" <<'KIWI_CIL'
+%(cil)sKIWI_CIL
+        if semodule -i "$cil/kiwi-kanidm2.cil" 2>"$err"; then
+            changed=1; printf '%%s\n' "$mods" | grep -qx kiwi-kanidm && semodule -r kiwi-kanidm 2>/dev/null
+        else say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"; fi
         rm -rf "$cil"
     fi
     systemctl enable -q --now kanidm-unixd.service kanidm-unixd-tasks.service 2>/dev/null
@@ -375,6 +402,29 @@ disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS p
         fi
     fi
 }
+browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its own beside the system's
+    # A Flatpak's Firefox reads its policies from the folder of its `systemconfig` extension, /app/etc/firefox for it;
+    # Debian's and Mozilla's own from /etc/firefox. A policies.json that is not ours is left as it is, and said once
+    local ca=$1 way dir in want
+    for way in flatpak system; do
+        if [ "$way" = flatpak ]; then
+            command -v flatpak >/dev/null 2>&1 || continue
+            dir=/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/$(uname -m)/stable; in=/app/etc/firefox
+        else
+            command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || continue
+            dir=/etc/firefox; in=/etc/firefox
+        fi
+        want="{\"policies\": {\"Certificates\": {\"Install\": [\"$in/policies/kiwi-$NETWORK.pem\"]}}}"
+        if [ -s "$dir/policies/policies.json" ] && ! grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$dir/policies/policies.json"; then
+            [ -e "$st/browsers.other" ] || { : > "$st/browsers.other"; say "Firefox has policies of its own here ($dir/policies/policies.json): the network's CA is not added to them"; }
+            continue
+        fi
+        cmp -s "$ca" "$dir/policies/kiwi-$NETWORK.pem" && [ "$(cat "$dir/policies/policies.json" 2>/dev/null)" = "$want" ] && continue
+        mkdir -p "$dir/policies" && install -m 0644 "$ca" "$dir/policies/kiwi-$NETWORK.pem" \
+            && printf '%%s\n' "$want" > "$dir/policies/policies.json" && chmod 0644 "$dir/policies/policies.json" \
+            && say "Firefox trusts the network's CA from its next start ($dir)"
+    done
+}
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
     local p=$1 ca f upd vpn con mode search tmp ks nd
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
@@ -385,6 +435,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         if [ -n "${f:-}" ] && [ "$(cat "$f" 2>/dev/null)" != "$ca" ]; then
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
+        [ -n "${f:-}" ] && [ -s "$f" ] && browsers "$f"
     fi
     # the CA it checks the control node with: the profile's, which came over a connection that CA's predecessor
     # checked (a rotated CA: both while the rotation is under way, then the new one; agent 19)
@@ -494,7 +545,7 @@ renew() {       # VERSION: a newer agent from the control node, signed with this
     local p h when sig code got sum
     p=$(mktemp); h=$(mktemp); when=$(date +%%s)
     sig=$(printf 'client-agent\n%%s\n%%s' "$NAME" "$when" | hmac)
-    code=$(curl -sS --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
+    code=$(curl -sS "${lan_opt[@]}" --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
         -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $sig" "$URL/api/client/agent" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
@@ -509,7 +560,7 @@ profile() {     # the profile from the control node, signed with this computer's
     local p h when sig code got sum
     p=$(mktemp); h=$(mktemp); when=$(date +%%s)
     sig=$(printf 'client-profile\n%%s\n%%s' "$NAME" "$when" | hmac)
-    code=$(curl -sS --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
+    code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
         -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $sig" "$URL/api/client/profile" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its profile: $code"
@@ -565,10 +616,20 @@ d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 now=$(date +%%s)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf 'client\n%%s\n%%s\n%%s' "$NAME" "$now" "$sum" | hmac)
+send() {
+    curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST \
+        -H "Content-Type: text/plain" -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Sign: $sign" \
+        -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
+}
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-out=$(curl -sS --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST \
-    -H "Content-Type: text/plain" -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Sign: $sign" \
-    -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err")
+out=$(send)
+case $out in
+    [1-5][0-9][0-9]) ;;             # an answer: the way it took works
+    *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
+            if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
+            out=$(send)
+        fi ;;
+esac
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
 case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
@@ -684,6 +745,7 @@ printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
 cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
+LAN_AT=%(lan)s
 KIWI_EOF
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
@@ -765,8 +827,10 @@ def install_script(fleet, name, url, ca):
     if not ca.strip():
         raise KiwiError("the network's CA is not there (secrets/ca/kiwiCA.pem): render or apply once first")
     facts = FACTS % {"version": VERSION}
-    script = SCRIPT % {"dir": DIR, "version": VERSION}
-    return INSTALL % {"dir": DIR, "url": url, "name": name, "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",
+    script = SCRIPT % {"dir": DIR, "version": VERSION, "cil": CIL}
+    from . import machineagent
+    return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": machineagent.control_lan(fleet, url),
+                      "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",
                       "facts": facts, "path": SCRIPT_PATH, "script": script, "unit": UNIT, "service": SERVICE, "timer": TIMER}
 
 

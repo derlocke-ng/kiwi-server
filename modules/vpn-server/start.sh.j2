@@ -8,12 +8,6 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
-{# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
-{% set tor_cfg = module_config.get('tor') or {} %}
-{% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
-{% set tor_port = '9050' if tor_port and not tor_port.isdigit() else tor_port %}
-{% set dns_cfg = module_config.get('dns') or {} %}
-{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 # iptables-nft where the image has it: on an nf_tables host (Debian 13, Fedora) the
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
@@ -35,109 +29,35 @@ iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --
 # master and its containers start towards the mesh still have to get back (below, NAT)
 iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
-{% for gname, g in all_groups.items() %}
-{% set subnet = g.get('subnet') %}
-{% set reach = g.get('reach', ['all']) or [] %}
-{% set peers = g.get('peers', true) %}
-{% set internet = g.get('internet', true) %}
-{% set admin = g.get('admin', false) %}
-{# this master itself in the group's reach: all of it (all, its name, an address or a range holding its
-   mesh address) or single ports of it (gate:22) #}
-{% set mine = namespace(whole='all' in reach, ports=[]) %}
-{% for r in reach %}
-{% set rs = r | string %}
-{% set rhost, _, rport = rs.partition(':') %}
-{% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
-{% if full == hostname or (host_ips.get(full) == server_ip and '.' not in full[:-(domain | length + 1)]) %}
-{% if not rport %}{% set mine.whole = true %}{% elif rport.isdigit() %}{% set _ = mine.ports.append(rport) %}{% endif %}
-{% elif not rport and rs is holding(server_ip) %}{% set mine.whole = true %}
-{% endif %}
-{% endfor %}
 
-# group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
-{% if not admin %}
-iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 443 -j DROP
-{% endif %}
-{% if not mine.whole %}
-{# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
-   with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
-{% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
-              + (['51821', '80', '443'] + ([pihole_port] if pihole_port else []) if admin else []) + mine.ports %}
-# this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
-iptables -A INPUT -i wg0 -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -i wg0 -s {{ subnet }} -p udp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s {{ subnet }} -p icmp --icmp-type echo-request -j ACCEPT
-{% for port in open | unique %}
-iptables -A INPUT -i wg0 -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT
-{% endfor %}
-iptables -A INPUT -i wg0 -s {{ subnet }} -j DROP
-{% endif %}
-{% if not peers %}
-iptables -A FORWARD -p icmp --icmp-type echo-request -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
-iptables -A FORWARD -p icmp --icmp-type echo-reply -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
-{% endif %}
-{% if 'all' in reach %}
-{% if not peers %}
-{% for ip in mesh_ips | reject('equalto', server_ip) | unique %}
-iptables -A FORWARD -s {{ subnet }} -d {{ ip }} -j ACCEPT
-{% endfor %}
-iptables -A FORWARD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
-{% endif %}
-{% else %}
-{# allowed: whole machines and addresses. parts: (address, tcp port) of a machine the group
-   reaches for one service (its web address: 80 and 443; the machine's nginx refuses the
-   group its other names) or one port #}
-{% set allowed = [] %}
-{% set parts = [] %}
-{% set unknown = [] %}
-{% for r in reach %}
-{% set rs = r | string %}
-{% set rhost, _, rport = rs.partition(':') %}
-{% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
-{% set ip = host_ips.get(full) or host_ips.get(rhost) %}
-{% if rs == 'nodes' %}{% for ip in mesh_ips %}{% set _ = allowed.append(ip) %}{% endfor %}
-{% elif rs == 'apps' %}{% for ip in mesh_ips %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}{% endfor %}
-{% elif ip and rport %}{% set _ = parts.append((ip, rport)) %}
-{% elif ip and '.' in full[:-(domain | length + 1)] %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}
-{% elif ip %}{% set _ = allowed.append(ip) %}
-{% elif (rs | replace('.', '') | replace('/', '')).isdigit() %}{% set _ = allowed.append(rs) %}
-{% elif rs in (federation or {}) %}{# a linked network by its name: what it opens to this one #}
-{% else %}{% set _ = unknown.append(rs) %}{% endif %}
-{% endfor %}
-{% for u in unknown %}
-# reach {{ u }}: no such name in this fleet, left out
-{% endfor %}
-{% for dest in allowed | reject('equalto', server_ip) | unique %}
-iptables -A FORWARD -s {{ subnet }} -d {{ dest }} -j ACCEPT
-{% endfor %}
-{% for ip, port in parts | unique %}
-{% if ip not in allowed and ip != server_ip %}
-iptables -A FORWARD -s {{ subnet }} -d {{ ip }} -p tcp --dport {{ port }} -j ACCEPT
-{% endif %}
-{% endfor %}
-{% if peers %}
-{% for ip in mesh_ips | reject('equalto', server_ip) | reject('in', allowed) | unique %}
-iptables -A FORWARD -s {{ subnet }} -d {{ ip }} -j DROP
-{% endfor %}
-{% else %}
-iptables -A FORWARD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
-{% endif %}
-{# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
-{% for pname, p in (federation or {}).items() if p.mesh %}
-iptables -A FORWARD -s {{ subnet }} -d {{ p.mesh | shquote }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
-{% endfor %}
-{% endif %}
-{% if not internet %}
-iptables -A FORWARD -s {{ subnet }} ! -d {{ mesh_subnet }} -j DROP
-{% else %}
-iptables -t nat -A POSTROUTING -s {{ subnet }} -o eth0 -j MASQUERADE
-{% endif %}
-{% endfor %}
+# the groups, and what each may reach: groups.rules beside this script. The rules stand in chains of their own, before the wg0
+# accept-all below (iptables stops at the first match). The file is loaded as a whole, and again whenever it changes: a machine
+# added to the network, or another rule for a group, counts within seconds, and nobody's VPN is cut for it
+groups=/etc/wireguard/groups.rules
+load_groups() {
+    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush < "$groups"; else iptables-restore --noflush < "$groups"; fi
+}
+if ! load_groups; then      # not as a whole: line by line, so one rule this kernel refuses does not take the others with it
+    echo "vpn-server: $groups did not load as a whole: its rules are set one by one" >&2
+    for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N $c 2>/dev/null || iptables -F $c; done
+    iptables -t nat -N KIWI_GROUPS_NAT 2>/dev/null || iptables -t nat -F KIWI_GROUPS_NAT
+    while read -r rule; do
+        # shellcheck disable=SC2086 # a rule is words
+        case $rule in "-A KIWI_GROUPS_NAT "*) iptables -t nat $rule ;; "-A "*) iptables $rule ;; esac
+    done < "$groups"
+fi
+iptables -A INPUT -i wg0 -j KIWI_GROUPS_IN
+iptables -A FORWARD -j KIWI_GROUPS_FWD
+iptables -t nat -A POSTROUTING -j KIWI_GROUPS_NAT
+[ -e /run/kiwi-groups.pid ] && kill "$(cat /run/kiwi-groups.pid)" 2>/dev/null
+( have=$(sha256sum < "$groups"); said=
+  while sleep 5; do
+      now=$(sha256sum < "$groups" 2>/dev/null) || continue
+      [ "$now" = "$have" ] && continue
+      if load_groups; then have=$now; echo "vpn-server: the groups' rules are the ones of now"
+      elif [ "$now" != "$said" ]; then said=$now; echo "vpn-server: the new groups.rules do not load: the rules from before stay"; fi
+  done ) > /proc/1/fd/1 2>&1 &
+echo $! > /run/kiwi-groups.pid
 
 # the nodes this master hands visitors on to ask its port 80 for the addresses the network's own
 # machines come from (fail2ban there never bans them): port 80 has nothing else but redirects

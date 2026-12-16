@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Managed desktops work from the stick to Nextcloud: one was installed, joined, used, updated and rolled back on a test network for the first
+time, and what stood in the way is fixed.
+
+- **People log in at the login screen with their network account.** SELinux refused the login screen the accounts' service, without a word
+  in any log.
+- **The desktop starts with its login screen**, not with a text console: the installer had switched it to text starts.
+- **Firefox trusts the network's certificates**, also as a Flatpak. Every service was "Not secure" in it.
+- **Nextcloud's *Login with accounts* works with Nextcloud 35**, which refused to ask a server at a private address (kiwi-modules 0.188.0).
+- **A desktop joins at a site whose router does not know the network's names**: it asks the control node at its LAN address too.
+- **Access rules load while the VPN runs.** A machine added to the network was out of reach for every group without *everything* until the
+  master's maintenance window, because its VPN server had to restart for it (kiwi-modules 0.188.0).
+- **A machine installed over the VPN stays within reach** after its first setup: *Accounts*, *Logins* and the next apply found no address
+  they trusted.
+- **Add says when a managed desktop lacks its accounts**, before the form: on the page, in Kiwi Server and in the API (`missing`).
+- **Install media for all six Phoenix Desktop images**: with NVIDIA's driver, and for the ThinkPads T14 and P14s (AMD).
+- New page *Managed desktops* in the docs.
+
 ## 2.377.0 — DIN SPEC 27076 in Compliance, and docs that speak to organisations
 
 - **DIN SPEC 27076 (CyberRisikoCheck) in Compliance**: twelve of its 27 points are technical, and the network answers them; the fifteen about

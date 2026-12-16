@@ -22,6 +22,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 |---|---|
 | [Using your network](using.md) | opening a service, logins, keeping it well |
 | [Add a phone or PC](add-devices.md) | your devices onto the VPN, a lost one off it |
+| [Managed desktops](managed-desktops.md) | an office PC or company laptop: installed by the network, its people log in with their account |
 | [Accounts for people](accounts.md) | one login for every service, inviting people, when someone leaves |
 | [Apps](apps.md) | every app a machine can run |
 | [Status page and notifications](status-page.md) | whether everything works, and who is told when it does not |

@@ -157,7 +157,7 @@ util.write_text(path, new, 0o600)' "$fleet" "$name" "$ring" && "$KIWI" control p
     # the computer got its agent from the control node, which may run an older kiwi-server than this
     # checkout: KIWI_AGENT=checkout (the default) puts this checkout's agent and facts on it first
     if [ "${KIWI_AGENT:-checkout}" = checkout ]; then
-        PYTHONPATH="$here/lib" python3 -c 'from kiwiserver import clientagent as c; print(c.SCRIPT % {"dir": c.DIR, "version": c.VERSION}, end="")' \
+        PYTHONPATH="$here/lib" python3 -c 'from kiwiserver import clientagent as c; print(c.SCRIPT % {"dir": c.DIR, "version": c.VERSION, "cil": c.CIL}, end="")' \
             | vssh "sudo install -m 0755 /dev/stdin /usr/local/sbin/kiwi-client-agent" \
         && PYTHONPATH="$here/lib" python3 -c 'from kiwiserver import clientagent as c; print(c.FACTS % {"version": c.VERSION}, end="")' \
             | vssh "sudo install -m 0600 /dev/stdin /etc/kiwi-client/facts.sh"

@@ -6911,7 +6911,8 @@ def cmd_client(args):
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
                                  admin_key=util.read_text(args.admin_key) if args.admin_key else inst.get("admin_key"),
-                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy)
+                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy,
+                                 at=agentmod.control_lan(fleet, m.group(2)))
         out = args.output or "%s-%s.iso" % (name, system)
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:
@@ -7138,6 +7139,9 @@ def _drop_join(fleet, roles, ms, h, tgt):
         util.warn("%s: it does not answer at its own VPN address %s yet: its one-time VPN key stays until "
                   "an apply after it does" % (h.name, mesh_ip or "?"))
         return
+    # its host key was met at the one-time address only: it counts for its name and its own address from now on. Without
+    # that the control node found no address it trusts (kumquat, 16 Dec 2026: accounts, logins, the next apply)
+    remote.same_key(h, joinmod.joined_at(fleet, h))
     remote.run(tgt, joinmod.OFF)
     master, password, _mesh = _join_master(fleet, roles, ms)
     joinmod.drop(fleet, master, password, h)
@@ -10480,7 +10484,8 @@ def build_parser():
     s.add_argument("--managed", action="store_true", help="add: a managed desktop: its people log in with the network's "
                                                          "accounts, without admin rights (docs/design/clients.md)")
     s.add_argument("--group", help="add --vpn: its VPN group, which decides what it may reach (a pentest system: one of its own)")
-    s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx"],
+    s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx", "phoenix-nvidia", "phoenix-dx-nvidia",
+                                         "phoenix-t14amd", "phoenix-dx-t14amd"],
                    help="iso: what is installed (bluefin; phoenix: Bluefin with a Clevis binding: its Tang servers unlock its disk)")
     s.add_argument("--container", metavar="IMAGE", help="iso: another bootc OS image to install, like ghcr.io/ublue-os/aurora:stable")
     s.add_argument("--base", metavar="ISO", help="iso: this Fedora installer ISO, instead of the one kiwi-server fetches (about 1.3 GB, once)")

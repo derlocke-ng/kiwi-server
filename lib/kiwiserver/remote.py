@@ -156,11 +156,18 @@ def own_key(host):
     counts for that machine's other addresses. It is the same machine, and its name leads back into this container:
     the control node could not log in to its own machine, whose status stayed "no role applied yet" (the first-use
     walk, 15 Dec 2026)."""
-    if host.name != os.environ.get("KIWI_CONTROL_HOST") or not _on_record("127.0.0.1"):
+    if host.name == os.environ.get("KIWI_CONTROL_HOST"):
+        same_key(host, "127.0.0.1")
+
+
+def same_key(host, met_at):
+    """The host key on record for `met_at` counts for the machine's other addresses too: it is the same machine. The next
+    login there still checks it, so an address that another machine has is refused."""
+    if not _on_record(met_at):
         return
-    r = subprocess.run(["ssh-keygen", "-F", "127.0.0.1", "-f", KNOWN_HOSTS], capture_output=True, text=True)
+    r = subprocess.run(["ssh-keygen", "-F", met_at, "-f", KNOWN_HOSTS], capture_output=True, text=True)
     keys = [x.split(None, 1)[1] for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))]
-    new = [a for a in addresses(host) if a not in ("127.0.0.1", "localhost") and not _on_record(a)]
+    new = [a for a in addresses(host) if a not in ("127.0.0.1", "localhost", met_at) and not _on_record(a)]
     if keys and new:
         with open(KNOWN_HOSTS, "a", encoding="utf-8") as f:
             f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))

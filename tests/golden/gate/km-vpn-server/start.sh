@@ -23,81 +23,34 @@ iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --
 iptables -A FORWARD -s 10.8.0.0/16 -d 172.64.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -s 10.8.0.0/16 -d 172.64.0.0/24 -j DROP
 
-# group guests (10.8.1.0/24): reach nodes; other clients no; internet yes; admin pages no
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.1 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 443 -j DROP
-# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p udp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p icmp --icmp-type echo-request -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -p tcp --dport 9050 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.1.0/24 -j DROP
-iptables -A FORWARD -p icmp --icmp-type echo-request -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP
-iptables -A FORWARD -p icmp --icmp-type echo-reply -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP
-iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT
-iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.6 -j ACCEPT
-iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.9 -j ACCEPT
-iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP
-iptables -t nat -A POSTROUTING -s 10.8.1.0/24 -o eth0 -j MASQUERADE
-
-# group pentest (10.8.2.0/24): reach nothing; other clients no; internet yes; admin pages no
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s 10.8.2.0/24 -d 10.8.0.1 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 443 -j DROP
-# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p udp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p icmp --icmp-type echo-request -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -p tcp --dport 9050 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.2.0/24 -j DROP
-iptables -A FORWARD -p icmp --icmp-type echo-request -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
-iptables -A FORWARD -p icmp --icmp-type echo-reply -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
-iptables -A FORWARD -s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP
-iptables -t nat -A POSTROUTING -s 10.8.2.0/24 -o eth0 -j MASQUERADE
-
-# group devices (10.8.3.0/24): reach all; other clients yes; internet yes; admin pages yes
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s 10.8.3.0/24 -d 10.8.0.1 -j ACCEPT
-iptables -t nat -A POSTROUTING -s 10.8.3.0/24 -o eth0 -j MASQUERADE
-
-# group routers (10.8.4.0/24): reach all; other clients yes; internet yes; admin pages no
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s 10.8.4.0/24 -d 10.8.0.1 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.4.0/24 -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.4.0/24 -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.4.0/24 -p tcp --dport 443 -j DROP
-iptables -t nat -A POSTROUTING -s 10.8.4.0/24 -o eth0 -j MASQUERADE
-
-# group family (10.8.5.0/24): reach apps; other clients yes; internet yes; admin pages no
-# (before the wg0 accept-all below — iptables stops at the first match)
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.1 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 51821 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 80 -j DROP
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 443 -j DROP
-# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p udp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 53 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p icmp --icmp-type echo-request -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -p tcp --dport 9050 -j ACCEPT
-iptables -A INPUT -i wg0 -s 10.8.5.0/24 -j DROP
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.25 -p tcp --dport 80 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.25 -p tcp --dport 443 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.6 -p tcp --dport 80 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.6 -p tcp --dport 443 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.9 -p tcp --dport 80 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.9 -p tcp --dport 443 -j ACCEPT
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.25 -j DROP
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.6 -j DROP
-iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.9 -j DROP
-iptables -t nat -A POSTROUTING -s 10.8.5.0/24 -o eth0 -j MASQUERADE
+# the groups, and what each may reach: groups.rules beside this script. The rules stand in chains of their own, before the wg0
+# accept-all below (iptables stops at the first match). The file is loaded as a whole, and again whenever it changes: a machine
+# added to the network, or another rule for a group, counts within seconds, and nobody's VPN is cut for it
+groups=/etc/wireguard/groups.rules
+load_groups() {
+    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush < "$groups"; else iptables-restore --noflush < "$groups"; fi
+}
+if ! load_groups; then      # not as a whole: line by line, so one rule this kernel refuses does not take the others with it
+    echo "vpn-server: $groups did not load as a whole: its rules are set one by one" >&2
+    for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N $c 2>/dev/null || iptables -F $c; done
+    iptables -t nat -N KIWI_GROUPS_NAT 2>/dev/null || iptables -t nat -F KIWI_GROUPS_NAT
+    while read -r rule; do
+        # shellcheck disable=SC2086 # a rule is words
+        case $rule in "-A KIWI_GROUPS_NAT "*) iptables -t nat $rule ;; "-A "*) iptables $rule ;; esac
+    done < "$groups"
+fi
+iptables -A INPUT -i wg0 -j KIWI_GROUPS_IN
+iptables -A FORWARD -j KIWI_GROUPS_FWD
+iptables -t nat -A POSTROUTING -j KIWI_GROUPS_NAT
+[ -e /run/kiwi-groups.pid ] && kill "$(cat /run/kiwi-groups.pid)" 2>/dev/null
+( have=$(sha256sum < "$groups"); said=
+  while sleep 5; do
+      now=$(sha256sum < "$groups" 2>/dev/null) || continue
+      [ "$now" = "$have" ] && continue
+      if load_groups; then have=$now; echo "vpn-server: the groups' rules are the ones of now"
+      elif [ "$now" != "$said" ]; then said=$now; echo "vpn-server: the new groups.rules do not load: the rules from before stay"; fi
+  done ) > /proc/1/fd/1 2>&1 &
+echo $! > /run/kiwi-groups.pid
 
 # the nodes this master hands visitors on to ask its port 80 for the addresses the network's own
 # machines come from (fail2ban there never bans them): port 80 has nothing else but redirects

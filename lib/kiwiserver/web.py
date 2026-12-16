@@ -2253,6 +2253,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 <form method="post" action="/devices/computer-add" class="card addone">{{ tok }}<input type="hidden" name="back" value="add">
 <input type="hidden" name="managed" value="{{ "yes" if way == "managed" else "" }}"><input type="hidden" name="way" value="{{ way }}">
 <p class="muted small" style="margin-top:0">{{ way_text }}</p>
+{% if missing %}<p class="warn">{{ missing }} <a href="/machines">Machines</a></p>{% endif %}
 <label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
 {{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
@@ -4412,6 +4413,7 @@ def make_app(control: Control):
         title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
         return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
                     manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
+                    missing=addone.missing(way, (control.fleet_info() or {}).get("hosts")) if way else "",
                     error=kw.pop("error", None) or q.get("error"), name=kw.pop("name", ""), **kw)
 
     @app.get("/add")
@@ -6921,7 +6923,7 @@ def make_app(control: Control):
             control.accounts("connect", name.strip(), module, user=u)
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
                     "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with these accounts." % (name.strip(), label),
-                    "note": "Nothing changes for people who already have a Forgejo user of the same name: they are linked at their first login."}
+                    "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
         raise KiwiError("not a thing to do here")
 
     @app.post("/accounts/{what}")
@@ -7118,12 +7120,13 @@ def make_app(control: Control):
     def api_add_kinds(request: Request):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
         default_group, vpn}. `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
-        admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master)."""
+        admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master). A way's `missing`:
+        what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app)."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         info = control.fleet_info() or {}
         return {"kinds": [{"kind": k, "title": t, "text": x} for k, t, x in addone.KINDS],
-                "pc_ways": [{"kind": k, "title": t, "text": x} for k, t, x in addone.PC_WAYS],
+                "pc_ways": [{"kind": k, "title": t, "text": x, "missing": addone.missing(k, info.get("hosts"))} for k, t, x in addone.PC_WAYS],
                 "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn()}
 
     @app.post("/api/add")

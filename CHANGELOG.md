@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Docs written for users**: *The control page*, *Add a phone or PC*, *Accounts for people*, *Status page and notifications* and *Using your
+  network* are short pages, one per task, with the words on the buttons. The long page about the control node is now *The control node in
+  detail*, for developers, with the API.
+
 ## 2.374.0 — NBDE sets up the Tang servers for networks that exist, and says which password a power cut needs
 
 - **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet.

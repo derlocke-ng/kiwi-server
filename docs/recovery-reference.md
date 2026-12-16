@@ -4,7 +4,7 @@ Everything, with the commands and settings. The short page for everyday use: [Re
 
 This page is about disaster recovery, the day something is lost: an app's data,
 a machine, the master, a phone, a controller (a computer that manages the
-network), or a whole home. For each case it says what happens by itself and
+network), or a whole site. For each case it says what happens by itself and
 what you do: in Kiwi Server, on the control page and in a terminal.
 
 Look before anything breaks. The **Recovery** area has a report, *Readiness*,
@@ -320,7 +320,7 @@ backup away from your machines too: **Download network backup** on the control
 page, or
 `kiwi-server backup <fleet> --local <folder>` for a USB stick.
 
-## A whole home is gone
+## A whole site is gone
 
 This is the case of new hardware, and maybe a new Internet connection.
 

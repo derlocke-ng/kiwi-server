@@ -1,0 +1,15 @@
+{% import "words.j2" as w %}
+{% set STATE = {"ok": "yes", "partly": "partly", "open": "open", "": "—"} %}
+# CyberRisikoCheck: preparation
+
+{{ w.draft(f) }}
+
+The CyberRisikoCheck (DIN SPEC 27076) is a conversation with an IT service provider for companies of up to 50 people in Germany. It has 27
+points. This sheet answers those the network knows about. A person answers the others. The points are in our own words here; the text of the
+DIN SPEC counts. The sheet does not replace the conversation, and the check is no certificate.
+
+| No. | Point | The network | What it knows about it | From a person |
+|---|---|---|---|---|
+{% for p in points %}
+| {{ p.no }} | {{ p.text|cell }} | {{ STATE[p.state] }} | {{ p.line|cell }} | {% if not p.state %}{{ w.BLANK }}{% elif p.rest %}{{ p.rest|cell }}: {{ w.BLANK }}{% endif %} |
+{% endfor %}

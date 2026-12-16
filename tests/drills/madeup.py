@@ -657,7 +657,8 @@ def compliance():
              "tax": [{"part": "cloud", "machine": "papaya"}]}
     sets = {"papaya": {"backup": {"restore_test": "weekly"}, "reverse-proxy": {"tls_profile": "bsi"}, "cloud": {"company": True}},
             "quince": {"backup": {"restore_test": "off"}}, "sorbet": {"reverse-proxy": {"tls_profile": "standard"}}}
-    hosts = {n: types.SimpleNamespace(module_settings=s) for n, s in sets.items()}
+    hosts = {n: types.SimpleNamespace(module_settings=s, role="master" if n == "sorbet" else "node", cfg={},
+                                      target="coreos" if n == "quince" else "debian") for n, s in sets.items()}
     fleet = types.SimpleNamespace(defaults={"privacy": {"logs_days": 7, "dns_days": 7, "audit_days": 365}})
     found = conformity.checks(facts, hosts, fleet, pq=True)
     return {"checks": found, "score": conformity.score(found)}

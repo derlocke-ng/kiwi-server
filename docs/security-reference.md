@@ -528,6 +528,7 @@ work. kiwi-server writes drafts of them from the fleet file, in German or in Eng
 | Backup concept | What each machine backs up, when, to which machines, for how long (`keep_daily`, `keep_weekly`, `keep_monthly`), the offsite copy, and how each kind of loss is restored with the control page's buttons. |
 | Verfahrensdokumentation | An outline after GoBD Rz. 151 ff. for the apps where tax-relevant documents commonly are (Paperless, Nextcloud). |
 | Machines and apps | Every machine with its kind, operating system, site and whether its disk is encrypted, and the apps of each. |
+| CyberRisikoCheck | A sheet for the conversation after DIN SPEC 27076 ([For companies](companies.md)): the twelve points the network answers, the fifteen a person has to. |
 
 On the control page they are under *Defaults*, *Documents for audits*:
 choose the language, then *Download*. In Kiwi Server they are in the same place, with *Save the

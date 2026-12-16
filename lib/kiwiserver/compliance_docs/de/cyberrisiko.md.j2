@@ -1,0 +1,17 @@
+{% import "words.j2" as w %}
+{% set STATE = {"ok": "ja", "partly": "teilweise", "open": "offen", "": "—"} %}
+# CyberRisikoCheck: Vorbereitung
+
+{{ w.draft(f) }}
+
+Der CyberRisikoCheck nach DIN SPEC 27076 ist ein Gespräch mit einem IT-Dienstleister für Unternehmen bis 50 Beschäftigte. Er hat 27
+Punkte. Dieses Blatt beantwortet die Punkte, die das Netzwerk selbst kennt. Alle anderen beantwortet eine Person. Die Punkte stehen hier
+in eigenen Worten; maßgeblich ist der Text der DIN SPEC. Das Blatt ersetzt das Gespräch nicht, und der Check ist kein Zertifikat.
+
+| Nr. | Punkt | Das Netzwerk | Was es dazu weiß | Von einer Person |
+|---|---|---|---|---|
+{% for p in points %}
+| {{ p.no }} | {{ p.text|cell }} | {{ STATE[p.state] }} | {{ p.line|cell }} | {% if not p.state %}{{ w.BLANK }}{% elif p.rest %}{{ p.rest|cell }}: {{ w.BLANK }}{% endif %} |
+{% endfor %}
+
+Die Angaben in der vierten Spalte nennen die Maßnahmen so, wie die Seite *Compliance* des Netzwerks sie nennt, auf Englisch.

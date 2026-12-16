@@ -1,7 +1,7 @@
 # Add a phone or PC
 
 Your services open only on devices that are on your network's VPN. Each phone, tablet and computer is added once. It then reaches the
-network from anywhere, at home and away.
+network from anywhere, at the office and away.
 
 Open the [control page](control.md), press **+** beside the network's name, and choose **Smartphone** or **PC or laptop**. Kiwi Server has
 the same steps under *Devices*.
@@ -44,8 +44,8 @@ The code works once, within a day. [Desktops](machines-reference.md#desktops) ha
 Is a phone lost? Press **Remove…** at once. Its connection ends immediately, and nobody can come in with it. If it also managed the
 network, remove it under **Controllers** too. [Recovery](recovery.md#a-device-was-lost-or-stolen) says what else to think of.
 
-## Everything at home, without an app
+## A whole site, without an app
 
-A television or a printer cannot run a VPN app. If a machine of yours at home is a *gateway*, set its address as the DNS server and the
-default gateway on that device, or in your router for the whole home. The device is then on the network. [Routers](routers.md) explains the
-router's side.
+A printer, a desk phone or a meeting-room screen cannot run a VPN app. If a machine at the site is a *gateway*, set its address as the DNS
+server and the default gateway on that device, or in the site's router for everything there. The device is then on the network.
+[Routers](routers.md) explains the router's side.

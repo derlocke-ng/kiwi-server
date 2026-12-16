@@ -1307,8 +1307,9 @@ def machine_services(m, net, now=None):
                                                                                               for r in p.get("parts_table") or []]),
                                        dict(note_row((said + " Every other case: you are told, nothing is done.") if said else
                                                      "In every case you are told, and nothing is done."), lines=0)],
-                           info="How much the network needs an app: defaults.parts in the fleet file (need: must, normal, wait); "
-                                "what happens in which case: defaults.runbook.", key="when", where="page"))
+                           info="Decided beforehand: how much the network needs each app, and what happens in which case. The page has no "
+                                "fields for it yet; the guide says how the network's file is changed.",
+                           link="docs/control-reference.md#the-runbook", key="when", where="page"))
     if not parts:
         parts.append({"kind": "status", "icon": "view-app-grid-symbolic", "title": "No services to show",
                       "desc": "Not installed yet." if m["new"] else "The machine is unreachable, and none of its apps has a "
@@ -3358,9 +3359,9 @@ def conformity(v, only=""):
         parts.append(group("", [row(v["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
         return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts}
     score = v.get("score") or {}
-    parts.append({"kind": "tiles", "most": 6, "tiles": [
+    parts.append({"kind": "tiles", "most": 7, "tiles": [
         {"value": "%d/%d" % (met, of), "label": fam, "level": "" if met == of else "warn", "on": fam == only,
-         "go": "/compliance" if fam == only else "/compliance?rule=%s" % fam,
+         "go": "/compliance" if fam == only else "/compliance?rule=%s" % fam.replace(" ", "%20"),
          "tip": "Show all" if fam == only else "Only what %s asks for" % fam}
         for fam, (met, of) in score.items()]})
     only = only if only in score else ""
@@ -3383,6 +3384,13 @@ def conformity(v, only=""):
         parts.append(group("To do" + of, rows(todo), desc="Open first, then partly met"))
     if done:
         parts.append(group("In place" + of, rows(done)))
+    from . import conformity as rules, cyberrisiko
+    if only == rules.CRC:               # (27 points, more than half about people: said as what they are)
+        left = [p for p in cyberrisiko.answers(v.get("checks") or []) if not p["state"]]
+        parts.append(group("For a person to answer", [row(p["text"], "Nr. %d" % p["no"], lines=0, gap=True) for p in left],
+                           desc="%d of the %d points are about people and rooms" % (len(left), len(cyberrisiko.POINTS)),
+                           info="The CyberRisikoCheck, for companies of up to 50 people. It is a conversation and certifies nothing. "
+                                "Documents for audits has a sheet with all points and what the network answers."))
     parts.append({"kind": "note", "text": "Facts about this network, not a certificate. Your DPO or tax advisor confirms."})
     return {"key": "compliance", "title": "Compliance", "sub": "", "parts": parts,
             "menu": [{"label": "Documents for audits", "line": "TOM, Art. 30 record, procedure", "do": "/settings#documents"},

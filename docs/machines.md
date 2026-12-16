@@ -1,7 +1,7 @@
 # Machines
 
-A machine is a computer that your network runs on: the rented server, a PC at home, a small board. The network installs it, gives it its
-apps, and keeps it updated.
+A machine is a computer that your network runs on: the rented server, a server or PC at one of your sites, a small board. The network
+installs it, gives it its apps, and keeps it updated.
 
 ![The Machines page: every machine in a table by site, with its state, its apps, its load and its last backup](images/machines.png)
 
@@ -11,7 +11,7 @@ On the [control page](control.md), press **+** beside the network's name and cho
 
 | | |
 |---|---|
-| **Node** | a PC or a server at home |
+| **Node** | a server or a PC at one of your sites |
 | **Board** | an Odroid, a Rock Pi or another [small board](boards.md) |
 | **Master** | a rented server, the one machine that the Internet can reach |
 | **Router** | an [OpenWrt router](routers.md) that joins the VPN |
@@ -63,7 +63,7 @@ These are behind the ⋮ on the machine's page. Each asks first.
 | | |
 |---|---|
 | **Reboot…**, **Power off…** | as the names say |
-| **Wake it** | starts a machine at home that is off, if you allowed that in its settings and the PC can do it |
+| **Wake it** | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
 | **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
 

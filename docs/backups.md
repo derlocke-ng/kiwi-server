@@ -4,7 +4,7 @@ Two things are backed up, and you need both to get everything back:
 
 | | What it is | When |
 |---|---|---|
-| **Your data** | files, photos, passwords and documents on each machine | every night |
+| **Your data** | files, documents, passwords and databases on each machine | every night |
 | **The network backup** | the network's own settings and keys, in one small encrypted file | every day, and whenever you press the button |
 
 ## Set it up
@@ -18,10 +18,10 @@ destroy them.
 
 ### A copy at another place
 
-Fire, water and burglars take the backup server too. In its settings, enter an *offsite copy*: a Nextcloud or another WebDAV folder, a Hetzner
-Storage Box, or a friend's SFTP server. It gets a second encrypted copy every night and cannot read it.
+Fire, water and burglars take the onsite backup server too. In its settings, enter an *offsite copy*: a Nextcloud or another WebDAV folder, a
+Hetzner Storage Box, or any other SFTP server. It gets a second encrypted copy every night and cannot read it.
 
-If you have a machine at another home, make it a second backup server instead. The two can keep each other's backups.
+If you have a machine at another site, make it a second backup server instead. The two can keep each other's backups.
 
 ### The file you keep yourself
 

@@ -26,6 +26,7 @@ pages:
   - backups.md: Backups
   - recovery.md: Recovery
   - security.md: Security
+  - companies.md: For companies
   - routers.md: Routers
   - words.md: Words
   - modules.md: Module reference

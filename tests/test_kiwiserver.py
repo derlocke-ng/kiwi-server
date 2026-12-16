@@ -848,6 +848,25 @@ class TestStarter(Base):
             self.assertEqual(real(["next", path, "mango", "--yes"]), 0)
         self.assertEqual(did, [["apply", path, boss], "takeover", ["apply", path, "mango", "--ssh", "core@127.0.0.1"]])
         self.assertIn("the master takes the names of mango first", said.getvalue())
+        # it comes in place of a lost one (a network restored on other hardware): the SSH host keys on record are the lost
+        # machine's, and ssh refused this one (the lab, 16 Dec 2026). Only its own go
+        known = os.path.join(self.tmp, "secrets", "known_hosts")
+        a_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEdz2mt5tnUD"
+        names = ["127.0.0.1", "mango.home", "192.168.2.57", "quince.home", "203.0.113.40"]
+
+        def on_record(lost):
+            write(known, "".join("%s %s\n" % (n, a_key) for n in names))
+            write(os.path.join(self.tmp, ".kiwi-state.json"), json.dumps({"lost": {"mango": 5}} if lost else {}))
+            with mock.patch.dict(os.environ, {"KIWI_STARTER": "1"}), \
+                    mock.patch.object(cli, "next_step", lambda *a, **k: ("install", "x")), \
+                    mock.patch.object(cli, "check", lambda *a, **k: None), mock.patch.object(cli.Renderer, "script", lambda self, h: ("echo role", None)), \
+                    mock.patch.object(cli, "changed_since_apply", lambda *a, **k: []), \
+                    mock.patch.object(cli.adoptmod, "run_coreos", lambda h, tgt, *a, **k: "core@127.0.0.1"), \
+                    mock.patch.object(cli, "main", lambda argv: 0), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(real(["next", path, "mango", "--yes"]), 0)
+            return [ln.split()[0] for ln in util.read_text(known).splitlines()]
+        self.assertEqual(on_record(False), names)
+        self.assertEqual(on_record(True), ["quince.home", "203.0.113.40"])
 
     def test_live_system(self):
         bu = starter.live_butane('{"ignition": {"version": "3.5.0"}}')

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.374.0 — NBDE sets up the Tang servers for networks that exist, and says which password a power cut needs
 
 - **A Flatpak of Kiwi Server**, built and tried for every change of it (`packaging/flatpak/`); not published yet.
 - **Install media without programs for them.** On a computer that has neither podman nor the programs (a Flatpak, a fresh one), *Make install

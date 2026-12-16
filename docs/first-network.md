@@ -76,7 +76,7 @@ that every machine is set up.
    In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add smartphone or
    PC*, then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
    Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
-   More: [Get a device onto the network](using.md#get-a-device-onto-the-network).
+   More: [Get a device onto the network](add-devices.md).
 4. **The machine at home.** From the starter stick it is installed already: *Set it up*. The control page then moves to
    `https://control.papaya.home` (with your machine's name). Otherwise *Make its install media*, write the file to the USB stick, start
    the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set it up*.

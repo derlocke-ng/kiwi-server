@@ -1,0 +1,51 @@
+# Add a phone or PC
+
+Your services open only on devices that are on your network's VPN. Each phone, tablet and computer is added once. It then reaches the
+network from anywhere, at home and away.
+
+Open the [control page](control.md), press **+** beside the network's name, and choose **Smartphone** or **PC or laptop**. Kiwi Server has
+the same steps under *Devices*.
+
+![Add smartphone or PC: the first step asks for the kind, Smartphone or PC or laptop](images/add-device.png)
+
+## An Android phone
+
+1. Install Kiwi on the phone: [how](https://kiwi-network.eu/docs/server/kiwi/install/).
+2. On the control page, give the phone a name and choose its group. The page says what each group may reach.
+3. Tick *Controller* if this phone should also manage the network. Leave it off for everyone who only uses it.
+4. Scan the QR code with Kiwi. [Put a phone on the network](https://kiwi-network.eu/docs/server/kiwi/join/) shows where to press.
+
+The very first controller phone needs a minute more: the page prepares the machines for it and then asks you to make the code again.
+
+## An iPhone, a tablet, or a laptop that only needs the VPN
+
+1. Install the [WireGuard app](https://www.wireguard.com/install/) on the device.
+2. On the control page, choose *Smartphone* without *Controller*, or *PC or laptop* and then *VPN only*.
+3. Choose what goes through the VPN. With *Full tunnel* everything does, the Internet too. With *Split tunnel* only your network does, and
+   the device keeps its own Internet.
+4. Scan the QR code with the WireGuard app. On a computer, import the config file instead.
+
+## A Linux PC that the network looks after
+
+The network can keep a computer's VPN, certificate, disk encryption and updates in order. Choose *PC or laptop*, and then one of these:
+
+| | Who decides |
+|---|---|
+| **Desktop** | its person is the admin, the network helps |
+| **Managed desktop** | the network sets its settings, and people log in with the network's accounts |
+
+The page shows an enrolment code. Type it into [Kiwi Agent](https://github.com/derlocke-ng/kiwi-agent) on that computer, under *Enrol…*.
+The code works once, within a day. [Desktops](machines.md#desktops) has the details.
+
+## Change or remove a device
+
+**Devices** lists all of them. The ⋮ at a device shows its QR code again, changes its tunnel, or removes it.
+
+Is a phone lost? Press **Remove…** at once. Its connection ends immediately, and nobody can come in with it. If it also managed the
+network, remove it under **Controllers** too. [Recovery](recovery.md#a-device-was-lost-or-stolen) says what else to think of.
+
+## Everything at home, without an app
+
+A television or a printer cannot run a VPN app. If a machine of yours at home is a *gateway*, set its address as the DNS server and the
+default gateway on that device, or in your router for the whole home. The device is then on the network. [Routers](routers.md) explains the
+router's side.

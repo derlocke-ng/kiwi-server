@@ -20,8 +20,11 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 
 | Page | What it covers |
 |---|---|
-| [Using your network](using.md) | your devices onto the VPN, opening an app, logins, keeping it well |
+| [Using your network](using.md) | opening a service, logins, keeping it well |
+| [Add a phone or PC](add-devices.md) | your devices onto the VPN, a lost one off it |
+| [Accounts for people](accounts.md) | one login for every service, inviting people, when someone leaves |
 | [Apps](apps.md) | every app a machine can run |
+| [Status page and notifications](status-page.md) | whether everything works, and who is told when it does not |
 | [The control page](control.md) | look after your network in the browser |
 | [Kiwi Server](gui.md) | the desktop app |
 

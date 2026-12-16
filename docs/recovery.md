@@ -36,7 +36,7 @@ The machines at your sites keep running and keep their data, but nothing reaches
 The network remembers the master's VPN, so your devices and machines connect again without new codes. That works by itself if the master's address
 is a name, or if the new server has the same address. Otherwise each device needs a new code.
 
-A second server can take over within minutes: [A standby master](recovery.md#the-master-is-lost).
+A second server can take over within minutes: [A standby master](recovery-reference.md#the-master-is-lost).
 
 ## A device was lost or stolen
 

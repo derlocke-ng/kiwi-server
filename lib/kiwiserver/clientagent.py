@@ -23,8 +23,9 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 22
-ORDERS = ("update", "profile")     # what a client's agent takes; nothing else, never a command
+VERSION = 23
+ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
+RESTARTS = 23                       # the first agent that takes a restart
 
 FACTS = r'''
 # what the control node keeps of this computer, one fact a line
@@ -325,11 +326,20 @@ $sudo_rules"
 software() {    # PROFILE: a managed computer's software: the Flatpaks it has, and who may install
     local p=$1 apps lock admins rules want a g
     apps=$(sed -n 's/^apps //p' "$p"); lock=$(sed -n 's/^lock_software //p' "$p"); admins=$(sed -n 's/^admin_groups //p' "$p")
+    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
+    if [ -s "$st/apps" ] && command -v flatpak >/dev/null 2>&1; then
+        for a in $(cat "$st/apps"); do
+            case ",$apps," in *",$a,"*) continue ;; esac
+            if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
+                grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
+            else say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
+        done
+    fi
     if [ -n "$apps" ] && command -v flatpak >/dev/null 2>&1; then
         flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
         for a in $(printf '%%s' "$apps" | tr ',' ' '); do
             flatpak info --system "$a" >/dev/null 2>&1 && continue
-            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then say "$a is on it now (Flathub, for everyone)"
+            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
             else say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
         done
     fi
@@ -575,6 +585,21 @@ profile() {     # the profile from the control node, signed with this computer's
     fi
     rm -f "$p" "$h"
 }
+people() {      # who is logged in at its screen (the login screen itself is none)
+    loginctl list-sessions --no-legend 2>/dev/null | while read -r s _uid who _rest; do
+        case $(loginctl show-session "$s" -p Class --value 2>/dev/null) in user|user-early) ;; *) continue ;; esac
+        [ -n "$(loginctl show-session "$s" -p Seat --value 2>/dev/null)" ] && echo "$who"
+    done | sort -u
+}
+notice() {      # a notification on each of their desktops
+    local who uid
+    people | while read -r who; do
+        uid=$(id -u "$who" 2>/dev/null) || continue
+        [ -S "/run/user/$uid/bus" ] || continue
+        runuser -u "$who" -- env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
+            notify-send -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
+    done
+}
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
     local kind id what target at sign said rc now
     while read -r kind id what target at sign; do
@@ -599,6 +624,17 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                 [ $rc = 0 ] && said="started (journalctl -u kiwi-order-$id); a new system image counts from the next start" ;;
             profile)
                 rm -f "$st/profile.sum"; profile; rc=0; said="applied again" ;;
+            restart)        # a managed desktop's only. Whoever is logged in is told and has five minutes to save
+                if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only a managed desktop restarts from here"; rc=2
+                elif [ -n "$(people)" ]; then
+                    said=$(shutdown -r +5 "$NETWORK restarts this computer in 5 minutes" 2>&1); rc=$?
+                    if [ $rc = 0 ]; then
+                        notice "This computer restarts in 5 minutes" "Your administrator asked for it. Save your work now."
+                        said="restarts in 5 minutes: $(people | tr '\n' ' ')is logged in"
+                    fi
+                else        # in a minute: the report that says so goes out first
+                    said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
+                fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
         say "order $id from the control node: $what: exit $rc"
@@ -965,6 +1001,28 @@ def vpn_conf_path(fleet, name):
     return fleet.resolve_path("secrets/devices/%s.conf" % name)
 
 
+# what a managed desktop's settings offer to tick: apps that Flathub lists as published by their own makers (checked 16 Dec 2026)
+APPS = (("org.mozilla.firefox", "Firefox", "Web browser"), ("org.mozilla.thunderbird", "Thunderbird", "Email and calendar"),
+        ("org.libreoffice.LibreOffice", "LibreOffice", "Documents, spreadsheets, slides"),
+        ("org.onlyoffice.desktopeditors", "ONLYOFFICE", "Documents in Microsoft's formats"),
+        ("com.nextcloud.desktopclient.nextcloud", "Nextcloud", "Keeps a folder in step with Nextcloud"),
+        ("org.keepassxc.KeePassXC", "KeePassXC", "Passwords in a file"), ("com.bitwarden.desktop", "Bitwarden", "Passwords, works with Vaultwarden"),
+        ("org.gnome.SimpleScan", "Document Scanner", "Scans to PDF"), ("org.remmina.Remmina", "Remmina", "Remote desktop, RDP and VNC"),
+        ("org.gimp.GIMP", "GIMP", "Photos and images"))
+
+
+def app_ids(apps):
+    """A managed desktop's Flatpak apps as a list of ids, each checked (a list, or one text with commas, blanks or lines between)."""
+    out = []
+    for a in (re.split(r"[\s,]+", apps.strip()) if isinstance(apps, str) else apps or []):
+        if not a or a in out:
+            continue
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}", str(a)):
+            raise KiwiError("apps: %r is not a Flatpak app id (like org.mozilla.firefox)" % a)
+        out.append(str(a))
+    return out
+
+
 def managed_of(block, accounts_url):
     """A managed computer's part of its profile: where its people's accounts are, who may log in,
     who gets sudo. None for a personal one, or without the network's accounts."""
@@ -980,13 +1038,9 @@ def managed_of(block, accounts_url):
             if not NAME.match(str(g)):
                 raise KiwiError("%s: %r is not a plain group name" % (key, g))
         return [str(g) for g in got]
-    apps = block.get("apps") or []
-    apps = [apps] if isinstance(apps, str) else apps
-    for a in apps:
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}", str(a)):
-            raise KiwiError("apps: %r is not a Flatpak app id (like org.mozilla.firefox)" % a)
+    apps = app_ids(block.get("apps"))
     return {"accounts": accounts_url, "login": groups("login_groups", "computers"), "admins": groups("admin_groups", "admins"),
-            "apps": [str(a) for a in apps], "lock": block.get("lock_software", True) is not False,
+            "apps": apps, "lock": block.get("lock_software", True) is not False,
             "dconf": dconf_files(block)}
 
 
@@ -1265,8 +1319,8 @@ def unlock_tree(name, block, servers, facts):
     the machines): every ring it names (or `threshold` of them), and with `switch` its own ring as
     well, which the control node runs, stops or runs for a while: auto-unlock on, off, for N
     minutes. None without rings. `servers`: unlock.ring_servers; `facts(server, ring)`: (thumbprint,
-    advertisement). A computer finds a ring at boot at its machine's fixed address at home, or
-    where `unlock.via` says."""
+    advertisement). A computer finds a ring at boot at its machine's fixed address at home, one on the
+    master at the master's public address, or where `unlock.via` says."""
     import json
     from . import unlock as unlockmod
     u = (block or {}).get("unlock") or {}
@@ -1286,6 +1340,11 @@ def unlock_tree(name, block, servers, facts):
             where = str(via[ring])
         elif lan and unlockmod._site(server) == str(u.get("site") or "home"):
             where = "http://%s:%d" % (lan.ip, port)
+        elif "vpn-server" in (getattr(server, "modules", None) or []) and \
+                ((server.module_settings or {}).get("vpn-server") or {}).get("wg_host"):
+            # one on the master: at its public address, as for a machine at another site (unlock.url). Its port answers
+            # only the addresses that the network's own computers last connected from
+            where = "http://%s:%d" % (server.module_settings["vpn-server"]["wg_host"], port)
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address at home: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))

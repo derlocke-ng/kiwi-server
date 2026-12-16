@@ -48,4 +48,4 @@ kiwi-server network backup           # a network backup
 ```
 
 With several networks on one computer, name the fleet file as well:
-[Commands without the fleet file](getting-started.md#commands-without-the-fleet-file).
+[Commands without the fleet file](getting-started-reference.md#commands-without-the-fleet-file).

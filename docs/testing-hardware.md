@@ -53,15 +53,15 @@ container image's name is wrong; "not running: km-nginx (failed)" = read
 ## 3. Put a node on the VPN and apply it
 
 ```bash
-kiwi-server enroll fleet.yaml m1            # writes secrets/m1.home.conf
-kiwi-server apply fleet.yaml m1 --ssh core@<node>
+kiwi-server enroll fleet.yaml lime            # writes secrets/lime.home.conf
+kiwi-server apply fleet.yaml lime --ssh core@<node>
 ```
 
 Good: the node's WireGuard comes up (`podman exec kn-vpn-client wg show`),
-`ping 10.8.0.1` from the node, `dig @127.0.0.1 cloud.sh3.home` on a gateway
+`ping 10.8.0.1` from the node, `dig @127.0.0.1 cloud.papaya.home` on a gateway
 node answers the VPN address, a container on the node resolves through
 Pi-hole (`podman exec kn-portainer cat /etc/resolv.conf` shows the Pi-hole
-address first), `https://portainer.m1.home` from a device on the VPN shows the
+address first), `https://portainer.lime.home` from a device on the VPN shows the
 device's own 10.8.x address in the nginx access log, not the VPN client's.
 
 ## 4. A fresh install from install media
@@ -70,12 +70,12 @@ Install media is a machine's own installer: an ISO file that kiwi-server builds
 for it. Only where the hosting provider or the VM can boot a custom ISO file.
 
 ```bash
-kiwi-server build fleet.yaml m1 && ls -l output/m1/m1.iso
-sudo dd if=output/m1/m1.iso of=/dev/sdX bs=4M status=progress oflag=sync   # a raw copy, nothing else
+kiwi-server build fleet.yaml lime && ls -l output/lime/lime.iso
+sudo dd if=output/lime/lime.iso of=/dev/sdX bs=4M status=progress oflag=sync   # a raw copy, nothing else
 ```
 
 The install media carries the base system only. Once the machine is up, `kiwi-server
-apply fleet.yaml m1 --ssh core@<address>` brings the role and its stack;
+apply fleet.yaml lime --ssh core@<address>` brings the role and its stack;
 `build --offline` puts them on the install media instead.
 
 Write the ISO file to the USB stick **raw** (`dd`, GNOME's Disk Image Writer,
@@ -90,7 +90,7 @@ qemu-img create -f qcow2 disk.qcow2 20G
 qemu-system-x86_64 -enable-kvm -m 4096 -smp 2 -machine q35 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
   -drive file=disk.qcow2,if=none,id=d0 -device nvme,drive=d0,serial=test \
-  -cdrom output/m1/m1.iso -netdev user,id=n0 -device virtio-net-pci,netdev=n0
+  -cdrom output/lime/lime.iso -netdev user,id=n0 -device virtio-net-pci,netdev=n0
 ```
 
 (an `nvme` device when the machine's `disk:` is `/dev/nvme0n1`, `virtio-blk`

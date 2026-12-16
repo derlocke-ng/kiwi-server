@@ -449,11 +449,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
             '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
             '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
-    def run_managed(self):
+    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice"):
         import hashlib
         body = self.profile.decode().replace("network home", "network home\nkind managed\naccounts https://id.quince.home\n"
                                              "login_groups computers,staff\nadmin_groups admins\nlock_software yes\n"
-                                             "apps org.mozilla.firefox,org.libreoffice.LibreOffice", 1).encode()
+                                             "apps " + apps, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
@@ -542,6 +542,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("flatpak remote-add --system --if-not-exists flathub", said)
         self.assertIn("flatpak install --system -y --noninteractive flathub org.libreoffice.LibreOffice", said)
         self.assertNotIn("install --system -y --noninteractive flathub org.mozilla.firefox", said)     # there already
+        self.assertEqual(self.read("state/apps"), "org.libreoffice.LibreOffice\n")                      # what this put here
+        # taken off the list: what this put here goes, what was there before (Firefox) stays
+        self.w("bin/flatpak", 'echo "flatpak $*" >> %s/said\nexit 0\n' % self.t, 0o755)
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_managed(apps="")
+        said = self.read("said")
+        self.assertIn("flatpak uninstall --system -y --noninteractive org.libreoffice.LibreOffice", said)
+        self.assertNotIn("uninstall --system -y --noninteractive org.mozilla.firefox", said)
+        self.assertEqual(self.read("state/apps"), "")
         rules = self.read("sys/polkit-1/rules.d/49-kiwi-managed.rules")
         self.assertIn('!(subject.isInGroup("wheel") || subject.isInGroup("admins"))', rules)
         self.assertIn('"org.freedesktop.Flatpak."', rules)
@@ -665,6 +674,33 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()                                                              # an order runs once
         self.assertEqual(self.read("said").count("systemd-run"), 1)
 
+    def test_a_restart_is_a_managed_desktops_and_tells_who_is_logged_in(self):
+        at = int(time.time())
+        self.w("bin/shutdown", "#!/bin/bash\necho \"shutdown $*\" >> %s/said\n" % self.t, 0o755)
+        self.w("bin/runuser", "#!/bin/bash\necho \"runuser $*\" >> %s/said\n" % self.t, 0o755)
+
+        def order(oid):
+            return "order %s restart - %d %s" % (oid, at, clientagent.order_signature(KEY, "desk", oid, "restart", "-", at))
+
+        def logged_in(text):
+            self.w("bin/loginctl", "#!/bin/bash\ncase $1 in list-sessions) printf '%s' ;; show-session) case \"$2 $4\" in"
+                   " '1 Class') echo greeter ;; '2 Class') echo user ;; '3 Class') echo user ;; '3 Seat') ;; *) echo seat0 ;; esac ;; esac\n" % text, 0o755)
+        logged_in("1 42 gdm seat0\\n")                                                 # the login screen is nobody
+        self.answer(order("r1"))
+        self.run_agent()
+        self.assertNotIn("shutdown", self.read("said") if os.path.exists(os.path.join(self.t, "said")) else "")
+        self.assertIn("kiwi-done r1 2 only a managed desktop restarts from here", self.read("run/sent.1"))
+        self.w("state/kind", "managed\n")
+        self.answer(order("r2"))
+        self.run_agent()
+        self.assertIn("shutdown -r +1", self.read("said"))
+        logged_in("1 42 gdm seat0\\n2 1001 mira seat0\\n3 1002 ssh-user\\n")             # (one over SSH has no seat)
+        self.answer(order("r3"))
+        self.run_agent()
+        self.assertIn("shutdown -r +5", self.read("said"))
+        last = max((f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("sent.")), key=lambda f: int(f.split(".")[1]))
+        self.assertIn("kiwi-done r3 0 restarts in 5 minutes: mira is logged in", self.read("run/" + last))
+
     def test_a_machines_order_signature_is_no_clients(self):
         at = int(time.time())
         self.assertNotEqual(machineagent.order_signature(KEY, "desk", "a", "update", "-", at),
@@ -687,6 +723,12 @@ class TestClientProfileAndOrders(unittest.TestCase):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
                                                  servers, facts)["pins"]["tang"][0]["url"], "http://203.0.113.7:7600")
+        # one on the master, without an address at home: at the master's public address, as for a machine at another site (16 Dec
+        # 2026: the desktop's settings took it, and its disk was never bound)
+        gate = types.SimpleNamespace(name="gate", cfg={"network": {"dhcp": True}}, modules=["vpn-server", "tang"],
+                                     module_settings={"vpn-server": {"wg_host": "203.0.113.5"}})
+        self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["away"]}}, {"away": (gate, 7501)}, facts)
+                         ["pins"]["tang"][0]["url"], "http://203.0.113.5:7501")
         with self.assertRaisesRegex(KiwiError, "runs the Tang server nope"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["nope"]}}, servers, facts)
         self.assertTrue(unlockmod.OperatorRing)

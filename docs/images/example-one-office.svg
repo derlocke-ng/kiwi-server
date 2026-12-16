@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 424" role="img" aria-labelledby="one-office-t one-office-d">
+<title id="one-office-t">One office: a rented server, and one machine that keeps the data</title>
+<desc id="one-office-d">The master sorbet, a rented server, connects the office and the staff on the road by VPN. In the office the machine papaya runs the file server, the accounts and the control page. Workstations, laptops and phones are each on the VPN and reach it through the master, in the office as on the road.</desc>
+<style>
+text{font:600 15px system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#2e2e33}
+text.c{font-weight:400;font-size:12.5px;fill:#6b6b70}text.zl{font-weight:400;font-size:12.5px;fill:#6b6b70}
+text.n{font-size:12px;font-weight:700;fill:#fff}text.lg{font-weight:400;font-size:13px;fill:#6b6b70}text.lgb{font-size:13.5px}text.chip{font-size:10px;fill:#fff}
+text.lb{font-weight:400;font-size:12px;fill:#6b6b70;paint-order:stroke;stroke:#ffffff;stroke-width:6px;stroke-linejoin:round}
+.panel{fill:#ffffff;stroke:#d9dde0;stroke-width:1.2}rect.card{fill:#ffffff;stroke:rgba(0,0,6,.18);stroke-width:1.2}
+rect.zone{fill:rgba(0,0,6,.035);stroke:rgba(0,0,6,.22);stroke-dasharray:2 4}rect.away{stroke-dasharray:7 5}rect.fz{stroke:#7a4fd0}
+rect.master{fill:#ffffff;stroke:#0461be;stroke-width:1.6}rect.standby{fill:#ffffff;stroke:#6b6b70;stroke-width:1.2;stroke-dasharray:6 4}rect.chip{fill:#7a4fd0}rect.out{fill:rgba(229,165,10,.18);stroke:#905400;stroke-width:1.2}
+rect.web{fill:#ffffff;stroke:#8a8a90;stroke-width:1.2;stroke-dasharray:6 4}rect.linked{fill:#ffffff;stroke:#7a4fd0;stroke-width:1.4;stroke-dasharray:2 3}
+circle.ring{opacity:.22}circle.m{fill:#2ec27e}circle.d{fill:#9a9a9e}circle.l{fill:#7a4fd0}circle.b{fill:#3584e4}
+path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+path.vpn{stroke:#007c3d;stroke-width:2.2;stroke-opacity:.85}
+path.lan{stroke:#5e5e66;stroke-width:1.8}path.net{stroke:#8a8a90;stroke-width:1.8;stroke-dasharray:7 5}
+path.fed{stroke:#7a4fd0;stroke-width:2.2;stroke-dasharray:9 3 2 3}path.fedt{stroke:#7a4fd0;stroke-width:1.8;stroke-opacity:.8}path.standby{stroke:#6b6b70;stroke-width:1.5;stroke-dasharray:6 5}path.sep{stroke:#d9dde0;stroke-width:1.2}path.no{stroke:#c30000;stroke-width:3}
+path.ah{stroke:none}path.ah.lan,path.ah.net{fill:#5e5e66}path.ah.tun{fill:#007c3d}
+</style>
+<rect class="panel" x="1" y="1" width="758" height="422" rx="14"/>
+<rect class="zone " x="20" y="124" width="340" height="170" rx="14"/><text class="zl" x="34" y="143">Office</text>
+<rect class="zone " x="400" y="124" width="340" height="170" rx="14"/><text class="zl" x="414" y="143">On the road</text>
+<path class="vpn" d="M340,76 C340,110 190,90 190,124 L190,148 L38,148 L38,253"/>
+<path class="vpn" d="M38,185 L54,185"/>
+<path class="vpn" d="M38,253 L54,253"/>
+<path class="vpn" d="M420,76 C420,110 570,90 570,124 L570,148 L418,148 L418,253"/>
+<path class="vpn" d="M418,185 L434,185"/>
+<path class="vpn" d="M418,253 L434,253"/>
+<rect class="master" x="270" y="18" width="220" height="58" rx="12"/>
+<circle class="ring m" cx="290" cy="47" r="9"/><circle class="m" cx="290" cy="47" r="5"/>
+<text class="" x="306" y="43.5" text-anchor="start">sorbet</text>
+<text class="c" x="306" y="61.5" text-anchor="start">master · rented server</text>
+<rect class="card" x="54" y="158" width="272" height="54" rx="12"/>
+<circle class="ring m" cx="74" cy="185" r="9"/><circle class="m" cx="74" cy="185" r="5"/>
+<text class="" x="90" y="181.5" text-anchor="start">papaya</text>
+<text class="c" x="90" y="199.5" text-anchor="start">files, accounts, control node</text>
+<rect class="card" x="54" y="226" width="272" height="54" rx="12"/>
+<circle class="ring d" cx="74" cy="253" r="9"/><circle class="d" cx="74" cy="253" r="5"/>
+<text class="" x="90" y="249.5" text-anchor="start">Workstations</text>
+<text class="c" x="90" y="267.5" text-anchor="start">on the VPN</text>
+<rect class="card" x="434" y="158" width="272" height="54" rx="12"/>
+<circle class="ring d" cx="454" cy="185" r="9"/><circle class="d" cx="454" cy="185" r="5"/>
+<text class="" x="470" y="181.5" text-anchor="start">Laptops</text>
+<text class="c" x="470" y="199.5" text-anchor="start">split tunnel</text>
+<rect class="card" x="434" y="226" width="272" height="54" rx="12"/>
+<circle class="ring d" cx="454" cy="253" r="9"/><circle class="d" cx="454" cy="253" r="5"/>
+<text class="" x="470" y="249.5" text-anchor="start">Phones</text>
+<text class="c" x="470" y="267.5" text-anchor="start">with Kiwi</text>
+<circle class="b" cx="495" cy="100" r="9.5"/><text class="n" x="495" y="104.2" text-anchor="middle">1</text>
+<path class="sep" d="M24,320 L736,320"/>
+<circle class="b" cx="34" cy="346" r="9.5"/><text class="n" x="34" y="350.2" text-anchor="middle">1</text>
+<text class="lgb" x="52" y="344" text-anchor="start">Open a file, in the office or on the road</text>
+<text class="lg" x="52" y="361" text-anchor="start">Laptop → sorbet → papaya</text>
+<path class="vpn" d="M24,396 L58,396"/>
+<text class="lg" x="67" y="400" text-anchor="start">VPN, encrypted</text>
+</svg>

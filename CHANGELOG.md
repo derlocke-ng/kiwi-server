@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+More for managed desktops, and shorter docs for organisations.
+
+- **Apps in a managed desktop's settings**: tick Firefox, LibreOffice, Thunderbird and others, or name any app of Flathub. They are installed
+  for everyone on it, and uninstalled when you take them off.
+- **Restart for a managed desktop**: a new system image starts with it. Whoever is logged in sees a notice and has five minutes to save.
+- **A desktop's disk can unlock with a Tang server on the master**, at its public address, as machines do. Where a desktop could not reach a
+  Tang server at boot, its settings say so.
+- **Home says which change waits for its maintenance window, or failed**, with the button, in Kiwi too. Until now only the page did.
+- **A network update no longer stops over an apply that went well.** When a machine's apply was a blink slower to start than kiwi-server was to
+  look, it was called "restarted before it was through", and the machines after it were left out.
+- **Making install media survives a short outage**: half a minute of no answer from a download server or the DNS, not seven seconds.
+- **Example setups rewritten**: four networks with pictures, from one office to two organisations that share a service. *Other ways to start*
+  is one short page; the details and the tables have pages of their own.
+
 ## 2.378.0 — Managed desktops work from the stick to Nextcloud
 
 Managed desktops work from the stick to Nextcloud: one was installed, joined, used, updated and rolled back on a test network for the first

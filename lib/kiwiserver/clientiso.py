@@ -263,7 +263,7 @@ def fedora_base_iso(tc, cache_dir, release=None):
     release = str(release or FEDORA)
     have = sorted(f for f in os.listdir(cache_dir) if re.fullmatch(r"Fedora-Everything-netinst-x86_64-%s-[0-9.]+\.iso" % re.escape(release), f))
     base = FEDORA_OWN % release
-    r = tc.run(["curl", "-fsSL", "--retry", "3", base], mounts=[cache_dir], capture=True, check=False)
+    r = tc.run(["curl", "-fsSL", "--retry", "5", base], mounts=[cache_dir], capture=True, check=False)
     if r.returncode != 0:
         # no way to Fedora's server now: a copy that was checked when it was fetched (its .sha256 beside it)
         for f in reversed(have):
@@ -276,7 +276,7 @@ def fedora_base_iso(tc, cache_dir, release=None):
                 pass
         raise KiwiError("Fedora's installer could not be fetched: %s does not answer (%s)"
                         % (base, (r.stderr or "").strip().splitlines()[-1:] or "no word"))
-    sums = tc.run(["curl", "-fsSL", "--retry", "3", base + resolve_installer(r.stdout)], mounts=[cache_dir], capture=True)
+    sums = tc.run(["curl", "-fsSL", "--retry", "5", base + resolve_installer(r.stdout)], mounts=[cache_dir], capture=True)
     name, sha = resolve_installer(None, sums.stdout)
     path = os.path.join(cache_dir, name)
     if os.path.isfile(path) and util.sha256_file(path) == sha:
@@ -284,7 +284,7 @@ def fedora_base_iso(tc, cache_dir, release=None):
     elif not (isomod.through_cache(tc, base + name, path, cache_dir) and util.sha256_file(path) == sha):
         url = (FEDORA_MIRRORS % release) + name
         util.say("downloading %s (about 1.3 GB, once)" % url)
-        tc.run(["curl", "-fL", "--retry", "3", "-o", path + ".part", url], mounts=[cache_dir])
+        tc.run(["curl", "-fL", "--retry", "5", "-o", path + ".part", url], mounts=[cache_dir])
         if util.sha256_file(path + ".part") != sha:
             os.unlink(path + ".part")
             raise KiwiError("checksum mismatch for %s — download corrupted?" % name)

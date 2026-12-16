@@ -448,15 +448,21 @@ UNIT_END = "kiwi-unit-end"
 START_UNIT = r"""set -e
 install -d -m 0700 %(dir)s; umask 077
 find %(dir)s -type f -mmin +1440 -delete 2>/dev/null || true
+: > %(dir)s/%(id)s.log
 systemd-run --quiet --collect --unit=%(id)s bash -c %(body)s
 """
-# from line N on, until the unit has ended; then its exit status, or "gone" where nothing of it is left (a restart)
+# from line N on, until the unit has ended; then its exit status, or "gone" where nothing of it is left (a restart). Its log is
+# there before it starts, and it counts as gone only once it runs no more: a follower that was faster than the log waited ten
+# seconds and called a running apply "restarted", which stopped the network's update (crumble-b, 16 December 2026)
 FOLLOW_UNIT = r"""f=%(dir)s/%(id)s
 pid=$(systemctl show -p MainPID --value %(id)s.service 2>/dev/null || echo 0)
+while [ "${pid:-0}" = 0 ] && [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service; do
+    sleep .1; pid=$(systemctl show -p MainPID --value %(id)s.service 2>/dev/null || echo 0)
+done
 if [ -e $f.log ]; then
     if [ "${pid:-0}" -gt 0 ]; then tail -n +%(line)d -f --pid=$pid $f.log; else tail -n +%(line)d $f.log; fi
 fi
-n=0; while [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service && [ $n -lt 50 ]; do sleep .2; n=$((n+1)); done
+while [ ! -e $f.rc ] && systemctl is-active -q %(id)s.service; do sleep .2; done
 printf '\n%(end)s %%s\n' "$(cat $f.rc 2>/dev/null || echo gone)"
 """
 LOOK_AGAIN = 900        # seconds a machine may stay away before whoever asked gives up (its VPN, its network, a slow line)

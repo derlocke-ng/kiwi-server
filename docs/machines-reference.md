@@ -297,8 +297,8 @@ Once a machine runs, the fleet file stays the source. Change a setting, add
 an app, renew a certificate, then:
 
 ```bash
-kiwi-server apply fleet.yaml sh3            # re-render, send the role script over SSH, run it
-kiwi-server apply fleet.yaml sh3 --no-run   # only put it at /var/lib/kiwi-server/role.sh
+kiwi-server apply fleet.yaml papaya            # re-render, send the role script over SSH, run it
+kiwi-server apply fleet.yaml papaya --no-run   # only put it at /var/lib/kiwi-server/role.sh
 kiwi-server status fleet.yaml               # when each role was applied, uptime, kiwi-stack status
 ```
 
@@ -626,7 +626,7 @@ password. `kiwi-server logins` lists them, machine by machine:
 
 ```bash
 kiwi-server logins fleet.yaml               # every machine
-kiwi-server logins fleet.yaml sh3           # one machine
+kiwi-server logins fleet.yaml papaya           # one machine
 kiwi-server logins fleet.yaml --porcelain   # the same as JSON
 ```
 
@@ -697,7 +697,8 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 ```
 
 The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
-managed desktop only) and `rings` (its Tang servers, separated by commas; empty for none). How
+managed desktop only), `rings` (its Tang servers, separated by commas; empty for none) and `apps`
+(a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
 commas), `wifi` and `admin_key`. An empty value puts a setting back to its default. `wifi=NAME`
@@ -820,7 +821,8 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   for a desktop added with `--full`, else `network`. On a managed desktop the network sets it:
   `killswitch_mode` in its block (`full` when not said), and its people cannot change it. The
   desktop's *Settings* in Kiwi Server and on the control page set it (*Kill switch*).
-- It takes two jobs: *Update OS* (rpm-ostree or apt) and *Apply profile*, buttons in the
+- It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
+  is told and has five minutes) and *Apply profile*, buttons in the
   Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
   shell command.
 

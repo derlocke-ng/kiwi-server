@@ -5194,9 +5194,9 @@ class Control:
         self.audit(user, "changed the settings of the desktop %s" % name)
 
     def desk_settings_now(self, name):
-        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings} (`killswitch_mode` "" on a
+        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings, apps} (`killswitch_mode` "" on a
         desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
-        from . import machtable
+        from . import clientagent, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
         raw = data.get("clients") or {}
@@ -5206,7 +5206,7 @@ class Control:
         managed = block.get("kind") == "managed"
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         return {"settings": {"managed": managed, "killswitch_mode": str(block.get("killswitch_mode") or "full") if managed else "",
-                             "rings": [str(r) for r in un.get("rings") or []]},
+                             "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else []},
                 "rings": machtable.rings_of(data)}
 
     def _invites_path(self):
@@ -5558,6 +5558,8 @@ class Control:
         kinds = clientagent.ORDERS if client else agent.ORDERS
         if what not in kinds:
             raise KiwiError("%s takes %s, not %r" % ("Kiwi Agent" if client else "a machine agent", ", ".join(kinds), what))
+        if client and what == "restart" and not self.desk_settings_now(host)["settings"]["managed"]:
+            raise KiwiError("%s is no managed desktop: its person restarts it" % host)
         target = "-" if client or what in ("update", "held", "again") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 444" role="img" aria-labelledby="partner-t partner-d">
+<title id="partner-t">Two organisations that share one service</title>
+<desc id="partner-d">Two networks, each with its own master, are linked: sorbet with the machines papaya and lychee, and the partner&#x27;s master crumble with quince. The partner&#x27;s staff reach one service on papaya and nothing else.</desc>
+<style>
+text{font:600 15px system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Ubuntu,Cantarell,"Helvetica Neue",Arial,sans-serif;fill:#2e2e33}
+text.c{font-weight:400;font-size:12.5px;fill:#6b6b70}text.zl{font-weight:400;font-size:12.5px;fill:#6b6b70}
+text.n{font-size:12px;font-weight:700;fill:#fff}text.lg{font-weight:400;font-size:13px;fill:#6b6b70}text.lgb{font-size:13.5px}text.chip{font-size:10px;fill:#fff}
+text.lb{font-weight:400;font-size:12px;fill:#6b6b70;paint-order:stroke;stroke:#ffffff;stroke-width:6px;stroke-linejoin:round}
+.panel{fill:#ffffff;stroke:#d9dde0;stroke-width:1.2}rect.card{fill:#ffffff;stroke:rgba(0,0,6,.18);stroke-width:1.2}
+rect.zone{fill:rgba(0,0,6,.035);stroke:rgba(0,0,6,.22);stroke-dasharray:2 4}rect.away{stroke-dasharray:7 5}rect.fz{stroke:#7a4fd0}
+rect.master{fill:#ffffff;stroke:#0461be;stroke-width:1.6}rect.standby{fill:#ffffff;stroke:#6b6b70;stroke-width:1.2;stroke-dasharray:6 4}rect.chip{fill:#7a4fd0}rect.out{fill:rgba(229,165,10,.18);stroke:#905400;stroke-width:1.2}
+rect.web{fill:#ffffff;stroke:#8a8a90;stroke-width:1.2;stroke-dasharray:6 4}rect.linked{fill:#ffffff;stroke:#7a4fd0;stroke-width:1.4;stroke-dasharray:2 3}
+circle.ring{opacity:.22}circle.m{fill:#2ec27e}circle.d{fill:#9a9a9e}circle.l{fill:#7a4fd0}circle.b{fill:#3584e4}
+path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+path.vpn{stroke:#007c3d;stroke-width:2.2;stroke-opacity:.85}
+path.lan{stroke:#5e5e66;stroke-width:1.8}path.net{stroke:#8a8a90;stroke-width:1.8;stroke-dasharray:7 5}
+path.fed{stroke:#7a4fd0;stroke-width:2.2;stroke-dasharray:9 3 2 3}path.fedt{stroke:#7a4fd0;stroke-width:1.8;stroke-opacity:.8}path.standby{stroke:#6b6b70;stroke-width:1.5;stroke-dasharray:6 5}path.sep{stroke:#d9dde0;stroke-width:1.2}path.no{stroke:#c30000;stroke-width:3}
+path.ah{stroke:none}path.ah.lan,path.ah.net{fill:#5e5e66}path.ah.tun{fill:#007c3d}
+</style>
+<rect class="panel" x="1" y="1" width="858" height="442" rx="14"/>
+<rect class="zone " x="20" y="130" width="400" height="170" rx="14"/><text class="zl" x="34" y="149">Your network</text>
+<rect class="zone fz" x="440" y="130" width="400" height="170" rx="14"/><text class="zl" x="454" y="149">Partner&#x27;s network · linked</text>
+<path class="fed" d="M330,47 L530,47"/>
+<path class="vpn" d="M220,76 C220,110 220,96 220,130 L220,154 L38,154 L38,259"/>
+<path class="vpn" d="M38,191 L54,191"/>
+<path class="vpn" d="M38,259 L54,259"/>
+<path class="fedt" d="M640,76 C640,110 640,96 640,130 L640,154 L458,154 L458,259"/>
+<path class="fedt" d="M458,191 L474,191"/>
+<path class="fedt" d="M458,259 L474,259"/>
+<rect class="master" x="110" y="18" width="220" height="58" rx="12"/>
+<circle class="ring m" cx="130" cy="47" r="9"/><circle class="m" cx="130" cy="47" r="5"/>
+<text class="" x="146" y="43.5" text-anchor="start">sorbet</text>
+<text class="c" x="146" y="61.5" text-anchor="start">your master</text>
+<rect class="linked" x="530" y="18" width="220" height="58" rx="12"/>
+<circle class="ring l" cx="550" cy="47" r="9"/><circle class="l" cx="550" cy="47" r="5"/>
+<text class="" x="566" y="43.5" text-anchor="start">crumble</text>
+<text class="c" x="566" y="61.5" text-anchor="start">the partner&#x27;s master</text>
+<rect class="card" x="54" y="164" width="332" height="54" rx="12"/>
+<circle class="ring m" cx="74" cy="191" r="9"/><circle class="m" cx="74" cy="191" r="5"/>
+<text class="" x="90" y="187.5" text-anchor="start">papaya</text>
+<text class="c" x="90" y="205.5" text-anchor="start">cloud is shared, vault is not</text>
+<rect class="card" x="54" y="232" width="332" height="54" rx="12"/>
+<circle class="ring m" cx="74" cy="259" r="9"/><circle class="m" cx="74" cy="259" r="5"/>
+<text class="" x="90" y="255.5" text-anchor="start">lychee</text>
+<text class="c" x="90" y="273.5" text-anchor="start">not shared</text>
+<rect class="linked" x="474" y="164" width="332" height="54" rx="12"/>
+<circle class="ring l" cx="494" cy="191" r="9"/><circle class="l" cx="494" cy="191" r="5"/>
+<text class="" x="510" y="187.5" text-anchor="start">quince</text>
+<text class="c" x="510" y="205.5" text-anchor="start">their own machine</text>
+<rect class="card" x="474" y="232" width="332" height="54" rx="12"/>
+<circle class="ring d" cx="494" cy="259" r="9"/><circle class="d" cx="494" cy="259" r="5"/>
+<text class="" x="510" y="255.5" text-anchor="start">Their laptops</text>
+<text class="c" x="510" y="273.5" text-anchor="start">in their own groups</text>
+<rect class="chip" x="296" y="157" width="42" height="15" rx="7.5"/><text class="chip" x="302" y="168">kiwi2</text>
+<circle class="b" cx="430" cy="47" r="9.5"/><text class="n" x="430" y="51.2" text-anchor="middle">1</text>
+<path class="sep" d="M24,326 L836,326"/>
+<circle class="b" cx="34" cy="352" r="9.5"/><text class="n" x="34" y="356.2" text-anchor="middle">1</text>
+<text class="lgb" x="52" y="350" text-anchor="start">The partner opens one service</text>
+<text class="lg" x="52" y="367" text-anchor="start">Laptop → crumble → sorbet → cloud on papaya</text>
+<path class="vpn" d="M24,402 L58,402"/>
+<text class="lg" x="67" y="406" text-anchor="start">VPN, encrypted</text>
+<path class="fed" d="M197,402 L231,402"/>
+<text class="lg" x="240.6" y="406" text-anchor="start">linked network</text>
+</svg>

@@ -62,7 +62,7 @@ def desktops_on_node(data, bodies):
         if "settings" in b:
             s = b["settings"]
             block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=s.get("managed"),
-                                            mode=s.get("killswitch_mode"), rings=s.get("rings"))
+                                            mode=s.get("killswitch_mode"), rings=s.get("rings"), apps=s.get("apps"))
         else:
             block = machtable.desk_install(block, **{k: ({} if k == "wifi" and v is None else v) for k, v in b["install"].items()})
         data["clients"][b["desktop"]] = block
@@ -447,11 +447,11 @@ class TestDesktopChanges(unittest.TestCase):
 
         def change(d):
             self.settings(d, "desk", managed=True)
-            self.settings(d, "desk", mode="network", rings=["infra"])
+            self.settings(d, "desk", mode="network", rings=["infra"], apps=["org.gimp.GIMP"])
             self.install(d, "desk", keymap="de", network={"address": "192.168.1.40/24", "gateway": "192.168.1.1", "dns": "192.168.1.1"},
                          wifi={"ssid": "Home", "password": "a wifi password"})
         self.assertEqual(self.sends(change), [
-            {"desktop": "desk", "settings": {"managed": True, "killswitch_mode": "network", "rings": ["infra"]}},
+            {"desktop": "desk", "settings": {"managed": True, "killswitch_mode": "network", "rings": ["infra"], "apps": ["org.gimp.GIMP"]}},
             {"desktop": "desk", "install": {"keymap": "de", "network": {"address": "192.168.1.40/24", "gateway": "192.168.1.1",
                                                                        "dns": ["192.168.1.1"]},
                                             "wifi": {"ssid": "Home", "password": "a wifi password"}}}])
@@ -475,13 +475,13 @@ class TestDesktopChanges(unittest.TestCase):
         """A desktop added or removed (its own commands), and what its Settings have no field for: the copy is written as a
         whole, as before."""
         def change(d):
-            d["clients"]["office"]["apps"].append("org.libreoffice.LibreOffice")
+            d["clients"]["office"]["login_groups"] = ["staff"]
             d["clients"]["office"]["install"] = {"colour": "red"}
             d["clients"]["new-pc"] = {}
             del d["clients"]["desk"]
         _old, _new, bodies, rest = self.changed(change)
-        self.assertEqual((bodies, rest), ([], ["desktop new-pc: added", "desktop desk: removed", "desktop office: apps",
-                                               "desktop office: install.colour"]))
+        self.assertEqual((bodies, rest), ([], ["desktop new-pc: added", "desktop desk: removed",
+                                               "desktop office: install.colour", "desktop office: login_groups"]))
         _old, _new, _bodies, rest = self.changed(lambda d: d["clients"]["office"].update(kind="kiosk"))
         self.assertEqual(rest, ["desktop office: kind"])
         _old, _new, _bodies, rest = self.changed(lambda d: d.update(clients=["desk"]))

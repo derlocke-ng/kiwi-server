@@ -29,7 +29,7 @@ An app is what a machine in your network runs: Nextcloud, a password manager, th
 apps when you add the machine, and later on the control page under **Machines**, or in Kiwi Server.
 
 The last column is the app's name in the [fleet file](fleet.md) and in commands. Apps that run on the *master* are on your
-rented server, the others on a machine at home (a *node*).
+rented server, the others on a machine on site (a *node*).
 """
 
 

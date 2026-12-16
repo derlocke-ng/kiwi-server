@@ -72,17 +72,17 @@ kiwi-server update         # Update network: every machine, one after the other
 
 `kiwi-server` alone lists the everyday commands, `kiwi-server help all` every
 one. With one network on your computer you can leave out its fleet file
-([how the network is chosen](docs/getting-started.md#commands-without-the-fleet-file)).
-What the machines need, and each step: [docs/getting-started.md](docs/getting-started.md).
+([how the network is chosen](docs/getting-started-reference.md#commands-without-the-fleet-file)).
+What the machines need: [Other ways to start](docs/getting-started.md#what-the-machines-need).
 
 ## Documentation
 
 | | |
 |---|---|
 | [Install](docs/install.md) | kiwi or the checkout, what it needs, the build tools |
-| [Your first network](docs/first-network.md) | a guide: one rented server and one machine at home, then a second one, then one at another place |
-| [Getting started](docs/getting-started.md) | a new network, the first install media, apply, offline media, netcup servers |
-| [Example setups](docs/examples.md) | pictures of possible networks and what each machine and app does |
+| [Your first network](docs/first-network.md) | a guide: one rented server and one machine on site, then a second one, then one at another site |
+| [Other ways to start](docs/getting-started.md) | from a Linux computer, the terminal, a phone or a server at netcup; what the machines need |
+| [Example setups](docs/examples.md) | four networks with pictures, from one office to two organisations |
 | [The fleet file](docs/fleet.md) | the settings, the role block, names and the domain |
 | [Roles and modules](docs/roles.md) | master and node, presets, a public hub, XMPP, [accounts](docs/roles-reference.md#accounts), the LAN cache, writing a role |
 | [The network](docs/network.md) | joining the VPN, DNS, app naming, the MTU, machines at another site, linked networks, [routers](docs/routers.md) |

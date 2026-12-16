@@ -950,6 +950,12 @@ class PlacesTest(unittest.TestCase):
         acts = place["parts"][1]["rows"]
         self.assertEqual([(r["title"], r.get("go")) for r in acts], [("Update OS", "desk-order:update:annas-laptop"),
                                                                      ("Apply profile", "desk-order:profile:annas-laptop")])
+        v = made_up_desktop()                                                # a managed desktop with an agent that takes it: Restart, asked first
+        v["block"] = dict(v["block"], kind="managed")
+        v["report"]["facts"].update(agent="23", updates="staged")
+        again = ui.desktop_place(v)["parts"][1]["rows"][1]
+        self.assertEqual((again["title"], again["go"], again["sub"], again["ask"][2]),
+                         ("Restart", "desk-order:restart:annas-laptop", "Its new system image starts with it", "Restart"))
         never = ui.desktop_place(made_up_desktop("office-pc"))
         self.assertTrue(all(r.get("off") for r in never["parts"][1]["rows"]))       # (no report: nothing to order yet)
         sheet = ui.desktop_place(made_up_desktop(), "settings")["parts"][1]
@@ -963,9 +969,35 @@ class PlacesTest(unittest.TestCase):
         typed.update({"managed": "yes", "ring.lime-tang": "yes", "disk": "/dev/nvme0n1"})
         self.assertEqual(ui.desktop_changes(v["block"], v["install"], typed, v["rings"]),
                          ({"managed": True, "rings": ["lime-tang"]}, {"disk": "/dev/nvme0n1"}))
+        # a managed one has its apps too: ticked, or by their ids
+        block = {"kind": "managed", "apps": ["org.gimp.GIMP", "org.inkscape.Inkscape"]}
+        sheet = ui.desktop_place(dict(made_up_desktop(), block=block), "settings")["parts"][1]
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Apps", "Disk", "Installation"])
+        typed = {k: v[0] for k, v in sent_by(str(uihtml.draw([sheet], SheetCtx()))).items()}
+        self.assertEqual(typed["apps_more"], "org.inkscape.Inkscape")
+        self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]), ({}, {}))
+        typed.pop("app.org.gimp.GIMP")
+        typed.update({"app.org.mozilla.firefox": "yes"})
+        self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]),
+                         ({"apps": ["org.mozilla.firefox", "org.inkscape.Inkscape"]}, {}))
         jobs = ui.desktop_place(made_up_desktop(), "history")["parts"][1]
         self.assertEqual(jobs["rows"][0]["title"], "OS update")
         self.assertEqual(ui.desktop_place(made_up_desktop(orders=None, why="no answer"), "history")["parts"][1]["kind"], "status")
+
+    def test_home_says_which_change_waits_for_its_window_or_failed(self):
+        """Found by the managed desktop's test drive, 16 Dec 2026: a restart held until Sunday was on the page only, not in Kiwi."""
+        net = made_up_net()
+        self.assertNotIn("Changes", [p.get("title") for p in ui.home(net)["parts"]])
+        for m, e in zip(net["machines"], ({"whole": True, "state": "held", "held": ["vpn-server"], "window": "Sunday 03:30"},
+                                          {"whole": True, "state": "failed", "held": [], "tries": 2, "said": "no space left"},
+                                          {"whole": True, "state": "current", "held": []})):
+            m["engine"] = e
+        a, b = net["machines"][0]["name"], net["machines"][1]["name"]
+        rows = next(p for p in ui.home(net)["parts"] if p.get("title") == "Changes")["rows"]
+        self.assertEqual([r["title"] for r in rows], [a, b])
+        self.assertEqual(rows[0]["sub"], "vpn-server restarts in its maintenance window (Sunday 03:30). Everything else of the change is in place.")
+        self.assertEqual([x["buttons"][0]["do"] for x in rows], ["held-now:" + a, "again:" + b])
+        self.assertIn("no space left", rows[1]["sub"])
 
     def test_a_machines_banner_says_its_one_next_step(self):
         """The UX review of 8 Dec 2026: an unreachable machine or one waiting for unlock says so on top, with the one

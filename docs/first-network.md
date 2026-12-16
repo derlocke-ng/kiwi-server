@@ -1,9 +1,9 @@
 # Your first network
 
-This guide is for your first Kiwi network. It starts with one rented server and one machine at home that keeps your
-files, leads your home into the VPN and backs up to an outside provider every night. From there it grows: a second
-machine at home, then a machine at another place. Each part ends with a network that works, so you can stop after any
-of them.
+This guide is for your first Kiwi network. It starts with one rented server and one machine on site, in your office or
+at home, that keeps your files, leads the local network into the VPN and backs up to an outside provider every night.
+From there it grows: a second machine, then a machine at another site. Each part ends with a network that works, so you
+can stop after any of them. The software calls the first place *at home*.
 
 A *master* is the one machine reachable from the Internet. A *node* is a machine that runs your apps. Every machine
 and every device opens a WireGuard tunnel to the master, and together they are your VPN.
@@ -13,10 +13,10 @@ and every device opens a WireGuard tunnel to the master, and together they are y
 | | For the first network | Good to know |
 |---|---|---|
 | A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian-capable | at netcup kiwi-server installs it by itself; anywhere else you upload an ISO file |
-| A machine at home, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, a network cable | it stays on; everything on its disk is erased |
+| A machine on site, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, a network cable | it stays on; everything on its disk is erased |
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
-| A place for backups | any SFTP account (a storage box, a friend's server) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
-| Your router's page | its address, and your home network, like `192.168.1.1` and `192.168.1.0/24` | it is often printed on the router |
+| A place for backups | any SFTP account (a storage box) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
+| Your router's page | its address, and your local network, like `192.168.1.1` and `192.168.1.0/24` | it is often printed on the router |
 | Paper or a password manager | for the recovery key | it is shown once |
 
 Sizes for other uses: [What the machines need](getting-started.md#what-the-machines-need).
@@ -32,10 +32,10 @@ All three ways ask the same questions and make the same network.
 | a computer with Linux | Kiwi Server: *Start a new network*, or `kiwi-server init` in a terminal |
 
 **Phone or browser: the first machine comes first.** Write the
-[starter stick](getting-started.md#without-a-linux-computer-the-starter-stick), start your machine at home from it and
+[starter stick](getting-started.md#without-a-linux-computer-the-starter-stick), start your machine on site from it and
 wait until its screen shows an address, a setup code and a QR code. The machine is then installed and waits for its
 network. On the phone, *Scan its QR code* finds it. In a browser, open the address on its screen. The phone or the
-computer has to be in the same home network as the machine.
+computer has to be in the same local network as the machine.
 
 **Linux: the questions come first.** kiwi-server makes install media for every machine afterwards.
 
@@ -48,14 +48,14 @@ Take these answers for the first network. Everything else has an answer that wor
 | Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
 | Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
-| Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of your home |
+| Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
 | Apps | the preset's are ticked. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
 | Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups-reference.md#an-offsite-copy) |
 
-A *gateway* answers for names in your home, blocks ads and leads the devices at home into the VPN. Nothing at home uses
-it until you tell your router so, at the end of this guide.
+A *gateway* answers for names on the local network, blocks ads and leads the devices there into the VPN. Nothing uses it
+until you tell your router so, at the end of this guide.
 
 At the end the **recovery key** is shown once. Write it down. It is the only way back when every device that manages
 the network is lost.
@@ -77,7 +77,7 @@ that every machine is set up.
    PC*, then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
    Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
    More: [Get a device onto the network](add-devices.md).
-4. **The machine at home.** From the starter stick it is installed already: *Set it up*. The control page then moves to
+4. **The machine on site.** From the starter stick it is installed already: *Set it up*. The control page then moves to
    `https://control.papaya.home` (with your machine's name). Otherwise *Make its install media*, write the file to the USB stick, start
    the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set it up*.
 
@@ -91,7 +91,7 @@ On virtual machines with a fast connection it took about 20 minutes:
 | The master's install media | 1–2 minutes |
 | The master installs itself | 4 minutes |
 | *Set it up* for the master | 5 minutes |
-| *Set it up* for the machine at home | 5 minutes |
+| *Set it up* for the machine on site | 5 minutes |
 | Nextcloud, until it opens for the first time | 1 minute more |
 
 ## Look at what you have
@@ -104,10 +104,10 @@ On virtual machines with a fast connection it took about 20 minutes:
    *No network backup has been made yet*. *Back up to a file* writes one; keep it on a USB stick, away from your
    machines.
 
-## Let your home use the gateway
+## Let the local network use the gateway
 
-Only with a gateway, and only when the steps before work. Your router tells every device at home which DNS server and
-which default gateway to use (by DHCP). Change that in one of two ways:
+Only with a gateway, and only when the steps before work. Your router tells every device there which DNS server and which
+default gateway to use (by DHCP). Change that in one of two ways:
 
 - **Your router can name another one**: in its DHCP settings, enter the static IP address of your machine as the DNS
   server and as the default gateway. Its DHCP server stays on.
@@ -117,10 +117,10 @@ which default gateway to use (by DHCP). Change that in one of two ways:
   answers, and none at all leaves every device without a network.
 
 Switch the Wi-Fi of your phone off and on, then open `https://cloud.papaya.home` with Kiwi's VPN off: it opens, because
-your whole home is on the VPN now. When the machine is off one day, undo the change on your router, and everything at
-home works as before.
+the whole local network is on the VPN now. When the machine is off one day, undo the change on your router, and
+everything works as before.
 
-## Add a second machine at home
+## Add a second machine on site
 
 For more room, or to split the work: one machine as gateway and backup server, the other with your files.
 
@@ -139,18 +139,18 @@ Later, add it from the network you have:
 4. On *Backups*, open the ⋮ of the first machine and choose *Back up to lychee too*. It keeps the backup server it has:
    two are better than one. In a terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya --to lychee`.
 
-Both machines stand in the same home. A fire or a burglar takes both, so keep the outside provider, or go on with the
-next part.
+Both machines stand in the same building. A fire or a break-in takes both, so keep the outside provider, or go on with
+the next part.
 
-## Add a machine at another place
+## Add a machine at another site
 
-A machine at a friend's or in an office keeps your backups away from home, and can be the gateway there too.
+A machine at a branch office keeps your backups offsite, and can be the gateway there too.
 
 1. Add a machine as above, with the preset *Gateway*, or *VPN only* when it only keeps backups. Give it a static IP
-   address **of the other home** and that home's router as its default gateway, or leave the address empty for a machine with
+   address **of the other site** and that site's router as its default gateway, or leave the address empty for a machine with
    *VPN only*.
-2. In its settings, set *Site* to a name for that place, such as `friend`. kiwi-server then knows that it stands elsewhere.
-3. Install it at your home or at the other place. It needs nothing from the other router but a connection to the
+2. In its settings, set *Site* to a name for that place, such as `branch`. kiwi-server then knows that it stands elsewhere.
+3. Install it here or at the other site. It needs nothing from the other router but a connection to the
    Internet: it opens the tunnel to the master itself.
 4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to*, with the new machine's name.
 5. Look at *Recovery*: *Every machine with data keeps two copies of it, one of them elsewhere*.
@@ -164,6 +164,6 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 | *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
 | *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
 | A service does not open | is this device on the VPN? *Devices* shows when it was last connected |
-| A machine at home waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines unlock by themselves then; *NBDE* says which one needs it |
+| A machine waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines unlock by themselves then; *NBDE* says which one needs it |
 
 More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.

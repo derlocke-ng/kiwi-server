@@ -29,7 +29,8 @@ SYSTEMD_RUN = r'''#!/bin/bash
 for a in "$@"; do case $a in --unit=*) u=${a#--unit=} ;; esac; done
 # (a parent of its own that waits for it, as systemd does: in a container nobody else takes a finished process away, and
 # `tail --pid` would go on waiting for it)
-setsid bash -c 'f=$1; shift; "$@" & echo $! > "$f.new"; mv "$f.new" "$f"; wait' sh "$NET/$u.pid" "${@: -3}" >/dev/null 2>&1 < /dev/null &
+# ($NET/late: the unit runs, and its script comes to its first line only after a while)
+setsid bash -c 'f=$1; shift; { [ ! -e "$NET/late" ] || command sleep .4; exec "$@"; } & echo $! > "$f.new"; mv "$f.new" "$f"; wait' sh "$NET/$u.pid" "${@: -3}" >/dev/null 2>&1 < /dev/null &
 for _ in $(seq 100); do [ -s "$NET/$u.pid" ] && exit 0; sleep .02; done
 exit 1
 '''
@@ -92,6 +93,16 @@ class TestRunApart(unittest.TestCase):
         with self.assertRaises(KiwiError) as e:
             self.go("echo a; sleep 3", again=gone)
         self.assertIn("restarted before it was through", str(e.exception))
+
+    def test_a_unit_slower_than_its_follower(self):
+        """crumble-b, 16 December 2026: the follower looked 25 ms after the start, found no log, waited ten seconds and said
+        "restarted" of an apply that ran on and went well. (Its short waits are a hundredth here, so ten seconds are half a one.)"""
+        self.put("late")
+        path = os.path.join(self.net, "bin", "sleep")
+        with open(path, "w") as fh:
+            fh.write('#!/bin/bash\ncase $1 in .1|.2) exec %s .01 ;; esac\nexec %s "$@"\n' % ((shutil.which("sleep"),) * 2))
+        os.chmod(path, 0o755)
+        self.assertEqual(self.go("echo one; sleep 1.5; echo two; exit 4"), ((4, "core@m"), ["one", "two"]))
 
     def test_one_that_stays_away(self):
         self.put("cut", "0.2")

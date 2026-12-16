@@ -41,6 +41,9 @@ The computer's disk is erased.
 On its page under **Devices**:
 
 - **Update OS** fetches the newest system now. It counts from the next start, and the old system stays on the disk.
+- **Restart** starts it again. Whoever is logged in sees a notice and has five minutes to save.
+- **Settings**, *Apps*: tick what it has, Firefox or LibreOffice for example, or name any other app of Flathub. They are installed for everyone
+  on it, and uninstalled when you take them off. *Apply profile* brings it at once.
 - **Apply profile** sets the VPN, the certificates and the logins up again.
 - **LUKS password** shows the disk's password, for a start where no Tang server answers.
 
@@ -51,4 +54,5 @@ touched either way.
 
 - The network's accounts are for desktops with Fedora Silverblue, Bluefin or Phoenix Desktop. Windows and macOS are not managed.
 - At its first start the computer has to reach the control node: at a site of yours, not at a person's home.
+- When the connection is lost while the login screen is up, the first try may be refused. The second one works.
 - Firefox gets the network's certificates. Other browsers from Flathub have lists of their own and may warn.

@@ -185,7 +185,7 @@ settings:
     options: [a, b]              # enum only
     group: Advanced              # GUI grouping within the module
     targets: [debian]            # only meaningful on these targets
-    placeholder: secrets/sh3.conf
+    placeholder: secrets/papaya.conf
     pattern: '[a-z0-9.-]+'       # string values must match this regular expression in full (empty passes)
     fallback_file: "secrets/{hostname}.conf"   # file settings: taken when it exists and the setting is empty
     generate: true               # secret settings: derived from secrets/seed when empty (see above)
@@ -202,11 +202,11 @@ In the fleet file a machine sets them under the role, then the module:
 
 ```yaml
 hosts:
-  sh3:
+  papaya:
     role: node-cloud
     node-cloud:
       vpn_ip: 10.8.0.25                 # a role (stack) setting
-      vault: { vault_domain: https://pw.sh3.home }   # a module setting
+      vault: { vault_domain: https://pw.papaya.home }   # a module setting
       modules: [vpn-client, reverse-proxy, vault]    # replaces the preset's list
 ```
 
@@ -367,14 +367,14 @@ The renderer is its own package, `lib/kiwimodules` (kiwi-server imports it;
 a bundle from a one-machine file, with no fleet file, no CA, no install media:
 
 ```sh
-python3 -m kiwimodules render sh3.yaml -o sh3.bundle   # files, host-units/, quadlets/, stack.sh
+python3 -m kiwimodules render papaya.yaml -o papaya.bundle   # files, host-units/, quadlets/, stack.sh
 python3 -m kiwimodules modules -v                      # the modules and their settings
 python3 -m kiwimodules profiles                        # master, node and its presets
-scp -r sh3.bundle sh3:/tmp/ && ssh sh3 sudo kiwi-stack apply /tmp/sh3.bundle
+scp -r papaya.bundle papaya:/tmp/ && ssh papaya sudo kiwi-stack apply /tmp/papaya.bundle
 ```
 
 ```yaml
-name: sh3                       # hostname: name.domain unless given
+name: papaya                       # hostname: name.domain unless given
 domain: home
 target: ucore                   # coreos | ucore | debian — what the stack runs on
 timezone: Europe/Berlin
@@ -384,7 +384,7 @@ node:
   preset: cloud
   vpn_ip: 10.8.0.25
   cloud: { admin_password: ... }
-dns_records: [[10.8.0.1, gate.home], [10.8.0.25, sh3.home]]   # optional, the network's names
+dns_records: [[10.8.0.1, sorbet.home], [10.8.0.25, papaya.home]]   # optional, the network's names
 master_ip: 10.8.0.1             # optional: DNS upstream and mesh route
 ca_cert: ca.pem                 # optional: the network's CA, trusted in the containers
 seed: secrets/seed              # 32 random bytes; generated secrets derive from it

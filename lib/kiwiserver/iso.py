@@ -373,7 +373,7 @@ def debian_base_iso(tc, cfg, cache_dir):
                         "set debian.iso_url to that release's netinst image"
                         % (cfg.get("release"), "/".join(CURRENT_RELEASES), base))
     else:
-        r = tc.run(["curl", "-fsSL", "--retry", "3", base + "SHA256SUMS"],
+        r = tc.run(["curl", "-fsSL", "--retry", "5", base + "SHA256SUMS"],
                    mounts=[cache_dir], capture=True)
         name, sha = resolve_netinst(r.stdout, arch)
         url = base + name
@@ -384,7 +384,7 @@ def debian_base_iso(tc, cfg, cache_dir):
     if through_cache(tc, url, path, cache_dir) and (sha is None or util.sha256_file(path) == sha):
         return path         # checked against the SHA256SUMS of Debian's own server
     util.say("downloading %s" % url)
-    tc.run(["curl", "-fL", "--retry", "3", "-o", path + ".part", url], mounts=[cache_dir])
+    tc.run(["curl", "-fL", "--retry", "5", "-o", path + ".part", url], mounts=[cache_dir])
     if sha and util.sha256_file(path + ".part") != sha:
         os.unlink(path + ".part")
         raise KiwiError("checksum mismatch for %s — download corrupted?" % name)

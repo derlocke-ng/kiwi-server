@@ -601,7 +601,7 @@ notice() {      # a notification on each of their desktops
         uid=$(id -u "$who" 2>/dev/null) || continue
         [ -S "/run/user/$uid/bus" ] || continue
         runuser -u "$who" -- env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
-            notify-send -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
+            notify-send -a "Kiwi Agent" -u critical -i system-reboot-symbolic "$1" "$2" >/dev/null 2>&1
     done
 }
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
@@ -631,7 +631,7 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
             restart)        # a managed desktop's only. Whoever is logged in is told and has five minutes to save
                 if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only a managed desktop restarts from here"; rc=2
                 elif [ -n "$(people)" ]; then
-                    said=$(shutdown -r +5 "$NETWORK restarts this computer in 5 minutes" 2>&1); rc=$?
+                    said=$(shutdown -r +5 "The network restarts this computer in 5 minutes" 2>&1); rc=$?
                     if [ $rc = 0 ]; then
                         notice "This computer restarts in 5 minutes" "Your administrator asked for it. Save your work now."
                         said="restarts in 5 minutes: $(people | tr '\n' ' ')is logged in"

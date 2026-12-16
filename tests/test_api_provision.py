@@ -517,7 +517,7 @@ class TestProvisionApi(StoreBase):
         st, inst, headers = self.call("GET", "/api/desktops/pentest-1/install")
         self.assertEqual(st, 200, inst)
         self.assertEqual(inst["install"]["system"], "bluefin")
-        self.assertIn({"value": "phoenix", "label": "Phoenix (Bluefin with clevis in its initramfs)"}, inst["systems"])
+        self.assertIn({"value": "phoenix", "label": "Phoenix Desktop"}, inst["systems"])
         st, inst, _h = self.call("PUT", "/api/desktops/pentest-1/install", {
             "system": "phoenix", "keymap": "de", "disk": "/dev/nvme0n1", "network": {"address": "192.168.1.40/24",
                                                                                     "gateway": "192.168.1.1", "dns": "192.168.1.1"},

@@ -21,11 +21,18 @@ SYSTEMS = {
     # open by the network's rings without a local boot system; it switches itself to its signed origin
     "phoenix": "ghcr.io/derlocke-ng/phoenix-desktop:stable",
     "phoenix-dx": "ghcr.io/derlocke-ng/phoenix-desktop-dx:stable",
+    # the same for NVIDIA graphics, and for the ThinkPads T14 and P14s (AMD) with their TrackPoint's kernel modules
+    "phoenix-nvidia": "ghcr.io/derlocke-ng/phoenix-desktop-nvidia-open:stable",
+    "phoenix-dx-nvidia": "ghcr.io/derlocke-ng/phoenix-desktop-dx-nvidia-open:stable",
+    "phoenix-t14amd": "ghcr.io/derlocke-ng/phoenix-desktop-t14amd:stable",
+    "phoenix-dx-t14amd": "ghcr.io/derlocke-ng/phoenix-desktop-dx-t14amd:stable",
 }
 
 # as the page and the app name them, in the order they offer them
 LABELS = (("bluefin", "Bluefin Classic"), ("bluefin-dx", "Bluefin Classic DX"), ("silverblue", "Fedora Silverblue"),
-          ("phoenix", "Phoenix (Bluefin with clevis in its initramfs)"), ("phoenix-dx", "Phoenix-DX"))
+          ("phoenix", "Phoenix Desktop"), ("phoenix-dx", "Phoenix Desktop DX"),
+          ("phoenix-nvidia", "Phoenix Desktop, NVIDIA"), ("phoenix-dx-nvidia", "Phoenix Desktop DX, NVIDIA"),
+          ("phoenix-t14amd", "Phoenix Desktop, T14 AMD"), ("phoenix-dx-t14amd", "Phoenix Desktop DX, T14 AMD"))
 
 JOIN_SCRIPT = """#!/bin/sh
 # kiwi-server: this computer joins its network, once: the agent with its key, checked against the

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Add says when a managed desktop lacks its accounts**: its people log in with accounts from the *Accounts* app. Without a machine that
+  runs it, the desktop could be added, but nobody could log in, and its profile failed without a word. The page, Kiwi Server and the API
+  (`missing`) say so now.
+- **Install media for all six Phoenix Desktop images**: with NVIDIA's driver, and for the ThinkPads T14 and P14s (AMD), beside the two
+  there were.
+
 ## 2.377.0 — DIN SPEC 27076 in Compliance, and docs that speak to organisations
 
 - **DIN SPEC 27076 (CyberRisikoCheck) in Compliance**: twelve of its 27 points are technical, and the network answers them; the fifteen about

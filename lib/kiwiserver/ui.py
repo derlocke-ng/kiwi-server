@@ -1911,7 +1911,7 @@ def desktop_settings(v):
     inner.append(group("Installation", [
         field("Operating system", "system", "choice", inst.get("system") or "",
               options=[(k, label.split(" (")[0]) for k, label in clientiso.LABELS],
-              info="Phoenix: Bluefin with Clevis in its initramfs."),
+              info="Phoenix Desktop is Bluefin whose encrypted disk the network's Tang servers unlock from the first start. DX: with developer tools."),
         field("Keyboard layout", "keymap", "entry", inst.get("keymap") or "", hint="us, de, fr…",
               info="At the install and at the LUKS password prompt."),
         field("Time zone", "timezone", "entry", inst.get("timezone") or ""),

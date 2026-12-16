@@ -19483,6 +19483,14 @@ if args[0] == "enroll":
         # a desktop: only the network, as before; a phone and a computer with only its VPN: everything
         self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" checked')
         self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" checked')
+        # a managed desktop's logins come from Accounts: without a machine that runs it, the form says so first
+        hosts = (self.c.fleet_info() or {}).get("hosts") or []
+        for runs in (False, True):
+            listing = dict(self.c.fleet_info() or {}, hosts=[dict(h, modules=["accounts"] if runs else ["dns"]) for h in hosts or [{"name": "papaya"}]])
+            with mock.patch.object(self.c, "fleet_info", lambda fresh=False, listing=listing: listing):
+                self.assertEqual(addone.NO_ACCOUNTS in html.unescape(self.ask("/add?kind=pc&way=managed")[1]), not runs)
+                self.assertNotIn(addone.NO_ACCOUNTS, html.unescape(self.ask("/add?kind=pc&way=desktop")[1]))
+        self.assertEqual(addone.missing("managed", None), "")        # the list could not be read: nothing is claimed
         added = []
         with mock.patch.object(self.c, "add_computer", lambda name, **kw: (added.append((name, kw)), ("", "", "c.home/ABCDE"))[1]):
             self.ask("/devices/computer-add", {"name": "office-1", "group": "family", "vpn": "yes", "managed": "yes",

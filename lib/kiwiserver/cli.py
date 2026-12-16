@@ -10480,7 +10480,8 @@ def build_parser():
     s.add_argument("--managed", action="store_true", help="add: a managed desktop: its people log in with the network's "
                                                          "accounts, without admin rights (docs/design/clients.md)")
     s.add_argument("--group", help="add --vpn: its VPN group, which decides what it may reach (a pentest system: one of its own)")
-    s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx"],
+    s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx", "phoenix-nvidia", "phoenix-dx-nvidia",
+                                         "phoenix-t14amd", "phoenix-dx-t14amd"],
                    help="iso: what is installed (bluefin; phoenix: Bluefin with a Clevis binding: its Tang servers unlock its disk)")
     s.add_argument("--container", metavar="IMAGE", help="iso: another bootc OS image to install, like ghcr.io/ublue-os/aurora:stable")
     s.add_argument("--base", metavar="ISO", help="iso: this Fedora installer ISO, instead of the one kiwi-server fetches (about 1.3 GB, once)")

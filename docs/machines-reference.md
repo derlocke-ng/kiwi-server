@@ -770,9 +770,9 @@ first profile, so at their first boot, and only then, they ask for the LUKS pass
 valid: where no Tang server answers, it unlocks the disk. Or it is user-set: its person sets the
 LUKS password at the install, and binds the disk to the Tang servers later in Kiwi Agent
 (*Bind…*). On a controller, `kiwi-server client iso` makes the same media, which install
-Silverblue, Bluefin Classic, Bluefin Classic DX or Phoenix Desktop (`phoenix`, `phoenix-dx`: Bluefin with Clevis
-in its initramfs, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop)) and enrol
-the desktop at its first boot:
+Silverblue, Bluefin Classic, Bluefin Classic DX or Phoenix Desktop (Bluefin with Clevis in its
+initramfs, [phoenix-desktop](https://github.com/derlocke-ng/phoenix-desktop): `phoenix`,
+`phoenix-dx`, each also with `-nvidia` or `-t14amd`) and enrol the desktop at its first boot:
 
 ```bash
 kiwi-server client add fleet.yaml laptop-anna --vpn

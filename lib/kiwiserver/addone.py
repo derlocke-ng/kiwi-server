@@ -34,6 +34,19 @@ PC_WAYS = (
     ("vpn", "VPN only", "A WireGuard config"),
 )
 
+# a managed desktop without a machine that runs Accounts: it could be added, but nobody could log in to it, and its
+# profile (clientagent.managed_of) failed every time without a word (16 Dec 2026)
+NO_ACCOUNTS = "No machine runs the Accounts app yet. Add it first: the logins come from there."
+
+
+def missing(way, hosts):
+    """What a way of adding needs and the network lacks, or "". `hosts`: the machines as `list --porcelain` has them;
+    None (the list could not be read): nothing is claimed."""
+    if way != "managed" or hosts is None or any("accounts" in (h.get("modules") or []) for h in hosts):
+        return ""
+    return NO_ACCOUNTS
+
+
 # what each step asks
 ASK = {"kind": "Kind", "way": "Management", "what": "Name and group"}
 

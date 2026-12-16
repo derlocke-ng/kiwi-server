@@ -10,6 +10,12 @@
   until now, and either of them unlocks the master. After a power cut that takes both, one LUKS password is still needed.
 - **NBDE: every machine with Tang servers has its switch.** Automated unlocking can be turned off and on for one machine that shares its
   Tang servers with others; before, only a machine with a Tang server of its own had the switch.
+- **A Tang server that cannot open a disk gives way to the LUKS password.** The control node brought a waiting machine its Tang server and
+  stayed for good when the disk was not bound to it; after 90 seconds it sends the LUKS password now, where the boot system takes one.
+- **The first machine at home brings the master its Tang server too while the control node is away.** Until now only machines that use a
+  Tang server themselves did that.
+- **A machine from an older starter stick joins while it installs its first system update.** Taking it in failed with "Transaction in
+  progress"; it waits for the update now.
 
 ## Unreleased
 

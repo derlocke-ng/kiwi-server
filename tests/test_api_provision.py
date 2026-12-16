@@ -402,6 +402,28 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
 
     # ---- install media ----------------------------------------------------------------------------------------
+    def test_a_controller_has_them_made_and_fetches_them(self):
+        """kiwi-server build on a computer without the programs for it (a Flatpak): the job, its log, the file, checked (backlog 150)."""
+        from kiwiserver import controlsync
+        self.network()
+        master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
+        folder = os.path.join(self.c.media_dir(), master)
+        os.makedirs(folder, exist_ok=True)
+        data = os.urandom((2 << 20) + 5)
+        with open(os.path.join(folder, master + ".iso"), "wb") as fh:
+            fh.write(data)
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        here = os.path.join(self.tmp, "here")
+        with mock.patch.object(controlsync, "api_for", lambda *_a, **_k: (api, "key")), mock.patch.object(controlsync, "push_api", lambda *_a, **_k: 0), \
+                mock.patch.object(controlsync, "pull_api", lambda *_a, **_k: 0):
+            path, size = controlsync.media_api(self.dir, "fleet.yaml", master, here)
+        self.assertEqual((path, size), (os.path.join(here, master, master + ".iso"), len(data)))
+        with open(path, "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).digest(), hashlib.sha256(data).digest())
+        self.assertIn("build", [j["action"] for j in self.c.jobs()])
+        self.assertIn("install media fetched", str(self.c.audit_tail(5)))
+
     def test_install_media_stream_with_range_and_sha256(self):
         self.network()
         master = next(n for n, h in self.hosts().items() if h.get("role") == "master")

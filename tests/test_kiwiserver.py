@@ -15609,6 +15609,21 @@ class TestStoreKinds(StoreBase):
             self.assertIn("is saved to the disk again", str(again.audit_tail(3)))
             c, text = machine_restarts()
             self.assertIn("# three, never saved", text)
+            # the same, and a controller pushed meanwhile: its version is the network's, the one never saved is kept beside
+            ram = os.path.dirname(os.path.realpath(c._fleet_file("fleet.yaml")))
+            util.write_text(os.path.join(ram, name), text + "# only in memory\n", 0o600)
+            os.unlink(os.path.join(ram, c.NOTE))
+            key = c._identity
+            st = store.Store.for_fleet(self.f.path)
+            util.write_bytes(st.file, util.read_bytes(st.file) + b"\n", 0o600)             # (its secrets.age is another file now)
+            again = self.control()
+            kept = store.decrypt_file(key, os.path.join(again.dir, "fleet.yaml.age.unsaved-2.369"))
+            self.assertIn(b"# only in memory", kept)
+            self.assertIn("look whether a setting is missing", str(again.audit_tail(3)))
+            util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
+            os.unlink(os.path.join(ram, c.NOTE)) if os.path.exists(os.path.join(ram, c.NOTE)) else None
+            util.write_text(os.path.join(ram, name), text, 0o600)
+            c, text = machine_restarts()
             # what a controller pushes after a restart of the container is taken in, by the key on its own encrypted disk
             key = c._identity
             again = self.control()

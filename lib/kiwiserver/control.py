@@ -1131,7 +1131,16 @@ class Control:
                         self._age[name] = util.sha256_file(path + ".age")
                         os.makedirs(self.dir, mode=0o700, exist_ok=True)
                         shutil.copyfile(path + ".age", os.path.join(self.dir, name + ".age.before-2.369"))
-            self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
+            if self._pushed():
+                # a controller pushed since, and its version is taken in: what was changed here and never saved is kept too
+                # (kiwi2, 16 Dec 2026: one setting was only in memory)
+                for name in self._saved:
+                    util.write_bytes(os.path.join(self.dir, name + ".age.unsaved-2.369"),
+                                     storemod.encrypt_bytes(self.store.recipients, util.read_bytes(self._fleet_file(name))), 0o600)
+                self.audit("control", "a controller's network data is taken in; what was changed on this page before and never saved is kept "
+                                      "beside it (control/fleet.yaml.age.unsaved-2.369): look whether a setting is missing")
+            else:
+                self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
         if self._pushed():
             self.reload_if_pushed()
         else:

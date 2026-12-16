@@ -6911,7 +6911,8 @@ def cmd_client(args):
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
                                  admin_key=util.read_text(args.admin_key) if args.admin_key else inst.get("admin_key"),
-                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy)
+                                 disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy,
+                                 at=agentmod.control_lan(fleet, m.group(2)))
         out = args.output or "%s-%s.iso" % (name, system)
         work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         try:

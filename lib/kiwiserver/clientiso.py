@@ -38,8 +38,13 @@ JOIN_SCRIPT = """#!/bin/sh
 # kiwi-server: this computer joins its network, once: the agent with its key, checked against the
 # network's CA; the code is spent with it. A code that is used up or too old says so in the journal;
 # then the computer joins with a new command from the control page (Kiwi Agent, kiwi-agent join).
-s=$(curl -fsS --retry 60 --retry-delay 10 --retry-all-errors --cacert /etc/kiwi-client-join/ca.pem \\
-    "$(cat /etc/kiwi-client-join/url)") || exit 1
+# Where the site's DNS does not know the network's names, the control node is asked at its LAN address (`at`, if it
+# has a static one); its certificate is checked either way.
+url=$(cat /etc/kiwi-client-join/url); at=$(cat /etc/kiwi-client-join/at 2>/dev/null); n=0
+ask() { curl -fsS --connect-timeout 10 --max-time 60 --cacert /etc/kiwi-client-join/ca.pem "$@" "$url"; }
+until s=$(ask) || { [ -n "$at" ] && s=$(ask --resolve "$at"); }; do
+    n=$((n + 1)); [ "$n" -lt 60 ] || exit 1; sleep 10
+done
 printf '%s\\n' "$s" | sh || exit 1
 rm -rf /etc/kiwi-client-join
 systemctl disable kiwi-join-once.service
@@ -126,7 +131,7 @@ def _disk_post(password, policy):
 
 
 def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en_US.UTF-8", passphrase=None,
-              managed=False, admin_key=None, disk="all", network="dhcp", wifi=None, luks=None, policy=None):
+              managed=False, admin_key=None, disk="all", network="dhcp", wifi=None, luks=None, policy=None, at=""):
     """The kickstart, for the text installer. It powers off at the end: a stick left in would install
     again at the next start (a VM's did, 28 Nov 2026), so the person takes it out and switches on.
     The kickstart is (Fedora 45's web installer stops at its review page
@@ -139,6 +144,8 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
         raise KiwiError("the enrolment address is not one of the control page's")
     if "BEGIN CERTIFICATE" not in (ca_pem or ""):
         raise KiwiError("the network's CA is missing")
+    if at and not re.fullmatch(r"[A-Za-z0-9.-]+:443:[0-9.]+", at):
+        raise KiwiError("the control node's LAN address is not one")
     for what, value in (("keymap", keymap), ("timezone", timezone), ("lang", lang)):
         if not re.fullmatch(r"[A-Za-z0-9_./+-]+", str(value)):
             raise KiwiError("%s %r is not a plain word" % (what, value))
@@ -183,7 +190,7 @@ cat > /etc/kiwi-client-join/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
 printf '%%s\\n' '%(url)s' > /etc/kiwi-client-join/url
 chmod 0600 /etc/kiwi-client-join/url
-cat > /etc/kiwi-client-join/join.sh <<'KIWI_EOF'
+%(at)scat > /etc/kiwi-client-join/join.sh <<'KIWI_EOF'
 %(script)sKIWI_EOF
 cat > /etc/systemd/system/kiwi-join-once.service <<'KIWI_EOF'
 %(unit)sKIWI_EOF
@@ -193,6 +200,7 @@ systemctl enable kiwi-join-once.service
        "network": _network_lines(name, network, wifi), "disks": disks, "kargs": kargs,
        "wifi": _wifi_post(wifi), "disk": _disk_post(luks, policy),
        "ca": ca_pem if ca_pem.endswith("\n") else ca_pem + "\n", "url": join_url, "unit": JOIN_UNIT,
+       "at": "printf '%%s\\n' '%s' > /etc/kiwi-client-join/at\n" % at if at else "",
        "script": JOIN_SCRIPT, "firstboot": "disable" if managed else "enable", "admin": admin,
        "sshd": ("# its admin's way in: the key only, no password to type, so sudo without one\nsystemctl enable sshd.service\n"
                 "printf 'kiwi ALL=(ALL) NOPASSWD: ALL\\n' > /etc/sudoers.d/kiwi-it && chmod 0440 /etc/sudoers.d/kiwi-it\n")

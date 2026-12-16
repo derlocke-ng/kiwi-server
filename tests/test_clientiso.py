@@ -41,6 +41,30 @@ class TestClientIso(unittest.TestCase):
         with self.assertRaises(KiwiError):
             clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA, disk="/dev/sda; rm")
 
+    def test_it_joins_where_the_sites_dns_does_not_know_the_network(self):
+        """A managed desktop behind a router that knows nothing of the network's names never joined (16 Dec 2026): the
+        control node's static LAN address goes onto the media, and the join asks there when the name gives nothing."""
+        self.assertNotIn("/etc/kiwi-client-join/at\n", clientiso.kickstart("desk", clientiso.image("phoenix"), URL, CA))
+        ks = clientiso.kickstart("desk", clientiso.image("phoenix"), URL, CA, at="control.papaya.home:443:192.168.1.30")
+        self.assertIn("printf '%s\\n' 'control.papaya.home:443:192.168.1.30' > /etc/kiwi-client-join/at\n", ks)
+        with self.assertRaises(KiwiError):
+            clientiso.kickstart("desk", "x", URL, CA, at="x'; rm -rf /")
+        for at, dns, joined in (("control.papaya.home:443:192.168.1.30", False, True), ("", True, True), ("", False, False)):
+            with tempfile.TemporaryDirectory() as t:
+                os.makedirs(t + "/join"), os.makedirs(t + "/bin")
+                for name, text in (("join/url", URL), ("join/at", at), ("join/ca.pem", CA),
+                                   ("bin/curl", "#!/bin/sh\ncase \"$*\" in *--resolve*) ;; *) %s ;; esac\necho 'echo hello > %s/ran'\n"
+                                    % ("true" if dns else "exit 6", t)),
+                                   ("bin/sleep", "#!/bin/sh\n"), ("bin/systemctl", "#!/bin/sh\n")):
+                    with open(os.path.join(t, name), "w") as f:
+                        f.write(text)
+                for b in os.listdir(t + "/bin"):
+                    os.chmod(os.path.join(t, "bin", b), 0o755)
+                r = subprocess.run(["sh", "-c", clientiso.JOIN_SCRIPT.replace("/etc/kiwi-client-join", t + "/join")],
+                                   env=dict(os.environ, PATH=t + "/bin:" + os.environ["PATH"]), capture_output=True, text=True)
+                self.assertEqual((r.returncode == 0, os.path.exists(t + "/ran")), (joined, joined), r.stderr)
+                self.assertEqual(os.path.exists(t + "/join"), not joined)        # (the code is gone once it is spent)
+
     def test_fedoras_installer_is_found_by_its_checksum_file(self):
         listing = ('<a href="Fedora-Everything-45-1.4-x86_64-CHECKSUM">x</a> '
                    '<a href="Fedora-Everything-netinst-x86_64-45-1.4.iso">y</a>')

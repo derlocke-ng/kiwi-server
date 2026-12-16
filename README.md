@@ -33,6 +33,10 @@ unlocks at boot, and a way back when a machine is lost.
   make install media run in a container when they are missing.
 - **The words**: each thing has one name, listed in [Words](docs/words.md).
 
+> [!NOTE]
+> Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release.
+> Mistakes can still happen: please [tell us](https://github.com/derlocke-ng/kiwi-server/issues).
+
 ## Install
 
 With [kiwi](https://github.com/derlocke-ng/kiwi-updater):
@@ -94,11 +98,6 @@ What the machines need, and each step: [docs/getting-started.md](docs/getting-st
 Plans and design: [docs/ROADMAP.md](docs/ROADMAP.md) and
 [the other pages in docs/](docs/README.md). Release notes:
 [CHANGELOG.md](CHANGELOG.md).
-
-## Made with AI
-
-Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release. Mistakes can still happen:
-please [tell us](https://github.com/derlocke-ng/kiwi-server/issues).
 
 ## License
 

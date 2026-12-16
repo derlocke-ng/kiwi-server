@@ -1714,7 +1714,7 @@ def cmd_remove(args):
         store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "renewed", "hold",
-                    "hold_parts", "off", "installed_media"):
+                    "hold_parts", "off", "installed_media", "lost"):
             (state.get(key) or {}).pop(name, None)
     try:
         change_state(fleet, forget)
@@ -1794,6 +1794,7 @@ def cmd_list(args):
                      "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
                      "on_done": (h.cfg.get("install") or {}).get("on_done", "poweroff"), "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
+                     "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
                      "modules": list(h.modules), "disk": h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
@@ -2215,6 +2216,7 @@ def record_applied(fleet, *names, only_new=False):
             applied[n] = int(time.time())
             if not only_new:
                 (state.get("hold") or {}).pop(n, None)      # applied: what it holds back is gone from it
+                (state.get("lost") or {}).pop(n, None)      # (another machine came in its place: Control._lost)
                 (state.get("hold_parts") or {}).pop(n, None)
     try:
         change_state(fleet, do)

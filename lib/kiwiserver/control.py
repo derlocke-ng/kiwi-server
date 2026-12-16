@@ -977,6 +977,8 @@ class Control:
             # everything into the staging folder, on the disk it goes to; then each moved into its place (a rename on
             # one filesystem: whole or not at all), the store last
             places = []
+            if state is not None and os.environ.get("KIWI_STARTER") == "1":
+                state = self._lost(os.path.join(tmp, "fleet.yaml"), state)
             if state is not None:           # what was set up and applied (names and times): moves and Rebuild need it
                 util.write_bytes(os.path.join(staging, ".kiwi-state.json"), state, 0o600)
                 places.append((".kiwi-state.json", os.path.join(self.fleet_dir, ".kiwi-state.json")))
@@ -1008,6 +1010,30 @@ class Control:
             finally:
                 os.close(fd)
             os.rmdir(staging)
+
+    @staticmethod
+    def _lost(fleet_path, state):
+        """What the network remembers (`state`: the .kiwi-state.json of a network backup), for a machine the starter stick
+        just installed: it comes in place of the one with the control node, which is lost. That one was set up, this
+        one is not: without this its page said "It sets itself up now" for good, and nothing ran (the lab, 16 Dec 2026).
+        Its name goes under "lost", for its card's words."""
+        from . import config, modules as modmod, roles as rolesmod
+        try:
+            said = json.loads(state)
+            fleet, roles, ms = config.Fleet.load(fleet_path), rolesmod.discover(), modmod.discover()
+            for h in fleet.hosts.values():
+                if h.role in roles and not h.standby_of:
+                    with contextlib.suppress(KiwiError):    # (a module of the network's own sources: not its machine's fault)
+                        rolesmod.resolve_settings(roles[h.role], h, ms)
+                if "control" in (h.modules or []) or "control" in ((h.role_settings_raw or {}).get("modules") or []):
+                    was = (said.get("applied") or {}).pop(h.name, None)
+                    for key in ("installed_media", "renewed", "rendered", "rendered_system", "rendered_data"):
+                        (said.get(key) or {}).pop(h.name, None)
+                    said.setdefault("lost", {})[h.name] = was or 1
+                    return (json.dumps(said, indent=1, sort_keys=True) + "\n").encode()
+        except (KiwiError, ValueError, AttributeError, OSError) as e:
+            util.warn("restore: which machine this one replaces could not be told: %s" % e)
+        return state
 
     def network_copy(self, user="admin"):
         """(file name, bytes) of a copy of the network as it is now: the store and the fleet
@@ -1861,6 +1887,8 @@ class Control:
         from . import copylogin, fleetstate
         if self.locked() or os.environ.get("KIWI_NO_DAILY_COPY"):
             return None
+        if self.restored() is not None:     # a restored network nobody has looked at yet: an old one would become the newest
+            return None
         now = self.clock() if now is None else now
         state = fleetstate.read(self.fleet_dir) or {}
         made = (state.get("copy") or {}).get("hosts") or {}
@@ -1885,7 +1913,7 @@ class Control:
         unless said): the research of 13 Dec 2026 found only a timer on a PC (`prune --every`), so the control node
         never pruned and its own note told people to type a command. One job for the servers that are due, or None."""
         from . import backup as backupmod, config
-        if self.locked():
+        if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         if now - getattr(self, "_prune_tried", -1e12) < self.PRUNE_RETRY:

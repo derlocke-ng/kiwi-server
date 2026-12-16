@@ -18,6 +18,8 @@ else
 fi
 bash install.sh install
 ks="$HOME/.local/bin/kiwi-server"
+# its bytecode is there: the launcher writes none, and every command would compile the library again
+ls "$HOME/.local/lib/kiwi-server/kiwiserver/__pycache__"/cli.*.pyc >/dev/null
 
 "$ks" version | grep -q "^kiwi-server "
 "$ks" roles | grep -q 'preset gateway'

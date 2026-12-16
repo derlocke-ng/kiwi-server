@@ -248,6 +248,27 @@ class TestSteps(WebBase):
                                            {"label": "Make the install media again", "job": {"action": "build", "hosts": ["pear"]}}])
         self.same_as_the_page(steps, home)
 
+    def test_the_lost_first_machine_on_other_hardware(self):
+        """A network restored on a new machine from the starter stick (tests/test_lost_first_machine.py): first a look and
+        Publish, then this machine takes the lost one's place."""
+        self.login()
+        hosts = {"hosts": [row("sorbet", "master", "applied"), row("papaya", phase="install", here=True, lost=True)]}
+        marker = os.path.join(self.c.dir, self.c.RESTORED)
+        with open(marker, "w", encoding="utf-8") as fh:
+            json.dump({"at": 1}, fh)
+        steps, _order, home = self.steps(hosts)
+        self.assertEqual((steps["papaya"]["title"], steps["papaya"]["actions"]), ("This machine can take the place of papaya.", []))
+        self.assertIn("publish the restored network", steps["papaya"]["text"])
+        self.same_as_the_page(steps, home)
+        os.remove(marker)
+        steps, _order, home = self.steps(hosts)
+        card = steps["papaya"]
+        self.assertEqual(card["title"], "This machine takes the place of papaya.")
+        self.assertIn("the data of papaya, from the backups. The lost machine must stay switched off", card["text"])
+        self.assertEqual(card["actions"][0]["job"], {"action": "setup", "hosts": ["papaya"], "only": True})
+        self.assertIn("Set up this machine as papaya now?", card["actions"][0]["confirm"])
+        self.same_as_the_page(steps, home)
+
     def test_one_machine_and_one_that_was_lost(self):
         self.login()
         with patched(self.network(LATER)):

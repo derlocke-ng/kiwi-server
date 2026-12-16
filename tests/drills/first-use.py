@@ -4,7 +4,7 @@
 media the first one makes, a WireGuard client outside as the phone, an SFTP account as the outside provider for the
 backups. Everything goes the way Kiwi goes (its API), each step timed.
 
-    tests/drills/first-use.py up | network CODE | rest | down      (rest: master, phone, home, check, safe; each by itself too)
+    tests/drills/first-use.py up | network CODE | rest | lose | back CODE | down      (rest: master, phone, home, check, safe; each by itself too)
 
 Needs on the VM host (VMHOST, default sh3): the lab's network and router, `gate` (Debian, 192.168.122.250), and the
 starter stick as $D/kiwi-starter.iso (from the newest release, checked with its SHA256SUMS). Wipes only its own two VMs
@@ -24,6 +24,7 @@ IMAGE = "ghcr.io/derlocke-ng/kiwi-server-control:2"
 MASTER, GATE, PORT = "192.168.122.40", "192.168.122.250", 19443
 PUBLIC = "203.0.113.40"         # the rented server's address for everyone else (a documentation address, never routed)
 HOME_MAC, MASTER_MAC = "52:54:00:fa:10:01", "52:54:00:fa:10:02"
+NEW_MAC = "52:54:00:fa:10:03"   # the machine that comes in place of a lost first one: other hardware
 V = "virsh -c qemu:///system"
 os.makedirs(S, mode=0o700, exist_ok=True)
 STATE = os.path.join(S, "walk.json")
@@ -415,6 +416,61 @@ def grow3():
     keeps(T["node"])
 
 
+MARK = "/mnt/ncdata/admin/files/kiwi-drill.txt"
+
+
+def lose():
+    """The first machine is gone with all its data: the page, the secrets, Nextcloud. Other hardware starts from the stick."""
+    word = secrets.token_hex(8)
+    keep(word=word)
+    say("a file in Nextcloud:", machine(T["home"], "sudo podman exec -u www-data nextcloud-aio-nextcloud sh -c "
+        "'echo %s > %s && php occ files:scan -q admin; cat %s'" % (word, MARK, MARK))[-60:])
+    for _ in range(6):
+        got = job({"action": "save", "hosts": [T["node"]]})
+        if got.startswith("ok"):
+            break
+        time.sleep(40)
+    say("back up %s:" % T["node"], got)
+    say(machine(T["home"], "sudo systemctl start kn-backup-offsite; sudo journalctl -u kn-backup-offsite -n 30 --no-pager -o cat | grep '^the copy' | tail -1"))
+    say("the key for a lost first machine lies on the master:", machine(MASTER, "sudo grep -c kiwi-last-copy /root/.ssh/authorized_keys; "
+        "sudo ls -1t /var/lib/kiwi-server/backups | head -1").replace("\n", " line, newest "))
+    say(on("%(V)s destroy kiwi-fu-home; %(V)s undefine kiwi-fu-home --nvram --tpm; rm -f %(D)s/home.qcow2; "
+           "virt-install --connect qemu:///system --name kiwi-fu-home --memory 6144 --vcpus 4 --cpu host-passthrough --boot uefi "
+           "--tpm backend.type=emulator,backend.version=2.0,model=tpm-crb --disk path=%(D)s/home.qcow2,size=100,bus=virtio "
+           "--disk path=%(D)s/kiwi-starter.iso,device=disk,bus=usb,readonly=on,boot.order=1 --osinfo fedora-unknown --import "
+           "--graphics vnc,listen=127.0.0.1 --noautoconsole --network network=kiwi-lab,model=virtio,mac=%(M)s 2>&1 | tail -1"
+           % {"V": V, "D": D, "M": NEW_MAC}))
+    ip = ""
+    for _ in range(100):
+        ip = on("for a in $(seq 100 250); do ping -c1 -W1 10.79.0.$a >/dev/null 2>&1 & done; wait; ip neigh show dev virbr-klab | "
+                "grep -i %s | awk '{print $1}' | grep -v : | head -1" % NEW_MAC)
+        if ip and on("curl -sk -m 4 -o /dev/null -w '%%{http_code}' https://%s/api/setup" % ip) == "200":
+            break
+        time.sleep(4)
+    keep(was=T["home"], home=ip, at="", token="")
+    say("the new machine waits for its network at", ip)
+    tunnel(ip)
+    time.sleep(20)
+    on("%s send-key kiwi-fu-home KEY_ENTER; sleep 2; %s screenshot kiwi-fu-home %s/home.ppm" % (V, V, D))
+    print("       the setup code is on its screen (%s:%s/home.ppm): first-use.py back CODE" % (VMHOST, D))
+
+
+def back(code):
+    """Restore network… on the new machine's page, as a browser sends it: an address, the recovery key, the page's password."""
+    import urllib.parse
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    c = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=300, context=ctx)
+    began = time.time()
+    c.request("POST", "/setup/fetch", urllib.parse.urlencode({"machine": PUBLIC, "recovery": T["recovery"], "password": T["page"], "code": code}),
+              {"Content-Type": "application/x-www-form-urlencoded", "Host": T["home"]})
+    r = c.getresponse()
+    said = re.findall(r'class="banner bad">([^<]*)', r.read().decode(errors="replace"))
+    say("the network is back: %s %s, %.0f s" % (r.status, r.getheader("location") or said, time.time() - began))
+    say("log in:", call("POST", "/api/store/open", {"password": T["page"]}))
+    say("what it says:", json.dumps(call("GET", "/api/steps")[1])[:900])
+
+
 def down():
     say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; "
            "for n in deb2 gateb; do %s destroy kiwi-lab-$n; done 2>/dev/null; rm -f %s/*.qcow2 %s/*.xml %s/master.iso" % (V, V, V, D, D, D)))
@@ -424,7 +480,7 @@ def down():
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "help"
-    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "down", "rest"):
+    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "lose", "back", "down", "rest"):
         sys.exit(__doc__)
     if what == "rest":          # after the code: all the way
         for f in (master, phone, home, check, safe):

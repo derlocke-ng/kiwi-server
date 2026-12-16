@@ -574,7 +574,8 @@ class Form:
     def __init__(self, win, doc, scope, roles, targets):
         self.win, self.doc, self.scope, self.roles, self.targets = win, doc, scope, roles, targets
         self.loading = False
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True)
+        # (not homogeneous: it measured every section's rows to show one)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.side = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.side.connect("row-selected", self.on_section)
         side = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=180, vexpand=True)
@@ -595,19 +596,44 @@ class Form:
         self.page.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         self.page.append(self.stack)
         self.role_parts = []
+        self.todo = {}                      # sections not built yet: name -> (its page, its row, what makes its groups)
         self.build()
 
     # ---- sections ----
-    def section(self, name, label, groups, at=None):
-        """A page of its own with a row in the sidebar; `at` inserts the row there."""
+    def section(self, name, label, make, at=None):
+        """A page of its own with a row in the sidebar; `at` inserts the row there. `make` returns its groups: asked
+        when the section is looked at, or a moment later (fill_rest). All of them at once held the window still for
+        a quarter of a second on every machine (16 Dec 2026)."""
         page = Adw.PreferencesPage()
-        for g in groups:
-            page.add(g)
         self.stack.add_named(page, name)
         row = Gtk.ListBoxRow(child=Gtk.Label(label=label, xalign=0, ellipsize=3))
         row.ks_name = name
         self.side.insert(row, -1 if at is None else at)
+        self.todo[name] = (page, row, make)
         return row, page
+
+    def fill(self, name):
+        """The groups of a section not built yet."""
+        if name not in self.todo:
+            return
+        page, row, make = self.todo.pop(name)
+        was, self.loading = self.loading, True      # (rows being made write nothing)
+        try:
+            groups = make()
+            for g in groups:
+                page.add(g)
+        finally:
+            self.loading = was
+        if not groups:
+            row.set_visible(False)
+
+    def fill_rest(self, at_once=False):
+        """The sections nobody looked at yet: one per turn of the loop, after the window has drawn and answered."""
+        while self.todo:
+            self.fill(next(iter(self.todo)))
+            if not at_once:
+                break
+        return bool(self.todo)
 
     def heading(self, text, at=None):
         lbl = Gtk.Label(label=text, xalign=0, margin_top=12, css_classes=["dim-label", "caption-heading"])
@@ -617,6 +643,7 @@ class Form:
 
     def on_section(self, _box, row):
         if row is not None and getattr(row, "ks_name", None):
+            self.fill(row.ks_name)
             self.stack.set_visible_child_name(row.ks_name)
             self.win.settings_section = row.ks_name      # the same section on the next host
 
@@ -781,6 +808,8 @@ class Form:
         only = self.only.get_active()
         if said:
             self.win.settings_only_set = only
+        if only:                            # (it asks every row)
+            self.fill_rest(at_once=True)
         sections, row = [], self.side.get_first_child()
         while row is not None:
             if getattr(row, "ks_name", None):
@@ -801,7 +830,7 @@ class Form:
             self.quiet = False
             only = False
         for s in sections:
-            page, any_group = self.stack.get_child_by_name(s.ks_name), False
+            page, any_group = self.stack.get_child_by_name(s.ks_name), s.ks_name in self.todo      # (not built: not hidden)
             if s.ks_name == "parts":        # "Add or remove…": there when the machine has a list of its own, as on
                 s.set_visible(not only or own_parts)    # the page; its groups are its own search's to show and hide
                 continue
@@ -1151,12 +1180,14 @@ class Form:
                 continue
             if it.get("off"):               # (an app that is not on: its section comes when it is switched on)
                 continue
-            row, _page = self.section(it["key"], it["title"], self.model_groups(it["parts"], it.get("module")))
+            row, _page = self.section(it["key"], it["title"], lambda it=it: self.model_groups(it["parts"], it.get("module")))
             if it.get("tip"):
                 row.set_tooltip_text(it["tip"])
         self.loading = False
         self.select(place["parts"][0].get("at") or getattr(self.win, "settings_section", None))
         self.show_only()
+        if self.todo:
+            GLib.idle_add(self.fill_rest, priority=GLib.PRIORITY_LOW)
 
     def mark_wrong(self, row, name, why):
         """A field the control node refused: marked, with why beside it (all of it in its tooltip), until it is changed."""
@@ -1302,6 +1333,7 @@ class Form:
         while (page := self.stack.get_first_child()) is not None:
             self.stack.remove(page)
         self.role_parts = []
+        self.todo = {}
         self.build()
         return False
 
@@ -5134,18 +5166,23 @@ def help_button(text, link=None, info=False):
     b = Gtk.MenuButton(icon_name="help-about-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More" if info else "What is this?",
                        css_classes=["flat", "circular", "ks-help"])
     b.update_property([Gtk.AccessibleProperty.LABEL], ["More about this"])
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10,
-                  margin_start=12, margin_end=12)
-    said = Gtk.Label(label=text, wrap=True, max_width_chars=56, xalign=0, selectable=info)
-    box.append(said)
-    if link:
-        box.append(Gtk.LinkButton(uri=link, label="More in the docs", halign=Gtk.Align.START, css_classes=["flat"]))
-    pop = Gtk.Popover(child=box)
-    if info:            # it takes no focus while it opens (a text cursor stood in front of it), and can be selected after
-        said.set_focusable(False)
-        pop.connect("map", lambda *_: GLib.timeout_add(200, lambda: said.set_focusable(True) or False))
-        pop.connect("closed", lambda *_: said.set_focusable(False))
-    b.set_popover(pop)
+
+    def make(*_):       # its text when it is opened: a page of settings has fifty of them
+        if b.get_popover() is not None:
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10,
+                      margin_start=12, margin_end=12)
+        said = Gtk.Label(label=text, wrap=True, max_width_chars=56, xalign=0, selectable=info)
+        box.append(said)
+        if link:
+            box.append(Gtk.LinkButton(uri=link, label="More in the docs", halign=Gtk.Align.START, css_classes=["flat"]))
+        pop = Gtk.Popover(child=box)
+        if info:        # it takes no focus while it opens (a text cursor stood in front of it), and can be selected after
+            said.set_focusable(False)
+            pop.connect("map", lambda *_: GLib.timeout_add(200, lambda: said.set_focusable(True) or False))
+            pop.connect("closed", lambda *_: said.set_focusable(False))
+        b.set_popover(pop)
+    b.set_create_popup_func(make)
     return b
 
 
@@ -5245,10 +5282,7 @@ class AddMachineDialog(Adw.Dialog):
 
     # ---- the pieces of the forms ----
     def free_name(self, kind):
-        rc, out, _err = run_cli(self.win.cli, ["names"])
-        pools = json.loads(out) if rc == 0 and out.strip().startswith("{") else {}
-        taken = set(self.win.doc.hosts())
-        return next((x for x in pools.get(kind + "s", []) if x not in taken), "")
+        return self.win.free_name(kind)
 
     def router_known(self):
         raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
@@ -5566,9 +5600,16 @@ class SetupWizard(Adw.Dialog):
     """A new fleet, step by step. The questions are `kiwi-server init --questions` and the
     answers go back to `kiwi-server init --answers`: the terminal and the app ask the same."""
 
-    def __init__(self, win, path, data):
+    def __init__(self, win, path):
         super().__init__(title="A new network", content_width=660, content_height=700)
-        self.win, self.path = win, path
+        self.win, self.path, self.closed, self.pages = win, path, False, []
+        self.connect("closed", lambda *_: setattr(self, "closed", True))
+        tv = Adw.ToolbarView(content=Adw.StatusPage(title="Looking at this computer…", child=Adw.Spinner()))
+        tv.add_top_bar(Adw.HeaderBar())
+        self.set_child(tv)
+
+    def fill(self, data):
+        """The questions, once kiwi-server has answered."""
         self.suggest = data.get("suggestions") or {}
         self.get, self.rows, self.machines, self.entries = {}, {}, [], {}
         self.steps = []
@@ -7810,6 +7851,12 @@ class Window(Adw.ApplicationWindow):
         GLib.timeout_add_seconds(POLL_SECONDS, self.tick)
 
         self.load_schema()
+        self.name_pools = None              # the names Add a machine offers: the same ones all day, asked once
+
+        def names(rc, out, _err):
+            if rc == 0 and out.strip().startswith("{"):
+                self.name_pools = json.loads(out)
+        run_cli_then(self.cli, ["names"], names)
         self.rebuild_recent(load_recent())
         self.show_scope(None)
         self.set_actions_sensitive()
@@ -8276,12 +8323,20 @@ class Window(Adw.ApplicationWindow):
         folder, n = os.path.expanduser("~/kiwi"), 2
         while os.path.exists(folder) and os.listdir(folder):
             folder, n = os.path.expanduser("~/kiwi-%d" % n), n + 1
-        rc, out, err = run_cli(self.cli, ["init", "--questions"])
-        if rc != 0:
-            self.alert("The questions could not be loaded", err or out)
-            return
-        os.makedirs(folder, mode=0o700, exist_ok=True)
-        SetupWizard(self, os.path.join(folder, "fleet.yaml"), json.loads(out)).present(self)
+        # (it looks at this computer and its network first: the window stays alive meanwhile, and says so)
+        wizard = SetupWizard(self, os.path.join(folder, "fleet.yaml"))
+        wizard.present(self)
+
+        def asked(rc, out, err):
+            if wizard.closed:
+                return
+            if rc != 0:
+                wizard.close()
+                self.alert("The questions could not be loaded", err or out)
+                return
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            wizard.fill(json.loads(out))
+        run_cli_then(self.cli, ["init", "--questions"], asked)
 
     def write_begins(self, what):
         """One of the app's own commands starts to write the network's file ("adding annas-laptop"): until
@@ -12746,16 +12801,21 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", resp)
         dlg.present(self)
 
+    def free_name(self, kind):
+        """The next name of its list ("master", "node") that no machine has, one added here and not saved yet included."""
+        if self.name_pools is None:         # (asked when the window opened: no answer yet)
+            rc, out, _err = run_cli(self.cli, ["names"])
+            self.name_pools = json.loads(out) if rc == 0 and out.strip().startswith("{") else {}
+        taken = set(self.doc.hosts())
+        return next((x for x in self.name_pools.get(kind + "s", []) if x not in taken), "")
+
     def add_host_dialog(self):
         if not self.doc.path:
             self.toast("Open or start a network first")
             return
         dlg = Adw.AlertDialog(heading="Add machine", body="Masters are named after fruit dishes, everything else after "
                               "fruits; any short name works: letters, digits, hyphens. It becomes <name>.<domain>.")
-        rc, out, _err = run_cli(self.cli, ["names"])
-        pools = json.loads(out) if rc == 0 else {}
-        taken = set(self.doc.hosts())               # with hosts added here and not saved yet
-        names = {k: next((x for x in pools.get(k + "s", []) if x not in taken), "") for k in ("master", "node")}
+        names = {k: self.free_name(k) for k in ("master", "node")}
         roles = [("node", "A node: a machine behind a master"), ("master", "A master: the machine everything connects to"),
                  ("bare", "Bare: only the operating system, a role later")]
         role = Gtk.DropDown.new_from_strings([label for _r, label in roles])

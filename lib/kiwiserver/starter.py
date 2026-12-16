@@ -257,7 +257,7 @@ wait_for_yes() {    # DISK: say what is on it, then wait for ERASE at a console 
             "  $one: it holds $what." \
             "Installing Kiwi ERASES this disk and everything on it." \
             "To erase this disk and install, type ERASE and press Enter." \
-            "Or answer on a phone or computer in this home network: http://kiwi.local${a:+ or http://$a}"
+            "Or answer on a phone or computer in this local network: http://kiwi.local${a:+ or http://$a}"
     }
     mkdir -p "$PAGE_DIR"
     rm -f "$PAGE_DIR/yes"
@@ -390,7 +390,7 @@ main() {
             n=$(wc -w <<< "$disks")
             mapfile -t lines < <(describe)
             show "kiwi: $n disks found, so nothing was installed yet. The disks:" "${lines[@]}" \
-                "Choose one on a phone or computer in this home network: http://kiwi.local$(a=$(address); echo "${a:+ or http://$a}")" \
+                "Choose one on a phone or computer in this local network: http://kiwi.local$(a=$(address); echo "${a:+ or http://$a}")" \
                 "Or unplug the disks that should stay as they are, keep one, and start the machine again."
             # the page's message comes after show's: choose_disk writes it
             local chosen
@@ -627,7 +627,7 @@ while :; do
         elif [ -n "$block" ]; then
             lines+=("Scan with the Kiwi app, or open https://kiwi.local or https://$addr")
         else
-            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this home network.")
+            lines+=("Open https://kiwi.local or https://$addr" "on a phone or computer in this local network.")
         fi
         [ -n "$addr" ] && [ -n "$fp" ] && lines+=("The browser warns once: the SHA-256 fingerprint begins $fp")
         if [ -n "$code" ]; then
@@ -759,7 +759,7 @@ def control_quadlet(image=CONTROL_IMAGE):
         "Environment=XDG_RUNTIME_DIR=/run/kiwi",
         "Environment=KIWI_STARTER=1",       # the fleet's first node is the machine this runs on
         # HTTPS with a certificate of its own (made at each start, in RAM): the setup code, the password
-        # and the hoster's sign-in never cross the home network unencrypted; 8740 only sends the browser on
+        # and the hoster's sign-in never cross the local network unencrypted; 8740 only sends the browser on
         "Exec=serve /fleet/fleet.yaml --listen 0.0.0.0:8740 --https 0.0.0.0:8743 --wait",
         "",
         "[Service]",
@@ -780,7 +780,7 @@ def _unit(name, desc, body, after="", wanted="multi-user.target", extra_unit="")
 
 
 def name_files():
-    """The name kiwi, announced on the home network (mDNS): kiwi.local, on the stick and installed."""
+    """The name kiwi, announced on the local network (mDNS): kiwi.local, on the stick and installed."""
     f = coreos_t._file
     return [
         f("/etc/hostname", HOSTNAME + "\n"),

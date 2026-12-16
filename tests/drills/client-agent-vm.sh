@@ -118,7 +118,7 @@ vssh "sudo sh -c 'cp /etc/kiwi-client/key /run/kiwi-key.keep; printf other > /et
 said | grep -q "report to $url: 403 .*not this client"; rc=$?; check $rc "a report signed with another key is refused (403, not this client's)"
 [ $rc = 0 ] || said | tail -n 5 | sed 's/^/          /' | cut -c1-200
 
-# ---- its disk: bound once with its passphrase to the network's ring RING (on its machine at home),
+# ---- its disk: bound once with its passphrase to the network's ring RING (on its machine on site),
 # then started with the drill's own rings all down: the network's ring alone opens it
 if [ "${KIWI_UNLOCK:-1}" = 1 ]; then
     ring=${RING:-home}

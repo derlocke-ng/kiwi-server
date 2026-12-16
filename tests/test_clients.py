@@ -719,7 +719,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                                                           {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra"}}]}})
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home"], "switch": "desk"}}, servers, facts)
         self.assertEqual((tree["t"], tree["pins"]["tang"][0]["url"]), (2, "http://192.168.2.64:7502"))   # its rings AND its own
-        with self.assertRaisesRegex(KiwiError, "no static IP address at home"):
+        with self.assertRaisesRegex(KiwiError, "no static IP address on site"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
                                                  servers, facts)["pins"]["tang"][0]["url"], "http://203.0.113.7:7600")

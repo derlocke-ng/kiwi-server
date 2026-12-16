@@ -42,7 +42,7 @@ def every(parts):
 
 # a role and two modules as `roles --porcelain` says them, for Settings
 SCHEMA = {"roles": [{"name": "bare", "title": "Bare system", "description": "A clean machine.", "settings": []},
-                    {"name": "node", "title": "Node", "description": "A machine at home.", "stack": True,
+                    {"name": "node", "title": "Node", "description": "A machine on site.", "stack": True,
                      "presets": {"cloud": {"title": "Files and passwords", "modules": ["cloud", "vault"]}, "none": {"modules": []}},
                      "settings": [{"key": "preset", "type": "enum", "label": "Preset", "options": ["cloud", "none"]},
                                   {"key": "swap", "type": "int", "label": "Swap (GB)", "default": 0}]}],

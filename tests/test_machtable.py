@@ -75,7 +75,7 @@ class TestMachineTable(unittest.TestCase):
         def mach(name, site, place="", here="", role="node"):
             return {"name": name, "site": site, "role": role, "standby_of": "", "facts": {"place": place, "here": here} if place else {}}
         ms = [mach("sorbet", "home", "hoster", "s", role="master"),
-              mach("papaya", "home", "A", "p"), mach("lime", "home", "A", "L"),       # both see the home's router
+              mach("papaya", "home", "A", "p"), mach("lime", "home", "A", "L"),       # both see the site's router
               mach("quince", "home", "L", "q"),                                       # behind lime, the gateway
               mach("kumquat", "friend", "F", "k"),
               mach("lychee", "home", "F", "y"),                                       # carried over to the friend's

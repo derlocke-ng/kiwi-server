@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A group of the home network kept by a node (docs/design/lans.md), on this computer's kernel:
+"""A group of the local network kept by a node (docs/design/lans.md), on this computer's kernel:
 throwaway network namespaces in a user namespace, no root, nothing of this computer's network
 touched. The node loads the nftables table kiwi-stack makes from its lan_rules.
 
@@ -62,7 +62,7 @@ def rules(*lan):
 sh("mount -t tmpfs none /run && mkdir -p /run/netns")
 for ns in ("node", "ct", "iot", "pc", "mesh"):
     sh("ip netns add %s && ip netns exec %s ip link set lo up" % (ns, ns))
-# the home network: one switch (a bridge in the node's namespace stands for it), the node on it
+# the local network: one switch (a bridge in the node's namespace stands for it), the node on it
 sh("ip link add name br0 netns node type bridge")
 sh("ip addr add 192.168.2.30/24 dev br0 && ip addr add 192.168.20.1/24 dev br0 && ip link set br0 up && "
    "echo 1 > /proc/sys/net/ipv4/ip_forward", "node")

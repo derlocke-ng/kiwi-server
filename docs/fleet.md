@@ -147,7 +147,7 @@ interface per VLAN, with no default route on it (docs/design/lans.md):
 network:
   address: 192.168.1.30/24
   vlans:
-    - { id: 20, address: 192.168.20.5/24, name: iot }     # name: a group of the home network
+    - { id: 20, address: 192.168.20.5/24, name: iot }     # name: a group of the local network
     - { id: 30, address: 192.168.30.5/24, interface: eth1 }
 ```
 

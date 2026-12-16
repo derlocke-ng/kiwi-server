@@ -46,7 +46,7 @@ BASE_GROUPS = [
         dict(path=("asleep", "until"), type="string", label="…until", scope="host", default="",
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
-             help="For a machine behind someone else's router, which nothing at home reaches. On: its install media carry "
+             help="For a machine behind someone else's router, which nothing of yours reaches. On: its install media carry "
                   "a one-time WireGuard config, it comes onto the VPN by itself and its first setup comes over the VPN; "
                   "then that config is removed. Keep the install media safe until then"),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
@@ -84,7 +84,7 @@ BASE_GROUPS = [
         dict(path=("network", "dns"), type="list", label="DNS servers", default=[], help="Space separated"),
         dict(path=("network", "site"), type="string", label="Site", default="home",
              help="Where the machine stands. Machines of one site with static IP addresses reach each other on their LAN; "
-                  "a machine at another site (a friend's, an office) over the VPN, also when its LAN has the same numbers "
+                  "a machine at another site (a branch office, for one) over the VPN, also when its LAN has the same numbers "
                   "as home's. A name of your choice, e.g. office"),
         dict(path=("network", "interface"), type="string", label="Network interface", default="",
              help="Empty: the first wired one"),
@@ -127,7 +127,7 @@ BASE_GROUPS = [
         dict(path=("recovery", "master", "after"), type="int", label="…after this many minutes", scope="defaults", default=15,
              help="How long a master must be gone before that happens"),
         dict(path=("recovery", "node", "do"), type="enum", label="A node that does not answer", options=["tell", "restart"],
-             scope="defaults", default="tell", help="restart works for a node at a provider; one at home can only be told about"),
+             scope="defaults", default="tell", help="restart works for a node at a provider; one on site can only be told about"),
         dict(path=("recovery", "node", "after"), type="int", label="…after this many minutes", scope="defaults", default=60,
              help="How long a node must be gone before that happens"),
         dict(path=("recovery", "unlock"), type="bool", label="Remote unlock", scope="defaults", default=True,

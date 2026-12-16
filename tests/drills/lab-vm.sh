@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A lab on a VM host for what kiwi-server does to machines that run already, and for the engine's proof
-# (docs/design/engine.md): virtual machines only, nothing of it on the home LAN.
+# (docs/design/engine.md): virtual machines only, nothing of it on the local network.
 #
 #   kiwi-lab     an isolated network, 10.79.0.0/24, no forwarding; the VM host at .254 is the jump host
 #   router       OpenWrt: its LAN 10.79.0.1 serves DHCP in kiwi-lab, its WAN is on the host's NAT network

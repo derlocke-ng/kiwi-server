@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drill: a machine that booted the starter stick and waits on the home network is taken
+"""Drill: a machine that booted the starter stick and waits on the local network is taken
 into a network, the way the control page's "Take in a machine"
 form does it (Control.take_in), run here on the operator's computer.
 

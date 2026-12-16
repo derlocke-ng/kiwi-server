@@ -112,7 +112,7 @@ class TestTheControlNodesWord(Base):
 
 
     def test_it_is_bound_once_the_tang_server_at_home_runs(self):
-        """A new network: the master is set up before the first machine at home, so its disk is not bound yet. As soon as the Tang
+        """A new network: the master is set up before the first machine on site, so its disk is not bound yet. As soon as the Tang
         server answers, the control node binds its disk, and nothing else of the network is applied."""
         f, now, up, jobs = self.fleet(), [10 ** 6], [False], []
         c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: now[0], run_dir=os.path.join(self.tmp, "ram"))
@@ -182,7 +182,7 @@ class TestADiskThatIsNotBound(Base):
 
 
 class TestTwoTangServersAtHome(Base):
-    """The second machine at home runs a Tang server too (the owner, 16 Dec 2026: "maybe second tang"): it unlocks the first one,
+    """The second machine on site runs a Tang server too (the owner, 16 Dec 2026: "maybe second tang"): it unlocks the first one,
     which nothing unlocked before, and either of them the master."""
     def hosts(self):
         with open(os.path.join(self.tmp, "fleet.yaml"), encoding="utf-8") as fh:
@@ -238,7 +238,7 @@ class TestNetworksThatExist(Base):
     LUKS = {"debian": {"encrypt": True}, "unlock": {"ssh": True}}
 
     def network(self, *more, home=None, **unlock_):
-        """sorbet opens with its password only; papaya is the control node; `more`: further machines at home."""
+        """sorbet opens with its password only; papaya is the control node; `more`: further machines on site."""
         path = self.fleet(home=dict(self.LUKS, **(home or {}))).path
         with open(path, encoding="utf-8") as fh:
             raw = yaml.safe_load(fh)
@@ -294,7 +294,7 @@ class TestNetworksThatExist(Base):
         self.assertEqual(config.Fleet.load(path).errors, [])
 
     def test_a_removed_machines_tang_server_goes_with_it(self):
-        """The lab, 16 Dec 2026: the second machine at home was removed, and NBDE said "Unlocked by nobody" for good."""
+        """The lab, 16 Dec 2026: the second machine on site was removed, and NBDE said "Unlocked by nobody" for good."""
         f, got = self.network(("quince", {}))
         rings.write_plan(f, got)
         f, _again = self.planned(f.path)
@@ -316,8 +316,8 @@ class TestNetworksThatExist(Base):
         self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "switched by a Tang server on quince" in words[0]), (2, True, True))
 
     def test_one_password_after_a_power_cut(self):
-        """Two machines at home unlock each other and the master: NBDE said "no machine that could unlock them is up", in red, for
-        what every network with two machines at home has."""
+        """Two machines on site unlock each other and the master: NBDE said "no machine that could unlock them is up", in red, for
+        what every network with two machines on site has."""
         from kiwiserver import recovery
         first = "papaya waits for its LUKS password"
         for more, rest in (((("quince", {}),), "quince and sorbet unlock by themselves then"), ((), "sorbet unlocks by itself then")):

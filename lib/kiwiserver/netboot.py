@@ -1,4 +1,4 @@
-"""Netboot: a machine at home reinstalls itself from the network (docs/design/local-first.md, 2).
+"""Netboot: a machine on site reinstalls itself from the network (docs/design/local-first.md, 2).
 
 A node of the machine's site runs the netboot app (kiwi-modules): proxy DHCP that answers the network boot
 (PXE) of a machine only while it waits for a reinstall (or Pi-hole's DHCP, where Pi-hole is the LAN's DHCP

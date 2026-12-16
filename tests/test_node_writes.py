@@ -132,7 +132,7 @@ class TestAccessOnTheNode(NodeBase):
         self.assertIn("lab (192.168.30.0/24, LAN group) may reach: papaya (saved on the control node", said)
         self.same_as_here("iot", "--add", "vault.papaya")
         self.assertEqual(self.sent[-1], {"who": {"iot": {"reach": ["cloud.papaya", "vault.papaya"], "admin": False}}})
-        self.same_as_here("iot", "--add", "--lan", "192.168.21.0/24")           # its subnet at home
+        self.same_as_here("iot", "--add", "--lan", "192.168.21.0/24")           # its subnet on site
         self.assertEqual(self.sent[-1], {"who": {"iot": {"reach": ["cloud.papaya", "vault.papaya"], "admin": False,
                                                          "subnet": "192.168.21.0/24"}}})
         lan = yaml.safe_load(util.read_text(self.there))["defaults"]["lan"]["groups"]

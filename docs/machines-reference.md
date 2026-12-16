@@ -515,7 +515,7 @@ That writes `~/.ssh/config.d/kiwi-<folder>.conf` with every machine: its local a
 port, the network's SSH key and host keys. ssh reads the file once the first line of your
 `~/.ssh/config` is `Include config.d/*` (kiwi-server says so and does not change that
 file). Then `ssh papaya` works by the machine's name, and by an address when names do not
-resolve: `papaya-lan` (its static IP address at home), `papaya-vpn` (its VPN address),
+resolve: `papaya-lan` (its static IP address on site), `papaya-vpn` (its VPN address),
 `sorbet-public` (a master's public IP address). A master's own name leads to that
 address too: on the VPN its name is its VPN server, where no ssh answers. Without `--write` the text is
 printed. It works while the network's secret store is open, and is made again after
@@ -523,7 +523,7 @@ machines or addresses change.
 
 ## Wake a machine that is off
 
-A machine at home that is powered off can be started over the LAN
+A machine on site that is powered off can be started over the LAN
 (Wake-on-LAN), when its network interface and its firmware allow it:
 
 ```yaml
@@ -554,7 +554,7 @@ to arm the wake-up, and Armbian's does not. Such a machine needs its power butto
 
 ## Reinstall over the network
 
-A machine at home can install itself again from the network (PXE, the network boot of PCs), with nobody
+A machine on site can install itself again from the network (PXE, the network boot of PCs), with nobody
 carrying install media to it. One node of its site runs the `netboot` app. It answers the network boot of a
 machine only while that machine waits for a reinstall, and it hands out no addresses: the router keeps doing
 that. Every other device on the LAN never hears from it. Where Pi-hole hands out the addresses on that node

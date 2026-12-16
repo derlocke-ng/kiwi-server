@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Netboot in a lab on a VM host (docs/design/local-first.md, 2): the netboot module on a Debian VM answers
 # the network boot (PXE) of empty VMs, which install themselves from it. Virtual machines only: nothing of
-# it is on the home LAN, no DHCP or PXE answer ever reaches br0. UEFI VMs start through their operating
+# it is on the local network, no DHCP or PXE answer ever reaches br0. UEFI VMs start through their operating
 # system's signed shim and GRUB (uefi-sb: Secure Boot on, Microsoft's keys enrolled); a machine's own file
 # goes over HTTPS, checked against the lab network's CA.
 #

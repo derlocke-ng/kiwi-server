@@ -93,7 +93,7 @@ login opens the secret store (the network's secrets, encrypted) and the fleet fi
 ## Start a network from the page
 
 A machine with nothing on it yet can run the first-run setup itself, with the same
-questions as `kiwi-server init` and Kiwi Server. On any Linux machine at home with podman:
+questions as `kiwi-server init` and Kiwi Server. On any Linux machine on site with podman:
 
 ```bash
 mkdir -p ~/kiwi-control
@@ -109,7 +109,7 @@ podman logs kn-control
 
 The last command shows a setup code and the fingerprint of the page's own certificate. Open
 `https://<the machine's address>:8743` (the browser warns once: compare the fingerprint) from a
-computer in the same home network, answer the first-run setup's questions, type the code and
+computer in the same local network, answer the first-run setup's questions, type the code and
 choose a password for the page. The page then shows the recovery key once: write it down.
 
 - The code proves that the person at the page is the one who started it. Five wrong
@@ -302,7 +302,7 @@ onto its VPN, and Home lists the *Setup steps*: the master first, then for each 
 VPN* and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
-home network, and its screen shows its address and a setup code. *Add machine*, *A node*,
+local network, and its screen shows its address and a setup code. *Add machine*, *A node*,
 *It runs the starter stick*: type both, pick its preset, and *Adopt*. The code proves that you
 are at that machine; the control page gives it the network's SSH key and sets it up, and the
 starter stick's own page goes away. It keeps the IP address it has, as its static IP address,
@@ -316,7 +316,7 @@ kiwi-server take-in ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-1234 --preset clo
 ```
 
 `--gateway 192.168.1.1` gives the default gateway there. From a controller in the same
-home network it is not needed: its own default gateway is taken.
+local network it is not needed: its own default gateway is taken.
 
 Install media hold the machine's secrets, so they are made in memory and never on the
 control node's disk: they are gone after it restarts and after the machine is set up, and
@@ -654,7 +654,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Defaults*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `GET /api/access` | the access rules (who may reach what), as the Access rules area shows them: `master`, `who` (each group and linked network with `kind`, `reach`, `peers`, `internet`, `admin`), `machines` |
-| `POST /api/access` | `{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `subnet` is a LAN group's subnet at home. `new` makes a group that starts with `new_as` (nothing, apps, all); when `who` names the new group too, it starts with what is given there instead, as `kiwi-server access … --new` makes it. With `new_lan` (a subnet at home) the new group is a LAN group. A switch that is not `true` or `false`, or a `subnet` for a VPN group, gives 400 with `wrong` (`{"kids.admin": why}`) |
+| `POST /api/access` | `{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan}` gives `{saved}`. What a name leaves out stays as it is; `reach` lists machines, services like `cloud.papaya`, ports like `papaya:22`, `apps` or `all`; `subnet` is a LAN group's subnet on site. `new` makes a group that starts with `new_as` (nothing, apps, all); when `who` names the new group too, it starts with what is given there instead, as `kiwi-server access … --new` makes it. With `new_lan` (a subnet on site) the new group is a LAN group. A switch that is not `true` or `false`, or a `subnet` for a VPN group, gives 400 with `wrong` (`{"kids.admin": why}`) |
 | `POST /api/onion` | `{what, client, remove, anyway, new_address}` gives `{saved, address, clients, old}`: one onion service (`what` is `<service>.<machine>`) changed as `kiwi-server onion` changes it, from what the network has: made, or one more authorized `client`; `remove` takes it away, with `client` that client only; `new_address` gives it its next address (`old` stops answering with the next apply); `anyway` makes it although its pages were not seen to work through Tor. Its other clients stay as they are. 400 says why not |
 | `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words) |
 | `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet. Gives `{saved: true, apply}`: `apply` the machines whose *Apply* brings the change to them (the master, and the machines something is shared of, when they wait for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]` |
@@ -1098,7 +1098,7 @@ machine that is unreachable).
 `restart` powers the machine off and on at its hosting provider, and touches nothing
 on it. It needs a machine at a hosting provider and a control node that is logged in
 there (`kiwi-server vps login`, see [netcup in detail](getting-started-reference.md#a-server-at-netcup)). About a
-machine at home you can only get a notification.
+machine on site you can only get a notification.
 
 The control node holds back in three cases, whatever the fleet file says:
 
@@ -1410,6 +1410,6 @@ node restarts, the page waits until an admin opens the secret store.
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more
-  subnet, e.g. the home LAN.
+  subnet, e.g. the local network.
 
 Design: [design/control-plane.md](design/control-plane.md).

@@ -42,7 +42,7 @@ for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' 
 done
 r=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2); [ -n "$r" ] && echo "route $r"
 # where it stands: its router's card summed as the network's machines sum theirs (the main table: a VPN
-# that takes all traffic routes it by rules, the home's router stays there). No router (only a tunnel): none
+# that takes all traffic routes it by rules, the site's router stays there). No router (only a tunnel): none
 gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
 gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 [ -n "$gm" ] && echo "place $(printf '%%s\n%%s' "$(cat "$d/salt")" "$gm" | sha256sum | cut -c1-16)"
@@ -1346,7 +1346,7 @@ def unlock_tree(name, block, servers, facts):
             # only the addresses that the network's own computers last connected from
             where = "http://%s:%d" % (server.module_settings["vpn-server"]["wg_host"], port)
         else:
-            raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address at home: unlock.via says where "
+            raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address on site: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))
         _thp, adv = facts(server, ring)
         return {"url": where, "adv": json.loads(adv)}

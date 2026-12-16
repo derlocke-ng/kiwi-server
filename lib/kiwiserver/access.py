@@ -18,11 +18,11 @@ reaches for some services only refuses that group its other names in its own web
 `node_rules` makes that list for the reverse proxy. For a linked network the same is done
 in federation.py.
 
-A third kind is a group of the home network (`lan.groups` in the fleet file's defaults,
-docs/design/lans.md): a subnet at home, a guest Wi-Fi or a VLAN, given things in the same
+A third kind is a group of the local network (`lan.groups` in the fleet file's defaults,
+docs/design/lans.md): a subnet on site, a guest Wi-Fi or a VLAN, given things in the same
 words. What is not in such a group reaches everything at home, as before. Each node keeps it
 itself: its nginx refuses the names (as for a VPN group) and its nftables table kiwi_lan the
-ports (`lan_ports`), since the home network reaches a node across the switch, not through
+ports (`lan_ports`), since the local network reaches a node across the switch, not through
 the master.
 
 Some pages are not apps but the network's controls: the control page, Portainer, Pi-hole,
@@ -226,11 +226,11 @@ def api_changes(rules, who, new="", new_lan=""):
                 wrong["%s.%s" % (name, k)] = "%s: true or false" % k
         if c.get("subnet"):
             if name not in now and str(c["subnet"]) != str(new_lan or ""):
-                wrong["%s.subnet" % name] = ("a new LAN group's subnet at home is new_lan" if new_lan else
-                                             "only a LAN group has a subnet at home (new_lan); a VPN group gets the next "
+                wrong["%s.subnet" % name] = ("a new LAN group's subnet on site is new_lan" if new_lan else
+                                             "only a LAN group has a subnet on site (new_lan); a VPN group gets the next "
                                              "free range of the VPN")
             elif name in now and now[name]["kind"] != "lan":
-                wrong["%s.subnet" % name] = "only a LAN group has a subnet at home to change"
+                wrong["%s.subnet" % name] = "only a LAN group has a subnet on site to change"
         if name not in now:             # the new group: what was named for it, nothing else
             changes[name] = dict({"reach": [str(e) for e in c.get("reach") or []]},
                                  **{k: c[k] is True for k in FLAGS if k in c})
@@ -258,7 +258,7 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
 
     The new group's own rules in `changes` (`access NETWORK NAME --new …` on a computer): it is made with them, as that
     command makes it (what it reaches, the switches named; `new_as` does not count then). A LAN group's `subnet` in
-    `changes`: its subnet at home, changed (`--lan`)."""
+    `changes`: its subnet on site, changed (`--lan`)."""
     now = {x["name"]: x for x in rules["who"]}
     in_use = list(rules.get("masters") or [rules.get("master")])
     partners = [x["name"] for x in rules["who"] if x["kind"] == "network"]
@@ -279,13 +279,13 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
 
     def subnet_of(text):
         if not _address(str(text)) or str(text).startswith("-"):
-            raise KiwiError("%r is not a subnet at home, like 192.168.20.0/24" % text)
+            raise KiwiError("%r is not a subnet on site, like 192.168.20.0/24" % text)
         return str(text)
     todo = []
     if new:
         if not NAME.match(new) or new in now:
             raise KiwiError("a new group needs a name of its own: lowercase letters, digits and hyphens")
-        lan = ["--lan", subnet_of(new_lan)] if new_lan else []      # a group of the home network (docs/design/lans.md)
+        lan = ["--lan", subnet_of(new_lan)] if new_lan else []      # a group of the local network (docs/design/lans.md)
         if new in changes:      # its own rules, as `access --new` takes them: what it reaches, the switches named
             c = changes[new]
             flags = [w for k in FLAGS if k in c for w in ("--%s" % k, "yes" if c[k] else "no")]
@@ -317,7 +317,7 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
                 argvs = ([[name, "--add"] + more] if more else []) + ([[name, "--remove"] + less] if less else [])
         last = argvs.pop() if argvs else []
         if x["kind"] in ("group", "lan"):
-            keys = FLAGS if x["kind"] == "group" else ("admin",)       # the home's router decides the rest
+            keys = FLAGS if x["kind"] == "group" else ("admin",)       # the site's router decides the rest
             flags = [("--%s" % k, "yes" if c.get(k) else "no") for k in keys if bool(c.get(k)) != bool(x[k])]
             if flags:
                 last = (last or [name, "--add"]) + [w for f in flags for w in f]
@@ -328,14 +328,14 @@ def change_argv(rules, changes, new="", new_lan="", new_as="nothing"):
             last = (last or [name, "--add"]) + ["--exit", way]
         if c.get("subnet") and str(c["subnet"]) != str(x.get("range") or ""):
             if x["kind"] != "lan":
-                raise KiwiError("%s: only a LAN group has a subnet at home to change" % name)
+                raise KiwiError("%s: only a LAN group has a subnet on site to change" % name)
             last = (last or [name, "--add"]) + ["--lan", subnet_of(c["subnet"])]
         todo += [(name, argv) for argv in argvs + ([last] if last else [])]
     return todo
 
 
 def lan_view(lan, found, domain):
-    """The groups of the home network as rows like the VPN's groups (kind lan)."""
+    """The groups of the local network as rows like the VPN's groups (kind lan)."""
     rows = []
     for name, g in (lan or {}).items():
         g = g or {}
@@ -349,7 +349,7 @@ def lan_view(lan, found, domain):
 def vlan_problems(vlans, address="", mesh="", lan=None):
     """What is wrong with a machine's network.vlans (docs/design/lans.md, step 2), in sentences:
     each {id: 1-4094, address: 192.168.20.5/24, name, interface}; a VLAN named as a group of the
-    home network has its address in that group's subnet."""
+    local network has its address in that group's subnet."""
     if not isinstance(vlans, list):
         return ["network.vlans: a list, like [{id: 20, address: 192.168.20.5/24, name: iot}]"]
     bad, ids, nets = [], set(), []
@@ -419,7 +419,7 @@ def stack_vlans(network):
 
 
 def lan_problems(lan, mesh="", vpn_groups=(), ranges=()):
-    """What is wrong with the groups of the home network, in sentences. `ranges`: [(what, network)], every other range
+    """What is wrong with the groups of the local network, in sentences. `ranges`: [(what, network)], every other range
     the network uses (config.Fleet.ranges_in_use), the VPN subnet `mesh` among them when not named there: a LAN group
     that overlaps one would take its addresses, said with the first it meets, the most particular ("10.112.4.0/25
     overlaps the VPN group family (10.112.4.0/24)"). A site's own LAN is none of them: a LAN group may be all of it."""
@@ -459,7 +459,7 @@ def lan_problems(lan, mesh="", vpn_groups=(), ranges=()):
 
 
 def lan_ports(lan, name, hostname):
-    """kiwi-stack's lan_rules for one node: per group of the home network "SUBNET all|none|tcp:…".
+    """kiwi-stack's lan_rules for one node: per group of the local network "SUBNET all|none|tcp:…".
     The whole node (all, nodes, it by name): all; its web pages (apps, one of its services): 80 and
     443, the names are its nginx's to refuse; a port of it: that port."""
     out = []
@@ -483,7 +483,7 @@ def lan_ports(lan, name, hostname):
 
 
 def gateway_lan(lan, machines):
-    """The gateway module's lan_groups: what each group of the home network may reach in the mesh
+    """The gateway module's lan_groups: what each group of the local network may reach in the mesh
     through a gateway (the machines it reaches only there: masters, machines at another site,
     nodes by their mesh address). machines: [{name, hostname, ip, master, also}]; `also`: a machine's
     addresses on the other masters in use (docs/design/two-masters.md), given the same as `ip`."""

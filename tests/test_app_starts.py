@@ -29,7 +29,7 @@ def missing():
         return "dbus-run-session is not installed"
     if not shutil.which("mutter") and not shutil.which("gtk4-broadwayd"):      # the walk's display: either
         return "neither mutter nor gtk4-broadwayd is installed"
-    # the preview cuts its real commands off from the network (the wizard's questions ping the home network);
+    # the preview cuts its real commands off from the network (the wizard's questions ping the local network);
     # only CI, whose network is nobody's home, may run them without
     apart = (["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--", "true"], ["unshare", "-r", "-n", "true"])
     if os.environ.get("CI") != "true" and not any(

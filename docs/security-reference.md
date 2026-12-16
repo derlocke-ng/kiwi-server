@@ -205,7 +205,7 @@ is not encrypted* (its setting `quiet: [disk-plain]`; on the control page and in
 where the warning is shown, or the tick in *Add machine*). The machine then gets its passwords
 and private keys as before, and its page keeps the note.
 
-A Debian machine at home is always set up with an encrypted disk (`debian.encrypt`), as the
+A Debian machine on site is always set up with an encrypted disk (`debian.encrypt`), as the
 master is. **Encrypted Debian disks** install with a one-time LUKS password. Type the one in
 `secrets/luks/<host>.once` at the first boot, and the first `apply` replaces
 it before anything secret reaches the machine. From then on the disk asks for the LUKS
@@ -229,7 +229,7 @@ password at the console. A disk that is not encrypted is a Warning on the contro
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
 when they answer at build time, else the TPM until the first apply. First-run setup picks the
-Tang servers: the first machine at home with a static IP address runs the Tang server `home`,
+Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types
 that one LUKS password; the rest follow. A machine added later with a static IP address is
@@ -240,16 +240,16 @@ one-time LUKS password of its install media, which `kiwi-server next` gives it o
 initramfs. After a reboot the control node gives it its LUKS password the same way, by
 itself.
 
-**A Debian machine at home** is set up the same way (`debian.encrypt` and SSH
+**A Debian machine on site** is set up the same way (`debian.encrypt` and SSH
 in its initramfs): `kiwi-server next` gives it the one-time LUKS password at its first
 boot. With a static IP address its first apply binds it to the Tang server at home; without
-one it is unlocked with its LUKS password, as the first machine at home is.
+one it is unlocked with its LUKS password, as the first machine on site is.
 
-**A master runs no Tang server for the machines at home** unless you ask for one. A master is
+**A master runs no Tang server for the machines on site** unless you ask for one. A master is
 usually a rented server. First-run setup can give it a Tang server (`away`) that unlocks the
-first machine at home after a power cut, answering only to the home's own address: with
+first machine on site after a power cut, answering only to the home's own address: with
 `master_ring: true` in the answers (`kiwi-server init --answers`). First-run setup does not
-offer it otherwise. Until 2.332.0 every new network with a machine at home got that Tang server.
+offer it otherwise. Until 2.332.0 every new network with a machine on site got that Tang server.
 
 ### NBDE
 
@@ -427,7 +427,7 @@ change them on the machine that runs them.
   - **A first ban is 10 minutes**; each time the same address comes back it
     grows, up to a week. Five bans in a day: out for a week, on every port.
   - **Never banned**: the VPN, the network's own machines (the master sees
-    them at the VPN tunnels and tells its nodes), and, on machines at home, private addresses
+    them at the VPN tunnels and tells its nodes), and, on machines on site, private addresses
     (`fail2ban: { ignore_home: false }` turns that last one off).
   - **SSH**: failed logins only (logins are by SSH key), not every connection
     that closes early.

@@ -276,8 +276,8 @@ def not_enrolled(error):
 
 
 def fill_ai(host):
-    """ai.allow from ai.listen: lan, the machine's home network (from its fixed address); vpn,
-    the mesh. A machine on DHCP has no known home network: lan needs network.address."""
+    """ai.allow from ai.listen: lan, the machine's local network (from its fixed address); vpn,
+    the mesh. A machine on DHCP has no known local network: lan needs network.address."""
     import ipaddress
     a = host.module_settings.get("ai")
     if a is None or a.get("allow"):
@@ -287,7 +287,7 @@ def fill_ai(host):
     if "lan" in listen:
         addr = str((host.cfg.get("network") or {}).get("address") or "")
         if "/" not in addr:
-            raise KiwiError("%s: ai.listen lan: the machine's home network is known from network.address "
+            raise KiwiError("%s: ai.listen lan: the machine's local network is known from network.address "
                             "(with its prefix, like 192.168.2.40/24)" % host.name)
         allow.append(str(ipaddress.ip_interface(addr).network))
     if "vpn" in listen:
@@ -390,7 +390,7 @@ class Renderer:
         self._turn = {}         # the master's turn module as a hub elsewhere names it (ice, its login)
         self._status_page = ""  # the network's status page (the control node's), where each machine's own name leads
         self._groups = {}
-        # the groups of the home network (docs/design/lans.md): each node keeps them itself
+        # the groups of the local network (docs/design/lans.md): each node keeps them itself
         self._lan = dict(((fleet.defaults.get("lan") or {}).get("groups") or {})) if fleet else {}
         self._partners = {}
         self._leases = None     # lease.links: the parts that run by a permission
@@ -898,7 +898,7 @@ class Renderer:
             # the time: its site's Pi-hole first, else the master's (kiwi-stack, before the public pool)
             host.role_settings["ntp_servers"] = self.time_servers(host, role)
         if role.node_type != "master" and self._lan:
-            # what each group of the home network may open here: kiwi-stack's nftables kiwi_lan
+            # what each group of the local network may open here: kiwi-stack's nftables kiwi_lan
             host.role_settings["lan_rules"] = accessmod.lan_ports(self._lan, host.name, host.hostname)
         if "gateway" in host.modules and self._lan:
             # and what it may reach in the mesh through this gateway
@@ -1548,7 +1548,7 @@ def cmd_add(args):
         return
     take_over = getattr(args, "take_over", None)
     if args.role == "node" and (args.address or getattr(args, "gateway", None) or getattr(args, "home", False) or take_over):
-        # a machine at home with its fixed address (and the router's), as the control page's Add a machine
+        # a machine on site with its fixed address (and the router's), as the control page's Add a machine
         # and the app's add one: the first run's way (setup.add_home_machine)
         password = None
         if take_over:                   # it runs Debian already: its login's password once, then adopt
@@ -2073,11 +2073,11 @@ def cmd_next(args):
         addr = joinmod.joined_at(fleet, h)
     given = (getattr(args, "at", None) or "").strip()
     if given:
-        # a machine at home on DHCP: nobody knows its address but its owner (the app asks for it). The
+        # a machine on site on DHCP: nobody knows its address but its owner (the app asks for it). The
         # same steps then: its disk's key first when it waits for it, the set-up when it runs.
         try:
             addr = str(ipaddress.ip_address(given))
-        except ValueError:              # or its name on the home network (plum.fritz.box), as `apply --ssh` takes one
+        except ValueError:              # or its name on the local network (plum.fritz.box), as `apply --ssh` takes one
             if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", given):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
@@ -4864,7 +4864,7 @@ def cmd_apply(args):
                 except KiwiError:
                     pass
                 asleepmod.after_apply(h, tgt)   # asleep by day, awake for the night's backups (asleep), or always awake
-                if servers:     # (also one that uses no Tang server itself: the first machine at home runs one and has none, and
+                if servers:     # (also one that uses no Tang server itself: the first machine on site runs one and has none, and
                     #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
                     openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
@@ -4936,7 +4936,7 @@ def cmd_apply(args):
                 if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                              or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                     unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
-                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine at home most of all
+                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine on site most of all
                     try:
                         unlock.boot_ssh(h, tgt)
                     except KiwiError as e:
@@ -5219,7 +5219,7 @@ def cmd_adopt(args):
 
 
 def cmd_take_in(args):
-    """A machine started from the starter stick, waiting on the home network, taken into this
+    """A machine started from the starter stick, waiting on the local network, taken into this
     network from here, as the control page's "Take in a machine" does:
     the code from its screen, the network's key told to it, the machine added to the fleet file with
     its address, then adopted and set up (`adopt`)."""
@@ -7149,7 +7149,7 @@ def _drop_join(fleet, roles, ms, h, tgt):
 
 def lan_cache(fleet, roles, ms, cache_dir):
     """The LAN's cache of install images (the cache module with files), for iso.py: {name, address,
-    ca} or None. The first applied machine at home with it and a fixed LAN address; the fleet CA's
+    ca} or None. The first applied machine on site with it and a fixed LAN address; the fleet CA's
     certificate (public) copied beside the images, where the toolchain sees it. Whether this
     computer is on that LAN shows when it asks (three seconds, then the image's own server)."""
     applied = fleet_state(fleet).get("applied") or {}
@@ -7925,7 +7925,7 @@ def _exit_moved(fleet, name, group):
 
 
 def _access_lan(args, fleet, master, lan, groups, partners, found, domain, mesh, what, flags):
-    """A group of the home network changed or made (docs/design/lans.md): lan.groups in the
+    """A group of the local network changed or made (docs/design/lans.md): lan.groups in the
     defaults. Each node keeps it itself, so every node takes it with its next apply."""
     from . import form as formmod
     if args.who in groups or args.who in partners:
@@ -9236,7 +9236,7 @@ def cmd_move(args):
 
 
 def cmd_wake(args):
-    """Wake a machine at home that is switched off (Wake-on-LAN): another machine of its LAN sends
+    """Wake a machine on site that is switched off (Wake-on-LAN): another machine of its LAN sends
     the magic packet. Its card must have waking on (network.wol, and often its firmware)."""
     fleet, _roles, _ms = load(args, need_roles=False)
     host = fleet.select([args.host])[0]
@@ -10334,7 +10334,7 @@ def build_parser():
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
     s.add_argument("--os", "--target", dest="target", choices=["ucore", "coreos", "debian", "armbian"],
                    help="its operating system (default: the network's); --target is its old name")
-    s.add_argument("--address", help="a master: its public IP address or name (vpn-server.wg_host); a node: its static IP address at home")
+    s.add_argument("--address", help="a master: its public IP address or name (vpn-server.wg_host); a node: its static IP address on site")
     s.add_argument("--default-gateway", "--gateway", dest="gateway",
                    help="a node with --address: its default gateway (the router), when no machine of the network names it; "
                         "--gateway is its old name")
@@ -10360,7 +10360,7 @@ def build_parser():
     s.add_argument("host", nargs="?", metavar="machine", help="this machine, also when it was set up before: it was installed anew")
     s.add_argument("--yes", action="store_true", help="do the step without asking first")
     s.add_argument("--address", "--at", dest="at", metavar="ADDR",
-                   help="its IP address right now, for a machine at home that gets its address by DHCP "
+                   help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
                    help="the machine's LUKS password and its set-up only: makes no install media and installs nothing at a hosting provider "
@@ -10603,7 +10603,7 @@ def build_parser():
         t.add_argument("--name", help="with --code: its name in the network (made up when left out)")
         t.add_argument("--default-gateway", "--gateway", dest="gateway", metavar="ADDR",
                        help="with --code: its default gateway (your router), when no machine of the network names it yet "
-                            "and this computer does not stand in that home network; --gateway is its old name")
+                            "and this computer does not stand in that local network; --gateway is its old name")
         t.add_argument("--modules", metavar="A,B", help="with --code: its apps, in place of the preset's (Add machine's ticks)")
     s = sub("ram-watch", cmd_watch, aliases=["watch"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
@@ -10828,7 +10828,7 @@ def build_parser():
                         "(the runbook types its LUKS password)")
     s.add_argument("--tang", action="store_true",
                    help="give the machines that wait for their LUKS password at boot the Tang servers at home, as a new network has "
-                        "them; a second machine at home gets one for the first")
+                        "them; a second machine on site gets one for the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")

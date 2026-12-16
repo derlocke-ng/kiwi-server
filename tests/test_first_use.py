@@ -1,6 +1,6 @@
 """A newcomer's first networks, as the first-run setup makes them from a person's answers (the first-use walk of
 15 December 2026, backlog 113): one machine that does everything with its backups at an outside provider; two machines
-at home; a machine at home and one at another place added later."""
+at home; a machine on site and one at another place added later."""
 import contextlib
 import io
 import os

@@ -90,7 +90,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     # the network's edge
     master = any(getattr(h, "role", "") == "master" for h in hosts.values())
     add("vpn", "From outside only encrypted", "ok" if master else "partly",
-        "WireGuard, and SSH with keys" if master else "No master: at home only",
+        "WireGuard, and SSH with keys" if master else "No master: on site only",
         [("BSI", "NET.3.3"), (CRC, "Nr. 24, 26")],
         "Devices and machines reach the network over the VPN, its admins too.", "/devices")
     # the network's firewall is the master's: the one door from the Internet, and what each group may reach past it (the
@@ -99,7 +99,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     rules = facts.get("groups") or []
     add("firewall", "A firewall for the network", "ok" if master and rules else "partly",
         "%d groups, each with what it may reach" % len(rules) if master and rules else
-        "No groups: every device reaches everything" if master else "No master: the home's router only",
+        "No groups: every device reaches everything" if master else "No master: the site's router only",
         [("BSI", "NET.3.2"), ("NIS2", "§30 (9)"), (CRC, "Nr. 21, 22")],
         "Only the master is open to the Internet. It and the machines drop what Access rules do not allow.", "/access")
     bare = [n for n, h in hosts.items() if str(getattr(h, "target", "")).startswith("coreos")

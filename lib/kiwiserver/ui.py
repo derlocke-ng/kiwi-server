@@ -521,7 +521,7 @@ def home(net):
         row("Update network", "Every machine to its settings, newest versions", go="update-all", act=True),
         row("Machines", "The state of each, add one, update the network", go="/machines"),
         row("Services", "Open what runs on them, with its logins", go="/services"),
-        row("Add smartphone or PC", "Without a master: your services at home" if alone else
+        row("Add smartphone or PC", "Without a master: your services on site" if alone else
             "A smartphone or a PC: its VPN, a desktop, or a controller", go="add:device")]
         + ([] if alone else [row("Access rules", "Who may reach which machine or service", go="/access")])))
     return {"key": "home", "title": "Home", "sub": checked_line(net), "parts": parts}
@@ -2070,7 +2070,7 @@ GLOSSARY = (
      "Usually a rented server. Every machine and device connects to its VPN server; services may run on it too."),
     ("Standby master", "A second master that takes over (failover)", ""),
     ("Node", "A machine behind a master, at any site",
-     "At home, at a friend's, at an office. Your files, photos and passwords live on nodes."),
+     "At the head office, at a branch office, at home. Your files, photos and passwords live on nodes."),
     ("Control node", "The node with the network data and the control page", ""),
     ("Site", "Where machines stand: the LAN behind one router", "Worked out from where each machine reports from."),
     ("App", "What runs on a machine: Nextcloud, Immich, Pi-hole…", "Each comes from a module."),
@@ -2275,7 +2275,7 @@ ADMIN_INFO = ("Admin services are the network's controls: the control page, Port
 EXIT_INFO = ("The master its devices exit through to the Internet. When that master is unreachable, a desktop switches to the "
              "other by itself. A phone gets a new WireGuard config: scan its QR code again.")
 ONION_DESC = ("For people you do not know. Without authorized clients anyone with the address meets the service's own "
-              "login; with them, only who holds a client authorization key finds it. Tor leaves at the master, never at home.")
+              "login; with them, only who holds a client authorization key finds it. Tor leaves at the master, never at your site.")
 KINDS = {"group": "VPN group", "lan": "LAN group", "network": "linked network"}
 
 
@@ -2379,7 +2379,7 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
             inner.append(group("Onion services", rows + [field("", "tor", "hidden", "1")], info=ONION_DESC, key="tor",
                                desc="Addresses that open with Tor Browser, without your VPN."))
     inner.append(group("New group", [
-        field("Name", "new", "entry", hint="like kids"),
+        field("Name", "new", "entry", hint="like interns"),
         field("Subnet", "new_lan", "entry", hint="empty: a VPN group",
               info="A subnet (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a LAN group: each machine enforces it itself."),
         field("Initial access", "new_as", "choice", "nothing", options=(
@@ -2517,7 +2517,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                   sub="Your devices exit to the Internet through %s's master" % n,
                   info="%s has to allow that on its side." % n),
             field("Only these VPN groups", "exit_groups." + n, "entry", " ".join(ex) if isinstance(ex, list) else "",
-                  hint="empty: every device", info="Like family phones: only their devices exit through %s, the others through "
+                  hint="empty: every device", info="Like the field staff's phones: only their devices exit through %s, the others through "
                                                    "your own master." % n),
             field("Allow as exit", "internet." + n, "switch", bool(p.get("internet")),
                   sub="%s's devices exit to the Internet through your master" % n,

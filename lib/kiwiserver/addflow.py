@@ -200,7 +200,7 @@ WRONG = (("setup code", "code"), ("not the code", "code"), ("already a machine c
          ("operating system", "target"), ("which board", "board"), ("default gateway", "gateway"),
          ("login is a user name", "login"), ("password", "password"), ("hosting provider's list", "provider_server"),
          ("login at the hosting provider", "hoster"), ("looks like", "address"), ("static ip address", "address"),
-         ("inside a home network", "address"), ("public ip address", "address"), ("address", "address"))
+         ("inside a local network", "address"), ("public ip address", "address"), ("address", "address"))
 
 
 def wrong_field(message, names):

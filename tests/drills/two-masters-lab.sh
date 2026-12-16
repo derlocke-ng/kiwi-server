@@ -21,7 +21,7 @@
 #   (master-b, node and desktop are the hand-made proof; since step 2 of the design, gateb is a master of the lab
 #   network, deb2 runs the mesh part and desk1's agent makes the second connection: only `check` is needed)
 #
-# Lab values only (LAB_PASSWORD, the lab's RAM folder); nothing of it on the home LAN.
+# Lab values only (LAB_PASSWORD, the lab's RAM folder); nothing of it on the local network.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 L=${KIWI_LAB_DIR:-/run/user/1000/kiwi-lab}

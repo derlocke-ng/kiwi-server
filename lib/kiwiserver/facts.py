@@ -51,7 +51,7 @@ dev=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2)
 # where it stands (docs/design/ui.md, "Sites"): its router's card, and its own, each summed with the
 # network's salt, so a sum says nothing outside the network. Machines that see the same router stand
 # at the same place; a machine whose router is a gateway node stands where that node stands. The
-# main table: a VPN that takes all traffic routes it by rules, the home's router stays there.
+# main table: a VPN that takes all traffic routes it by rules, the site's router stays there.
 gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
 gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 if [ -r /etc/kiwi-server/agent/salt ]; then

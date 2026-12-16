@@ -7138,6 +7138,9 @@ def _drop_join(fleet, roles, ms, h, tgt):
         util.warn("%s: it does not answer at its own VPN address %s yet: its one-time VPN key stays until "
                   "an apply after it does" % (h.name, mesh_ip or "?"))
         return
+    # its host key was met at the one-time address only: it counts for its name and its own address from now on. Without
+    # that the control node found no address it trusts (kumquat, 16 Dec 2026: accounts, logins, the next apply)
+    remote.same_key(h, joinmod.joined_at(fleet, h))
     remote.run(tgt, joinmod.OFF)
     master, password, _mesh = _join_master(fleet, roles, ms)
     joinmod.drop(fleet, master, password, h)

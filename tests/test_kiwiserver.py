@@ -8200,10 +8200,17 @@ class TestJoinOverVpn(Base):
             cli._drop_join(fleet, roles, ms, h, "core@10.9.0.77")
         self.assertIn("stays until", str(warned.call_args))
         self.assertTrue(os.path.isfile(joinmod.path(fleet, h)))
+        # its host key, met at the one-time address, counts for its name and its own VPN address afterwards
+        known = os.path.join(fleet.dir, "known_hosts")
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r"
+        write(known, "%s %s\n" % (joinmod.joined_at(fleet, h), key))
         with mock.patch.object(joinmod, "on_its_own", lambda host, ip, answers=None: True), \
+                mock.patch.object(remote, "KNOWN_HOSTS", known), \
                 mock.patch.object(remote, "run", lambda tgt, script, data=None: ran.append((tgt, script)) or b""), \
                 mock.patch.object(joinmod, "drop", lambda *a, **k: dropped.append(a[3].name)):
             cli._drop_join(fleet, roles, ms, h, "core@10.9.0.77")
+        with open(known) as f:
+            self.assertEqual({ln.split()[0] for ln in f if ln.strip()}, {joinmod.joined_at(fleet, h), h.hostname, "10.8.0.31"})
         self.assertEqual(ran, [("core@10.9.0.77", joinmod.OFF)])
         self.assertIn("systemd-run", joinmod.OFF)                           # detached: the session may run over it
         self.assertEqual(dropped, ["nashi"])

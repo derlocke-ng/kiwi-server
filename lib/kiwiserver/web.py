@@ -6923,7 +6923,7 @@ def make_app(control: Control):
             control.accounts("connect", name.strip(), module, user=u)
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
                     "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with these accounts." % (name.strip(), label),
-                    "note": "Nothing changes for people who already have a Forgejo user of the same name: they are linked at their first login."}
+                    "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
         raise KiwiError("not a thing to do here")
 
     @app.post("/accounts/{what}")

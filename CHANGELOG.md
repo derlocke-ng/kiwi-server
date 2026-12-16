@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.372.0 — a rented master restarts for its updates, a rebuilt control node keeps its network
 
 - **A rented master is unlocked by the Tang server at home**, as every other machine is: new networks and *Add a master* set it up so.
   Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the

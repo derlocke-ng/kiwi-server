@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""A managed desktop from its install media to a person's Nextcloud, its update and the way back, on a VM.
+
+    tests/drills/managed-desktop.py FLEET up|login|update|back|down|all [--name office-1] [--group guests]
+        [--system phoenix] [--install-tag stable-20261209] [--person mira] [--ring RING] [--vmhost sh3]
+
+Needs a test network (never one that people use) with the apps Accounts and Nextcloud, single sign-on connected, a control
+node this computer is joined to, and VMHOST: an ssh name with libvirt and room for a VM of 4 GB. The VM stands behind
+VMHOST's NAT (libvirt's `default` network): another site, whose router knows nothing of the network's names.
+
+    up      added as a managed desktop, its media made by the control node and fetched from it, installed with nobody at the
+            keyboard, joined by itself. --install-tag: an older tag of the same image, so that there is an update to make
+    login   the person (made here, no admin) logs in at the login screen: typed on the VM's keyboard. Then what they may:
+            the services without a warning, no sudo, no software, and the sign-in to Nextcloud that leads to the accounts
+    update  Update OS from the control node, a restart, and the same person with the same files
+    back    bootc rollback, a restart, and the same again
+    down    the desktop, the person and the VM are gone
+
+One PASS or FAIL line per check. Secrets stay in XDG_RUNTIME_DIR (a tmpfs); the disk's password goes from the control node
+to the VM's keyboard and is shown nowhere. Pictures of the screen are left in --shots (~/kiwi-vm/desktop/NAME).
+First run by hand on 16 December 2026: it found a login screen that SELinux kept from the accounts, text starts, a Firefox
+without the network's CA, and a Nextcloud that did not ask the accounts."""
+import argparse
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+from kiwiserver import controlsync, util  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("fleet")
+ap.add_argument("step", choices=["up", "login", "update", "back", "down", "all"])
+for o, d in (("--name", "office-1"), ("--group", "guests"), ("--system", "phoenix"), ("--install-tag", ""), ("--person", "mira"),
+             ("--ring", ""), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--shots", "")):
+    ap.add_argument(o, default=d)
+a = ap.parse_args()
+fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
+if not os.path.isfile(os.path.join(fleet_dir, "drills.yaml")):
+    sys.exit("%s has no drills.yaml: not a network for drills (tests/drills/README.md)" % fleet_dir)
+vm = "kiwi-" + a.name
+box = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "kiwi-managed", a.name)
+os.makedirs(box, mode=0o700, exist_ok=True)
+shots = os.path.expanduser(a.shots or "~/kiwi-vm/desktop/" + a.name)
+os.makedirs(shots, exist_ok=True)
+key = os.path.join(box, "key")
+if not os.path.exists(key):
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "managed-desktop-drill", "-f", key], check=True)
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print("%s %s %s" % (time.strftime("%H:%M:%S"), "PASS" if ok else "FAIL", what), flush=True)
+    fails += not ok
+    return ok
+
+
+def api(method, path, body=None, timeout=300):
+    """(status, answer) of the control node, as this controller."""
+    got, _key = controlsync.api_for(fleet_dir, None)
+    return got.call(method, path, body, timeout=timeout) if body is not None else got.call(method, path, timeout=timeout)
+
+
+def host(cmd, data=None, timeout=120):
+    """A command on VMHOST."""
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, cmd], input=data, capture_output=True, text=data is None or isinstance(data, str),
+                          timeout=timeout).stdout
+
+
+def virsh(args, **kw):
+    return host("virsh -c qemu:///system " + args, **kw)
+
+
+def desk(cmd, timeout=90):
+    """A command on the desktop, as the network's admin (the key on its media)."""
+    ip = re.search(r"(\d+\.\d+\.\d+\.\d+)/", virsh("domifaddr %s" % vm) or "")
+    if not ip:
+        return ""
+    r = subprocess.run(["ssh", "-n", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                        "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
+                        "kiwi@" + ip.group(1), cmd], capture_output=True, text=True, timeout=timeout)
+    return r.stdout
+
+
+def person(cmd, timeout=90):
+    """A command in the person's own session."""
+    return desk("sudo systemd-run --user --machine=%s@.host --quiet --wait --pipe bash -c %s" % (a.person, shlex.quote(cmd)), timeout)
+
+
+KEYS = {"-": ["KEY_MINUS"], ".": ["KEY_DOT"], " ": ["KEY_SPACE"]}
+
+
+def press(*names):
+    virsh("send-key %s %s" % (vm, " ".join(names)))
+
+
+def typed(text):
+    """Typed on the VM's keyboard (US layout), then Enter. The text goes to VMHOST on stdin, never on a command line."""
+    prog = ("import subprocess,sys,time\nK=%r\n"
+            "def s(*k): subprocess.run(['virsh','-c','qemu:///system','send-key',%r,*k],stdout=subprocess.DEVNULL); time.sleep(.07)\n"
+            "for c in sys.stdin.read(): s(*(K.get(c) or (['KEY_LEFTSHIFT'] if c.isupper() else [])+['KEY_'+c.upper()]))\n"
+            "s('KEY_ENTER')" % (KEYS, vm))
+    host("python3 -c %s" % shlex.quote(prog), data=text)
+
+
+def shot(name):
+    raw = subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, "f=$(mktemp); virsh -c qemu:///system screenshot %s $f >/dev/null 2>&1; cat $f; rm -f $f" % vm],
+                         capture_output=True).stdout
+    with open(os.path.join(shots, name + (".png" if raw[:4] == b"\x89PNG" else ".ppm")), "wb") as f:
+        f.write(raw)
+
+
+def until(what, seconds, every=10):
+    end = time.time() + seconds
+    while time.time() < end:
+        got = what()
+        if got:
+            return got
+        time.sleep(every)
+    return None
+
+
+def listed():
+    _s, got = api("GET", "/api/desktops")
+    return next((c for c in got.get("clients") or [] if c["name"] == a.name), None)
+
+
+def digest(which="booted"):
+    try:
+        st = json.loads(desk("sudo bootc status --json"))["status"]
+        return ((st.get(which) or {}).get("image") or {}).get("imageDigest") or ""
+    except (ValueError, KeyError):
+        return ""
+
+
+def opened():
+    """The disk of a desktop that waits at its password prompt, opened; where a Tang server opens it, nothing is typed."""
+    if until(lambda: desk("true; echo up") == "up\n", 75):
+        return check(True, "its disk opened by itself")
+    _s, got = api("GET", "/api/hosts/%s/luks-password" % a.name)
+    pw = ((got.get("shown_once") or [{}])[0]).get("code") or ""
+    if not pw:
+        return check(False, "the control node gives its LUKS password")
+    typed(pw)
+    return check(bool(until(lambda: desk("echo up") == "up\n", 240)), "its disk opened with the password the network keeps")
+
+
+def restarted():
+    was = desk("cat /proc/sys/kernel/random/boot_id")
+    desk("sudo systemctl reboot")
+    time.sleep(20)
+    opened()
+    check(bool(until(lambda: desk("cat /proc/sys/kernel/random/boot_id") not in ("", was), 120)), "it restarted")
+
+
+def up():
+    s, got = api("POST", "/api/add", {"kind": "managed", "name": a.name, "group": a.group, "traffic": "network", "vpn": True})
+    check(s in (200, 409), "added as a managed desktop")
+    with open(key + ".pub") as f:
+        s, _got = api("PUT", "/api/desktops/%s/install" % a.name, {"system": a.system, "keymap": "us", "disk": "all", "disk_key": "network",
+                                                                  "admin_key": f.read().strip()})
+    check(s == 200, "how it is installed: %s, its LUKS password kept by the network" % a.system)
+    if a.ring:
+        check(api("PUT", "/api/desktops/%s/settings" % a.name, {"rings": [a.ring]})[0] == 200, "its disk is for the Tang server " + a.ring)
+    api("POST", "/api/desktops/%s/media" % a.name, {"what": "make"})
+    path = "/api/desktops/%s/media" % a.name
+    info = until(lambda: (lambda x: x if x.get("state") == "ready" else None)(api("GET", path + "?info=1")[1]), 1500, 15)
+    if not check(bool(info), "the control node made its install media"):
+        return
+    iso = os.path.join(box, "media.iso")
+    got, _k = controlsync.api_for(fleet_dir, None)
+    got.fetch(path, iso)
+    if a.install_tag:           # an older image of the same name: then its first update is a real one
+        ks, new = os.path.join(box, "ks.cfg"), os.path.join(box, "old.iso")
+        subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso, "-extract", "/ks.cfg", ks], capture_output=True)
+        os.chmod(ks, 0o600)
+        text = util.read_text(ks)
+        util.write_text(ks, re.sub(r"(ostreecontainer --url=\S+):\S+", r"\1:" + a.install_tag, text), 0o600)
+        subprocess.run(["xorriso", "-indev", iso, "-outdev", new, "-boot_image", "any", "replay", "-map", ks, "/ks.cfg", "-end"], capture_output=True)
+        os.replace(new, iso)
+        os.unlink(ks)
+    d = a.vmdir
+    host("mkdir -p %s" % d)
+    subprocess.run(["scp", "-q", "-o", "BatchMode=yes", iso, "%s:%s/%s.iso" % (a.vmhost, d, a.name)], check=True)
+    os.unlink(iso)
+    virsh("destroy %s" % vm), virsh("undefine %s --nvram --tpm" % vm)
+    host("cd {d} && rm -f {n}.qcow2 && qemu-img create -q -f qcow2 {n}.qcow2 64G && chmod 666 {n}.qcow2 && chmod 644 {n}.iso && "
+         "virt-install --connect qemu:///system --name {vm} --memory 4096 --vcpus 4 --cpu host-passthrough --osinfo detect=off,require=off "
+         "--machine q35 --boot hd,cdrom,firmware=efi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,"
+         "firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes --features smm.state=on "
+         "--disk path={d}/{n}.qcow2,bus=virtio --disk path={d}/{n}.iso,device=cdrom,bus=sata,readonly=on --network network=default,model=virtio "
+         "--graphics vnc,listen=127.0.0.1 --video virtio --input tablet,bus=usb --tpm backend.type=emulator,backend.version=2.0,model=tpm-crb "
+         "--rng /dev/urandom --noautoconsole --import".format(d=d, n=a.name, vm=vm))
+    t0 = time.time()
+    time.sleep(60)
+    done = until(lambda: "shut off" in (virsh("domstate %s" % vm) or ""), 3600, 20)
+    virsh("change-media %s sda --eject --config" % vm)
+    host("rm -f %s/%s.iso" % (d, a.name))            # it carries the enrolment code and the disk's password
+    if not check(bool(done), "installed with nobody at the keyboard, and switched off by itself (%d minutes)" % ((time.time() - t0) / 60)):
+        shot("install-stalled")
+        return
+    virsh("start %s" % vm)
+    opened()
+    row = until(lambda: (lambda c: c if c and c["state"] == "on" and c["facts"].get("profile") else None)(listed()), 420)
+    check(bool(row), "it joined by itself: the control node lists it, with its profile" + (": " + row["facts"].get("os", "") if row else ""))
+    check("graphical.target" in desk("systemctl get-default") and desk("systemctl is-active gdm").strip() == "active", "it starts with its login screen")
+    shot("1-login-screen")
+
+
+def login():
+    pwfile = os.path.join(box, "pw")
+    _s, got = api("GET", "/api/accounts")
+    if a.person not in [p["name"] for p in got.get("people") or []]:
+        s, got = api("POST", "/api/accounts", {"op": "create", "name": a.person})
+        check(s == 200, "the person %s is made" % a.person)
+        api("POST", "/api/accounts", {"op": "computers", "name": a.person, "note": "on"})
+        letters = "abcdefghjkmnpqrstuvwx23456789"           # (the same keys on a US and a German keyboard)
+        util.write_text(pwfile, "-".join("".join(secrets.choice(letters) for _ in range(5)) for _ in range(4)), 0o600)
+        util.write_text(os.path.join(box, "link"), got["shown"]["value"], 0o600)
+        print("         %s's password: open the link in %s in a browser on the VPN and set the one in %s" % (a.person, os.path.join(box, "link"), pwfile))
+        until(lambda: os.path.exists(os.path.join(box, "password-set")), 1800, 5)
+    known = until(lambda: "uid=" in desk("id %s" % a.person), 300)
+    if not check(bool(known), "the desktop knows %s" % a.person):
+        return
+    desk("sudo systemctl restart gdm")
+    time.sleep(15)
+    if a.person in desk("ls /home 2>/dev/null"):      # logged in here before: offered by name
+        press("KEY_ENTER")
+    else:
+        typed(a.person)
+    time.sleep(7)
+    shot("2-password")
+    typed(util.read_text(pwfile))
+    on = until(lambda: re.search(r"\b%s\b.*seat0" % a.person, desk("loginctl list-sessions --no-legend")), 90, 5)
+    shot("3-desktop")
+    if not check(bool(on), "%s is logged in at the login screen" % a.person):
+        print("         " + "\n         ".join(desk("sudo journalctl -b -p warning --since -3min --no-pager -o cat | grep -iE 'gdm|kanidm|avc' | tail -6").splitlines()))
+        return
+    what_they_may()
+
+
+def what_they_may():
+    check("not allowed" in desk("sudo -l -U %s" % a.person), "%s is no admin there" % a.person)
+    check("not allowed" in person("flatpak install -y --noninteractive flathub org.gnome.clocks 2>&1 | tail -3", 120), "%s installs no software" % a.person)
+    _s, got = api("GET", "/api/machines")
+    cloud = next((s for h in got.get("hosts") or [] for s in h.get("sites") or [] if s.startswith("cloud.")), "")
+    ident = next((s for h in got.get("hosts") or [] for s in h.get("sites") or [] if s.startswith("id.")), "")
+    if not cloud or not ident:
+        check(False, "the network has Nextcloud and Accounts")
+        return
+    check(person("curl -sS -o /dev/null -w '%%{http_code}' https://%s/login" % cloud).strip() == "200", "Nextcloud opens without a warning about its certificate")
+    end = person("curl -sSL -c /tmp/j -b /tmp/j -o /dev/null -w '%%{http_code} %%{url_effective}' https://%s/apps/user_oidc/login/1; rm -f /tmp/j" % cloud)
+    check(end.startswith("200 https://" + ident), "its Login with accounts leads to the network's accounts" + ("" if ident in end else ": " + end[:120]))
+    ff = desk("cat /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/*/stable/policies/policies.json")
+    check("Certificates" in ff, "Firefox is told the network's CA")
+
+
+def same(when):
+    check(a.person in desk("getent passwd %s" % a.person), "%s: the desktop knows %s" % (when, a.person))
+    check("written before the update" in desk("sudo cat /home/%s/Documents/note.txt" % a.person), "%s: their files are there" % when)
+    check((listed() or {}).get("state") == "on" or bool(until(lambda: (listed() or {}).get("state") == "on", 180)), "%s: it reports to the control node" % when)
+
+
+def update():
+    person("mkdir -p ~/Documents; echo 'written before the update' > ~/Documents/note.txt")
+    was = digest()
+    s, _got = api("POST", "/api/orders", {"host": a.name, "what": "update"})
+    check(s == 200, "Update OS is ordered at the control node")
+    new = until(lambda: digest("staged"), 2400, 20)
+    if not check(bool(new), "the new system is on the disk beside the old one"):
+        return
+    check(bool(until(lambda: (listed() or {}).get("facts", {}).get("updates") == "staged", 200)), "the control node says that it waits for a restart")
+    restarted()
+    check(digest() == new != was, "the new system runs: %s" % desk(". /usr/lib/os-release; echo $PRETTY_NAME").strip())
+    same("after the update")
+
+
+def back():
+    new = digest()
+    desk("sudo bootc rollback")
+    restarted()
+    check(digest() not in ("", new), "the system from before runs again: %s" % desk(". /usr/lib/os-release; echo $PRETTY_NAME").strip())
+    same("after going back")
+
+
+def down():
+    virsh("destroy %s" % vm), virsh("undefine %s --nvram --tpm" % vm)
+    host("rm -f {d}/{n}.qcow2 {d}/{n}.iso".format(d=a.vmdir, n=a.name))
+    check(api("DELETE", "/api/desktops/%s" % a.name)[0] in (200, 404), "the desktop is out of the network")
+    api("POST", "/api/accounts", {"op": "delete", "name": a.person})
+    for f in os.listdir(box):
+        os.unlink(os.path.join(box, f))
+
+
+for step in (["up", "login", "update", "back"] if a.step == "all" else [a.step]):
+    print("== %s" % step, flush=True)
+    globals()[step]()
+print("%s" % ("all passed" if not fails else "%d wrong" % fails))
+sys.exit(fails > 0)

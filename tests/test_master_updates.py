@@ -315,6 +315,25 @@ class TestNetworksThatExist(Base):
         self.assertEqual(blocks, {})
         self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "switched by a Tang server on quince" in words[0]), (2, True, True))
 
+    def test_one_password_after_a_power_cut(self):
+        """Two machines at home unlock each other and the master: NBDE said "no machine that could unlock them is up", in red, for
+        what every network with two machines at home has."""
+        from kiwiserver import recovery
+        first = "papaya waits for its LUKS password"
+        for more, rest in (((("quince", {}),), "quince and sorbet unlock by themselves then"), ((), "sorbet unlocks by itself then")):
+            f, got = self.network(*more)
+            rings.write_plan(f, got)
+            path = f.path
+            f, roles = config.Fleet.load(path), rolesmod.discover()
+            rows = unlock.picture(f, roles, cli.modset(f))
+            state, said = unlock.summary(rows)
+            self.assertEqual((state, said), ("warn", "After a restart, %s; %s." % (first, rest)))
+            self.assertEqual([r["name"] for r in rows if r["attention"]], [])
+            hosts = recovery._resolved(f, roles, cli.modset(f))
+            check = recovery.power_cut_checks(f, hosts, path)[0]
+            self.assertIsNone(check["ok"])
+            self.assertEqual(check["text"], "After a power cut that stops every machine, %s; %s." % (first, rest))
+
     def test_its_row(self):
         m = lambda name, **kw: dict({"name": name, "way": "by a person", "line": "Unlocked by you", "rings": []}, **kw)      # noqa: E731
         head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Automated unlocking"]   # noqa: E731

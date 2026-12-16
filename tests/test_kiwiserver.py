@@ -25764,7 +25764,8 @@ class TestRecovery(Base):
         rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms)}
         self.assertEqual(rows["sorbet"]["rings"][0]["path"], "a tunnel its own machine opens")
         self.assertEqual(rows["sorbet"]["openers"], ["lychee"])
-        self.assertEqual(rows["sorbet"]["power_cut"], "opens")             # no control node needed any more
+        # no control node needed any more: lychee, whose own disk is encrypted too, is unlocked by a person, and sorbet follows
+        self.assertEqual((rows["sorbet"]["first"], rows["sorbet"]["attention"]), (["lychee"], False))
         servers = unlock.ring_servers(f, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms))
         h = f.hosts["sorbet"]
         self.assertEqual([(o.name, r, v, p) for o, r, v, p in unlock.openers(h, servers)], [("lychee", "infra", 7500, 7500)])
@@ -26127,10 +26128,16 @@ class TestRecovery(Base):
     def test_a_disk_whose_rings_are_all_on_one_machine(self):
         f = self.network()
         _r, checks = self.report(f)
+        # no third machine at home: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
+        self.assertIsNone(checks["unlock:papaya"]["ok"])
+        self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
+        self.assertIn("One more machine at home", checks["unlock:papaya"]["fix"])
+        node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node", "node": dict(node, modules=["vpn-client", "reverse-proxy"])})
+        _r, checks = self.report(f)
         self.assertIs(checks["unlock:papaya"]["ok"], False)
         self.assertIn("If lychee is lost, papaya waits for unlock", checks["unlock:papaya"]["text"])
         self.assertIn("run:unlock:papaya", [d["do"] for d in checks["unlock:papaya"]["do"]])
-        node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.network(quince={"network": {"address": "192.168.2.31/24"}, "role": "node",
                                  "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"], tang={"rings": {"attic": 7501}})},
                          papaya={"network": {"address": "192.168.2.30/24"}, "role": "node",
@@ -26162,11 +26169,11 @@ class TestRecovery(Base):
                 lychee=box("lychee", 61, unlock.get("lychee"), "house"),
                 quince=box("quince", 62, unlock.get("quince")),
                 lime=box("lime", 64, None, "home"))
-        # two machines whose only rings are on each other: neither starts
-        f = home(papaya={"rings": ["house"]}, lychee={"rings": ["infra"]})
+        # two machines whose only rings are on each other: one LUKS password brings both up
+        f = home(papaya={"rings": ["house"]}, lychee={"rings": ["infra"]}, quince={"rings": ["infra", "house"], "threshold": 1})
         _r, checks = self.report(f)
-        self.assertIs(checks["power-cut"]["ok"], False)
-        self.assertIn("lychee and papaya wait for unlock", checks["power-cut"]["text"])
+        self.assertIsNone(checks["power-cut"]["ok"])
+        self.assertIn("lychee waits for its LUKS password; papaya and quince unlock by themselves then.", checks["power-cut"]["text"])
         # an anchor: lime needs no ring and opens papaya, papaya opens lychee, either opens quince
         f = home(papaya={"rings": ["house", "home"], "threshold": 1}, lychee={"rings": ["infra"]},
                  quince={"rings": ["infra", "house"], "threshold": 1})

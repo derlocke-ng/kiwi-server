@@ -257,7 +257,7 @@ address, so a Pi-hole anywhere in the network resolves it.
 A module whose app has something a person logs in to lists it here.
 `kiwi-server logins`, the control page and Kiwi Server show the list with
 each machine's own values
-([Log in to a service](machines.md#log-in-to-a-service)):
+([Log in to a service](machines-reference.md#log-in-to-a-service)):
 
 ```yaml
 logins:

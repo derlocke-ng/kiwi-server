@@ -49,10 +49,10 @@ Take these answers for the first network. Everything else has an answer that wor
 | Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
 | Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of your home |
-| Apps | the preset's are ticked. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](roles.md)). You can add and remove apps later too |
+| Apps | the preset's are ticked. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
-| Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups.md#an-offsite-copy) |
+| Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups-reference.md#an-offsite-copy) |
 
 A *gateway* answers for names in your home, blocks ads and leads the devices at home into the VPN. Nothing at home uses
 it until you tell your router so, at the end of this guide.
@@ -167,16 +167,3 @@ A machine at a friend's or in an office keeps your backups away from home, and c
 | A machine at home waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines unlock by themselves then; *NBDE* says which one needs it |
 
 More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.
-
-## What was tried
-
-On 15 and 16 December 2026, on virtual machines, with the starter stick and the program as of 2.373.0:
-
-- **The first network** from empty disks, answered the way Kiwi answers, in 17 minutes: every service opens from the phone, and the
-  backup at the outside provider is up to date.
-- **The second machine at home** from a starter stick: it unlocks the first one at boot, the first one unlocks it, and either of them the
-  master. The first one and the master restarted without a person, the master also while the first machine was off.
-- **The machine at another place**, adopted as it ran Debian, with the first machine's backups on it.
-- **The first machine lost** and replaced by another one: the network and a file in Nextcloud came back from the copies.
-
-Not tried: this guide on real hardware, and a power cut that stops both machines at home.

@@ -6869,7 +6869,7 @@ def cmd_client(args):
                           "no desktop called %s" % name)
     if args.action == "set":
         return desk_set(args, fleet, name, have)
-    if args.action == "iso":            # install media: Silverblue, Bluefin or Bluefin-DX, joining at its first start
+    if args.action == "iso":            # install media: Silverblue or Bluefin Classic, joining at its first start
         from . import clientiso
         import base64
         import tempfile

@@ -1,20 +1,14 @@
-# Getting started
+# Other ways to start
 
-A network starts in one of three ways. All three run the same first-run setup
-(the first questions of a new network) and lead through the same steps: the
-master first, then one machine after the other.
+[Your first network](first-network.md) starts with a USB stick and a phone. This page has the other ways, and what is behind each step.
 
 | You have | Start with |
 |---|---|
-| a Linux computer | **Kiwi Server**, the desktop app: *Start a new network* ([Kiwi Server, the desktop app](gui.md)) |
-| a terminal | `kiwi-server init` and `kiwi-server next` ([Make a network](#make-a-network)) |
+| a Linux computer | [Kiwi Server](gui.md#start-a-network): *Start a new network* |
+| a terminal | `kiwi-server init`, then `kiwi-server next`: [Make a network](#make-a-network) |
 | only a phone or a Windows PC | [the starter stick](#without-a-linux-computer-the-starter-stick) |
 
-New to this? [Your first network](first-network.md) leads through one, step by
-step, from what to buy to the first backup. This page is the reference behind it.
-
-To see first what a network can look like and what each machine in it does:
-[Example setups](examples.md).
+All of them ask the same questions and lead through the same steps: the master first, then one machine after the other.
 
 ## What the machines need
 
@@ -120,7 +114,7 @@ it finds on your controller (the computer you run it on) or decides for you:
 - the install disk is `auto`: the installer takes the machine's one disk;
 - the way to the Internet it suggests is Riseup, free and without an account
   (a VPN provider of yours and the master's own connection are the other
-  answers: [The way to the Internet](network.md#the-way-to-the-internet));
+  answers: [The way to the Internet](network-reference.md#the-way-to-the-internet));
 - every machine's disk is encrypted;
 - the secret store is made (the encrypted file with the network's keys and
   passwords), and the recovery key is shown once.

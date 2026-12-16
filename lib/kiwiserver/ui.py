@@ -1760,7 +1760,7 @@ def devices(net, q="", now=None):
     masters = machtable.masters_in_use(net.get("info") or {})
     drows = [desktop_row(d, masters, now) for d in net.get("desktops_seen") or []]
     parts.append({"kind": "slot", "name": "ordered", "where": "page"})
-    parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines.md#peoples-computers",
+    parts.append({"kind": "table", "title": "Desktops", "info": DESKTOPS_INFO, "link": "docs/machines-reference.md#peoples-computers",
                   "counts": [], "filter": None, "menu": [], "bar": None, "mark": "desktops",
                   "buttons": [button(areas.add_label("desktop"), "add:desktop", "flat", icon="list-add-symbolic")],
                   "cols": DESKTOP_COLS, "hide": {"medium": ("box", "updates"), "narrow": ("box", "updates", "os", "vpn", "disk")},
@@ -2609,7 +2609,7 @@ def accounts(v, now=None):
                            + (_requests(jwaiting, True, now) if jwaiting else []),
                            desc="They signed up at %s/join and wait for your answer." % site if site else "",
                            info="Accepted: the account is made, and the person sets their password with the reset link they see "
-                                "when they come back with their request code. No email.", link="docs/roles.md#accounts"))
+                                "when they come back with their request code. No email.", link="docs/roles-reference.md#accounts"))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
@@ -2726,12 +2726,16 @@ def controllers(net):
                                                   "they are kept, by itself: Sync now does it at once; Compare shows what "
                                                   "differs, and who changed it."))
     if side_page:
-        parts.append(group("This controller", [row("This page", "logged in with the control page password",
+        me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
+        parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
+                                                row("This page", "logged in with the control page password",
                                                     buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the secret store when every controller is lost",
                                                        "New…", "/controllers/recovery")],
-                           info="The control page has no controller key of its own: its password opens the control node's "
+                           info="Its key opens the secret store. The control page has none of its own: there the page's password does."
+                           if me else
+                                "The control page has no controller key of its own: its password opens the control node's "
                                 "secret store, which closes when nobody uses the page."))
     else:
         parts.append(group("This controller", [go_row("Secret store", "Idle timeout, key password, recovery key, hybrid keys",
@@ -2749,7 +2753,7 @@ def controllers(net):
         parts.append(group("Rotate keys", [going],
                            info="A rotation is finished when every machine has the new keys. A machine that was off gets "
                                 "them when you continue; one that is gone can be skipped there."))
-    ca, link = net.get("sshca"), "docs/security.md#ssh"
+    ca, link = net.get("sshca"), "docs/security-reference.md#ssh"
     if net.get("locked"):
         parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=SSHCA_INFO, link=link,
                            desc="The certificate authority is kept in the secret store, and it is closed."))

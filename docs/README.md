@@ -12,7 +12,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | What it covers |
 |---|---|
 | [Your first network](first-network.md) | a guide from what to buy to the first backup, then a second machine and one at another place |
-| [Getting started](getting-started.md) | the same from a Linux computer or the terminal, offline media, netcup servers |
+| [Other ways to start](getting-started.md) | from a Linux computer or the terminal, offline media, netcup servers |
 | [Install](install.md) | kiwi-server on your computer |
 | [Example setups](examples.md) | pictures of possible networks, and what each machine does |
 
@@ -27,6 +27,15 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Status page and notifications](status-page.md) | whether everything works, and who is told when it does not |
 | [The control page](control.md) | look after your network in the browser |
 | [Kiwi Server](gui.md) | the desktop app |
+
+## Guides for single apps
+
+| Page | What it covers |
+|---|---|
+| [Open a service to the Internet](public-services.md) | with a name of your own, or over Tor |
+| [Your own messenger](messenger.md) | XMPP for your people |
+| [Game servers](game-servers.md) | Minecraft and others, asleep while nobody plays |
+| [Your own AI](local-ai.md) | on your own machine |
 
 ## Machines and network
 
@@ -53,6 +62,12 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [The fleet file](fleet.md) | the settings behind the pages |
 | [Roles and modules](roles.md) | what a master and a node are made of |
 | [Module reference](modules.md) | writing a module |
+
+## In detail
+
+Everything the short pages leave out, with the commands and settings: [machines](machines-reference.md), [the network](network-reference.md),
+[backups](backups-reference.md), [recovery](recovery-reference.md), [security](security-reference.md), [Kiwi Server](gui-reference.md),
+[roles and modules](roles-reference.md).
 
 ## For developers
 

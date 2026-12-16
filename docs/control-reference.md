@@ -18,7 +18,7 @@ Tang server …); a service is one web address of an app. The control page has t
 | **Machines** | every machine in a table by site, with a filter; *Add machine*; *Update network* |
 | **Services** | every service in one table: its state and its availability over the last 90 days, its response time, its *Exposure* (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own admin page, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
-| **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
+| **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Access rules** | each VPN group, LAN group and linked network with what it reaches now, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
 | **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): what it may reach here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
@@ -40,7 +40,7 @@ light or dark setting, and Style under ⚙ switches it (the moon button in the f
 kept in a cookie of that browser). Styles, drawings and the network map come from the node itself: nothing is
 fetched from anywhere else, so the page works when the Internet is down.
 
-Each place is drawn from the same definition as Kiwi Server's (see [Kiwi Server](gui.md#one-definition-of-each-place)):
+Each place is drawn from the same definition as Kiwi Server's (see [Kiwi Server](gui-reference.md#one-definition-of-each-place)):
 the same groups, rows, buttons and words. The page's former look stays for a while: `?look=classic` on an
 address shows that page in it.
 
@@ -63,7 +63,7 @@ shows, from one shared list. A change is checked before it is saved; *Apply* the
 brings it to the machine. Kiwi Server does the same on a controller and sends its changes
 here by itself.
 Under *Defaults*, *Documents for audits* gives drafts of the documents an
-audit asks for, as one zip file: see [Documents for audits](security.md#documents-for-audits).
+audit asks for, as one zip file: see [Documents for audits](security-reference.md#documents-for-audits).
 
 ## Set it up
 
@@ -169,7 +169,7 @@ A machine's page has tabs, as Kiwi Server's: Overview, Services (with the logins
 Backups and Audit log (what was done to it and how it ended). Overview's *Actions* has *Check now*, *Preview*,
 *Settings*, *Apply* only while something waits to be applied, and *Install firmware
 updates* while fwupd, the firmware updater, offers one on the machine
-([Firmware updates](machines.md#firmware-updates)). The ⋮ at the top right holds
+([Firmware updates](machines-reference.md#firmware-updates)). The ⋮ at the top right holds
 the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Measure the MTU*
 (a node), *Apply again…*, *Rebuild…* and *Remove…*. Above *Rebuild…*, as in Kiwi Server's menu,
 *Install media* and *Inspect* open a place of their own each:
@@ -276,7 +276,7 @@ carries out itself:
   The password is used once, to put the network's SSH key on it and for `sudo`, and kept
   nowhere; then the machine is adopted and set up as it is, at the IP address it has. A
   machine whose disk is not encrypted is adopted only with the tick *Its disk is not
-  encrypted, and I accept that* ([why](security.md#encrypted-disks)).
+  encrypted, and I accept that* ([why](security-reference.md#encrypted-disks)).
 - *Only its system, a role later*: a bare machine; its role later, in its settings.
 - *A rented server*: the master while the network has none (below); once it has one, a
   standby master for it.
@@ -333,7 +333,7 @@ does not record the passwords.
 
 In the *Services* area, the link *login* beside a service leads to that card. What the list
 holds and where the passwords come from:
-[Log in to a service](machines.md#log-in-to-a-service).
+[Log in to a service](machines-reference.md#log-in-to-a-service).
 
 ### A warning on purpose
 
@@ -342,13 +342,13 @@ takes no connection dated before the last one it took, so after a clock is set b
 other ends of the machine's VPN tunnels may refuse it until the time has caught up; the warning names
 that time and goes by itself ten minutes after it. *Fragmented packets (MTU)*
 (a note, for an hour): a tunnel's MTU is larger than its path carries;
-`kiwi-server mtu` measures it ([measuring the MTU](network.md#measuring-the-mtu)).
+`kiwi-server mtu` measures it ([measuring the MTU](network-reference.md#measuring-the-mtu)).
 
 Every problem a machine reports says what to do about it. A warning that is so on
 purpose (an unencrypted disk on a machine that must start by itself, say) has
 *Mute*: from then on it is a note on the machine's page, not a warning,
 and no notification is sent about it. For an unencrypted disk it is also the acceptance
-without which the machine gets none of its secrets ([Encrypted disks](security.md#encrypted-disks)).
+without which the machine gets none of its secrets ([Encrypted disks](security-reference.md#encrypted-disks)).
 It is the machine's setting `quiet` (*Muted warnings*), which takes `disk-plain`,
 `data-disk-plain`, `swap-plain`, `clock`, `memory`, `failed-units`, `unhealthy` and `not-applied`.
 Something broken can never be muted.
@@ -451,7 +451,7 @@ backup that is not your network's: someone who can replace the file where it is 
 put another network in its place. One made before 2.170.0 has no signature; it opens only
 with the tick *Open it without a signature*, so use that only for one you know is yours. A
 network backup with a wrong signature is never opened. After a restore, look at the
-machines' names on Home: they should be yours. [Backups](backups.md#what-a-network-backup-holds)
+machines' names on Home: they should be yours. [Backups](backups-reference.md#what-a-network-backup-holds)
 says what a network backup holds.
 
 ## Secrets
@@ -475,7 +475,7 @@ stays beside the new one until you press **Delete it** on Controllers (or, in Ki
 *Controllers*, **Idle timeout**, **Delete the store from before the move…**). While a job
 runs on the node, a rekey waits 15 seconds at most, then it is refused and nothing
 changes.
-[Rekey the secret store to hybrid keys](security.md#rekey-the-secret-store-to-hybrid-keys) says
+[Rekey the secret store to hybrid keys](security-reference.md#rekey-the-secret-store-to-hybrid-keys) says
 what changes.
 
 An update or a restart of the control node's container keeps its secret store open; a reboot of
@@ -548,7 +548,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
 - **PC or laptop**, then how it is looked after:
   - *Desktop*: the machine agent on it keeps its VPN, the network's CA certificate, its
     disk and its OS updates; its person is its admin. Then its enrolment code for *Kiwi
-    Agent*, as under [Desktops](machines.md#desktops). *Traffic through the VPN* starts at
+    Agent*, as under [Desktops](machines-reference.md#desktops). *Traffic through the VPN* starts at
     *Split tunnel*, as for every desktop.
   - *Managed desktop*: the same, but the network sets its settings, and its people log in
     with the network's accounts.
@@ -611,7 +611,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosters/{provider}/login/{handle}` | how the login goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed. To use a server: `POST /api/machines/add` with `kind: rented`, `way: netcup`, `hoster` (the handle) and `provider_server` (its `id`). The new master's `next` holds *Install it at netcup*: a `setup` job, and a `confirm` that says everything on that server is erased |
 | `GET /api/machines/{name}/media` | the machine's install media (an ISO, or a board's disk image), for a controller only: `Content-Length`, `X-Content-SHA256` (the file's SHA-256), `Cache-Control: no-store`, and `Range` to go on with a download that broke off. Each download is written in the audit log. `?info=1`, also for the page's login: `{state, size, kind, file, sha256, url}`, with `state` none, building (a job makes them) or ready and `kind` iso, img or img.xz. 404 without install media, 409 while a job makes them |
 | `POST /api/machines/{name}/media` | `{what: make}` makes its install media by a `build` job, `{what: drop}` removes them from the control node; gives `{job, media}` |
-| `GET /api/machines/{name}/netboot` | the machine's reinstall over the network ([machines.md](machines.md#reinstall-over-the-network)): `state` is `none`, `waiting` (a job makes its installer, `job`, or it waits on the control node for the netboot node), `held` (the netboot node holds it: the machine's disk is wiped at its next network boot), `fetched` (the machine fetched it and installs itself; for an hour) or `failed` (`why`: the netboot node could not take it or no longer holds it, a restart of the control node lost it, or the job failed, `job`). `node` is the netboot node, `mac` the machine's MAC address, `until` how long it waits and `at` since when (seconds since 1970). `can` says whether a reinstall can be asked for as things are; when not, `cant_why` gives `kiwi-server netboot`'s reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound to Tang servers (as its last report says), no MAC address known, the machine is the netboot node itself or runs the control node. Only reads |
+| `GET /api/machines/{name}/netboot` | the machine's reinstall over the network ([machines.md](machines-reference.md#reinstall-over-the-network)): `state` is `none`, `waiting` (a job makes its installer, `job`, or it waits on the control node for the netboot node), `held` (the netboot node holds it: the machine's disk is wiped at its next network boot), `fetched` (the machine fetched it and installs itself; for an hour) or `failed` (`why`: the netboot node could not take it or no longer holds it, a restart of the control node lost it, or the job failed, `job`). `node` is the netboot node, `mac` the machine's MAC address, `until` how long it waits and `at` since when (seconds since 1970). `can` says whether a reinstall can be asked for as things are; when not, `cant_why` gives `kiwi-server netboot`'s reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound to Tang servers (as its last report says), no MAC address known, the machine is the netboot node itself or runs the control node. Only reads |
 | `POST /api/machines/{name}/netboot` | `{restart, hours}` reinstalls it over the network as `kiwi-server netboot NETWORK NAME --yes` does with a control node: gives `{job}`, the job that makes its installer here. `restart: true` restarts the machine once the netboot node holds the installer; `hours`, more than 0 and at most 24 (24 when left out), is how long it waits. For a controller's token only; the audit log names the controller. 400: a wrong value; 409 with the reason when it cannot be done (`cant_why`), or while its installer is being made already; 503 while the secret store is closed |
 | `DELETE /api/machines/{name}/netboot` | it waits for no reinstall any more (`--cancel`): gives `{job}`, the job that tells the netboot node to drop the installer and takes a one-time network boot back. 409 when nothing waits. `/api/hosts/{name}/netboot` is the same |
 | `GET /api/desktops/{name}/media`, `POST /api/desktops/{name}/media` | the same for a desktop's install media (an ISO). `make` starts the job with an enrolment code that works once within 14 days |
@@ -872,7 +872,7 @@ asks to be erased (GDPR Art. 17).
      the list, the tick no longer counts and the user is kept.
 3. Below the list the page says what goes, that it cannot be undone, and how long
    the backups keep it: as long as the backup servers keep snapshots (*Months to
-   keep*, six by default). Old snapshots go when [`kiwi-server prune`](backups.md#pruning)
+   keep*, six by default). Old snapshots go when [`kiwi-server prune`](backups-reference.md#pruning)
    runs.
 4. *Erase* runs a job. Each ticked app deletes what it keeps, then the account
    goes. When an app fails or does not answer, the account stays and the job says
@@ -945,7 +945,7 @@ kiwi-server control activity ~/kiwi/fleet.yaml
 
 It holds names and times, no output and no secret. A login also notes the address it came
 from. `privacy: { audit_days: N }` drops the lines older than N days
-([How long logs are kept](security.md#how-long-logs-are-kept)); without it they are kept for good.
+([How long logs are kept](security-reference.md#how-long-logs-are-kept)); without it they are kept for good.
 
 `kiwi-server control watch ~/kiwi/fleet.yaml` prints a line whenever something
 there changes (a status check, a job, the audit log), until the stream ends. Kiwi
@@ -1058,7 +1058,7 @@ Tang servers and its SSH certificate, which still come with an apply. The design
 still to build, is in [design/engine.md](design/engine.md).
 
 The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is
-([Encrypted disks](security.md#encrypted-disks)).
+([Encrypted disks](security-reference.md#encrypted-disks)).
 
 ## The machine agent: machines report by themselves
 
@@ -1220,7 +1220,7 @@ machine's page does it by hand. A machine whose Tang servers are all at home ope
 when one of the machines that run them is back.
 
 An app with a warm standby on a second machine (`keep_ready`, see
-[backups.md](backups.md#warm-standby-for-an-app)) stays where it is while its machine is
+[backups.md](backups-reference.md#warm-standby-for-an-app)) stays where it is while its machine is
 unreachable. The replica is for a switchover while its machine runs (`kiwi-server switch`,
 nothing lost); a machine that is lost for good is installed anew and restores its data from
 its backups ([recovery.md](recovery.md#a-machine-is-lost-or-was-replaced)).
@@ -1252,13 +1252,13 @@ that); the request finds it. What is wrong is kept with its time.
 - the game servers: *Running*, *Idle* (it starts when the first player joins) or *Stopped*, and
   where to connect, with a button to [the game page](#the-game-page);
 - "Get an account", to the sign-up page when the network has the
-  [accounts app](roles.md#accounts).
+  [accounts app](roles-reference.md#accounts).
 
 Each machine's own name leads to its own section of the page: `https://lychee.home` shows
 lychee's services, their state, and whether lychee is reachable, with a link to
 the whole network. It shows no admin page and no setting, and it is named Kiwi: `brand_name`
 names the page for the Internet only. Who may open it is set like for any service
-([Access rules](network.md#access-rules)); `status_page: false` in the node's
+([Access rules](network-reference.md#access-rules)); `status_page: false` in the node's
 `control:` block turns it off. Home shows the same to the admins of the network, with the
 machine to open.
 
@@ -1374,7 +1374,7 @@ To look at a website while writing it, run the page with `KIWI_SITE_HOST=localho
 
 People who are not admins can start and stop the game servers and read their
 logs at `https://play.<control node>`, so a server runs only while someone plays.
-They log in with their account of the network ([accounts](roles.md#accounts));
+They log in with their account of the network ([accounts](roles-reference.md#accounts));
 only the members of one account group get in, `games` unless you name another.
 
 1. In the control node's settings (`control:` block): `play_page: true`. Apply it.
@@ -1390,14 +1390,14 @@ only the members of one account group get in, `games` unless you name another.
    (`off` at the end takes them out).
 
 The page lists every game server of the network with where players connect and
-whether it is *Running*, *Idle* ([`sleep`](roles.md#game-servers)) or *Stopped*, with
+whether it is *Running*, *Idle* ([`sleep`](roles-reference.md#game-servers)) or *Stopped*, with
 **Start**, **Stop**, **Restart** and **Log**. `play_extra` adds other containers,
 as `machine/container` (`papaya/kn-jellyfin`). Each click is a job of the control
 node, in the machine's audit log with the person's name; one server takes a click
 every 15 seconds.
 
 It is on the VPN only, like every page here. Who of the VPN may reach it is set
-as for any service ([Access rules](network.md#access-rules)). A public
+as for any service ([Access rules](network-reference.md#access-rules)). A public
 name (`play_hostname: play.example.org` with `reverse-proxy: public: true`) opens
 it to the Internet; the login still decides who gets in. After the control
 node restarts, the page waits until an admin opens the secret store.

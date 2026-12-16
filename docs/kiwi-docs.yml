@@ -5,14 +5,18 @@
 pages:
   - install.md: Install
   - first-network.md: Your first network
-  - getting-started.md: Getting started
+  - getting-started.md: Other ways to start
   - using.md: Using your network
   - add-devices.md: Add a phone or PC
   - accounts.md: Accounts for people
   - apps.md: Apps
   - status-page.md: Status page and notifications
+  - public-services.md: Open a service to the Internet
+  - messenger.md: Your own messenger
+  - game-servers.md: Game servers
+  - local-ai.md: Your own AI
   - examples.md: Example setups
-  - gui.md: Kiwi Server
+  - gui.md: Kiwi Server, the Linux app
   - control.md: The control page
   - fleet.md: The fleet file
   - roles.md: Roles and modules
@@ -26,6 +30,13 @@ pages:
   - words.md: Words
   - modules.md: Module reference
   - control-reference.md: The control node in detail
+  - machines-reference.md: Machines in detail
+  - network-reference.md: The network in detail
+  - backups-reference.md: Backups in detail
+  - recovery-reference.md: Recovery in detail
+  - security-reference.md: Security in detail
+  - gui-reference.md: Kiwi Server in detail
+  - roles-reference.md: Roles and modules in detail
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap

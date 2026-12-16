@@ -66,9 +66,9 @@ the backups.
 
 `lime` can be an Odroid or another arm64 board ([Boards](boards.md)). Its
 Pi-hole asks the master's Pi-hole first and a public resolver only while the master
-cannot be reached ([The network](network.md#dns)). `papaya` can add to its
+cannot be reached ([The network](network-reference.md#dns)). `papaya` can add to its
 backups on `lychee` but not delete them, so a machine that is broken into
-cannot destroy them ([Backups](backups.md#pruning)).
+cannot destroy them ([Backups](backups-reference.md#pruning)).
 
 ## Two homes
 
@@ -90,7 +90,7 @@ At boot a disk has no VPN yet, so it asks the master's public IP address. The
 master lets such a request through only from an address that a machine
 last connected to the VPN from. The network keeps the disk's LUKS
 password, so a Tang server that is gone means typing that password at the
-console, not losing the disk ([Security](security.md#nbde)). A
+console, not losing the disk ([Security](security-reference.md#nbde)). A
 disk whose Tang servers are all on one other machine is a gap under
 *Readiness* in *Recovery*: a second Tang server on another machine closes it.
 
@@ -98,7 +98,7 @@ disk whose Tang servers are all on one other machine is a gap under
 
 Every device on the VPN belongs to a group, a VPN subnet on the master. The
 access rules say what each group may reach, and a group reaches what it is
-given and nothing else ([The network](network.md#access-rules)). Two
+given and nothing else ([The network](network-reference.md#access-rules)). Two
 places enforce it. The master's firewall drops what is not given. A node's
 nginx refuses the names of services that a group was not given, because all
 services of a node share one address and port.
@@ -129,7 +129,7 @@ own secret store, its own certificate authority (CA), its own master and its
 own VPN subnet. The two masters are joined by a WireGuard tunnel of their own.
 One network can also use the other as its exit, its way out to the Internet:
 its devices' Internet traffic then leaves at the other network's master
-([The network](network.md#linked-networks)).
+([The network](network-reference.md#linked-networks)).
 
 ![Two networks linked: the masters sorbet and crumble are joined by a WireGuard tunnel on UDP 51822; a friend's laptop in kiwi2 reaches cloud.papaya.home in kiwi; kiwi's phone uses crumble as its exit to the Internet](images/setup-federation.svg)
 
@@ -242,7 +242,7 @@ restored today ([When something breaks](recovery.md)).
 | Network backup | the fleet file and the secret store, encrypted, as one file, sent to the machines in `backup.hosts`; each keeps the newest ten | after every render or build, when `backup.hosts` names machines |
 | Unlocking disks at boot (NBDE) | a disk asks its Tang servers at boot and unlocks when one answers; for a rented master the control node brings its Tang server | at every boot |
 | Reboot of a master | the control node powers it off and on at its hosting provider, when the runbook in `recovery` allows it | after the minutes the fleet file sets; not twice in an hour unless it answered in between, at most three times a day |
-| Warm standby: an app kept ready on a second machine | its data is copied there as its replica; a person makes the switchover to it while its machine runs, nothing lost ([Backups](backups.md#warm-standby-for-an-app)) | every minute |
+| Warm standby: an app kept ready on a second machine | its data is copied there as its replica; a person makes the switchover to it while its machine runs, nothing lost ([Backups](backups-reference.md#warm-standby-for-an-app)) | every minute |
 | A master in RAM | `kiwi-server watch` applies its role and its VPN state again | after every boot, while a control node or a timer on your controller watches |
 | A machine installed anew | it finds itself in its backups at its first set-up and restores every app | once, before it backs up again |
 | A gateway node's routing | checked and put back | twice a minute |

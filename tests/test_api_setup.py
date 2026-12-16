@@ -111,6 +111,22 @@ class TestFirstRunApi(StoreBase):
         self.assertNotIn("AGE-SECRET-KEY", text)
         self.assertEqual(self.call("GET", "/api/v1/setup")[0], 200)                 # the versioned name too
 
+    def test_the_vpn_providers_stand_under_a_heading_of_their_own(self):
+        """Eleven ways to the Internet in a row were too many for a first network (Kiwi's session, 16 Dec 2026): the two that
+        need no account come first, the providers follow under one heading. The values stay as they were."""
+        _st, got, _h = self.call("GET", "/api/setup")
+        ways = next(q for st in got["steps"] for q in st["questions"] if q["id"] == "exit")["options"]
+        self.assertEqual([o["value"] for o in ways if "group" not in o], ["riseup", "direct"])
+        self.assertEqual({o["group"] for o in ways[2:]}, {"Through a VPN provider (more private; needs an account there)"})
+        self.assertEqual([(o["value"], o["short"]) for o in ways[2:4]], [("mullvad", "Mullvad"), ("protonvpn", "Proton VPN")])
+        with urllib.request.urlopen(self.url + "/setup") as r:
+            body = r.read().decode()
+        select = body[body.index('name="exit"'):]
+        select = select[:select.index("</select>")]
+        self.assertLess(select.index('value="direct"'), select.index("<optgroup"))
+        self.assertEqual(select.count("<optgroup"), 1)
+        self.assertIn(">Mullvad</option>", select)
+
     def test_on_a_starter_this_machine_is_the_first_node(self):
         from kiwiserver import setup as setupmod
         real = setupmod.detect

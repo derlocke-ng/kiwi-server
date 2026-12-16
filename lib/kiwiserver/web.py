@@ -531,8 +531,10 @@ network was set up with: <em>The control node</em>, with a new password. The old
 <div class="partpick" data-starts="{{ q.starts | tojson | forceescape }}">{% for g in q.groups %}<fieldset><legend>{{ g.category }}</legend>
 {% for x in g.apps %}<label title="{{ x.title }}{% if x.text %}: {{ x.text }}{% endif %}"><input type="checkbox" name="{{ name }}" value="{{ x.name }}"
 {%- if x.name in (start if value is string or value is none else value) %} checked{% endif %}><span class="part">{{ x.name }}</span></label>{% endfor %}</fieldset>{% endfor %}</div>
-{% elif q.type == "choice" %}<select id="f-{{ name }}" name="{{ name }}">{% for o in q.options %}
-<option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+{% elif q.type == "choice" %}<select id="f-{{ name }}" name="{{ name }}">{% for o in q.options if not o.group %}
+<option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+{% for head, some in q.options | selectattr("group", "defined") | groupby("group") %}<optgroup label="{{ head }}">{% for o in some %}
+<option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.short or o.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
 {% else %}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}"{% if q.secret %} type="password" autocomplete="off"{% endif %}>{% endif %}
 {% if err %}<p class="bad">{{ err }}</p>{% endif %}</div>{% endif %}{% endmacro %}
 {% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}">

@@ -794,8 +794,12 @@ def questions(found=None):
             {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "riseup", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
              "options": [{"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"},
                          {"value": "direct", "label": "Through the master's own connection (simplest)"}] + [
+                # (`group` and `short`: a list that can have headings puts the providers under one, after the two simple
+                # ways. Kiwi's session, 16 Dec 2026: eleven choices in a row for a first network)
                 {"value": k, "label": ("Through " + v[0] + " (more private; needs an account there)") if k != "custom" else
-                 "Through another VPN provider (its WireGuard config)"} for k, v in EXITS.items()]},
+                 "Through another VPN provider (its WireGuard config)",
+                 "group": "Through a VPN provider (more private; needs an account there)",
+                 "short": v[0] if k != "custom" else "Another one, with its WireGuard config"} for k, v in EXITS.items()]},
             {"id": "exit_key", "label": "WireGuard private key", "secret": True, "required": True, "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The PrivateKey line of a WireGuard config from your provider: Mullvad at mullvad.net, Proton at "
                      "account.proton.me, NordVPN in your Nord Account, the others on their account's WireGuard or manual "

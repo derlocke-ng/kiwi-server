@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Every command starts in less than half the time** (0.18 s instead of 0.46 s here): the installer and the control image prepare
+  Python's bytecode. Before, each command compiled the whole library again, in Kiwi Server, in a terminal and in every job of the
+  control page.
+- **Kiwi Server no longer stands still** where it waited for a command or built everything at once: *New network* opens at once and
+  says that it looks at this computer, *Add a machine* opens its forms without a wait, and a machine's settings build the section you
+  look at first.
+
 ## 2.370.0 — a lost first machine comes back, NBDE has its switch
 
 - **Automated unlocking off for a machine with one Tang server** (NBDE): a machine whose only Tang server serves no other machine has its

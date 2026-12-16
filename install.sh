@@ -99,6 +99,10 @@ do_install() {
         say "no GTK4 stack (or KIWI_GUI=0) — skipping the GUI"
     fi
 
+    # its bytecode, once: the launcher writes none (PYTHONDONTWRITEBYTECODE), and without it every single command
+    # compiled the whole library again (0.46 s instead of 0.18 s, 16 Dec 2026). A newer Python ignores it: slower, not wrong
+    python3 -m compileall -q "$LIB/kiwiserver" "$LIB/kiwimodules" >/dev/null 2>&1 || true
+
     say "done — try: kiwi-server doctor  |  kiwi-server init  |  kiwi-server-gui"
     if ! command -v butane >/dev/null 2>&1 || ! command -v coreos-installer >/dev/null 2>&1 ||
        ! command -v xorriso >/dev/null 2>&1; then

@@ -21,6 +21,8 @@ COPY roles /opt/kiwi-server/roles
 COPY modules /opt/kiwi-server/modules
 COPY data /opt/kiwi-server/data
 COPY kiwi.manifest /opt/kiwi-server/kiwi.manifest
+# its bytecode, once: nothing writes any later (PYTHONDONTWRITEBYTECODE), and every command of a job compiled the library again
+RUN python3 -m compileall -q /opt/kiwi-server/lib
 ENV KIWI_SERVER_HOME=/opt/kiwi-server PYTHONPATH=/opt/kiwi-server/lib PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/kiwi-server/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 LABEL org.opencontainers.image.source=https://github.com/derlocke-ng/kiwi-server

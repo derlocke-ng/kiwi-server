@@ -128,9 +128,22 @@ def sections(listbox):
     return out
 
 
+def never_waits():
+    """From here on a command asked on the window's own thread is an error: the window stands still until it has answered
+    (the setup wizard 0.9 s, every Add a machine 0.5 s, 16 Dec 2026)."""
+    real = gui.run_cli
+
+    def run_cli(cli, args, *more, **kw):
+        if threading.current_thread() is threading.main_thread():
+            ERRORS.append("at %s: the window waits for `kiwi-server %s`" % (WHERE[0], " ".join(str(x) for x in list(args)[:2])))
+        return real(cli, args, *more, **kw)
+    gui.run_cli = run_cli
+
+
 def script(win):
     at("the welcome page")
     yield 1200
+    never_waits()
     at("opening the network")
     win.open_path(FLEET, sync=False)
     waited = 0

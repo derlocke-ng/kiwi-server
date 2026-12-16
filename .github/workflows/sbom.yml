@@ -76,7 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sbom"
           out="$RUNNER_TEMP/sbom/kiwi-server-$V.cdx.json"
           "$SYFT" scan dir:. --source-name kiwi-server --source-version "$V" \
-              --exclude './.git/**' --exclude './tests/**' --exclude './notes/**' \
+              --exclude './.git/**' --exclude './tests/**' \
               -o "cyclonedx-json=$out"
           # the releases of the other kiwi repositories this tree carries (VENDORED): Syft cannot see them
           python3 - "$out" <<'PY'

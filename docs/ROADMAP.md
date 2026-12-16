@@ -100,12 +100,7 @@ The words this page uses are explained in [the glossary](words.md).
 
 ## Open, in order
 
-What is open is kept in one place,
-[the list of what is open](https://github.com/derlocke-ng/kiwi-server/blob/main/notes/TODO.md)
-(`notes/TODO.md`, compiled on 20 November 2026, each item checked against the
-code). It is worked from the top, and an item that is done is struck there.
-This section only sums it up, so that no second list has to be kept in sync.
-The designs and the order to build in are in
+This section sums up what is open. The designs and the order to build in are in
 [Many machines, and services that move](design/scale.md) and
 [The control page, Kiwi Server and Kiwi as server management](design/ui.md).
 
@@ -117,8 +112,7 @@ The designs and the order to build in are in
    masters in use (tried in the lab).
 2. **Half-built.**
    - The machine agent reports, takes orders (2.326.0) and keeps its machine
-     current (2.335.0). Open: what is left of the runbook (`notes/TODO.md`,
-     item 5). A vote between the machine agents for when the control node
+     current (2.335.0). Open: what is left of the runbook. A vote between the machine agents for when the control node
      itself is gone was dropped on 22 November 2026.
    - Moving an app to another machine is built (2.266.0, 2.267.0). Renumbering
      a network (another VPN subnet or domain) is a preview only: `kiwi-server move
@@ -359,7 +353,7 @@ UX and ecosystem:
     it shows the machines' state and finds their addresses.)
 29. Not every command has `--porcelain`; the exit-code contract is
     undocumented. The API in the control plane design replaces this.
-30. notes/REVIEW-2.1.0.md (moved out of docs/ in 2.71.1) should be retired to its status table.
+30. Done: the review of 2.1.0 is no longer in the repository.
 31. The kiwi-network website describes 2.2.0 (tracked in a separate report).
 32. The VPN subnet is spread over six settings that do not follow each
     other: the stack's `mesh_subnet`, the vpn-server's `server_ip`,

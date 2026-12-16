@@ -1,4 +1,4 @@
-"""A careful apply: `kiwi-server apply FLEET [MACHINES | --changed] --careful` (notes/TODO.md 15b).
+"""A careful apply: `kiwi-server apply FLEET [MACHINES | --changed] --careful`.
 
 A plain apply of several machines is made to be quick: the masters first, then everything that
 answers for names at once, then the rest at once, and a machine that failed does not stop the

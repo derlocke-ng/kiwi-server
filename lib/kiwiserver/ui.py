@@ -2726,12 +2726,16 @@ def controllers(net):
                                                   "they are kept, by itself: Sync now does it at once; Compare shows what "
                                                   "differs, and who changed it."))
     if side_page:
-        parts.append(group("This controller", [row("This page", "logged in with the control page password",
+        me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
+        parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
+                                                row("This page", "logged in with the control page password",
                                                     buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the secret store when every controller is lost",
                                                        "New…", "/controllers/recovery")],
-                           info="The control page has no controller key of its own: its password opens the control node's "
+                           info="Its key opens the secret store. The control page has none of its own: there the page's password does."
+                           if me else
+                                "The control page has no controller key of its own: its password opens the control node's "
                                 "secret store, which closes when nobody uses the page."))
     else:
         parts.append(group("This controller", [go_row("Secret store", "Idle timeout, key password, recovery key, hybrid keys",

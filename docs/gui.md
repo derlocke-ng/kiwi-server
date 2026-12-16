@@ -155,7 +155,7 @@ machine stands at is under *elsewhere*. A desktop is ticked like a machine: the
 ticked ones get *Update OS* and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
 updates, machine agent), *Settings* (*Managed desktop*), *Audit log* (its
-updates and profiles), and its menu: *Install media…* (Bluefin, Bluefin-DX,
+updates and profiles), and its menu: *Install media…* (Bluefin Classic, Bluefin Classic DX,
 Silverblue or Phoenix, made from Fedora's installer), *Enrolment code…*,
 *Remove…*. *Add desktop* adds a new one. `role:desktop` shows the desktops
 alone; a filter by state or app is about the machines.

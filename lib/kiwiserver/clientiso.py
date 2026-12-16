@@ -11,8 +11,8 @@ import shlex
 from . import util
 from .util import KiwiError
 
-# the images a computer is installed from: Fedora's Silverblue, Universal Blue's Bluefin and
-# Bluefin-DX (Bluefin with the developer's tools), each from its own registry
+# the images a computer is installed from: Fedora's Silverblue, Universal Blue's Bluefin Classic (called Bluefin until
+# December 2026) and Bluefin Classic DX (with the developer's tools), each from its own registry
 SYSTEMS = {
     "silverblue": "quay.io/fedora/fedora-silverblue:45",
     "bluefin": "ghcr.io/ublue-os/bluefin:stable",
@@ -24,7 +24,7 @@ SYSTEMS = {
 }
 
 # as the page and the app name them, in the order they offer them
-LABELS = (("bluefin", "Bluefin"), ("bluefin-dx", "Bluefin-DX"), ("silverblue", "Fedora Silverblue"),
+LABELS = (("bluefin", "Bluefin Classic"), ("bluefin-dx", "Bluefin Classic DX"), ("silverblue", "Fedora Silverblue"),
           ("phoenix", "Phoenix (Bluefin with clevis in its initramfs)"), ("phoenix-dx", "Phoenix-DX"))
 
 JOIN_SCRIPT = """#!/bin/sh

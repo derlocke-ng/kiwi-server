@@ -8,6 +8,7 @@ pages:
   - getting-started.md: Other ways to start
   - using.md: Using your network
   - add-devices.md: Add a phone or PC
+  - managed-desktops.md: Managed desktops
   - accounts.md: Accounts for people
   - apps.md: Apps
   - status-page.md: Status page and notifications

@@ -15619,7 +15619,8 @@ class TestStoreKinds(StoreBase):
             self.assertTrue(c.locked())
             self.assertTrue(c.login(self.PW))
             return c, util.read_text(c._fleet_file("fleet.yaml"))
-        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}):
+        # (a login's thread for the key on an encrypted disk: late, on a busy computer, it took away the key this test puts there)
+        with mock.patch.dict(os.environ, {"KIWI_STORE_RAM": keep}), mock.patch.object(type(self.control()), "arm_auto", lambda _self: None):
             c = self.control()
             c.set_password(self.PW)
             c.store.lock()
@@ -15671,7 +15672,6 @@ class TestStoreKinds(StoreBase):
             # what a controller pushes after a restart of the container is taken in, by the key on its own encrypted disk
             key = c._identity
             again = self.control()
-            again.arm_auto = lambda: None
             util.write_text(again.disk_key_file, key + "\n", 0o600)
             util.write_bytes(self.f.path + ".age", store.encrypt_bytes(c.store.recipients, (text + "# four, pushed\n").encode()), 0o600)
             self.assertEqual(again.reload_if_pushed(), "reloaded")

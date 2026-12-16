@@ -270,6 +270,65 @@ class Api:
         except ValueError:
             return r.status, {}
 
+    def fetch(self, path, dest, progress=None, tries=4):
+        """A file of the control node's (install media, about 1 GB) into `dest`, readable by its owner only: written beside it
+        first, going on where it broke off, checked against the SHA-256 the node says, then put in place."""
+        part = dest + ".part"
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            size = self._fetch_into(part, path, progress, tries)
+            os.replace(part, dest)
+            return size
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
+    def _fetch_into(self, part, path, progress, tries):
+        got, sha, size = 0, "", 0
+        digest = hashlib.sha256()
+        with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+            for n in range(tries):
+                headers = {"Host": self.u.netloc}
+                if self.token:
+                    headers["Authorization"] = "Bearer " + self.token
+                if got:
+                    headers.update({"Range": "bytes=%d-" % got, "If-Range": '"%s"' % sha})
+                conn = self._connection()
+                try:
+                    conn.request("GET", (self.u.path or "") + path, headers=headers)
+                    r = conn.getresponse()
+                    if r.status not in (200, 206):
+                        try:
+                            why = json.loads(r.read() or b"{}").get("error")
+                        except (ValueError, AttributeError):
+                            why = ""
+                        raise KiwiError("the control node did not send the file: %s" % (why or r.status))
+                    if r.status == 200 and got:         # (made anew meanwhile: from its start)
+                        got, digest = 0, hashlib.sha256()
+                        fh.seek(0)
+                        fh.truncate()
+                    sha = (r.headers.get("X-Content-SHA256") or "").lower()
+                    size = got + int(r.headers.get("Content-Length") or 0)
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        digest.update(chunk)
+                        got += len(chunk)
+                        if progress:
+                            progress(got, size)
+                except (OSError, http.client.HTTPException) as e:
+                    if n == tries - 1:
+                        raise util.NamedError("control-node-silent", "the control node stopped sending the file: %s" % e)
+                finally:
+                    conn.close()
+                if size and got >= size:
+                    break
+        if not sha or got != size or digest.hexdigest() != sha:
+            raise KiwiError("the file did not arrive whole (%d of %d bytes): try again" % (got, size))
+        return size
+
     def events(self, path="/api/v1/events"):
         """The control node's changes as they come (server-sent events): each mark, as it is sent.
         Ends with the stream (the node went away, the login ended); KiwiError when it does not open."""
@@ -1222,6 +1281,25 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
     except KiwiError as e:
         util.warn("the job's changes did not come back here yet: %s (%s)" % (e, util.do("Sync now", "kiwi-server control pull")))
     return state == "ok"
+
+
+def media_api(fleet_dir, fleet_name, host, folder, key=None):
+    """A machine's install media, made by the control node and fetched here into `folder`: (path, size). For a computer
+    without the programs that make them (a Flatpak, a fresh one): the node has them."""
+    if not run_api(fleet_dir, fleet_name, "build", [host], key):
+        raise KiwiError("the control node could not make the install media of %s: its log above says why" % host)
+    api, _key = api_for(fleet_dir, key)
+    path = "/api/machines/%s/media" % urllib.parse.quote(host)
+    status, info = api.call("GET", path + "?info=1", timeout=180)       # (it takes the SHA-256 of 1 GB for this answer)
+    if status != 200 or info.get("state") != "ready" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.(iso|img|img\.xz)", info.get("file") or ""):
+        raise KiwiError("the control node has no install media of %s now: %s" % (host, info.get("error") or info.get("state") or status))
+    dest, said = os.path.join(folder, host, info["file"]), [0]
+
+    def progress(got, size):
+        if size and got * 10 // size > said[0]:
+            said[0] = got * 10 // size
+            util.say("%s: fetched %d of %d MB" % (host, got >> 20, size >> 20))
+    return dest, api.fetch(path, dest, progress)
 
 
 def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):

@@ -9817,7 +9817,39 @@ def cmd_build(args):
     if not args.fleet:
         raise KiwiError("build needs a fleet file: kiwi-server build <network> [machine...], or the starter stick: "
                         "kiwi-server build --starter")
+    if not getattr(args, "offline", False) and build_on_node(args):
+        return
     _render_or_build(args, build=True)
+
+
+# what every kind of install media needs at least one of; without them, and without a container to run them in, none is made here
+MEDIA_TOOLS = ("butane", "coreos-installer", "xorriso")
+
+
+def build_on_node(args):
+    """Install media made by the network's control node and fetched here, where this computer has no programs for them (a
+    Flatpak, a fresh computer) and belongs to one. False: make them here, as ever."""
+    from . import controlsync
+    tc, asked = make_tc(args), getattr(args, "on_node", False)
+    if not asked and (tc.runtime() or any(util.which(t) for t in MEDIA_TOOLS)):
+        return False
+    fleet, _roles, _ms = load(args)
+    if os.environ.get("KIWI_CONTROL_HOST") or not controlsync.remote_of(fleet.dir):
+        if asked:
+            raise KiwiError("this network's control node is not known here: kiwi-server control join")
+        return False
+    hosts = fleet.select(args.hosts)
+    folder = media_dir_for(args, fleet)
+    if not asked:
+        util.say("this computer has no programs for install media: the control node makes them")
+    for h in hosts:
+        path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
+        o = Outputs(folder, h, folder)
+        if path == o.iso:
+            util.write_text(o.bare_mark, "this ISO carries no role and none of its secrets\n", 0o644)
+        util.say("%s: %s (%d MB)" % (h.name, path, size >> 20))
+    util.say("done — this install media wipes its machine's disk on boot; label it")
+    return True
 
 
 def build_starter(args):
@@ -10340,6 +10372,9 @@ def build_parser():
             s.add_argument("--self-contained", "--offline", dest="offline", action="store_true",
                            help="the role and its secrets on the install media too, for a machine that cannot be reached "
                                 "over SSH; --offline is its old name")
+            s.add_argument("--on-node", action="store_true",
+                           help="the network's control node makes them and they are fetched here (by itself where this computer has no "
+                                "programs for install media)")
             s.add_argument("--starter", action="store_true",
                            help="the starter stick instead: no fleet file, no secret; installs itself and shows the first-run setup")
             s.add_argument("--output", metavar="FILE", help="--starter: where the ISO goes (default ./kiwi-starter.iso)")

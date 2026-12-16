@@ -9,6 +9,8 @@
   stick, its page said "It sets itself up now" and nothing ran. Now it asks you to look at your machines and publish the restored network,
   and then offers **Set it up**: this machine gets the lost one's name, its apps and its data from the backups. Until you have
   published, the page makes no network backup by itself: an older one would have become the newest.
+- **A lost backup server gets its backups back by itself** from its offsite copy, once it is installed anew, and then restores its own
+  apps (kiwi-modules 0.186.0). In a network with a single machine at home, that copy is the only one left.
 - **Kiwi Server no longer stands still** where it waited for a command or built everything at once: *New network* opens at once and
   says that it looks at this computer, *Add a machine* opens its forms without a wait, and a machine's settings build the section you
   look at first.

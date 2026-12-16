@@ -1030,6 +1030,8 @@ class Control:
                     for key in ("installed_media", "renewed", "rendered", "rendered_system", "rendered_data"):
                         (said.get(key) or {}).pop(h.name, None)
                     said.setdefault("lost", {})[h.name] = was or 1
+                    if "backup" in (h.modules or []):       # it waits for its backups, and never starts an empty history
+                        said.setdefault("backed_up", {}).setdefault(h.name, was or 1)
                     return (json.dumps(said, indent=1, sort_keys=True) + "\n").encode()
         except (KiwiError, ValueError, AttributeError, OSError) as e:
             util.warn("restore: which machine this one replaces could not be told: %s" % e)

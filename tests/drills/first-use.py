@@ -4,7 +4,7 @@
 media the first one makes, a WireGuard client outside as the phone, an SFTP account as the outside provider for the
 backups. Everything goes the way Kiwi goes (its API), each step timed.
 
-    tests/drills/first-use.py up | network CODE | rest | lose | back CODE | down      (rest: master, phone, home, check, safe; each by itself too)
+    tests/drills/first-use.py up | network CODE | rest | lose | back CODE | place | down      (rest: master, phone, home, check, safe; each by itself too)
 
 Needs on the VM host (VMHOST, default sh3): the lab's network and router, `gate` (Debian, 192.168.122.250), and the
 starter stick as $D/kiwi-starter.iso (from the newest release, checked with its SHA256SUMS). Wipes only its own two VMs
@@ -434,6 +434,11 @@ def lose():
     say(machine(T["home"], "sudo systemctl start kn-backup-offsite; sudo journalctl -u kn-backup-offsite -n 30 --no-pager -o cat | grep '^the copy' | tail -1"))
     say("the key for a lost first machine lies on the master:", machine(MASTER, "sudo grep -c kiwi-last-copy /root/.ssh/authorized_keys; "
         "sudo ls -1t /var/lib/kiwi-server/backups | head -1").replace("\n", " line, newest "))
+    other()
+
+
+def other():
+    """Other hardware (another network card) from the starter stick, in the lost machine's place."""
     say(on("%(V)s destroy kiwi-fu-home; %(V)s undefine kiwi-fu-home --nvram --tpm; rm -f %(D)s/home.qcow2; "
            "virt-install --connect qemu:///system --name kiwi-fu-home --memory 6144 --vcpus 4 --cpu host-passthrough --boot uefi "
            "--tpm backend.type=emulator,backend.version=2.0,model=tpm-crb --disk path=%(D)s/home.qcow2,size=100,bus=virtio "
@@ -471,6 +476,33 @@ def back(code):
     say("what it says:", json.dumps(call("GET", "/api/steps")[1])[:900])
 
 
+def place():
+    """The new machine takes the lost one's place: published, then Set it up; its page on the VPN, and the file in Nextcloud."""
+    n = T["node"]
+    say("its card:", card(n))
+    say("publish:", call("POST", "/api/restored/publish", {}))
+    say("its card:", card(n))
+    say("Set it up:", job({"action": "setup", "hosts": [n], "only": True}))
+    began = time.time()
+    got = ""
+    while time.time() - began < 1500:
+        got = ask("/", "control.%s.home" % n)
+        if got[:3] in ("200", "303", "302"):
+            break
+        time.sleep(10)
+    say("the control page on the VPN, by its name, after %.0f s: %s" % (time.time() - began, got))
+    over_vpn()
+    say("log in:", call("POST", "/api/store/open", {"password": T["page"]}))
+    check()
+    for _ in range(40):
+        got = machine(T["home"], "sudo podman exec -u www-data nextcloud-aio-nextcloud cat %s" % MARK)
+        if T["word"] in got:
+            break
+        time.sleep(15)
+    say("the file in Nextcloud:", "back" if T["word"] in got else "NOT BACK: %s" % got[-200:])
+    print(machine(T["home"], "sudo podman exec kn-control kiwi-server recovery /fleet/fleet.yaml 2>&1 | sed '/^Scenarios/,$d'"))
+
+
 def down():
     say(on("for n in kiwi-fu-home kiwi-fu-master; do %s destroy $n; %s undefine $n --nvram --tpm; done 2>&1 | grep -v '^$'; "
            "for n in deb2 gateb; do %s destroy kiwi-lab-$n; done 2>/dev/null; rm -f %s/*.qcow2 %s/*.xml %s/master.iso" % (V, V, V, D, D, D)))
@@ -480,7 +512,7 @@ def down():
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "help"
-    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "lose", "back", "down", "rest"):
+    if what not in ("up", "network", "master", "phone", "home", "check", "safe", "grow2", "grow3", "lose", "other", "back", "place", "down", "rest"):
         sys.exit(__doc__)
     if what == "rest":          # after the code: all the way
         for f in (master, phone, home, check, safe):

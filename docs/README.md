@@ -12,7 +12,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | What it covers |
 |---|---|
 | [Your first network](first-network.md) | a guide from what to buy to the first backup, then a second machine and one at another place |
-| [Other ways to start](getting-started.md) | from a Linux computer or the terminal, offline media, netcup servers |
+| [Other ways to start](getting-started.md) | from a Linux computer, the terminal, a phone or a server at netcup; what the machines need |
 | [Install](install.md) | kiwi-server on your computer |
 | [Example setups](examples.md) | four networks with pictures, from one office to two organisations |
 
@@ -52,7 +52,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | What it covers |
 |---|---|
 | [Backups](backups.md) | the network backup, each machine's data, restoring |
-| [Recovery](recovery.md) | what to do when data, a machine, the master, a device or a whole home is lost |
+| [Recovery](recovery.md) | what to do when data, a machine, the master, a device or a whole site is lost |
 | [Security](security.md) | the secret store, encrypted disks, SSH, reporting a vulnerability |
 | [For companies](companies.md) | what the GDPR, NIS2, DIN SPEC 27076 and others ask for, and what the network answers |
 
@@ -68,7 +68,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 
 ## In detail
 
-Everything the short pages leave out, with the commands and settings: [machines](machines-reference.md), [the network](network-reference.md),
+Everything the short pages leave out, with the commands and settings: [starting](getting-started-reference.md), [machines](machines-reference.md), [the network](network-reference.md),
 [backups](backups-reference.md), [recovery](recovery-reference.md), [security](security-reference.md), [Kiwi Server](gui-reference.md),
 [roles and modules](roles-reference.md).
 

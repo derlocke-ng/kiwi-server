@@ -1,0 +1,285 @@
+# Starting in detail
+
+What the starter stick, `init`, `next`, the install media and netcup's servers do, step by step. The short version is
+[Other ways to start](getting-started.md); the guide is [Your first network](first-network.md).
+
+## The starter stick
+
+A network can also start from one USB stick and a phone or a Windows PC: the
+starter stick, the same for everyone, which boots a machine and waits until a
+network adopts it. The starter stick carries no secret; every copy is the
+same. Download it from the newest release, with the file that checks it:
+
+- https://github.com/derlocke-ng/kiwi-server/releases/latest/download/kiwi-starter.iso
+- https://github.com/derlocke-ng/kiwi-server/releases/latest/download/SHA256SUMS
+
+```bash
+sha256sum -c SHA256SUMS     # "kiwi-starter.iso: OK"
+```
+
+On Windows: `certutil -hashfile kiwi-starter.iso SHA256`, and compare with the
+line in `SHA256SUMS`. The release also has a signature made by the project's
+build (`kiwi-starter.iso.sigstore.json`), for
+`cosign verify-blob --bundle kiwi-starter.iso.sigstore.json --certificate-identity-regexp 'github.com/derlocke-ng/kiwi-server/' --certificate-oidc-issuer https://token.actions.githubusercontent.com kiwi-starter.iso`.
+With kiwi-server installed, `kiwi-server build --starter` makes the same file
+yourself.
+
+Written to a USB stick (balenaEtcher, Rufus, or `dd`) and started on a machine
+with a network cable, it does this by itself:
+
+- A blank disk, and only one in the machine: it installs there.
+- A disk that holds something (Windows, another Linux): it asks first, on the
+  screen ("type ERASE") and on a small page at `http://kiwi.local`, with one
+  button. Nothing is erased without that yes.
+- Several disks: the page at `http://kiwi.local` shows them, one button each;
+  the one you press is erased and installed on, the others stay as they are.
+  (Or unplug the others and start again.)
+- One disk that is too small (under 16 GB): it installs nothing and says so.
+- The disk is encrypted. Until a network adopts the machine, its TPM unlocks
+  it; then the network's Tang servers do (NBDE, Network-Bound Disk Encryption),
+  or a LUKS password you type at its screen. A machine
+  without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
+  less than 4 GB of memory is installed without encryption only when you type
+  PLAIN (or press the page's button), and it says so on every page after.
+- A machine alone at home is unlocked with its LUKS password typed at its
+  screen after a reboot (*LUKS password* among the machine's logins: *Logins…*
+  in Kiwi Server, the *Services* tab on the control page; write it down). So it
+  never reboots by itself for updates; they start when you reboot it. With *SSH in
+  the initramfs* on, in the machine's settings, Kiwi on a phone in the same network
+  sends the password, and nobody has to stand at its screen. It holds from the
+  machine's next reboot on.
+- When an install stops, the page says why, with what the installer said.
+- A machine that is installed already: it starts that system and says to take
+  the starter stick out.
+
+The installed machine shows where to open its page: `https://kiwi.local`, its
+address, a setup code and a QR code, on its screen. The page runs the first-run
+setup and makes the network.
+
+The machine from the starter stick is the network's first machine at home: the
+first-run setup lists it as "This machine", it keeps the IP address the router
+gave it, and nothing is installed again. When the master runs, "Set it up" on
+the page gives it its apps. The page then moves, like every service, onto the
+VPN: `https://control.<name>.<domain>`. Put the phone on the VPN first (with
+Kiwi, the Android app, or under Devices on the page).
+
+Tried on 15 November 2026 in a virtual machine with a rented server as the
+master (`tests/drills/starter-vm.sh first-node`): from the starter stick to a running
+first node in a quarter of an hour, most of it the master's install; a hard
+reset afterwards brought the node back as it was. Not tried yet: real hardware,
+and logging in at the page's new address from a phone on the VPN. The login at
+the hosting provider on the page is the next step ([design](design/starter.md)).
+
+## Make a network
+
+```bash
+kiwi-server init                # a few questions; the network goes into ~/kiwi/fleet.yaml
+kiwi-server next                # does the next step and says what it did; run it again
+```
+
+`init` first says what you need: a master (the one machine reachable from
+the Internet, usually a small rented server), a machine at home for your
+files, a USB stick. Then it asks five things: where the master runs, its
+public IP address, how your devices reach the Internet, what the
+machine at home does, and where backups go. "No master yet"
+is an answer too: the machines at home then answer at their own addresses,
+at home only, and the first one answers for their names. A master can come
+later ([A network without a master](design/no-master.md)). Everything else
+it finds on your controller (the computer you run it on) or decides for you:
+
+- the time zone, the keyboard and the language come from your controller;
+- the static IP address of a machine at home is one that does not answer right
+  now, so it looks free;
+- the install disk is `auto`: the installer takes the machine's one disk;
+- the way to the Internet it suggests is Riseup, free and without an account
+  (a VPN provider of yours and the master's own connection are the other
+  answers: [The way to the Internet](network-reference.md#the-way-to-the-internet));
+- every machine's disk is encrypted;
+- the secret store is made (the encrypted file with the network's keys and
+  passwords), and the recovery key is shown once.
+
+A wrong answer is asked again with a sentence that says what is wrong.
+`init --all` also asks what has an answer that works (names, the operating
+system, the disk, the name ending). `init --example` writes the commented
+example instead. Kiwi Server's **Start a new network** runs the same first-run
+setup.
+
+When the master runs at a hosting provider kiwi-server knows (netcup so far),
+`init` offers to log in there and lists your servers: you pick one, and its
+address is not typed.
+
+`next` is the guide: it takes the first machine that is not set up, the
+master first, and does its next step: putting it on the VPN, its install
+media (the machine's own installer), or the setup once the machine
+answers. Where a person has to act, such
+as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
+takes that machine even when it was set up before: for one you installed
+anew. A machine at home that gets its IP address from the router (by DHCP)
+answers where only you can look it up (the router's page lists it):
+`next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
+machine its LUKS password and sets it up, and never makes install media or
+installs anything (with `--yes` alone, a rented server that does not
+answer is installed anew at its hosting provider). A machine installed
+encrypted waits at its first start for the one-time LUKS password of its
+install media; `next` gives it that password first, and its next run sets the
+machine up. Kiwi Server's *Setup steps* do the same steps, and follow up by
+themselves a minute after the LUKS password. By hand, the steps are:
+
+```bash
+kiwi-server list fleet.yaml     # every host, where it stands and what comes next
+kiwi-server validate fleet.yaml
+kiwi-server build fleet.yaml    # the ISOs (base images cached in ~/.cache/kiwi-server)
+sudo dd if=output/sh3/sh3.iso of=/dev/sdX bs=4M status=progress oflag=sync
+```
+
+New machines are named after fruits, masters after fruit dishes:
+
+- `kiwi-server add fleet.yaml node` adds the next free fruit
+- `kiwi-server add fleet.yaml master` adds a master; `--address` gives its
+  public IP address. In a network without a master this also puts the machines
+  at home onto its VPN
+- `kiwi-server add fleet.yaml node mybox --preset gateway` uses a name of
+  your own
+- `kiwi-server names` prints the suggestions
+
+What goes into the file: [The fleet file](fleet.md).
+
+## Commands without the fleet file
+
+```bash
+kiwi-server                     # the everyday commands, one line each
+kiwi-server help all            # every command
+```
+
+Most commands act on a network, and the network is its fleet file. You can
+leave it out. A command then takes, in this order:
+
+1. the fleet file (or its folder) in the variable `KIWI_FLEET`, for one shell;
+2. the one you set with `kiwi-server network use ~/kiwi-2/fleet.yaml`;
+3. the one network this computer knows: `~/kiwi/fleet.yaml` or a folder
+   beside it such as `~/kiwi-2`, and the networks Kiwi Server opened lately.
+
+When this computer knows two networks and you set none, the command does not
+pick one. It stops, lists them and asks you to name one.
+`kiwi-server network list` shows the networks it knows and which one it takes.
+A fleet file named in the command always wins, so every command on these pages
+also works with it: `kiwi-server status ~/kiwi/fleet.yaml papaya`. The folder
+that holds it works too: `kiwi-server status ~/kiwi-2`.
+
+A command that takes the default network says so first, on a line of its own:
+`network: ~/kiwi/fleet.yaml (the only one here)`. Only commands that read,
+such as `status`, `list`, `logins`, `preview` or `history`, then run straight
+away. Every other command, such as `apply`, `update`, `remove` or a restore,
+asks first and names the network's path. It also refuses `--yes`, so a script
+has to name its network. When the folder you are in holds the
+`fleet.yaml` of another network, the command stops and asks you to name one.
+
+The commands also have names by what they act on. `kiwi-server machine`
+lists what can be done to a machine, and the same works for `data` (a
+machine's backups), `network`, `app` and `disk`. Each one runs a command of
+the full list, which keeps its old name:
+
+| New name | The same as |
+|---|---|
+| `kiwi-server machine restart papaya` | `kiwi-server power <fleet> papaya restart` |
+| `kiwi-server data backup papaya` | `kiwi-server backups <fleet> papaya --now` |
+| `kiwi-server data restore papaya nextcloud` | `kiwi-server backups <fleet> papaya nextcloud --restore` |
+| `kiwi-server network backup` | `kiwi-server backup <fleet>` |
+| `kiwi-server app move vault papaya lychee` | `kiwi-server move <fleet> vault papaya lychee` |
+| `kiwi-server device add --this-computer` | `kiwi-server connect <fleet>` |
+
+`kiwi-server update` does what *Update network* does on the control page. When
+the network has a control node, the control node runs it as a job and you see
+its log: it takes a newer kiwi-server release itself first, then updates the
+machines that are set up, one after the other. Without a control node,
+`kiwi-server update` runs the same here:
+`kiwi-server apply <fleet> --update --careful --reboot` with those machines,
+the control node's own machine last. `kiwi-server update papaya` takes only the
+machines you name.
+
+## Install a machine
+
+Boot the machine from its install media (an ISO file). **It wipes the
+machine's disk without asking.** `disk: auto` takes the machine's one disk and
+stops when there are several; a disk such as `/dev/nvme0n1` names it.
+
+CoreOS and Debian install and then **power off** (`install.on_done:
+poweroff`, the default), so that you can take the USB stick or the hosting
+provider's ISO out. `install: { on_done: reboot }` goes straight into the
+installed system instead.
+
+Install media that stay in the machine do not install it a second time. Each
+build of install media has an id of its own, the installer leaves it on the
+installed system (`/boot/kiwi-installed`), and before anything is erased it
+looks for it there. When it finds it, nothing is installed and the screen says
+so. A uCore machine with UEFI then puts its disk first and reboots into it; any
+other machine powers itself off after a minute, and starts from its disk once
+the media are out. To install a machine again on purpose, build its install
+media again: the new build has a new id. (Or add `kiwi.reinstall` to the
+kernel line at the boot menu of the install media.)
+
+Powered on again, the machine sets up its base system on first boot
+(hostname, LAN, the local admin user, the update policy). uCore reboots twice
+more first (unsigned rebase, then signed). Watch it with
+`journalctl -u kiwi-role -f`; `/var/lib/kiwi-server/role.done` appears when
+it is finished. More: [Machines](machines.md).
+
+## Apply the role
+
+The install media carry none of the role's secrets. The role and its apps come
+afterwards, over SSH:
+
+```bash
+kiwi-server apply fleet.yaml sh3 --ssh core@<address>
+```
+
+A node's install media can be built before `enroll` wrote its WireGuard
+config; `apply` checks the role's settings when it brings them.
+
+## Offline media
+
+For a machine that cannot be reached over SSH:
+
+- `kiwi-server build fleet.yaml sh3 --offline` puts the whole role and its
+  secrets on the install media.
+- `kiwi-server script fleet.yaml sh3 --offline > sh3.sh` writes the same thing
+  as a script to `sudo bash` on any installed Debian / CoreOS / uCore machine.
+
+Whoever holds one holds those secrets: keep it off a hosting provider's ISO
+store and delete it once the machine is installed.
+
+## A server at netcup
+
+No trip to the web panel: `kiwi-server vps` drives netcup's API.
+`vps install` wipes the server, so it asks first (`--yes` for a script):
+
+```bash
+kiwi-server vps login fleet.yaml             # prints a page to sign in on; once
+kiwi-server vps list fleet.yaml              # your servers
+kiwi-server vps probe fleet.yaml crumble     # state, addresses, what disk: has to say
+kiwi-server build fleet.yaml crumble
+kiwi-server vps install fleet.yaml crumble   # upload, boot it, wait, detach, boot the disk
+```
+
+A master is found by its `wg_host`; any other machine says `vps: { server: <id,
+name or nickname> }`. `vps install` refuses an ISO that carries the role's
+secrets, and one built for a different `disk:` than the server really has. It
+removes the ISO from netcup's store when it is done, and forgets the
+machine's old SSH host keys. It does not send an ISO that installed the
+server once (that ISO's guard would install nothing): build it again first.
+
+Server snapshots are netcup's images of the server's disk, kept with the
+server (not a backup: they go when the server goes). One is taken while the
+server runs, in seconds; going back to one reboots the server with its disk as
+it was:
+
+```bash
+kiwi-server vps snapshot fleet.yaml sorbet                 # named kiwi-YYYYmmdd-HHMM, or --name
+kiwi-server vps snapshots fleet.yaml sorbet                # list them (--delete NAME removes one)
+kiwi-server vps revert fleet.yaml sorbet --name NAME --yes
+```
+
+A server that no longer starts can be started into netcup's rescue system
+(`vps rescue fleet.yaml sorbet --name on --yes`, then `--name off`). Its
+disk stays as it is; root logs in with a password netcup makes, which goes
+into the network's secret store (`secrets/rescue/`), not onto the screen.

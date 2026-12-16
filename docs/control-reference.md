@@ -1097,7 +1097,7 @@ machine that is unreachable).
 
 `restart` powers the machine off and on at its hosting provider, and touches nothing
 on it. It needs a machine at a hosting provider and a control node that is logged in
-there (`kiwi-server vps login`, see [getting-started.md](getting-started.md)). About a
+there (`kiwi-server vps login`, see [netcup in detail](getting-started-reference.md#a-server-at-netcup)). About a
 machine at home you can only get a notification.
 
 The control node holds back in three cases, whatever the fleet file says:

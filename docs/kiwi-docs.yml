@@ -32,6 +32,7 @@ pages:
   - words.md: Words
   - building-blocks.md: Building blocks
   - modules.md: Module reference
+  - getting-started-reference.md: Starting in detail
   - control-reference.md: The control node in detail
   - machines-reference.md: Machines in detail
   - network-reference.md: The network in detail

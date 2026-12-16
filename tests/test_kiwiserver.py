@@ -787,7 +787,7 @@ class TestStarter(Base):
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
         self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
         # opened by the Tang server at home, brought to it at boot (16 Dec 2026)
-        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": setupmod.FORWARDED}} for m in masters))
+        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
         asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
         self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
         self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
@@ -4427,13 +4427,15 @@ class TestSetup(Base):
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
-        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": ["home"]}))
+        # (a third machine: the second one has a Tang server too since 16 Dec 2026, one of them is enough; not on the router's address)
+        third = ["home", "house"] if name != "router" else ["home"]
+        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": third}))
         added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
         kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
         self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
         self.assertEqual(errors(path), [])
         plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
-        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home"]})
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home", "house"]})
         # a fixed address and no router's address: said at both questions, nothing made
         no_router = dict(base, nodes=[{"name": "mango", "preset": "cloud", "address": "192.168.1.30"}, {"name": "quince", "preset": "cloud"}])
         del no_router["lan_gateway"]
@@ -18301,7 +18303,8 @@ class TestWeb(WebBase):
         self.assertIn('value="ring-off">', body)
         self.assertIn('name="module" value="a-own"', body)
         self.assertNotIn('value="ring-window"', body)                           # it runs: no window
-        self.assertIn("a Tang server of its own in its Settings", body)                 # c has none
+        # c's Tang server unlocks others too: its own Clevis binding is what its switch takes away (16 Dec 2026)
+        self.assertIn('value="nbde-off"><input type="hidden" name="host" value="c">', body.replace("\n", " "))
         rows[0]["switch_on"] = False
         with mock.patch.object(self.c, "unlock_picture", lambda: rows):
             body = self.ask("/unlock")[1]
@@ -21911,7 +21914,8 @@ class TestFirstRunPage(StoreBase):
                                                        ("modules", "backup"), ("modules", "nonsense")], cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/lychee"))
         lychee = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["lychee"]
-        self.assertEqual(lychee["node"]["modules"], ["git", "backup"])          # (no master yet: no VPN connection)
+        # (no master yet: no VPN connection; the second machine at home runs a Tang server for the first one)
+        self.assertEqual(lychee["node"]["modules"], ["git", "backup", "tang"])
         status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
         # it runs Debian already: added as it is, then a job takes it over with its password, given once

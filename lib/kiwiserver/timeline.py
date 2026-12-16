@@ -25,6 +25,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
+         "nbde-off": "Turned automated unlocking off:", "nbde-on": "Turned automated unlocking on:",
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data"}
@@ -46,6 +47,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server",
         "window": "Opening an unlock window:",
+        "nbde-off": "Turning automated unlocking off:", "nbde-on": "Turning automated unlocking on:",
         "ring-off": "Turning automated unlocking off:", "ring-on": "Turning automated unlocking on:",
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",

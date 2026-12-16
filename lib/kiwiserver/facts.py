@@ -25,7 +25,9 @@ HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# wri
 # an encrypted data disk is plain), in LUKS with how many Clevis bindings (ram, none); its swap (ok, plain WHERE)
 DISK = atrest.HOLDS + r"""case $kiwi_disk in
     ram|none) kv luks "$kiwi_disk" ;;
-    *) kv luks "$(clevis luks list -d "$kiwi_disk" 2>/dev/null | grep -c .)" ;;
+    *) kiwi_bound=$(clevis luks list -d "$kiwi_disk" 2>/dev/null)
+       kv luks "$(printf '%s' "$kiwi_bound" | grep -c .)"
+       kv luks_tang "$(printf '%s\n' "$kiwi_bound" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ')" ;;
 esac
 kv swap "$kiwi_swap"
 """
@@ -633,6 +635,8 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
+    if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
+        out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
         out["drives"] = disks_of(raw["blockdevs"], bypath)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name

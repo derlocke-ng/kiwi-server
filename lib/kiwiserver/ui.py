@@ -1422,7 +1422,7 @@ def recovery(rep, error="", now=None):
 
 # ---- NBDE ----
 NBDE_INFO = ("Network-Bound Disk Encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers "
-             "answer. The switch is for a machine with a Tang server of its own (its settings, NBDE): it runs or stops at once.")
+             "answer. The switch turns that off for one machine: it waits for its LUKS password or Unlock disk then.")
 
 
 def boot_key_place(name, seen):
@@ -1560,7 +1560,7 @@ def inspect_place(name, show, said, now=None):
 
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
-    each machine, how its disk opens (unlock.line), its switch where it has a Tang server of its own, and the Tang
+    each machine, how its disk opens (unlock.line), its switch (its own Tang server's, or its own Clevis binding), and the Tang
     servers it is bound to inside it. `waiting`: the machines that wait for unlock now (the last status check): Unlock disk
     beside them, as on their own page."""
     if machines is None:
@@ -1588,9 +1588,6 @@ def nbde(machines, said, error="", waiting=()):
         elif m.get("switch"):
             inside.append(row("Its own Tang server %s on %s" % (m["switch"], m.get("switch_server") or "nobody"),
                               "running" if m.get("switch_on") else "stopped"))
-        elif m.get("rings"):
-            inside.append(row("To switch its automated unlocking", "a Tang server of its own in its settings (NBDE)",
-                              buttons=[button("Settings", "/hosts/%s?tab=settings" % m["name"], "flat")]))
         r = row(m["name"], m.get("line") or m["way"], lines=0, mark=("machine", m["name"]),
                 icon=["dialog-warning-symbolic", "warn", "After a restart it waits for you"] if m.get("attention") else None)
         if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
@@ -1610,6 +1607,10 @@ def nbde(machines, said, error="", waiting=()):
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
                            "tip": "Automated unlocking: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+        elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
+            on = m.get("auto", True)
+            r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", m["name"]),
+                           "tip": "Automated unlocking: its Tang servers unlock it at boot, or it waits for you"}
         if inside:
             r["expand"] = inside
         rows.append(r)

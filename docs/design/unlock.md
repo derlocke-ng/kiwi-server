@@ -69,8 +69,10 @@ node to type its LUKS password).
   runs on stops it again by itself after `unlock.window` minutes (a transient systemd timer there,
   so it stops even when the control node is gone). A machine waiting at boot asks its Tang servers
   again every few seconds: it is unlocked within seconds, with no SSH and no LUKS password typed.
-- Machines on the shared Tang servers are not switched: stopping a shared Tang server would stop
-  everyone's.
+- A shared Tang server is not stopped for one machine: that would stop everyone's. Such a machine's
+  switch (since 16 December 2026, `kiwi-server unlock FLEET MACHINE --automated off|on`) takes its own
+  Clevis binding off its disk and puts it back (`unlock.opens`). Its limit, and why machines with a
+  Tang server of their own do not work this way: the machine has to run while it is switched.
 - **A machine whose only Tang server serves no other machine has its switch already** (the owner, 16 December
   2026: damson, unlocked by crumble's Tang server alone, showed no switch): that Tang server is
   stopped and started, nothing else has to be set. While it is stopped, an apply of the machine leaves

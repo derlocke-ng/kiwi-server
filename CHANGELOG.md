@@ -6,6 +6,10 @@
   Before, the control node sent it its LUKS password at every restart. The control node brings the Tang server to it at boot, and the
   machine that runs the Tang server does the same while the control node is away. The master is bound by itself as soon as the first
   machine at home runs. Networks that exist stay as they are.
+- **The second machine at home runs a Tang server too.** It unlocks the first one, which waited for its LUKS password at every restart
+  until now, and either of them unlocks the master. After a power cut that takes both, one LUKS password is still needed.
+- **NBDE: every machine with Tang servers has its switch.** Automated unlocking can be turned off and on for one machine that shares its
+  Tang servers with others; before, only a machine with a Tang server of its own had the switch.
 
 ## Unreleased
 

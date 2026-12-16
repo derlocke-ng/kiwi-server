@@ -51,6 +51,8 @@ ACTIONS = {
     "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
     "window": ("unlock", True),         # auto-unlock off: it opens by itself for its unlock.window minutes
+    "nbde-off": ("unlock", True),       # automated unlocking off for one machine on Tang servers that unlock others too
+    "nbde-on": ("unlock", True),        # ...on again
     "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
     "ring-on": ("unlock", False),       # ...running again
     "ring-window": ("unlock", False),   # ...running for a while
@@ -89,7 +91,7 @@ ACTIONS = {
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "restore", "unlock", "window",
-           "ring-off", "ring-on", "ring-window", "remove",
+           "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "netboot", "mtu-write",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
@@ -2750,6 +2752,10 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["mtu", self.fleet_path, hosts[0], "--write"]
+        if action in ("nbde-off", "nbde-on"):
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--automated", action[len("nbde-"):]]
         if action == "window":              # auto-unlock off, but it opens by itself for a while (watchdog)
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -4805,32 +4811,62 @@ class Control:
         at = int(self.clock())
         return "opens %d %s" % (at, agent.opens_signature(key, name, at))
 
-    BIND_AGAIN = 6 * 3600       # a disk whose binding did not work is tried again after this long
+    BIND_AGAIN = 24 * 3600      # a disk whose binding did not work is tried again after this long
 
     def bind_tick(self, now=None):
-        """A machine away from home whose disk is not bound to its Tang server at home yet: the master of a new network, set up
-        before that Tang server ran. Its own machine agent cannot bind it (the Tang server reaches it through this node only),
-        so it is applied from here once, as soon as the Tang server answers. The job, or None."""
+        """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
+        machine at home ran one, and both when a second machine at home gets one. Only the disk is bound (unlock --automated
+        on), as soon as they answer; nothing else of the network is applied. Where the machine's own agent does it (a
+        machine at home that is bound already, cli.ring_tree_files), this leaves it alone. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        for name, (need, places) in sorted(self._opens().items()):
+        for name, (urls, places, by_itself) in sorted(self._binds().items()):
             row = rows.get(name) or {}
-            if not need or row.get("state") not in ("ok", "warn", "bad") or (row.get("facts") or {}).get("encryption") != "key" \
-                    or now - tried.get(name, -1e12) < self.BIND_AGAIN or sum(1 for p in places if self._tang_there(p)) < need:
+            seen = row.get("facts") or {}
+            disk, have = seen.get("encryption"), seen.get("tang_urls")
+            unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
+            if not unbound or row.get("state") not in ("ok", "warn", "bad") or now - tried.get(name, -1e12) < self.BIND_AGAIN \
+                    or not all(self._tang_there(p) for p in places):
                 continue
             tried[name] = now
             try:
-                jid = self.start("apply", [name], user="control")
-            except KiwiError as e:          # (a job runs: with a later look)
+                jid = self.start("nbde-on", [name], user="control")
+            except KiwiError as e:          # (a later look tries it again)
                 tried.pop(name)
-                util.warn("control: binding %s to its Tang server: %s" % (name, e))
+                util.warn("control: binding %s to its Tang servers: %s" % (name, e))
                 return None
-            self.audit("control", "%s is bound to its Tang server at home, which answers now" % name, host=name)
             return jid
         return None
+
+    def _binds(self):
+        """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
+        bind it again)} for the machines that open with Tang servers; kept while the fleet's files stay."""
+        from . import cli, config, luks, remote, rings as ringsmod, roles as rolesmod, unlock
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            ms = cli.modset(fleet)
+            servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
+            out = {}
+            for h in fleet.hosts.values():
+                cfg = h.cfg.get("unlock") or {}
+                if not luks.current_key(h):     # (binding needs its LUKS password on record)
+                    continue
+                rings = [str(r) for r in cfg.get("rings") or []] + ([str(cfg["switch"])] if cfg.get("switch") else [])
+                if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
+                                               for r in rings) or ringsmod.switched_off(fleet, h, servers):
+                    continue
+                try:
+                    urls = [unlock.url(h, r, *servers[r]) for r in rings]
+                except KiwiError:           # (no way to one at boot: its settings say so)
+                    continue
+                out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
+                               not cfg.get("ssh") and not unlock._forwarded_rings(h))
+            return out
+        return self._read_once("binds", read)
 
     def _opens(self):
         """{machine: (how many forwarded Tang servers its disk needs, [where each answers: [(address, port)]])} for the machines

@@ -325,7 +325,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
   by itself (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
   window opened). A stopped Tang server answers nobody, so this also holds for a machine that
-  is off or stolen; a running one answers anyone who reaches it.
+  is off or stolen; a running one answers anyone who reaches it. A machine without a Tang server
+  of its own has the same switch: there it removes the machine's Clevis binding from its disk, or
+  binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
+  run while you switch it.
 - `unlock.opens: by-a-person` removes a machine's Clevis bindings at its next apply instead
   (no switch Tang server needed); the runbook then leaves it Waiting for unlock.
 - A Tang server cannot unlock the machine it runs on. The controller Tang server, named

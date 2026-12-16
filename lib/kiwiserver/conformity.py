@@ -7,7 +7,7 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 (a setting of a part) is read from the machines it resolved. Each check: {key, title, line, state, rules, info, go}.
 `state`: ok, partly, open; `rules`: [(family, where)] with the families of FAMILIES.
 """
-from . import privacy
+from . import baseline, privacy
 
 # the rule families, as their own names (German law under its German names: they are the terms)
 FAMILIES = ("DSGVO", "GoBD", "NIS2", "BSI", "TR-02102", "CRA")
@@ -85,6 +85,19 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         "SSH, TLS%s hybrid" % (", secret store" if pq else ""),
         [("TR-02102", ""), ("BSI", "CON.1")],
         "SSH: mlkem768x25519. TLS: X25519MLKEM768. WireGuard: a preshared key on every peer.")
+    # the network's edge
+    master = any(getattr(h, "role", "") == "master" for h in hosts.values())
+    add("vpn", "From outside only encrypted", "ok" if master else "partly",
+        "WireGuard, and SSH with keys" if master else "No master: at home only",
+        [("BSI", "NET.3.3")],
+        "Devices and machines reach the network over the VPN, its admins too.", "/devices")
+    # (uCore has firewalld, Debian and Armbian the network's own rules; Fedora CoreOS comes without one: backlog 111)
+    bare = [n for n, h in hosts.items() if str(getattr(h, "target", "")).startswith("coreos")
+            or (baseline.applies(h) and not baseline.firewall_on(h))]
+    add("firewall", "A firewall on every machine", "partly" if bare else "ok",
+        "None of its own: %s" % _names(sorted(bare)) if bare else "Only the ports their apps need",
+        [("BSI", "NET.3.2")],
+        "Each machine's own. The router's is yours to check; at home the network needs no open port in it.", "/machines")
     # access
     groups = facts.get("groups") or []
     open_admin = facts.get("admin_from_mesh")

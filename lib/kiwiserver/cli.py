@@ -7663,7 +7663,8 @@ def cmd_rotate(args):
         return
     if args.action == "luks":       # a machine's LUKS password: somebody was told it
         if not args.hosts:
-            raise KiwiError("which machine? kiwi-server rotate %s luks <machine>" % args.fleet)
+            raise util.Worded("which machine? kiwi-server rotate %s luks <machine>" % args.fleet,
+                              "which machine? New LUKS password is in a machine's menu")
         hosts = fleet.select(args.hosts)
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts], ""):
             return

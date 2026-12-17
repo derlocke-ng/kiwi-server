@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 
 - **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no
   browser to open your services with. Its settings change the list.

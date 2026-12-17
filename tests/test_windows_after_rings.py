@@ -253,6 +253,21 @@ class TestWindowsAfterRings(unittest.TestCase):
         f = self.fleet({"gate": dict(gate, unlock=dict(gate["unlock"], openers=[])), "kiwi2": kiwi2,
                         "papaya": tang("home", updates={"days": ["Sat"]}, debian={"encrypt": True})})
         self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        # a Fedora CoreOS disk the starter stick encrypted, without a ring: its LUKS password on record says it, not the file. The
+        # settings form, which reads the file alone, called it not encrypted and named kiwi2's window (backlog 107)
+        coreos = tang("home", updates={"days": ["Sat"]}, target="coreos")
+        f = self.fleet({"gate": gate, "papaya": coreos, "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@05:30+90")
+        os.makedirs(os.path.join(self.tmp, "secrets", "luks"))
+        with open(os.path.join(self.tmp, "secrets", "luks", "papaya.key"), "w") as fh:
+            fh.write("x")
+        f = self.fleet({"gate": gate, "papaya": coreos, "kiwi2": kiwi2})
+        self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")
+        self.assertEqual(windows.from_data(self.data, self.tmp)["gate"]["updates"], windows.of(f.hosts["gate"])["updates"])
+        self.assertEqual(windows.from_data(self.data)["gate"]["after"], ["kiwi2"])              # (without the folder: as before)
+        help_ = next(x for g in form.groups({"roles": [], "modules": []}, ["debian"], self.data, "gate", self.tmp)
+                     for x in g["fields"] if x["path"] == ["updates", "time"])["help"]
+        self.assertNotIn("kiwi2", help_)
         # no control node: nothing more to wait for
         f = self.fleet({"gate": gate, "papaya": tang("home", updates={"days": ["Sat"]})})
         self.assertEqual(self.window(f, "gate"), "Sun@03:30+90")

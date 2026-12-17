@@ -320,7 +320,7 @@ class TestNetworksThatExist(Base):
         what every network with two machines at home has."""
         from kiwiserver import recovery
         first = "papaya waits for its LUKS password"
-        for more, rest in (((("quince", {}),), "quince and sorbet unlock by themselves then"), ((), "sorbet unlocks by itself then")):
+        for more, rest in (((("quince", {}),), "then quince and sorbet auto-unlock"), ((), "then sorbet auto-unlocks")):
             f, got = self.network(*more)
             rings.write_plan(f, got)
             path = f.path
@@ -414,7 +414,7 @@ class TestTheSwitch(Base):
         # no SSH in its boot system: Unlock disk would not help, and neither the switch nor its line says so
         self.assertIn("at its screen", row(dict(m, over_ssh=False))["switch"]["tip"])
         off = {"way": "by a person", "rings": m["rings"], "auto": False}
-        self.assertIn("its LUKS password at its screen", unlock.line(dict(off, over_ssh=False)))
+        self.assertIn("LUKS password at the console", unlock.line(dict(off, over_ssh=False)))
         self.assertIn("Unlock disk", unlock.line(dict(off, over_ssh=True)))
         c = controlmod.Control(self.fleet().path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "ram"))
         self.assertEqual(c.argv("nbde-off", ["sorbet"])[-4:], ["unlock", c.fleet_path, "sorbet", "--automated", "off"][-4:])

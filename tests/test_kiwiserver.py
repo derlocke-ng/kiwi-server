@@ -9081,7 +9081,7 @@ class TestForm(Base):
         self.assertEqual([f["name"] for g in mine if g["title"] == "Privacy" for f in g["fields"]],
                          ["privacy.logs_days", "privacy.dns_days"])
         self.assertEqual(self.field(mine, "privacy.logs_days")["inherited"], 7)
-        self.assertIn("“Logs kept, in days” is a number of days",
+        self.assertIn("“Log retention (d)” is a number of days",
                       formmod.plain("papaya: privacy.logs_days is a number of days, 1 to 3650 (got 0)", mine, "papaya"))
 
     def test_the_app_and_the_page_have_the_same_base_fields(self):
@@ -9765,15 +9765,14 @@ class TestUnlock(Base):
         self.assertEqual(rows["lychee"]["power_cut"], "you")
         state, words = unlock.summary(list(rows.values()))
         self.assertEqual(state, "warn")
-        self.assertEqual(words, "After a restart, lychee waits for you to unlock it (Unlock disk, or the LUKS password at "
-                                "the console).")
+        self.assertEqual(words, "After a restart, lychee waits for a manual unlock (Unlock disk or LUKS password).")
         lychee.cfg["unlock"]["rings"] = []                                     # encrypted, no Tang server at all
         self.assertEqual({r["name"]: r for r in unlock.picture(f, roles, ms)}["lychee"]["power_cut"], "you")
         # kiwi2 as it is: a master in RAM that the control node applies again, two machines he unlocks
         said = unlock.summary([{"name": "crumble", "power_cut": "empty", "refill": "damson"},
                                {"name": "crumble-b", "power_cut": "you"}, {"name": "damson", "power_cut": "you"}])
-        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for you to unlock them (Unlock disk, or "
-                                        "the LUKS password at the console); crumble runs in memory and starts empty: the "
+        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for a manual unlock (Unlock disk "
+                                        "or LUKS password); crumble runs in memory and starts empty: the "
                                         "control node damson applies its role again."))
         self.assertIn("nothing applies its role again", unlock.summary([{"name": "x", "power_cut": "empty", "refill": ""}])[1])
         self.assertEqual(unlock.summary([{"name": "a", "power_cut": "waits"}, {"name": "b", "power_cut": "you"}])[0], "bad")
@@ -12148,7 +12147,7 @@ class TestManage(Base):
     def test_no_role_script_goes_to_a_plain_disk(self):
         """The gate of docs/security.md, Encrypted disks: the machine is asked what its disk is before its role
         script, which holds its secrets, is sent. `none` is refused, unless a person left the warning
-        "The disk is not encrypted" out for that machine; what the network writes does not outvote
+        "Disk not encrypted" out for that machine; what the network writes does not outvote
         the machine's own answer."""
         rc, err, calls = self.plain_apply("none")
         self.assertEqual(rc, 1)
@@ -14627,7 +14626,7 @@ peers=4 3
     def test_three_nights_without_a_backup_are_bad_as_home_says(self):
         """One judge (the research of 13 Dec 2026): Home said bad after 3 days, the machine after 7."""
         _f, (state, problems, _n) = self.assessed("backup=%d" % (2000000000 - 4 * 86400))
-        self.assertEqual((state, problems[0]["text"]), ("bad", "the last backup is 4 days old"))
+        self.assertEqual((state, problems[0]["text"]), ("bad", "backup 4 days old"))
         self.assertEqual((facts.BACKUP_LATE, facts.BACKUP_BAD), (36 * 3600, 3 * 86400))
         import inspect
         from kiwiserver import ui, web
@@ -14668,14 +14667,14 @@ peers=4 3
 
     def test_the_disk_is_reported_as_it_is(self):
         state, problems, _n = self.assessed("luks=none")[1]
-        self.assertIn({"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it",
+        self.assertIn({"level": "warn", "text": "disk not encrypted: readable by whoever has it",
                        "key": "disk-plain", "hint": facts.HINTS["disk-plain"], "actions": []}, problems)
         self.assertIn("mute this warning", problems[0]["hint"])           # and what to do about it
         self.assertEqual(state, "warn")
         # left out on purpose (the machine's `quiet`): a note then, and the machine is fine
         state, problems, notes = facts.assess(self.assessed("luks=none")[0], quiet=["disk-plain"])
         self.assertEqual((state, problems), ("ok", []))
-        self.assertIn("muted: the disk is not encrypted: whoever takes it can read everything on it", notes)
+        self.assertIn("muted: disk not encrypted: readable by whoever has it", notes)
         state, problems, _n = facts.assess(dict(self.assessed("luks=none")[0], role_failed="x"), quiet=["disk-plain", "role-failed"])
         self.assertEqual([p["key"] for p in problems], ["role-failed"])              # what is broken never goes quiet
         self.assertIn("the disk unlocks only with a typed LUKS password", self.assessed("luks=0")[1][2])
@@ -17968,7 +17967,7 @@ class TestWeb(WebBase):
                           for n in ("papaya", "lime", "sorbet")], "changed": ["lime", "sorbet"]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
         body = self.ask("/")[1]
-        self.assertIn("Changes not applied yet", body)
+        self.assertIn("Not applied", body)
         self.assertIn("Apply all 2", body)
         self.assertIn('<input type="hidden" name="host" value="sorbet">', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
@@ -18018,7 +18017,7 @@ class TestWeb(WebBase):
         line = line[:line.index("</form>")]
         self.assertIn('<input type="hidden" name="action" value="update"><button>Update network</button>', line)
         self.assertNotIn("primary", line)                          # quiet: no call to action
-        self.assertNotIn("Changes not applied yet", body)
+        self.assertNotIn("Not applied", body)
         self.assertNotIn("Apply all", body)
         with mock.patch.object(self.c, "engine", lambda: {"lime": {"whole": True, "state": "current", "held": []},
                                                           "sorbet": {"whole": True, "state": "current", "held": []}}):
@@ -18141,7 +18140,7 @@ class TestWeb(WebBase):
         code, body = self.ask(where)
         self.assertEqual(code, 200)
         self.assertIn("Applying to a", body)                                      # in words, not a command name
-        for path, has in (("/devices", "Add smartphone or PC"), ("/backups", "Network backup"),
+        for path, has in (("/devices", "Add device"), ("/backups", "Network backup"),
                           ("/help", "Glossary"), ("/activity", "Applied"), ("/controllers", "Add controller")):
             code, body = self.ask(path)
             self.assertEqual(code, 200, path)
@@ -18535,7 +18534,7 @@ class TestWeb(WebBase):
         self.wait_look()
         info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [], "sites": []}]}
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
-        problem = {"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it",
+        problem = {"level": "warn", "text": "disk not encrypted: readable by whoever has it",
                    "key": "disk-plain", "hint": "Install it again with encryption when it suits you."}
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": "a", "ok": True, "state": "warn", "problems": [problem], "notes": [], "facts": {}}]}))
@@ -18624,7 +18623,7 @@ class TestWeb(WebBase):
         self.assertEqual(code, 200)
         tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         for words in ("Module sources", "personal", "github.com/someone/kiwi-modules-personal", "v0.1.0", "Modules: smartfritz",
-                      "Add a module source", "run as root"):
+                      "Add source", "run as root"):
             self.assertIn(words, body)
         # the same command as in a terminal, on this copy (the stand-in kiwi-server says what it was asked)
         code, body = self.ask("/modules/add", {"url": "https://github.com/someone/kiwi-modules-community/", "name": "community",
@@ -18959,7 +18958,7 @@ class TestWeb(WebBase):
                        "'[Interface]\\n# ' + ' '.join(sys.argv[3:]) + '\\nAllowedIPs = 10.8.0.0/16\\n')"]
         code, body = self.ask("/devices/add", {"name": "work-laptop", "split": "yes", "csrf": tok})
         self.assertIn("work-laptop is ready", body)
-        self.assertIn('Add smartphone or PC, Desktop</a> does it all', body)        # a button, not a command
+        self.assertIn('Add device, Desktop</a> does it all', body)        # a button, not a command
         self.assertNotIn("nmcli", body)
         laptop = os.path.join(self.c.fleet_dir, "secrets", "devices", "work-laptop.conf")
         self.assertIn("--split", util.read_text(laptop))
@@ -19814,13 +19813,13 @@ if args[0] == "enroll":
         self.assertIn("--split", util.read_text(os.path.join(self.c.fleet_dir, "secrets", "devices", "work-laptop.conf")))
         # Devices: one button to the flow; a device's QR code names Kiwi first
         body = self.ask("/devices")[1]
-        self.assertIn('<a class="btn primary" href="/add">Add smartphone or PC</a>', body)
+        self.assertIn('<a class="btn primary" href="/add">Add device</a>', body)
         self.assertNotIn("Who is it for", body)
         self.assertIn("Traffic through the VPN", body)
         body = self.ask("/devices/show", {"name": "kids-phone", "csrf": tok})[1]
         self.assertIn("Open the Kiwi app on the phone: VPN", body)
         self.assertNotIn("Install the", body)
-        self.assertIn('href="/add"><span class="rt">Add smartphone or PC<small>', self.ask("/")[1])
+        self.assertIn('href="/add"><span class="rt">Add device<small>', self.ask("/")[1])
         self.assertIn("Add controller", self.ask("/controllers")[1])
 
     def test_a_phones_one_code_and_its_one_time_place(self):
@@ -22606,7 +22605,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask(page, cookie=cookie)
         self.assertEqual(status, 200)
         for said in ("Settings of " + node, "<h2>Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
-                     "NBDE", "Clevis binding", "Tang servers for the secret store", "Tagged VLANs"):
+                     "NBDE", "Clevis binding", "Store Tang servers", "Tagged VLANs"):
             self.assertIn(said, body)
         status, where, _ = self.change(page, cookie, {"f:timezone": "Europe/Vienna", "f:updates.time": "04:15"})
         self.assertEqual((status, where), (303, page + "?saved=1"))
@@ -22770,7 +22769,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.data()["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
         body = self.ask("/settings", cookie=cookie)[1]
         self.assertIn('name="f:privacy.audit_days"', body)
-        self.assertIn("Logs kept, in days", body)
+        self.assertIn("Log retention (d)", body)
         machine = self.ask("/hosts/%s/settings" % self.node(), cookie=cookie)[1]
         self.assertIn('name="f:privacy.logs_days"', machine)
         self.assertNotIn('name="f:privacy.audit_days"', machine)                          # the network's only
@@ -22779,7 +22778,7 @@ class TestFirstRunPage(StoreBase):
         text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
         status, body, _ = self.change("/settings", cookie, {"f:privacy.logs_days": "0"})
         self.assertEqual(status, 200)
-        self.assertIn("Not saved: “Logs kept, in days” is a number of days, 1 to 3650", body)
+        self.assertIn("Not saved: “Log retention (d)” is a number of days, 1 to 3650", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
 
     def test_the_settings_for_every_machine(self):
@@ -24142,7 +24141,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("dns, km-unknown restart in its maintenance window (every day from ", home)
         self.assertNotIn("km-pihole", home)
         self.assertIn('action="/hosts/%s/now"' % name, home)
-        self.assertNotIn("Changes not applied yet", home)
+        self.assertNotIn("Not applied", home)
         status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/" + name))
         tick()
@@ -25625,7 +25624,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<span class="dot warn"></span>No network backup has been made yet', body)
         self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")     # the node of a new network
         self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
-        self.assertIn('<span class="dot "></span>Your recovery key cannot be checked', body)     # grey: cannot tell
+        self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         for link in ("/backups/network.tar", "/devices", "/controllers", "/hosts/%s#rebuild" % node,
                      "/hosts/%s#rebuild" % master):
@@ -26252,7 +26251,7 @@ class TestRecovery(Base):
                          "Unlocked by 2 of x and y together")
         self.assertEqual(unlock.line({"way": "by a person (auto-unlock off)", "auto": False,
                                       "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}),
-                         "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot")
+                         "Manual: Unlock disk or LUKS password")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 
@@ -26570,7 +26569,7 @@ class TestRecovery(Base):
         f = home(papaya={"rings": ["house"]}, lychee={"rings": ["infra"]}, quince={"rings": ["infra", "house"], "threshold": 1})
         _r, checks = self.report(f)
         self.assertIsNone(checks["power-cut"]["ok"])
-        self.assertIn("lychee waits for its LUKS password; papaya and quince unlock by themselves then.", checks["power-cut"]["text"])
+        self.assertIn("lychee waits for its LUKS password; then papaya and quince auto-unlock.", checks["power-cut"]["text"])
         # an anchor: lime needs no ring and opens papaya, papaya opens lychee, either opens quince
         f = home(papaya={"rings": ["house", "home"], "threshold": 1}, lychee={"rings": ["infra"]},
                  quince={"rings": ["infra", "house"], "threshold": 1})

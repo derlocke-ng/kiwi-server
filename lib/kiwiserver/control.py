@@ -340,10 +340,10 @@ def link_said(lines, card, partners, info, places=()):
             and not (network and x.startswith("%s is a linked network of " % network))]
     if not network:                     # the certificates a linked network sent back: said as they are
         return kept, []
-    first = ("%s is linked; what is shared with it stays." % network if (partners.get(network) or {}).get("share")
-             else "%s is linked. Nothing is shared yet: set what each may reach." % network)
+    first = ("%s linked; shares kept." % network if (partners.get(network) or {}).get("share")
+             else "%s linked: nothing shared. Set access." % network)
     apply = linked_apply(info, {})
-    last = ["%s takes it with its next Apply." % " and ".join(apply)] if apply else []
+    last = ["%s: at next apply." % " and ".join(apply)] if apply else []
     return [first] + kept + last, apply
 
 

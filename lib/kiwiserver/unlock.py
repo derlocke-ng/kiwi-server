@@ -1824,12 +1824,12 @@ def line(r):
     if way == "in RAM":
         return "Runs in memory: nothing to unlock"
     if not r["rings"]:
-        return "Unlocked by you: Unlock disk, or its LUKS password at boot"
+        return "Manual: Unlock disk or LUKS password"
     if not r.get("auto", True):
-        return "Unlocked by you (automated unlocking off): " + (
-            "Unlock disk, or its LUKS password at boot" if r.get("over_ssh", True) else "its LUKS password at its screen")
+        return "Manual: " + (
+            "Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
     if r.get("switch") and not r.get("switch_on", True):
-        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
+        return "Manual: Unlock disk or LUKS password"
     who = []
     for x in r["rings"]:
         w = "this controller" if x["server"] == "operator" else (x["server"] or "nobody")
@@ -1841,7 +1841,7 @@ def line(r):
     if any(x["path"] != "the LAN" for x in r["rings"]):
         s += ", through a tunnel"
     if r.get("switch"):
-        s += " (automated unlocking on)"
+        s += " (auto)"
     return s
 
 
@@ -1861,12 +1861,11 @@ def summary(rows):
     said = []
     if first:
         said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            "; %s unlock%s by %s then" % (names(follow) + ("itself" if len(follow) == 1 else "themselves",)) if follow else "")))
+            "; then %s auto-unlock%s" % names(follow) if follow else "")))
     if stuck:
-        said.append("%s wait%s for you: no machine that could unlock %s is up" % (names(stuck) + ("it" if len(stuck) == 1 else "them",)))
+        said.append("%s wait%s: no unlocking machine up" % names(stuck))
     if you:
-        said.append("%s wait%s for you to unlock %s (Unlock disk, or the LUKS password at the console)"
-                    % (names(you) + ("it" if len(you) == 1 else "them",)))
+        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you))
     if empty:
         who = sorted({r.get("refill") or "" for r in empty})
         said.append("%s run%s in memory and start%s empty: %s" % (

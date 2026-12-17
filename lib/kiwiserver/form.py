@@ -29,44 +29,34 @@ BASE_GROUPS = [
         dict(path=("disk",), type="string", label="Install disk", default="",
              help="WIPED by the install media without asking — /dev/sda, /dev/nvme0n1, /dev/vda"),
         dict(path=("mounts",), type="lines", label="Data disks", scope="host", default=[],
-             help="A second disk for the data, one per line: the disk, then where it goes, like LABEL=data /mnt/data. "
-                  "The disk by its label (LABEL=…), its UUID=… or /dev/disk/by-id/…; Disks it has lists what the "
-                  "machine has and adds one. It is mounted before the services start and never erased"),
+             help="Data disks, one per line: LABEL=data /mnt/data (or UUID=, /dev/disk/by-id/). Mounted before services, never wiped."),
         dict(path=("quiet",), type="list", label="Muted warnings", scope="host", default=[],
-             help="Warnings this machine does not show, by their key: disk-plain (its disk is not encrypted), "
-                  "data-disk-plain, swap-plain, clock, memory, failed-units, unhealthy, not-applied. They stay as notes. "
-                  "A warning's own button does the same: Mute"),
-        dict(path=("install", "on_done"), type="enum", label="When the install is done", options=["poweroff", "reboot"],
+             help="Muted warnings: disk-plain, data-disk-plain, swap-plain, clock, memory, failed-units, unhealthy, not-applied."),
+        dict(path=("install", "on_done"), type="enum", label="After install", options=["poweroff", "reboot"],
              default="poweroff",
-             help="poweroff: the machine turns off, you take out the install media and power it on again. reboot: it starts the "
-                  "installed system by itself; for a virtual machine, or when its own disk comes first in the boot order"),
+             help="poweroff: remove the media, power on. reboot: boots the installed system (VMs, or disk first in boot order)."),
         dict(path=("asleep", "from"), type="string", label="Suspend from", scope="host", default="",
-             help="HH:MM: from then on it is suspended (little power) until the time below, and wakes by its own "
-                  "clock, for example for the night's backups. Not while it is set up or a backup runs. Empty: never suspended"),
+             help="HH:MM: suspend until the wake time below (RTC). Not during setup or backups. Empty: never."),
         dict(path=("asleep", "until"), type="string", label="…until", scope="host", default="",
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
-             help="For a machine behind someone else's router, which nothing at home reaches. On: its install media carry "
-                  "a one-time WireGuard config, it comes onto the VPN by itself and its first setup comes over the VPN; "
-                  "then that config is removed. Keep the install media safe until then"),
+             help="No inbound access: media carry a one-time WireGuard config; setup over VPN, then removed."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
-             help="machine: an app is named after its machine (paste.quince.home). service: an app that runs on one machine only "
-                  "is named for itself (paste.home) and keeps that name when it moves to another machine. The control page and "
-                  "the backup server keep their machine's name. After a change, apply the machine and those that answer for names"),
+             help="machine: paste.quince.home. service: single-instance apps get paste.home, kept when moved. Apply after a change"),
         dict(path=("timezone",), type="string", label="Time zone", default="UTC", help="An IANA name, e.g. Europe/Berlin: the clock of logs, backups and the reboot time"),
         dict(path=("locale",), type="string", label="Locale", default="en_US.UTF-8", help="Language and formats of the system, e.g. de_DE.UTF-8"),
         dict(path=("keyboard",), type="string", label="Keyboard layout", default="us",
              help="Debian installer keymap, e.g. de, us, fr"),
-        dict(path=("motd",), type="text", label="Message of the day", default="", help="Shown at every SSH login, e.g. what the machine is for"),
+        dict(path=("motd",), type="text", label="MOTD", default="", help="Shown at every SSH login, e.g. what the machine is for"),
     ]),
     ("Local admin user", [
         dict(path=("admin", "user"), type="string", label="User name", default="core",
              help="Passwordless sudo on every target; must not be root"),
         dict(path=("admin", "password"), type="secret", label="Console password", default="",
              help="For its console; SSH takes SSH keys. Kept only as a hash: write it down"),
-        dict(path=("admin", "password_hash"), type="string", label="…or a crypt hash", default="",
+        dict(path=("admin", "password_hash"), type="string", label="Crypt hash", default="",
              help="$6$… — instead of a password"),
         dict(path=("admin", "ssh_keys"), type="lines", label="SSH public keys", default=[],
              help="One per line: the text of a .pub file, like ssh-ed25519 AAAA… name. Kiwi Server and commands also take the file's path"),
@@ -74,32 +64,26 @@ BASE_GROUPS = [
              help="Space separated, e.g. docker"),
         dict(path=("admin", "ssh_port"), type="int", label="SSH port", default=22,
              help="Where sshd listens. Another port than 22 sees far fewer bots; moved without a lockout at the next apply"),
-        dict(path=("admin", "ssh_password_auth"), type="bool", label="Allow SSH password login", default=False, help="Off: SSH takes SSH keys only, the console password is for the console. On only while a machine has no SSH key yet"),
+        dict(path=("admin", "ssh_password_auth"), type="bool", label="SSH passwords", default=False, help="Off: SSH takes SSH keys only, the console password is for the console. On only while a machine has no SSH key yet"),
     ]),
     ("LAN", [
         dict(path=("network", "dhcp"), type="bool", label="DHCP", default=True, help="On: the router gives the address. Off: the static IP address below, or the next free one from the static address pool in Defaults"),
-        dict(path=("network", "address"), type="string", label="Static IP address (CIDR)", default="",
+        dict(path=("network", "address"), type="string", label="Static IP (CIDR)", default="",
              help="192.168.1.20/24 — or leave empty and set a static address pool in Defaults"),
         dict(path=("network", "gateway"), type="string", label="Default gateway", default="", help="The router's address, e.g. 192.168.1.1. Only without DHCP"),
         dict(path=("network", "dns"), type="list", label="DNS servers", default=[], help="Space separated"),
         dict(path=("network", "site"), type="string", label="Site", default="home",
-             help="Where the machine stands. Machines of one site with static IP addresses reach each other on their LAN; "
-                  "a machine at another site (a friend's, an office) over the VPN, also when its LAN has the same numbers "
-                  "as home's. A name of your choice, e.g. office"),
+             help="Site name, e.g. office. Same-site machines with static IPs use the LAN; others the VPN."),
         dict(path=("network", "interface"), type="string", label="Network interface", default="",
              help="Empty: the first wired one"),
         dict(path=("network", "wol"), type="bool", label="Wake-on-LAN", default=False,
-             help="On: Power on, on its page, wakes it: another machine of its LAN sends the Wake-on-LAN signal to its "
-                  "network interface. Some machines also need it switched on in their firmware; it takes effect at the next start"),
+             help="Wake-on-LAN from another machine on its LAN. May need enabling in firmware."),
         dict(path=("network", "mac"), type="string", label="…its MAC address", scope="host", default="",
              help="Empty: learned at each apply. Only for a machine that has not been applied yet, like aa:bb:cc:dd:ee:ff"),
         dict(path=("keep_ready",), type="object", label="Warm standby", scope="host", default={},
-             help="App and machine, like vault: medlar. That machine fetches the app's data every minute and can take the app "
-                  "over (Switch over, on this machine's page). Both must be the same kind of machine. Apply both after a change"),
+             help="app: machine, e.g. vault: medlar. Replica every minute, manual switchover. Same machine type. Apply both."),
         dict(path=("network", "vlans"), type="object", label="Tagged VLANs", scope="host", default=[],
-             help="Only with a managed switch that sends this machine tagged frames. One line per VLAN, like "
-                  "- {id: 20, address: 192.168.20.5/24, name: iot}. The machine gets an interface on it with no "
-                  "default route; the name of a LAN group makes that group's rules hold there",
+             help="Tagged VLANs (managed switch), e.g. - {id: 20, address: 192.168.20.5/24, name: iot}. No default route.",
              doc="docs/design/lans.md"),
         dict(path=("network", "iprange"), type="string", label="Static address pool", scope="defaults", default="",
              help="192.168.1.20-192.168.1.99 — machines without a static IP address of their own get the next free one"),
@@ -111,28 +95,24 @@ BASE_GROUPS = [
         dict(path=("updates", "days"), type="list", label="Maintenance window days", default=["Sun"],
              help="Mon Tue … Sun, space separated; empty = any day. Updates install continuously, this is when a reboot may happen"),
         dict(path=("updates", "time"), type="string", label="Maintenance window start", default="03:30", help="HH:MM local time"),
-        dict(path=("updates", "length_minutes"), type="int", label="Maintenance window length (minutes)", default=90, help="How long after its start a reboot may still begin"),
-        dict(path=("updates", "release"), type="bool", label="New kiwi-server releases by themselves", default=False, scope="defaults",
-             help="On: when a new release is out, the control node updates itself and the network in its maintenance window. "
-                  "Off: Home says it is out, and Update network brings it"),
+        dict(path=("updates", "length_minutes"), type="int", label="Window length (min)", default=90, help="How long after its start a reboot may still begin"),
+        dict(path=("updates", "release"), type="bool", label="Auto-update kiwi-server", default=False, scope="defaults",
+             help="On: auto-update the network in the maintenance window. Off: Update network by hand."),
         dict(path=("watchdog",), type="bool", label="Hardware watchdog", default=True,
-             help="On: a machine that hangs is reset by its hardware watchdog after a minute, one that hangs in a "
-                  "restart after ten. Nothing is set where the machine has none"),
+             help="Hardware watchdog: reset after a 1 min hang, 10 min in reboot."),
     ]),
-    ("When a machine is gone", [
-        dict(path=("recovery", "master", "do"), type="enum", label="A master that does not answer", options=["tell", "restart"],
+    ("Machine gone", [
+        dict(path=("recovery", "master", "do"), type="enum", label="Master down", options=["tell", "restart"],
              scope="defaults", default="tell",
-             help="tell: the control node says so on its page. restart: it also switches the server off and on at its "
-                  "provider; nothing on it is touched. Needs a control node that is signed in to the provider"),
-        dict(path=("recovery", "master", "after"), type="int", label="…after this many minutes", scope="defaults", default=15,
+             help="tell: alert only. restart: power-cycle at the provider (needs provider login)."),
+        dict(path=("recovery", "master", "after"), type="int", label="After (min)", scope="defaults", default=15,
              help="How long a master must be gone before that happens"),
-        dict(path=("recovery", "node", "do"), type="enum", label="A node that does not answer", options=["tell", "restart"],
+        dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
              scope="defaults", default="tell", help="restart works for a node at a provider; one at home can only be told about"),
-        dict(path=("recovery", "node", "after"), type="int", label="…after this many minutes", scope="defaults", default=60,
+        dict(path=("recovery", "node", "after"), type="int", label="After (min)", scope="defaults", default=60,
              help="How long a node must be gone before that happens"),
         dict(path=("recovery", "unlock"), type="bool", label="Remote unlock", scope="defaults", default=True,
-             help="A machine that restarted and waits for unlock is unlocked by the control node: it forwards the "
-                  "machine's Tang server to it, or types its LUKS password. Off: someone presses Unlock disk"),
+             help="On: the control node unlocks it after a restart (Tang forward or LUKS password). Off: Unlock disk."),
     ]),
     ("NBDE", [
         dict(path=("unlock", "rings"), type="list", label="Clevis binding", default=[],
@@ -140,36 +120,28 @@ BASE_GROUPS = [
                   "Empty: its LUKS password or Unlock disk unlocks it",
              doc="docs/security.md"),
         dict(path=("unlock", "switch"), type="string", label="Switch Tang server", default="",
-             help="A Tang server of its own, on another machine: its disk is bound to its Tang servers and this one, so "
-                  "NBDE switches its automated unlocking on and off and opens an unlock window for it alone",
+             help="Own Tang server on another machine: per-machine NBDE switch and unlock window.",
              doc="docs/design/unlock.md"),
         dict(path=("unlock", "opens"), type="enum", label="Automated unlocking", options=["by-itself", "by-a-person"],
              default="by-itself",
-             help="by-itself: on, its Tang servers unlock it at boot. by-a-person: off, it waits for its LUKS password or "
-                  "Unlock disk; its Tang servers stay named. Changing it takes an apply",
+             help="by-itself: Tang unlocks at boot. by-a-person: LUKS password or Unlock disk. Needs an apply.",
              doc="docs/design/unlock.md"),
         dict(path=("unlock", "window"), type="int", label="Unlock window (minutes)", default=5,
-             help="With automated unlocking off: Unlock window (NBDE) unlocks it if it waits at boot within this many "
-                  "minutes. Without a switch Tang server it needs SSH in the initramfs"),
+             help="Unlock window length. Without a switch Tang server it needs initramfs SSH."),
         dict(path=("unlock", "threshold"), type="int", label="Threshold", default=1,
              help="How many of its Tang servers must answer: 1, any one; 2, two of them"),
         dict(path=("unlock", "via"), type="map", label="Tang URLs", default={},
              help="One line per Tang server that is not on its LAN, like away=http://10.8.0.1:7501 (a machine at another site)"),
-        dict(path=("unlock", "ssh"), type="bool", label="SSH in the initramfs", default=False,
-             help="An SSH server while it waits at boot, so that Unlock disk, or Kiwi on a phone, can send its LUKS password. "
-                  "Fedora CoreOS and uCore have it from their next reboot on"),
+        dict(path=("unlock", "ssh"), type="bool", label="Initramfs SSH", default=False,
+             help="Dropbear in the initramfs for Unlock disk and Kiwi. CoreOS and uCore: from the next reboot."),
         dict(path=("unlock", "ssh_from"), type="list", label="…only from", default=[],
              help="Addresses or networks, space separated. CoreOS only: Debian's SSH server at boot has no such limit"),
-        dict(path=("unlock", "control"), type="list", label="Tang servers for the secret store", default=[],
-             help="On a control node: these Tang servers open its secret store after a restart, so it works again after "
-                  "a power cut before anyone logs in. Logging in to the page still takes the password. Empty: the secret "
-                  "store opens at the first login"),
+        dict(path=("unlock", "control"), type="list", label="Store Tang servers", default=[],
+             help="Tang servers that open the control node's store at boot. Login still needs the password. Empty: opened at first login."),
         dict(path=("unlock", "control_threshold"), type="int", label="…threshold", default=1,
              help="How many of them must answer together: 1, any one of them"),
         dict(path=("unlock", "leash"), type="int", label="Leash (minutes)", default=0,
-             help="Carried off, it locks itself: when the Tang servers of its own site have not answered for this long, "
-                  "after it saw them since it started, it restarts and waits for unlock. 0: off; at least 5. A whole "
-                  "house without its network for that long restarts too"),
+             help="Leash: reboots locked when its site's Tang servers are silent this long (min). 0: off; at least 5."),
     ]),
     ("Notifications", [
         dict(path=("notify", "mail", "to"), type="list", label="Mail to", scope="defaults", default=[],
@@ -193,29 +165,24 @@ BASE_GROUPS = [
         dict(path=("notify", "webhook", "url"), type="string", label="Webhook", scope="defaults", default="",
              help="An address that takes the message as JSON (title, text, level, network): an SMS gateway, a chat room"),
         dict(path=("notify", "heartbeat"), type="string", label="Heartbeat", scope="defaults", default="",
-             help="An address asked after every status check. A service like healthchecks.io tells you when it "
-                  "stops hearing from your network: the one case the network cannot report itself"),
-        dict(path=("notify", "after"), type="int", label="Tell after this many minutes", scope="defaults", default=10,
+             help="Heartbeat URL called after each status check (e.g. healthchecks.io)."),
+        dict(path=("notify", "after"), type="int", label="Alert after (min)", scope="defaults", default=10,
              help="How long something must be wrong before a notification goes out. A restart for an update is shorter"),
-        dict(path=("notify", "team", "mail"), type="list", label="Incidents also to (mail)", scope="defaults", default=[],
-             help="Space separated: people beside you who get the incidents (a machine the network needs is gone), "
-                  "not the other notifications. Through the mail server above"),
-        dict(path=("notify", "team", "ntfy"), type="string", label="Incidents also to (ntfy)", scope="defaults", default="",
+        dict(path=("notify", "team", "mail"), type="list", label="Alert mail", scope="defaults", default=[],
+             help="Extra incident recipients, space separated. Via the mail server above."),
+        dict(path=("notify", "team", "ntfy"), type="string", label="Alert ntfy", scope="defaults", default="",
              help="A topic of ntfy for that team"),
     ]),
     ("Privacy", [
-        dict(path=("privacy", "logs_days"), type="int", label="Logs kept, in days", default=None,
-             help="How many days a machine keeps its logs, which name the addresses of people and devices: the system "
-                  "journal (with podman, the apps' output too), nginx's log files, the addresses fail2ban banned. "
-                  "7 is common. Empty: as before, the journal without a limit",
+        dict(path=("privacy", "logs_days"), type="int", label="Log retention (d)", default=None,
+             help="Days of journald, nginx and fail2ban logs (contain IPs). 7 is common. Empty: unlimited.",
              doc="docs/security.md"),
-        dict(path=("privacy", "dns_days"), type="int", label="DNS queries kept, in days", default=None,
+        dict(path=("privacy", "dns_days"), type="int", label="DNS retention (d)", default=None,
              help="How many days Pi-hole keeps which device asked for which name (its query log), and its list of "
                   "devices. Empty: Pi-hole's own 91 days",
              doc="docs/security.md"),
-        dict(path=("privacy", "audit_days"), type="int", label="Audit log kept, in days", scope="defaults", default=None,
-             help="How many days the control node keeps its audit log: who did what on its page, and from which "
-                  "address. Empty: for good",
+        dict(path=("privacy", "audit_days"), type="int", label="Audit retention (d)", scope="defaults", default=None,
+             help="Days of audit log on the control node. Empty: unlimited.",
              doc="docs/security.md"),
     ]),
     ("Firewall", [
@@ -223,7 +190,7 @@ BASE_GROUPS = [
              help="On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network",
              doc="docs/machines-reference.md"),
         dict(path=("open_ports",), type="list", label="Open ports", default=[],
-             help="For services of your own on this machine, with spaces between them: 8123/tcp, or 5000-5010/udp for several. Its apps' ports are open without it",
+             help="Extra ports, space separated: 8123/tcp, 5000-5010/udp. App ports are open anyway.",
              doc="docs/machines-reference.md"),
     ]),
     ("uCore", [
@@ -231,11 +198,11 @@ BASE_GROUPS = [
              help="ucore-minimal, ucore, ucore-hci — with -nvidia / -zfs variants; :stable or :testing"),
     ]),
     ("RAM", [
-        dict(path=("ram", "copy_to_ram"), type="bool", label="Copy the OS image into RAM", default=False,
-             help="Off: the system reads its image from the medium, which stays attached; whatever it writes is in RAM. On: the image too, about 900 MB more, 3 GiB at least, and the medium may go",
+        dict(path=("ram", "copy_to_ram"), type="bool", label="OS in RAM", default=False,
+             help="On: image copied to RAM (+900 MB, min 3 GiB), medium removable. Off: medium stays attached.",
              doc="docs/design/ram-master.md"),
         dict(path=("ram", "scratch_disk"), type="string", label="Scratch disk", default="",
-             help="e.g. /dev/vda: ERASED at every boot and encrypted with a new key that only RAM holds; the container images go there instead of into RAM. Nothing on it survives a reboot. Empty: RAM only",
+             help="e.g. /dev/vda: wiped and re-encrypted every boot; holds container images. Empty: RAM only.",
              doc="docs/design/ram-master.md"),
     ]),
     ("Debian", [
@@ -243,7 +210,7 @@ BASE_GROUPS = [
         dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
         dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
              default="lvm", help="lvm: volumes that can grow later. regular: plain partitions. crypto: LVM inside LUKS, as Encrypt does"),
-        dict(path=("debian", "encrypt"), type="bool", label="Encrypt the disk (LUKS)", default=False, help="Full-disk encryption with a one-time LUKS password the first apply replaces; unlocked at boot by its Tang servers (NBDE) or its LUKS password"),
+        dict(path=("debian", "encrypt"), type="bool", label="LUKS encryption", default=False, help="LUKS with a one-time password, replaced at first apply; unlocked by Tang (NBDE) or password."),
         dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
@@ -507,9 +474,7 @@ def _open_fields(doc, host, role_name, module, schema):
             out.append({"path": [role_name, module, site["setting"]], "name": "open.%s.%s.public" % (module, key),
                         "type": "string", "open": "public", "url": bool(site.get("url")),
                         "label": "%s from the Internet" % label,
-                        "help": "A name outside your network's domain, like %s.example.org, whose DNS record points at the "
-                                "master's address: the master hands it on to this machine, which holds its certificate. "
-                                "Empty: on the VPN only." % key,
+                        "help": "Public FQDN pointing at the master, e.g. %s.example.org; TLS on this machine. Empty: VPN only." % key,
                         "options": [], "placeholder": "%s.example.org" % key, "value": public or None, "inherited": None,
                         "secret": False, "set": bool(public), "inherited_set": False, "more": False})
     return out

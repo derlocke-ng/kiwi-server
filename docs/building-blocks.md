@@ -1,6 +1,6 @@
 # Building blocks
 
-What a network is made of, what runs by itself, and who can reach what.
+Components, automation and access control.
 [Example setups](examples.md) shows how the parts come together.
 
 ## The parts
@@ -33,7 +33,7 @@ What a network is made of, what runs by itself, and who can reach what.
 | A machine installed anew | it finds itself in its backups at its first set-up and restores every app | once, before it backs up again |
 | A gateway node's routing | checked and put back | twice a minute |
 
-## Who can reach what
+## Access control
 
 | Who | Reaches | Enforced by |
 |---|---|---|

@@ -62,7 +62,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | Page | What it covers |
 |---|---|
 | [Words](words.md) | one name per thing |
-| [Building blocks](building-blocks.md) | what each part is built on, what runs by itself, who can reach what |
+| [Building blocks](building-blocks.md) | components, automation, access control |
 | [The fleet file](fleet.md) | the settings behind the pages |
 | [Roles and modules](roles.md) | what a master and a node are made of |
 | [Module reference](modules.md) | every key of a module |

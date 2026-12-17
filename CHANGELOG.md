@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.388.0 — a person's data from Forgejo and XMPP
+
+- **Download their data takes Forgejo and XMPP too**: their repositories with their wikis, and those of the organisations they own alone (`repositories.tar`, streamed into the encrypted file); for each XMPP address, their contacts, vCard, rooms, when they were last seen and how many messages wait. Not in it, and the README says so: their Forgejo issues and comments in other people's repositories, and their chat history. Tried against a real Forgejo 17 and the module's ejabberd.
+- For the passwords app the README now says how its data comes out: it is encrypted end to end, so only the person can export it (in the app: Tools, Export vault).
+
 ## 2.387.0 — a person's data from Nextcloud, Immich and Paperless
 
 - **Download their data takes the apps' data** (`kiwi-server accounts NETWORK export NAME`): besides their account, sign-up request and audit lines, now their Nextcloud (details, each calendar as an .ics, each address book as a .vcf, their files with older versions and trash), their Immich (each photo's and video's record with EXIF, albums, people, faces, tags, shared links, partners, the originals with their sidecars) and their Paperless (each document's record with tags, notes and text, the documents as they came and as archived). Large files go straight from the machine into the AES-256 zip, so their names are encrypted too and nothing large sits in memory; the room is checked first. Tried against a real Nextcloud, Immich and Paperless.

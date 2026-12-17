@@ -118,6 +118,9 @@ controller on that LAN, or the control node, takes the Fedora CoreOS ISO and Deb
 netinst from `cache.<hostname>/files/` first. Each is checked as before, the CoreOS
 image by Fedora's signature, the netinst by the checksum Debian's own server gives,
 and a cache that does not answer within three seconds means the image's own server.
+A Debian install at the cache's site (install media or netboot) fetches its packages through it
+when the cache answers at the installer's start, and from the mirror otherwise. The installed
+system keeps no fixed proxy: it asks the cache each time, as above.
 Design: [Local first](design/local-first.md).
 
 ## Game servers

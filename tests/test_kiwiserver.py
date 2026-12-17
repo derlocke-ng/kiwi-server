@@ -23938,7 +23938,9 @@ class TestFirstRunPage(StoreBase):
             default("updates", {"enabled": True, "days": list(pieces.DAYS), "time": "%02d:%02d" % (at.tm_hour, at.tm_min),
                                 "length_minutes": minutes})
         window(2 * 3600, 5)                                     # in two hours: not now
-        default("timezone", "Europe/Vienna")
+        # (a zone without summer time: between 2 and 3 at night the window below fell into the hour Vienna skips in March, and
+        # windows.py moved it, 17 Dec 2026)
+        default("timezone", "Asia/Tokyo")
         tick()
         # the machine's own system is another (its time zone): the whole role ran, with what restarts held too
         self.assertEqual(len(whole()), 2)

@@ -160,14 +160,40 @@ def own_key(host):
         same_key(host, "127.0.0.1")
 
 
+def _keys_at(address):
+    """The host keys on record for an address, as "type key"."""
+    r = subprocess.run(["ssh-keygen", "-F", address, "-f", KNOWN_HOSTS], capture_output=True, text=True)
+    return [" ".join(x.split()[1:3]) for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))]
+
+
+def forget(names):
+    """These addresses' host keys off the record: a machine that is gone, whose address another one gets."""
+    if not KNOWN_HOSTS or not os.path.isfile(KNOWN_HOSTS):
+        return
+    for name in names:
+        subprocess.run(["ssh-keygen", "-R", name, "-f", KNOWN_HOSTS], capture_output=True)
+    if os.path.isfile(KNOWN_HOSTS + ".old"):
+        os.remove(KNOWN_HOSTS + ".old")
+
+
 def same_key(host, met_at):
     """The host key on record for `met_at` counts for the machine's other addresses too: it is the same machine. The next
-    login there still checks it, so an address that another machine has is refused."""
+    login there still checks it, so an address that another machine has is refused. At its VPN address a key of another machine
+    is an old one and goes: the network's own master gives that address to this machine's WireGuard key and to no other (nashi
+    got the address of a machine removed earlier, and nobody could log in there, 17 Dec 2026). A LAN address may be anyone's."""
     if not _on_record(met_at):
         return
-    r = subprocess.run(["ssh-keygen", "-F", met_at, "-f", KNOWN_HOSTS], capture_output=True, text=True)
-    keys = [x.split(None, 1)[1] for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))]
-    new = [a for a in addresses(host) if a not in ("127.0.0.1", "localhost", met_at) and not _on_record(a)]
+    keys, own = _keys_at(met_at), (host.role_settings or {}).get("vpn_ip") or _mesh_address(host)
+    new = []
+    for a in addresses(host):
+        if a in ("127.0.0.1", "localhost", met_at):
+            continue
+        have = _keys_at(a) if _on_record(a) else []
+        if have and keys and a == own and not set(have) & set(keys):
+            forget([a])
+            have = []
+        if not have:
+            new.append(a)
     if keys and new:
         with open(KNOWN_HOSTS, "a", encoding="utf-8") as f:
             f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))

@@ -8271,6 +8271,27 @@ class TestJoinOverVpn(Base):
         self.assertNotIn("0.0.0.0", text)
         self.assertTrue(os.path.isfile(f.resolve_path("secrets/join/annas-laptop.desktop.conf")))
 
+    def test_its_own_vpn_address_takes_its_key_also_from_a_machine_before(self):
+        """nashi got the VPN address of a machine removed earlier, and the control node kept that one's SSH host key: nobody
+        could log in there (17 Dec 2026). At a LAN address another machine's key stays: it may be there still."""
+        f = self.site_fleet()
+        h = f.hosts["nashi"]
+        h.cfg["network"] = dict(h.cfg["network"], dhcp=False, address="192.168.5.9/24")
+        keys = []
+        for n in ("a", "b", "c"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.tmp, n)], check=True)
+            keys.append(" ".join(util.read_text(os.path.join(self.tmp, n + ".pub")).split()[:2]))
+        known = os.path.join(self.tmp, "known_hosts")
+        write(known, "10.9.0.77 %s\n10.8.0.31 %s\n192.168.5.9 %s\n" % tuple(keys))
+        with mock.patch.object(remote, "KNOWN_HOSTS", known):
+            remote.same_key(h, "10.9.0.77")
+            self.assertEqual([remote._keys_at(x) for x in ("10.8.0.31", h.hostname, "192.168.5.9")], [[keys[0]], [keys[0]], [keys[2]]])
+            remote.same_key(h, "10.9.0.77")                                           # again: nothing twice
+            self.assertEqual(util.read_text(known).count(keys[0]), 3)
+            remote.forget(["10.8.0.31"])                                              # removed: the next one starts clean
+            self.assertEqual(remote._keys_at("10.8.0.31"), [])
+            self.assertFalse(os.path.exists(known + ".old"))
+
     def test_apply_keeps_the_join_until_it_answers_on_its_own(self):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))

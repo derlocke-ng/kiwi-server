@@ -1725,6 +1725,9 @@ def cmd_remove(args):
     except OSError:
         pass
     setupmod.remove_host(fleet.path, name)
+    # its SSH host keys too: the next machine may get its VPN address or its name
+    others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
+    remote.forget([a for a in remote.addresses(h) if a not in others])
     if unlocks:
         text = util.read_text(fleet.path)
         for other, block in sorted(unlocks.items()):

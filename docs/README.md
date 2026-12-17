@@ -37,6 +37,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Your own messenger](messenger.md) | XMPP for your people |
 | [Game servers](game-servers.md) | Minecraft and others, asleep while nobody plays |
 | [Your own AI](local-ai.md) | on your own machine |
+| [An app of your own](own-apps.md) | an app that is not in the list: somebody else's, or yours |
 
 ## Machines and network
 
@@ -64,7 +65,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Building blocks](building-blocks.md) | what each part is built on, what runs by itself, who can reach what |
 | [The fleet file](fleet.md) | the settings behind the pages |
 | [Roles and modules](roles.md) | what a master and a node are made of |
-| [Module reference](modules.md) | writing a module |
+| [Module reference](modules.md) | every key of a module |
 
 ## In detail
 

@@ -6,6 +6,7 @@
   the page said there was none. It no longer asks for an IP address that nobody at the other site has.
 - **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
   to log in. A removed machine's keys go with it now.
+- **Docs: [An app of your own](docs/own-apps.md)**, from an empty folder to a running app. A test builds its example as it is written there.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

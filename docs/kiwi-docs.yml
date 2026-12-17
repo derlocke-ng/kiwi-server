@@ -16,6 +16,7 @@ pages:
   - messenger.md: Your own messenger
   - game-servers.md: Game servers
   - local-ai.md: Your own AI
+  - own-apps.md: An app of your own
   - examples.md: Example setups
   - gui.md: Kiwi Server, the Linux app
   - control.md: The control page

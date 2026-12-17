@@ -1,6 +1,6 @@
 # Recovery
 
-Something is lost: an app's data, a machine, a phone, a whole site. For each case this page says what happens by itself and what you do.
+Something is lost: an app's data, a machine, a phone, a whole site. For each case this page lists what happens automatically and what you do.
 
 ## Before anything happens
 
@@ -19,7 +19,7 @@ For the whole app, open **Backups**, press **Restore…** at the machine, and ch
 ## A machine is lost or was replaced
 
 The other machines keep running. Install a new one under the same name: open the lost machine's page, choose **Rebuild…**, and follow the steps.
-When it is set up, it finds its backups and brings its data back by itself.
+When it is set up, it finds its backups and restores its data automatically.
 
 Is it only *Waiting for unlock*? Then nothing is lost. Press **Unlock disk** on its page.
 
@@ -33,7 +33,7 @@ The machines at your sites keep running and keep their data, but nothing reaches
 - **At netcup**: open the master's page, **Rebuild…**, **Install it at netcup**. Everything on that server is erased.
 - **Anywhere else**: choose **Rebuild…** and start the server from the install media it makes.
 
-The network remembers the master's VPN, so your devices and machines connect again without new codes. That works by itself if the master's address
+The network remembers the master's VPN, so your devices and machines connect again without new codes. That works automatically if the master's address
 is a name, or if the new server has the same address. Otherwise each device needs a new code.
 
 A second server can take over within minutes: [A standby master](recovery-reference.md#the-master-is-lost).
@@ -66,7 +66,7 @@ The machines keep running and keep backing up. Only changes have to wait.
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**
    on its page.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the control page's password. The
-   machine then fetches the newest network backup by itself. Without the password, choose **From a file…** and use the network backup you kept.
+   machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
 3. Check on Home whether all your machines are there. Then press **Publish the restored network**.
 4. Press **Set it up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 

@@ -6,7 +6,7 @@ Kiwi Server is the desktop app for controllers: the computers that manage your
 network.
 
 New here? Start Kiwi Server and choose **Start a new network**: this first-run
-setup says what you need, asks where the master runs and what your machine at
+setup lists the requirements, asks where the master runs and what your machine at
 home does, and checks each answer before it goes on. What has an answer that
 works sits under **Advanced**. Then **Setup steps** lists your machines, the
 master first, with one sentence and one button each. When they run,
@@ -76,7 +76,7 @@ for a while, to compare.
 ## A new network
 
 **Start a new network…**, on the welcome page and in the menu, runs the
-first-run setup in four steps: *Requirements* (what you need), *The master*
+first-run setup in four steps: *Requirements*, *The master*
 (where it runs, its address, how your devices reach the Internet), *At home*
 (your machines and what each does) and *Keys*. Each step is checked before the
 next one opens. `kiwi-server init` runs the same first-run setup in a
@@ -153,7 +153,7 @@ site in their settings. A machine carried elsewhere is listed there, marked
 Under each site's machines are the desktops that stand there, each as
 *Desktop* or *Managed desktop* (a desktop whose settings the network locks),
 Reporting, Away or Not enrolled, with its operating system; one at a place no
-machine stands at is under *elsewhere*. A desktop is ticked like a machine: the
+machine stands at is under *elsewhere*. Desktops have tick boxes, as machines do: the
 ticked ones get *Update OS* and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
 updates, machine agent), *Settings* (*Managed desktop*), *Audit log* (its
@@ -212,7 +212,7 @@ same as on the control page:
   Advanced. *Its apps*: first *Add or remove…*, then one entry for each app
   that is on, by its short name. *Add or remove…* lists every app the machine's
   role can run, by category (Productivity, Storage, Network, Security, Gaming,
-  Core), each with its whole description, what it needs and a switch; a field
+  Core), each with its whole description, its requirements and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
   takes from *Defaults* ("from Defaults: UTC");
   *Only what papaya sets itself*, at the foot of the list, hides those. A field's "?" says what it is for.
@@ -229,7 +229,7 @@ same as on the control page:
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
 | Devices | *Add smartphone or PC…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
-| Access rules | which group of devices and which linked network may reach what: each with what it reaches now, opening to its switches |
+| Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
 | Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
@@ -264,7 +264,7 @@ Once a minute while the window has the focus Kiwi Server runs
 `kiwi-server status --porcelain`, which is also where it is decided what counts
 as a problem. On a controller joined to a control node that is the control
 node's own status check: it watches the machines all the time, and they report
-to it by themselves, so nothing is asked of the machines from here. Kiwi Server
+to it automatically, so nothing is asked of the machines from here. Kiwi Server
 also follows the control node's changes (`kiwi-server control watch`): when a
 status check, a job or an apply there changes something, it asks within ten
 seconds instead of at the next minute. Without a
@@ -306,7 +306,7 @@ the control node: without one, the desktops are listed by name.
 is, then only what that kind needs, as the control page does
 ([control.md](add-devices.md)):
 
-- *Smartphone*: a name, a *Group* (each with what it may reach) and *Controller* (it may
+- *Smartphone*: a name, a *Group* (each with its access) and *Controller* (it may
   manage the network). With it, the control node makes the phone's one QR code
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
   *Join as controller*, scan it. Without it, *Traffic through the VPN* and then the

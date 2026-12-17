@@ -2,8 +2,8 @@
 
 For developers, and for programs that use its API. How to use the control page: [The control page](control.md).
 
-The control node is one node at home that runs kiwi-server by itself, so the network
-needs no controller that is always on. (A controller is a computer with Kiwi Server, the
+The control node is one node at home that runs kiwi-server unattended, so the network
+needs no always-on controller. (A controller is a computer with Kiwi Server, the
 desktop app, or a phone with Kiwi, the Android app, that has its own controller key and may
 manage the network.) The control node serves the control page, `https://control.<host>`,
 open to the VPN only.
@@ -20,13 +20,13 @@ Tang server …); a service is one web address of an app. The control page has t
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
 | **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
-| **Access rules** | each VPN group, LAN group and linked network with what it reaches now, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
-| **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): what it may reach here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
+| **Access rules** | each VPN group, LAN group and linked network with its current access, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
+| **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): its access here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
 | **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines. A machine's *Backups* tab has its own, and *Warm standby*: move an app, switch over |
 | **Controllers** | the controllers; *Add controller* makes a controller invite, a link for a new one |
 | **Audit log**, **Help** | the record of what was done by whom; how do I…, and the glossary |
 | **The status page** | for everyone on the network, without a login, at `https://status.<host>`: every service with what it is for and its state, the game servers, how to get an account |
-| **The status page for strangers** | under a public name (`control: { public_status_hostname: … }`): the services open to the Internet, their state, how to get an account |
+| **Public status page** | under a public name (`control: { public_status_hostname: … }`): the services open to the Internet, their state, how to get an account |
 
 The menu is in groups: Home, Machines and Services; *Access* (Devices, Accounts,
 Access rules, Linked networks); *Safety* (Backups, Recovery, NBDE, Controllers); *More*.
@@ -61,7 +61,7 @@ Settings are changed on the page too: *Settings* in the menu or on a machine's p
 for every machine* on Home for what all of them inherit. They are the fields Kiwi Server
 shows, from one shared list. A change is checked before it is saved; *Apply* then
 brings it to the machine. Kiwi Server does the same on a controller and sends its changes
-here by itself.
+here automatically.
 Under *Defaults*, *Documents for audits* gives drafts of the documents an
 audit asks for, as one zip file: see [Documents for audits](security-reference.md#documents-for-audits).
 
@@ -342,12 +342,12 @@ holds and where the passwords come from:
 Two reports are about the network under the VPN. *Clock set back*: WireGuard
 takes no connection dated before the last one it took, so after a clock is set back the
 other ends of the machine's VPN tunnels may refuse it until the time has caught up; the warning names
-that time and goes by itself ten minutes after it. *Fragmented packets (MTU)*
+that time and clears automatically ten minutes after it. *Fragmented packets (MTU)*
 (a note, for an hour): a tunnel's MTU is larger than its path carries;
 `kiwi-server mtu` measures it ([measuring the MTU](network-reference.md#measuring-the-mtu)).
 
 Every problem a machine reports says what to do about it. A warning that is so on
-purpose (an unencrypted disk on a machine that must start by itself, say) has
+purpose (an unencrypted disk on a machine that must boot unattended, say) has
 *Mute*: from then on it is a note on the machine's page, not a warning,
 and no notification is sent about it. For an unencrypted disk it is also the acceptance
 without which the machine gets none of its secrets ([Encrypted disks](security-reference.md#encrypted-disks)).
@@ -418,7 +418,7 @@ be older than they are, and an app moved since would start again on its old mach
 left there. Home says so in a banner; once you have checked what changed since that network
 backup, **Publish the restored network** lets the machines follow it, as after any change.
 
-The control node makes a network backup by itself once a day (to `backup.hosts`, or to every
+The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up the network now**.
 
 A login ends 30 minutes after you last did something on the page (its own
@@ -449,7 +449,7 @@ browser left open at a computer nobody watches does not stay logged in.
 
 **A network backup is signed** (since 2.170.0). The signature's key comes from the recovery
 key, so the page checks the signature with the recovery key you give and refuses a network
-backup that is not your network's: someone who can replace the file where it is kept cannot
+backup that is not your network's: write access to where the file is kept is not enough to
 put another network in its place. One made before 2.170.0 has no signature; it opens only
 with the tick *Open it without a signature*, so use that only for one you know is yours. A
 network backup with a wrong signature is never opened. After a restore, look at the
@@ -465,7 +465,7 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 |---|---|
 | The password | makes an age key (scrypt, with the salt); that age key is one of the secret store's keys, hybrid for a secret store whose keys are hybrid (classical and post-quantum combined). No hash of it and no key file is stored. |
 | Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. |
-| A restart, a power cut, **Close the secret store now** | closed again: the node does nothing by itself until the next login. |
+| A restart, a power cut, **Close the secret store now** | closed again: the node takes no automatic action until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |
 
 A secret store with classic keys can be rekeyed to hybrid keys (classical and
@@ -481,7 +481,7 @@ changes.
 what changes.
 
 An update or a restart of the control node's container keeps its secret store open; a reboot of
-its machine closes it. Then it opens by itself when the control node's own disk is encrypted:
+its machine closes it. Then it opens automatically when the control node's own disk is encrypted:
 after a login its key stays on that disk (`control/auto.key`), checked to be on an encrypted
 disk each time, and never written to one that is not. **Lock** on the page holds until the next
 login or restart. Otherwise someone logs in once, from the phone (Kiwi asks for the password),
@@ -516,8 +516,8 @@ papaya:
 Both are also settings of the machine on the page and in Kiwi Server (*NBDE*).
 A Tang server that does not answer while the age key is encrypted for the Tang servers is
 left out with a note, as long as enough others answer; the next login tries again.
-`kiwi-server recovery` counts each of them when it says which machines come back by
-themselves after a power cut.
+`kiwi-server recovery` counts each of them when it says which machines come back
+automatically after a power cut.
 A stolen disk alone opens nothing; a thief would also need to reach the Tang server
 on your network, the same trade NBDE makes for your encrypted disks. The control node
 dialog in Kiwi Server offers this as "After a power cut".
@@ -529,8 +529,8 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
 (Devices, *Add smartphone or PC…*), and so has the API (`/api/add`, below).
 
 - **Smartphone.** Its name, its *Group* and *Controller*. A controller may manage the
-  network. Each group says what it may reach, in the words of *Access rules*.
-  *Controller* is ticked by itself for a group that reaches the admin services (the control
+  network. Each group shows its access, in the words of *Access rules*.
+  *Controller* is ticked automatically for a group that reaches the admin services (the control
   page is one of them), and only such a group may have it: a phone in another group could
   not reach the control page over the VPN. When the page cannot read what a group reaches,
   it makes no controller.
@@ -627,7 +627,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/controllers/password` | `{emergency_only: true\|false}`: the network password logs in only while the store is closed or the accounts are down, or it is the daily login again. Audited |
 | `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
-| `POST /api/store/lock` | *Close the secret store now*, as the *Audit log* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. Nothing is checked or done by itself until the next login. `POST /api/store/close` is the same |
+| `POST /api/store/lock` | *Close the secret store now*, as the *Audit log* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
 | `POST /api/control/password` | `{old, new, again}` changes the control page's password as *Change the password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
 | `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}` |
 | `POST /api/sshca` | *Create…* under *SSH CA*: gives `{made, fingerprint}`; each machine takes it at its next apply. 409: there is one already, or the secret store is closed |
@@ -662,7 +662,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/federation` | the linked networks: per name `domain`, `mesh`, `share`, `from`, `exit`, `internet`, and its CA as *Linked networks* offers it: `ca` (the certificate, only when this network's devices may import it), `ca_mark`, `ca_why` (why not, in the page's words) |
 | `POST /api/federation` | `{name: {share, from, exit, internet}}`: what this network opens to a linked one, which of the linked network's addresses this network lets in (its Allowed IPs), whether this network uses it as its exit to the Internet. Gives `{saved: true, apply}`: `apply` the machines whose *Apply* brings the change to them (the master, and the machines something is shared of, when they wait for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]` |
 | `POST /api/federation/invite` | this network's link file, as *Download link file* under *Link a new network* gives it: `{card, qr, until}`. `card` is the text the other network's admin pastes; `qr` is it as a QR code (SVG), empty when it is too long for one, which a link file with the network's CA certificate is (about 2.4 KB); `until` is `null`: a link file holds nothing secret and does not run out. Nothing changes. 409: the network cannot be linked as it is (no master, the secret store closed) |
-| `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply by itself after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
+| `POST /api/federation/accept` | `{card, again}`: the other network's link file taken, as *Link network* takes it, written in the audit log under the controller. Gives the linked network's row as `GET /api/federation` has it (nothing is shared with it yet) with `network` (its name here), `said` (the page's lines about it, in words: no file to edit, no command), `again` and `apply`: the machines whose *Apply* brings the link to them (the master, when it waits for one; start it with `POST /api/jobs` `{action: apply, hosts}`), else `[]`. The control node does not apply automatically after a link. A network linked already gives 409 with `network`; `again: true` takes its link file again, for its new address, link key or CA. 409 too when another linked network has its VPN subnet. 400 gives `{error, wrong: {card}}`: not a link file, or one that is not taken. The certificates a linked network sends back are taken the same way. `signed` is `{file, text}` when the other network has this network's domain: the certificates this network's CA signed for the names your devices give its machines, for the other network's admin to take as a link file; shown once, kept nowhere. Else `null` |
 | `GET /api/modules?check=1` | the module sources (`name`, `url`, `tag`, `commit`, `modules`); with `check`, `news`: each repository's newest version tag |
 | `POST /api/modules` | `{op: add, update or remove, url, name, ref}` gives `{said}`: a module source, as in the Module sources area |
 | `GET /api/accounts` | with the accounts app: `people` (name, display name, admin, XMPP), `invites` (never a code: an invite code is shown once when made), `waiting` (sign-up requests to accept or deny), `jabber`, and `error` when the machine with the accounts app did not answer |
@@ -728,7 +728,7 @@ rotation is under way.
 1. **SSH keys.** Every machine gets a new admin SSH key and a new SSH CA. The old
    SSH key keeps working until the last machine has changed, so a machine that is
    off does not lock you out: power it on and press *Rotate* again. Nothing
-   restarts. A machine that is lost for good: **Skip** on the page, or
+   restarts. A machine that is permanently lost: **Skip** on the page, or
    `--waive NAME`. Something outside the network that you gave the network's SSH
    key by hand (a computer, a NAS) is not reached: put the new
    `secrets/admin_ed25519.pub` into its `authorized_keys` yourself.
@@ -758,7 +758,7 @@ rotation is under way.
    control node switches in the master's maintenance window once every machine,
    desktop and phone Kiwi carries with a tunnel to it has the key (a phone counts
    while Kiwi fetched its config within 30 days): its VPN server starts again
-   with it, and machines and desktops follow by themselves within a few minutes
+   with it, and machines and desktops follow automatically within a few minutes
    (their tunnel to it is gone for about 3 to 4 minutes). **Switch now** does it
    at once. It finishes a day after they all answer through the new key, as the
    CA does. Devices with only a WireGuard app need their new WireGuard config;
@@ -796,15 +796,15 @@ runs the syncing can delete it or put back an older version, not read it.
    **Deny** (`kiwi-server control requests|accept|deny <fleet> [name]`).
 4. On the other computer, **Join as controller…** again: the network opens.
 
-From then on both sync with that folder by themselves, like with a control
+From then on both sync with that folder automatically, as with a control
 node. A folder caught in the middle of syncing is refused, not half taken.
 
 ## Staying in sync
 
-Kiwi Server does it by itself: it fetches when a network is opened and sends after
+Kiwi Server does it automatically: it fetches when a network is opened and sends after
 a save. When two sides changed different things since they last agreed (you
 added a device here, the control node learned an SSH host key there), the changes
-are merged into one version by themselves. Only when both changed the same thing, the
+are merged into one version automatically. Only when both changed the same thing, the
 fleet file say, Kiwi Server asks which one counts.
 
 Before you say which, Kiwi Server shows what differs (*This copy and the other*), and
@@ -902,8 +902,8 @@ them; without it, the ticked ones. The account is always erased.
 Status: to try out. The tests run it against stand-ins of the apps; it has not
 run on a real machine yet. Known gaps:
 
-- Kanidm keeps a deleted account in its recycle bin for a while before it is gone
-  for good.
+- Kanidm keeps a deleted account in its recycle bin for a while before it is
+  deleted permanently.
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
 - *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
@@ -968,7 +968,7 @@ kiwi-server control activity ~/kiwi/fleet.yaml
 
 It holds names and times, no output and no secret. A login also notes the address it came
 from. `privacy: { audit_days: N }` drops the lines older than N days
-([How long logs are kept](security-reference.md#how-long-logs-are-kept)); without it they are kept for good.
+([How long logs are kept](security-reference.md#how-long-logs-are-kept)); without it they are kept indefinitely.
 
 `kiwi-server control watch ~/kiwi/fleet.yaml` prints a line whenever something
 there changes (a status check, a job, the audit log), until the stream ends. Kiwi
@@ -996,8 +996,8 @@ kiwi-server control orders ~/kiwi/fleet.yaml
 
 ## One admin: applies run on the control node
 
-A controller lets the control node apply the machines: Kiwi Server does so by
-itself (*Preferences*, *General*, *Applying*), and in a terminal:
+A controller lets the control node apply the machines: Kiwi Server does so
+automatically (*Preferences*, *General*, *Applying*), and in a terminal:
 
 ```bash
 kiwi-server control run ~/kiwi/fleet.yaml apply papaya lychee
@@ -1020,7 +1020,7 @@ When a newer kiwi-server release is out, **Update network** first updates the co
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the
 update itself then helps the same update. The Audit log shows *Updating the control node
 first*; the page is away for a moment, and the control node that comes back on the newer
-release starts the network's update by itself, in the name of whoever pressed the button. If
+release starts the network's update automatically, in the name of whoever pressed the button. If
 the control node does not restart (the newer release did not arrive), the network's update
 starts ten minutes later on the release it has. The control node asks GitHub for the newest
 release; when GitHub does not answer, the update runs as before.
@@ -1083,7 +1083,7 @@ still to build, is in [design/engine.md](design/engine.md).
 The secrets bundle goes only to a machine whose disk is encrypted, or accepted as it is
 ([Encrypted disks](security-reference.md#encrypted-disks)).
 
-## The machine agent: machines report by themselves
+## Machine agent
 
 Every machine of a network with a control node runs the machine agent, a small background
 service (`kiwi-agent`, a timer; an apply installs it). Once a minute it tells the control node
@@ -1161,7 +1161,7 @@ case: how long it was away, what was found, and what was done.
 
 Every app has a row in one table: whether it can move, whether it has a warm standby (a
 replica of it kept ready on another machine), and how much the network needs it. No app goes
-to another machine by itself: what a machine held when it went silent is on no other one, and
+to another machine automatically: what a machine held when it went silent is on no other one, and
 the machine, back, would hold a second version of the same data. The machine's page
 (*Services*, *Runbook*) and Kiwi Server show the table as one sentence, and each app's row
 below it:
@@ -1199,7 +1199,7 @@ and Kiwi Server say what each case does there.
 
 So far three cases act on the machine itself. `part-down`: a machine with such a line gets a
 small timer from its apply (`kiwi-runbook`, every minute) and restarts a container of that app
-by itself, without the control node, when it has failed, exited with an error or is unhealthy
+automatically, without the control node, when it has failed, exited with an error or is unhealthy
 for `after` minutes, at most `tries` times a day (3 if not set); then it leaves it to a person.
 A container that a person stopped (`kiwi-server service … stop`, the page's Stop) or that
 stopped cleanly (an idle game server) is not down. What it did is in the machine's journal (`journalctl -t kiwi-runbook`) and,
@@ -1213,7 +1213,7 @@ to a person. Old backup snapshots are not: a machine cannot delete its backups
 apps that ran before the reboot into a new image do not run `after` minutes into it (15 if not set), the machine goes
 back to the image before with one more reboot, at most `tries` times for the same image (1 if not set). It takes no OS
 updates for seven days then, and its page says so. An app that was down before the update, that a person stopped or
-that was taken out does not count. A machine whose disk opens with its LUKS password only does not go back by itself: it
+that was taken out does not count. A machine whose disk opens with its LUKS password only does not roll back automatically: it
 would wait for that password after the reboot. Debian and Armbian keep no OS image to go back to: you get a notification there.
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
@@ -1235,7 +1235,7 @@ Cases: `part-down`, `disk-full`, `update-failed`, `cut-off`, `machine-gone`, `ba
 `certificate-due`. `for`: `all`, a machine's name, `role:NAME`, `site:NAME` or `part:NAME`.
 
 A machine whose disk is waiting for unlock at boot counts as present, not as unreachable.
-The control node forwards its Tang server to it by itself, so a rented master with an
+The control node forwards its Tang server to it automatically, so a rented master with an
 encrypted disk comes back after a reboot with nobody there. The Tang server stays at
 home; the control node only carries its connection to the machine's own address.
 `recovery: { unlock: false }` turns that off, and *Unlock disk* on the
@@ -1245,7 +1245,7 @@ when one of the machines that run them is back.
 An app with a warm standby on a second machine (`keep_ready`, see
 [backups.md](backups-reference.md#warm-standby-for-an-app)) stays where it is while its machine is
 unreachable. The replica is for a switchover while its machine runs (`kiwi-server switch`,
-nothing lost); a machine that is lost for good is installed anew and restores its data from
+nothing lost); a machine that is permanently lost is installed anew and restores its data from
 its backups ([recovery.md](recovery.md#a-machine-is-lost-or-was-replaced)).
 
 One check by hand, without doing anything:
@@ -1280,7 +1280,7 @@ that); the request finds it. What is wrong is kept with its time.
 Each machine's own name leads to its own section of the page: `https://lychee.home` shows
 lychee's services, their state, and whether lychee is reachable, with a link to
 the whole network. It shows no admin page and no setting, and it is named Kiwi: `brand_name`
-names the page for the Internet only. Who may open it is set like for any service
+names the page for the Internet only. Access to it is set as for any service
 ([Access rules](network-reference.md#access-rules)); `status_page: false` in the node's
 `control:` block turns it off. Home shows the same to the admins of the network, with the
 machine to open.
@@ -1310,7 +1310,7 @@ Kanidm's own pages, which show the kiwi too:
 **Notifications** go out when something has been wrong for ten minutes, and once more
 when it is OK again: an unreachable machine or service, a problem a
 machine reports (a full disk, a backup that is too old), and what the control
-node did by itself (a master restarted, a disk unlocked, an app switched over to its warm
+node did automatically (a master restarted, a disk unlocked, an app switched over to its warm
 standby). *Defaults* has the fields, under *Notifications*:
 
 ```yaml
@@ -1324,7 +1324,7 @@ defaults:
 ```
 
 One, two or all three; one that fails says why in the audit log and does not stop
-the others. What the control node did by itself, or could not do and leaves to you (an app a
+the others. What the control node did automatically, or could not do and leaves to you (an app a
 person has to switch over, a machine restarted three times today), is notified at once and,
 while it lasts, again after 1, 6 and 24 hours, then once a day. *Send test notification* on
 the settings page tries them (in Kiwi Server: *Defaults*, under
@@ -1386,7 +1386,7 @@ elsewhere stays a link, so that no other server learns who reads the page. To se
 files through a content delivery network (Cloudflare's proxy, say), point a name at the
 master through it and set `website_cdn_hostname: cdn.example.org`: the pages then load their
 images from there, only `/assets/` answers at that name, and each file's address carries the
-pinned commit, so the CDN may keep it for good. The website says that the CDN sees the address
+pinned commit, so the CDN may cache it indefinitely. The website says that the CDN sees the address
 of whoever loads those files. With Cloudflare, its SSL mode *Full* takes the master's
 certificate as it is.
 

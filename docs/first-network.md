@@ -8,11 +8,11 @@ can stop after any of them. The software calls the first place *at home*.
 A *master* is the one machine reachable from the Internet. A *node* is a machine that runs your apps. Every machine
 and every device opens a WireGuard tunnel to the master, and together they are your VPN.
 
-## What you need
+## Requirements
 
 | | For the first network | Good to know |
 |---|---|---|
-| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian-capable | at netcup kiwi-server installs it by itself; anywhere else you upload an ISO file |
+| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian-capable | at netcup kiwi-server installs it automatically; anywhere else you upload an ISO file |
 | A machine on site, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, a network cable | it stays on; everything on its disk is erased |
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
 | A place for backups | any SFTP account (a storage box) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
@@ -102,8 +102,8 @@ On virtual machines with a fast connection it took about 20 minutes:
 
 1. *Logins* (`kiwi-server logins`) lists the address, user name and password of every service.
 2. Open `https://cloud.papaya.home` and log in to Nextcloud. Put a file there.
-3. On *Backups*, press *Back up now* for the machine. Later it happens every night, and once a week a restore is
-   tested by itself.
+3. On *Backups*, press *Back up now* for the machine. Later it happens every night, and once a week an automated
+   restore test runs.
 4. Open *Recovery* (`kiwi-server recovery`). It lists what is still missing. After this guide one gap is left:
    *No network backup has been made yet*. *Back up to a file* writes one; keep it on a USB stick, away from your
    machines.
@@ -168,6 +168,6 @@ A machine at a branch office keeps your backups offsite, and can be the gateway 
 | *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
 | *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
 | A service does not open | is this device on the VPN? *Devices* shows when it was last connected |
-| A machine waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines unlock by themselves then; *NBDE* says which one needs it |
+| A machine waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines then unlock automatically; *NBDE* says which one needs it |
 
 More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.

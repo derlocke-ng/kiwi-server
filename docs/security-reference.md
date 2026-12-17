@@ -11,7 +11,7 @@ Everything, with the commands and settings. The short page for everyday use: [Se
   treat the ISO files the same way.
 - **A role script runs as root** and does what the role says. Read
   `kiwi-server script fleet.yaml <host> --offline` before trusting a role you
-  did not write, the same way you would read an installer.
+  did not write, as with any installer.
 
 ## The secret store
 
@@ -120,7 +120,7 @@ others:
 If the control node does not answer whether it rekeyed (a timeout, or an error
 on its side), your controller keeps its old controller key and its new one, and
 asks the control node again until it says. Keep the new recovery key until
-then. The next sync asks by itself; if this controller's key has a password of
+then. The next sync asks automatically; if this controller's key has a password of
 its own, the next open asks, because only then is the new key at hand. In
 Kiwi Server, **Idle timeout** also shows **Ask the control node again**; in a
 terminal, run `kiwi-server secrets move-pq fleet.yaml` again. Only your
@@ -137,9 +137,9 @@ images described above. Without one it refuses and changes nothing.
 So that a controller left unlocked gives away as little as possible:
 
 - **After a while unused**: 30 minutes after your last command or action in
-  Kiwi Server (what Kiwi Server does by itself does not count).
+  Kiwi Server (Kiwi Server's automatic actions do not count).
 - **With the screen**: when your screen locks, every open secret store closes
-  too, what changed in it saved first. Nothing opens again by itself.
+  too, what changed in it saved first. Nothing reopens automatically.
 - **With a password, if you want one**: the keyring opens with your login,
   so anyone at your unlocked session could open the secret store. With a
   password this controller's controller key opens it only together with that
@@ -222,7 +222,7 @@ the disk until the network adopts it. Then `apply` adds the LUKS password for th
 binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
 no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
-its LUKS password (no Tang server) means the machine no longer reboots by itself for updates:
+its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
 password at the console. A disk that is not encrypted is a Warning on the control page's Home
 (under *Problems*), on the machine's page and in `status`.
@@ -237,8 +237,8 @@ bound to `home` too. `encryption: false` on a machine keeps it plain, by choice.
 
 **The master** is encrypted as well (Debian): its first boot waits for the
 one-time LUKS password of its install media, which `kiwi-server next` gives it over SSH in its
-initramfs. After a reboot the control node gives it its LUKS password the same way, by
-itself.
+initramfs. After a reboot the control node gives it its LUKS password the same way,
+automatically.
 
 **A Debian machine at home** is set up the same way (`debian.encrypt` and SSH
 in its initramfs): `kiwi-server next` gives it the one-time LUKS password at its first
@@ -287,7 +287,7 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   hidden, every disk it unlocks is bound again to the new ones, and the old keys
   go only when the last machine has changed. A machine that is off meanwhile is
   unlocked with the old keys; the same command again takes it (`--waive NAME`
-  skips one that is gone for good). A control node whose secret store the Tang
+  skips one that is permanently lost). A control node whose secret store the Tang
   server opens binds it to the new keys with the next login on its control page.
   `kiwi-server rotate fleet.yaml` lists each Tang server and when its keys were
   last rotated.
@@ -303,7 +303,7 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   machine and can only run the remote unlock; on CoreOS `unlock.ssh_from` also
   says where from.
 - A machine at another site, which reaches no Tang server at boot on its own LAN, asks
-  its master instead, and kiwi-server sets that up by itself (since 2.236.0): the
+  its master instead, and kiwi-server sets that up automatically (since 2.236.0): the
   master gets a Tang port forward, `vpn-server.unlock_relay`, for the Tang server (a port fixed
   by the Tang server's name, 7600 to 7799, forwarded over the VPN to the Tang server's
   machine), and the machine `unlock.via` to the master's public IP address on that port. The
@@ -330,9 +330,9 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   off; `tang.stopped` keeps it so across reboots and applies. **An unlock window**
   (`ring … window`, `unlock.window`, 5 minutes by default) runs it for that many minutes: a
   machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
-  by itself (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
+  automatically (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
   window opened). A stopped Tang server answers nobody, so this also holds for a machine that
-  is off or stolen; a running one answers anyone who reaches it. A machine without a Tang server
+  is off or stolen; a running one answers every client that reaches it. A machine without a Tang server
   of its own has the same switch: there it removes the machine's Clevis binding from its disk, or
   binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
   run while you switch it.
@@ -362,13 +362,13 @@ defaults:
 | Key | What is kept that many days | Not set |
 |---|---|---|
 | `logs_days` | The system journal of each machine. With podman the apps' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public services. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
-| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because it keeps that file about six days by itself. | 91 days, Pi-hole's own default. |
-| `audit_days` | The control node's audit log, which the control page shows under *Audit log*. Older lines are dropped when a new one is written, at most once an hour. | Kept for good. |
+| `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because its own log rotation keeps that file about six days. | 91 days, Pi-hole's own default. |
+| `audit_days` | The control node's audit log, which the control page shows under *Audit log*. Older lines are dropped when a new one is written, at most once an hour. | Kept indefinitely. |
 
 fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
 keeps an address for these days plus three times the address's last ban. An address that comes
 back again and again therefore stays up to three times the longest ban (*Longest ban*, one week
-unless set) plus these days. An address banned for good (a ban of `-1`) stays for good.
+unless set) plus these days. A permanently banned address (a ban of `-1`) stays indefinitely.
 
 `logs_days` and `dns_days` can be set for one machine as well, in its own settings; a
 machine's value replaces the network's. `audit_days` is for the whole network only. When you
@@ -426,8 +426,8 @@ change them on the machine that runs them.
 - **A firewall on every machine** (uCore: firewalld; the others: nftables): only SSH and the ports of the
   machine's apps are open. Where it is ours, new SSH connections from one address are
   limited to 20 a minute ([Machines](machines-reference.md#firewall)).
-- **fail2ban**: the `fail2ban` app (on every master, and by itself on a
-  node whose services strangers reach) bans an address after five failed logins
+- **fail2ban**: the `fail2ban` app (on every master, and automatically on a
+  node with public services) bans an address after five failed logins
   in ten minutes, and drops an address opening more than 20 SSH connections a
   minute. Its rules follow what fail2ban itself, Debian, YunoHost and mailcow
   ship, so that using a service never gets anyone banned:
@@ -564,7 +564,7 @@ kiwi-server compliance ~/kiwi/fleet.yaml --lang de --zip ~/pruefunterlagen.zip
 - **They leave no machine out.** A machine whose apps cannot be worked out from its
   settings stops them, with the reason, so that no document says it holds nothing.
 - **They name the known gaps:** what kiwi-server does not do yet, such as a retention time
-  for its logs, a test of a restore by itself, or an archive that cannot be changed.
+  for its logs, an automated restore test, or an archive that cannot be changed.
 
 ## Vulnerabilities, fixes and the SBOM
 

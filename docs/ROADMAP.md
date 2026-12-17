@@ -16,7 +16,7 @@ The words this page uses are explained in [the glossary](words.md).
   installed from an encrypted disk image that kiwi-server builds (2.303.0); a
   server at netcup installed through its API (`vps`); a master that runs in RAM
   only (`target: coreos-ram`); a waiting machine from the starter stick; a
-  machine at another site that comes onto the VPN by itself and is set up over
+  machine at another site that joins the VPN automatically and is set up over
   it (`install.over_vpn`). A machine at home can be installed again over the
   network: a node of its site gives it its installer at its next network boot
   (netboot, 2.339.0; *Reinstall over the network…* in its ⋮ since 2.340.0).
@@ -54,7 +54,7 @@ The words this page uses are explained in [the glossary](words.md).
   place, and a machine carried off locks itself (the leash). A master at a
   hosting provider is also unlocked by the machine that holds its Tang server
   (an opener). Data disks are encrypted too. The secrets of the network are
-  an encrypted secret store that closes by itself.
+  an encrypted secret store that closes automatically.
 - **Apps from modules** (kiwi-modules, 33 built in): files, photos, documents,
   passwords, git, chat, accounts for all of them (Kanidm, with an account group
   of admins), game servers that stay idle until someone plays, a status page,
@@ -64,10 +64,10 @@ The words this page uses are explained in [the glossary](words.md).
   second machine fetches its data every minute into a replica and has the
   app's containers made, not started (`keep_ready`, `standby`). A switchover
   (`switchover`) runs the app there within a minute, its name included, and
-  the two stay a pair. A person starts it. The control node's switchover by
-  itself, tried on real machines with power cuts (the app ran on its warm
+  the two stay a pair. A person starts it. The control node's automatic
+  switchover, tried on real machines with power cuts (the app ran on its warm
   standby six and a half minutes after the cut), was taken out in 2.294.0: no
-  app with data moves by itself ([design/authority.md](design/authority.md)).
+  app with data moves automatically ([design/authority.md](design/authority.md)).
 - **Looking after itself.** Updates in a maintenance window, a backup every
   night with restic to other machines, network backups, restore, a preview of
   what changes before an update (`plan`) and a name check of whether everything
@@ -554,7 +554,7 @@ UX and ecosystem:
     `ks_firewall_trust_mesh`: on every podman machine with the VPN routed
     through the stack, `br_netfilter` is loaded and `bridge-nf-call-iptables` set
     (persisted) — netavark's own forward chain has `ct state invalid drop`,
-    so Debian without any firewall dropped the reply just the same (seen on
+    so Debian without any firewall dropped the reply too (seen on
     lychee) — and where firewalld runs, the VPN subnet is added to the
     trusted zone, runtime and permanent. Machines with ufw are untouched for
     now. With bridged traffic tracked, the gateway app's `-o bridge
@@ -756,7 +756,7 @@ The six steps agreed with the owner, with the items above folded in.
    kiwi-stack 0.3.0), with a restore drill from papaya to lychee. A
    machine can add to its repository but not delete, so `kiwi-server prune`
    removes old snapshots from a controller (2.25.0). Port ranges came with
-   2.5.0. A rebuilt machine restores every app by itself when its role first
+   2.5.0. A rebuilt machine restores every app automatically when its role first
    runs, since 2.43.0. The game servers are the `games` module since
    2.109.0, with a server open to the Internet through the master since
    2.122.0. Nothing of this step is open.*
@@ -991,7 +991,7 @@ Asked for by the owner in November 2026:
 - **An MTU probe people run themselves** (problem 40): measure a node's or a
   device's real path, then set the network's values from the result instead of
   guessing them. Done in 2.14.0: `kiwi-server mtu`.
-- **Who may write to a public hub's Nostr relay** (answered with the framework,
+- **Write access to a public hub's Nostr relay** (answered with the framework,
   `handoffs/kiwi-modules-relay-members.md` there): authenticate the connection
   with NIP-42, because boards, groups and gift wraps are not signed by the
   person's key; `nostr-relay.members: registered | approved`, `write_pubkeys`
@@ -1024,7 +1024,7 @@ Asked for by the owner in November 2026:
   encrypt its root, so a 2 GiB VPS stays on Debian.
   *Built since: an encrypted machine at another site, unlocked through the
   master (tried with the offsite drill, 2.215.0; the Tang port forward to a
-  Tang server at home is filled in by itself since 2.236.0); several Tang
+  Tang server at home is filled in automatically since 2.236.0); several Tang
   servers for one machine (papaya has three since 19 November); the leash and
   Tang key rotation (2.220.0). Still a gap: `from=` on Debian (Dropbear has no
   such option).*
@@ -1036,9 +1036,9 @@ Asked for by the owner in November 2026:
   app (`keep_ready`, `kiwi-server switch`, 2.267.0, tried on real machines): a person decides,
   and the warm standby has the data it fetched in the last minute (its
   replica), not the last backup. An app's snapshots from another machine's
-  backups are restored with `backups … --restore --from OTHER` (2.266.0). A
-  switchover by itself was built in 2.276.0 and taken out in 2.294.0: no app
-  with data moves by itself.*
+  backups are restored with `backups … --restore --from OTHER` (2.266.0). An
+  automatic switchover was built in 2.276.0 and taken out in 2.294.0: no app
+  with data moves automatically.*
   The plan as it was written: as a backup server it wakes for the night: by its own
   RTC alarm (nobody has to be awake to send anything) and by Wake-on-LAN when
   something wants it sooner, such as `prune`; WOL does not cross the VPN or NAT, so
@@ -1109,7 +1109,7 @@ Asked for by the owner in November 2026:
   without LUKS.
 - **A master without LUKS was the default**, decided 10 November 2026; replaced 17 November
   2026 by encryption by default (docs/design/encryption.md): the control node gives a waiting
-  master its LUKS password by itself, so a reboot no longer needs someone. On a VPS disk
+  master its LUKS password automatically, so a reboot no longer needs someone. On a VPS disk
   encryption protects disk images and old disks only (the hosting provider can read
   RAM), and costs someone at every reboot and the unattended update reboots.
   `debian.encrypt` stays per machine; home nodes keep LUKS and their Tang servers.
@@ -1117,7 +1117,7 @@ Asked for by the owner in November 2026:
   a small system (Alpine's diskless mode, or another) that boots an OS image into RAM; an
   update is a new OS image and a reboot; its update and backup behaviour are settings like
   everyone else's. What follows is why it was parked first. Stateless sounds right
-  for "just a VPN", but the master still needs its WireGuard keys, its peer list and its
+  for a pure VPN, but the master still needs its WireGuard keys, its peer list and its
   certificates at every boot: kept on the hosting provider's storage they need encryption
   again, and handed over at boot they need someone, as an unlock does. A master that is
   disposable instead (one unattended rebuild that restores its identity and certificates from the

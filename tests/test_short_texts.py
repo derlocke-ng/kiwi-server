@@ -203,6 +203,46 @@ class TemplateWordsTest(unittest.TestCase):
 
 
 
+class DocsWordsTest(unittest.TestCase):
+    """The user docs, docs/*.md (not docs/design/): none of the phrasings of BANNED in their text (the owner, 17 Dec 2026:
+    short, direct, industry terms; no narration). Fenced code blocks and inline code are not text; a phrasing that a line
+    break splits still counts."""
+    FENCE = r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$"
+    CODE = r"(`+)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)"
+    maxDiff = None                                                      # (every file and line on failure)
+    # written by a tool from the vendored modules/*/module.yaml: their words are kiwi-modules' and change there
+    GENERATED = {"apps.md": "tools/apps-page.py"}
+
+    @classmethod
+    def text(cls, src):
+        """src with its code blocks and code spans blanked out, each line where it was."""
+        import re
+        blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))             # noqa: E731
+        src = re.sub(cls.FENCE, blank, src, flags=re.S | re.M)
+        return re.sub(cls.CODE, blank, src, flags=re.S)
+
+    def test_no_banned_phrasing_in_the_docs(self):
+        import glob
+        import re
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
+        pages = sorted(glob.glob(os.path.join(here, "*.md")))
+        self.assertTrue(pages)
+        out = []
+        for path in pages:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            tool = self.GENERATED.get(os.path.basename(path))
+            if tool:
+                self.assertIn("<!-- written by %s" % tool, text)
+                continue
+            text = self.text(text)
+            for b in BANNED:
+                for m in re.finditer(b.replace(" ", r"\s+"), text, re.I):
+                    out.append("docs/%s:%d: %s" % (os.path.basename(path), text.count("\n", 0, m.start()) + 1,
+                                                   " ".join(m.group(0).split())))
+        self.assertEqual(sorted(out), [])
+
+
 class CliWordsTest(unittest.TestCase):
     """kiwi-server's help texts (17 Dec, backlog 185): the same tone rules; an option's help 140 characters at most
     (an action's list of what it does may be longer)."""

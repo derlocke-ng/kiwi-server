@@ -4,7 +4,7 @@ Everything, with the commands and settings. The short page for everyday use: [Re
 
 This page is about disaster recovery, the day something is lost: an app's data,
 a machine, the master, a phone, a controller (a computer that manages the
-network), or a whole site. For each case it says what happens by itself and
+network), or a whole site. For each case it lists what happens automatically and
 what you do: in Kiwi Server, on the control page and in a terminal.
 
 Look before anything breaks. The **Recovery** area has a report, *Readiness*,
@@ -42,8 +42,8 @@ the master is kept by the network itself, not by a backup.
 
 ## An app's data is wrong or was deleted
 
-**By itself.** Every machine with the backup app backs up its data every
-night, to its backup servers. Nothing is restored by itself.
+**Automatic.** Every machine with the backup app backs up its data every
+night, to its backup servers. Nothing is restored automatically.
 
 **What you do.** For one file, look in the app itself first: Nextcloud, Immich
 and the others keep their own trash and versions. For a whole app as it
@@ -63,9 +63,9 @@ More in [Backups](backups-reference.md#restoring).
 
 ## A machine is lost or was replaced
 
-**By itself.** Nothing installs it again by itself, and the other machines
+**Automatic.** Nothing reinstalls it, and the other machines
 keep running. Once it is installed anew and set up, a machine with the backup
-app finds itself in its backups and restores its data by itself, then backs up
+app finds itself in its backups and restores its data automatically, then backs up
 as before. A machine without backups starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
@@ -76,7 +76,7 @@ kind: `kiwi-server move fleet.yaml PART DEAD OTHER --gone`
 ([backups.md](backups-reference.md#from-a-lost-machine)). What came after that backup is lost.
 
 A lost backup server (the backup-server app) with an offsite copy gets its repositories back
-from that copy by itself, once it is installed anew and set up, and then restores its own apps
+from that copy automatically, once it is installed anew and set up, and then restores its own apps
 ([backups.md](backups-reference.md#an-offsite-copy)).
 
 **What you do.** Install it anew under the same name: make its install
@@ -122,9 +122,9 @@ password (remote unlock, [Security](security.md)).
 
 ## The master is lost
 
-**By itself.** The machines at home keep running and keep their data. Until
+**Automatic.** The machines at home keep running and keep their data. Until
 the master is back, nothing reaches them from outside, and your devices have
-no VPN. A master that runs in memory gets its role back by itself after a
+no VPN. A master that runs in memory gets its role back automatically after a
 reboot, when a control node or a timer on your controller watches it
 (`kiwi-server watch <fleet> --timer on`). The network keeps a copy of the
 master's VPN state: a master that is set up again knows every device and
@@ -147,7 +147,7 @@ Another master is installed from its install media, as a machine above: at a
 hosting provider, upload them as an ISO file and start the server from it.
 
 A new server with another public IP address: change the master's address in
-its settings first. Your devices and your machines find it again by themselves only
+its settings first. Your devices and your machines reconnect automatically only
 when that address is a name (`vpn-server.wg_host`) that you point to the new
 server: a machine looks every minute where the name points and connects there
 (since 2.335.0; before, a machine's VPN client took no name at all). With an
@@ -168,7 +168,7 @@ like any machine, and apply the master (that applies the standby master too):
         network: { dhcp: false, address: 192.168.2.70/24, gateway: 192.168.2.1 }
 ```
 
-The master's machines move to the standby master by themselves (failover) three
+The master's machines fail over to the standby master automatically three
 minutes after the master is Unreachable, and back when it returns. Devices
 follow when the master's address (`vpn-server.wg_host`) is a name at a dynamic DNS provider and
 the control node may change it: put the provider's update address in
@@ -188,7 +188,7 @@ no Tor.
 
 A device is a phone, tablet or laptop on your VPN by a WireGuard config only.
 
-**By itself.** Nothing. It stays on your VPN until you remove it.
+**Automatic.** Nothing. It stays on your VPN until you remove it.
 
 **What you do.** Remove it. From that moment its WireGuard key no longer
 works, even with its WireGuard config still in Kiwi or the WireGuard app on it.
@@ -206,7 +206,7 @@ says too.
 
 ## A machine was stolen
 
-**By itself.** Its disk stays closed. It opens only with its Tang servers, which
+**Automatic.** Its disk stays closed. It opens only with its Tang servers, which
 answer at home and, through the master, only the address the machine last
 connected from. Away from your network it waits for its LUKS password.
 
@@ -231,7 +231,7 @@ are not rotated yet (see below).
 
 ## A controller was lost or stolen
 
-**By itself.** Nothing. It can still open the secret store, and it knows what
+**Automatic.** Nothing. It can still open the secret store, and it knows what
 it saw.
 
 **What you do.** Remove it, so it can no longer open the secret store or get
@@ -268,7 +268,7 @@ What is rotated and what is not yet:
 
 ## The controller or control node with the network data is lost
 
-**By itself.** The machines keep running and keep backing up their data;
+**Automatic.** The machines keep running and keep backing up their data;
 nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
 
@@ -302,7 +302,7 @@ Then, on the new machine's page:
    stay switched off from then on.
 3. If it was stolen: rotate the SSH keys and the service secrets, as in the case above.
 
-The control node makes a network backup by itself every day, so the newest is at
+The control node makes a network backup automatically every day, so the newest is at
 most a day old.
 
 - On a new machine: its first page, **Restore network…**
@@ -324,7 +324,7 @@ page, or
 
 This is the case of new hardware, and maybe a new Internet connection.
 
-**By itself.** Nothing at home runs any more. A rented master keeps running.
+**Automatic.** Nothing at home runs any more. A rented master keeps running.
 Backups and network backups kept on machines in that home are gone with them;
 the ones kept elsewhere are not.
 
@@ -337,7 +337,7 @@ the ones kept elsewhere are not.
 3. The master, if it was lost too.
 4. The backup servers, and the machines whose Tang servers unlock other disks.
 5. The other machines, one after the other. Each one whose backups are left
-   restores its data by itself.
+   restores its data automatically.
 
 The report lists the machines in this order, each with its commands. A
 network restored on a new controller does not know which machines were set

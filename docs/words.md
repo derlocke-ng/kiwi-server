@@ -19,7 +19,7 @@ the docs write them as the code has them.
 | machine | a server of the network: a master or a node | |
 | master | the only machine reachable from the Internet, the hub of the VPN; usually a rented server | |
 | standby master | a second master that takes over when the master is gone | [PostgreSQL standby](https://www.postgresql.org/docs/current/warm-standby.html) |
-| node | a machine behind a master, at home, at a friend's or in an office | |
+| node | a machine behind a master, at home, in an office or a data centre | |
 | gateway node | a node with the preset Gateway: DNS and routing for its LAN | |
 | control node | the node that runs `kiwi-server serve` and holds the network data | |
 | control page | the web interface the control node serves | |
@@ -59,7 +59,7 @@ the docs write them as the code has them.
 | service | one web address of an app: what a person opens | [Homepage services](https://gethomepage.dev/configs/services/) |
 | web address | the address of a service, such as `cloud.papaya.home`; its setting is Host name | [RFC 1123](https://www.rfc-editor.org/rfc/rfc1123) |
 | App naming | how the web addresses of a machine's apps are formed | |
-| Exposure | who can reach a service: VPN, Internet, Tor | |
+| Exposure | a service's reachability: VPN, Internet, Tor | |
 | admin page | a program's own admin interface, such as Nextcloud's | |
 | admin service | a service for admins only: Pi-hole, wg-easy, the control page, Portainer | |
 | container | one container of an app | [podman](https://docs.podman.io/en/latest/markdown/podman-container.1.html) |
@@ -81,7 +81,7 @@ the docs write them as the code has them.
 | VPN peer | the entry of a machine, desktop or device on the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | VPN address | an IP address on the VPN | |
 | VPN subnet | an address block on the VPN: a master's, a group's, a linked network's | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) |
-| Group | a block of VPN addresses with what it may reach | |
+| Group | a block of VPN addresses with its access rules | |
 | LAN group | a subnet or VLAN at a site with its own access | IEEE 802.1Q |
 | Access rules | what each group may reach | |
 | Every app | an access rule: every service, but no admin services | |
@@ -93,7 +93,7 @@ the docs write them as the code has them.
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
 | latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
-| Auto-connect | Kiwi turning the phone's VPN on by itself away from a site | |
+| Auto-connect | Kiwi turning the phone's VPN on automatically away from a site | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
 | VPN server | the master's WireGuard server (wg-easy) | [wg-easy](https://github.com/wg-easy/wg-easy) |
@@ -103,7 +103,7 @@ the docs write them as the code has them.
 | link file | the file two networks exchange to link | |
 | Allowed IPs | the source addresses a linked network may use | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | onion service | a service reachable only over Tor | [Tor onion services](https://community.torproject.org/onion-services/) |
-| client authorization | who may find a private onion service (authorized client, client authorization key) | [Tor client auth](https://community.torproject.org/onion-services/advanced/client-auth/) |
+| client authorization | access control for a private onion service (authorized client, client authorization key) | [Tor client auth](https://community.torproject.org/onion-services/advanced/client-auth/) |
 | Tor SOCKS proxy | the `tor` app: Tor for the VPN | [tor(1)](https://manpages.debian.org/stable/tor/tor.1.en.html) |
 | TLS passthrough | a master passing a TLS connection on by its name (SNI) without reading it | [nginx ssl_preread](https://nginx.org/en/docs/stream/ngx_stream_ssl_preread_module.html) |
 | endpoint | where a service listens: VPN, Internet, Tor | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |

@@ -10,25 +10,25 @@ For a computer whose person looks after it themselves, choose **Desktop** instea
 
 1. **Accounts.** A machine of yours runs the app *Accounts*: [Accounts for people](accounts.md). Without it nobody can log in.
 2. **Single sign-on.** On **Accounts**, press **Enable single sign-on** at Nextcloud and the others, so people need one password for all.
-3. **Who may log in.** At a person's account, turn on **Desktop login**. With **Admin** they may also use `sudo` on the managed desktops.
+3. **Login rights.** At a person's account, turn on **Desktop login**. With **Admin** they may also use `sudo` on the managed desktops.
 
 ## Install it
 
 The computer's disk is erased.
 
 1. On the [control page](control.md), press **+**, choose **PC or laptop**, then **Managed desktop**. Give it a name and a group. The group
-   decides what it reaches: [Who may open what](network.md#who-may-open-what).
+   sets its access: [Access control](network.md#access-control).
 2. Open its **Settings**. Choose the operating system, the keyboard layout, and **Network-managed LUKS password**. At *Disk*, tick a Tang
-   server at the computer's site: the disk then unlocks by itself at every start. Will it start at a person's home, with no machine of yours
+   server at the computer's site: the disk then unlocks automatically at every start. Will it start at a person's home, with no machine of yours
    near it? Then switch on **Install over VPN**. Its install media then carry a one-time VPN key, so keep the stick safe until it is used:
    until then the key reaches what the desktop's group reaches.
 3. Press **Make install media…** on its page, then **Download**, and write the file to a USB stick.
 4. Start the computer from the stick. It installs without a question and switches itself off.
-5. Take the stick out and switch the computer on. It joins the network by itself, within two weeks after the media were made.
+5. Take the stick out and switch the computer on. It joins the network automatically, within two weeks after the media were made.
 
 *Phoenix Desktop* is made for this: it has everything for the logins and the disk in its image. Bluefin and Silverblue restart once to add it.
 
-## What its people can do
+## User rights
 
 | | |
 |---|---|

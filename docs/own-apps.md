@@ -4,7 +4,7 @@ You can run apps on your machines that are not in [the list](apps.md). Somebody 
 write one: a folder with two files.
 
 A module is a recipe. It says which container image the app uses, under which name people open it, and what the nightly
-backup keeps. Everything around it comes by itself: the name in your network's DNS, the certificate, the VPN, updates
+backup keeps. Everything around it is automatic: the name in your network's DNS, the certificate, the VPN, updates
 and the backup.
 
 ## An app from somebody else
@@ -132,4 +132,4 @@ Then choose the app for a machine, apply, and put your pages into `kn-intranet/p
 ### 6. Change it later
 
 Raise the `version:` in `module.yaml` and the number in the file `VERSION`, and push. On GitHub the new number becomes a
-tag by itself. Your network takes it when you press **Update** under **Module sources**.
+tag automatically. Your network takes it when you press **Update** under **Module sources**.

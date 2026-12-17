@@ -57,7 +57,7 @@ later.
 
 ## A server at netcup
 
-kiwi-server installs the master there by itself. `init` and Kiwi Server offer to log in and list your servers: you pick
+kiwi-server installs the master there automatically. `init` and Kiwi Server offer to log in and list your servers: you pick
 one. The server is erased. In a terminal:
 
 ```bash

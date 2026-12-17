@@ -39,8 +39,8 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-APPS = ("cloud", "immich", "paperless")  # asked on each machine that runs the app
-LATER = ("git", "xmpp", "vault")        # their own data: the next steps
+APPS = ("cloud", "immich", "paperless", "git")    # asked on each machine that runs the app
+LATER = ("xmpp", "vault")               # their own data: the next steps
 # Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
 # own code, then the size of each folder of theirs that the files tar takes
 CLOUD = "nextcloud-aio-nextcloud"
@@ -64,7 +64,10 @@ echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_S
 """
 
 
-WHAT = {"paperless": "their details (user.json), each document's record with its tags, notes, custom fields and text "
+WHAT = {"git": "their details (user.json) and their repositories with their wikis, and those of the organisations they own "
+                "alone, as Forgejo keeps them (repositories.tar). Their issues and comments in other people's repositories are "
+                "not in it: Forgejo keeps them in its database",
+        "paperless": "their details (user.json), each document's record with its tags, notes, custom fields and text "
                       "(documents.jsonl), and the documents as they came and as archived (documents.tar)",
         "immich": "their details (user.json), each photo's and video's record with its EXIF data (assets.jsonl), their "
                    "albums, people, faces, tags, shared links and partners (*.json), and the originals with their sidecar files "
@@ -400,6 +403,76 @@ def paperless_part(m, name, run, reach, ssh, room):
     return {"found": True, "files": files, "what": "their details, %s (%s)" % (erasemod._plural(n, "document"), erasemod._size(total))}
 
 
+# Forgejo: the user erase finds; their repositories (and their organisations' that they own alone) as Forgejo keeps them, bare,
+# from its repository root, never another owner's folder
+FORGEJO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}\Z")
+# (into Forgejo's repository root, from its app.ini where the image says it is; then each owner's folder, its name as Forgejo keeps it: lower case)
+FORGEJO_ROOT = ('root=$(sed -n "/^\\[repository\\]/,/^\\[/s/^ROOT *= *//p" "${GITEA_APP_INI:-/etc/gitea/app.ini}" '
+                '2>/dev/null | head -1); '
+                'cd "${root:-/var/lib/gitea/git/repositories}" || exit 1; '
+                'set -- $(for o in "$@"; do o=$(printf "%s" "$o" | tr "[:upper:]" "[:lower:]"); [ -d "$o" ] && echo "$o"; done); ')
+
+
+def _forgejo_owners(user, orgs):
+    owners = [user] + list(orgs)
+    if not all(FORGEJO_NAME.match(x or "") for x in owners):
+        raise KiwiError("not a Forgejo user: %r" % owners)
+    return owners
+
+
+def forgejo_size_script(m, user, orgs):
+    """The size of the folder of each owner (them, their organisations) in kilobytes: KIWI-DIR OWNER KB, then KIWI-END."""
+    owners = _forgejo_owners(user, orgs)
+    return erasemod._head(m, "-") + (
+        'up "$p-git" || { echo KIWI-DOWN; exit 0; }\n'
+        '$rt exec "$p-git" sh -c %s kiwi %s || exit 1\necho KIWI-END\n'
+        % (shlex.quote(FORGEJO_ROOT + 'for d in "$@"; do echo "KIWI-DIR $d $(du -sk "$d" | cut -f1)"; done'),
+           " ".join(shlex.quote(o) for o in owners)))
+
+
+def forgejo_files_script(m, user, orgs):
+    """Their owners' folders of bare repositories as one tar on stdout, and nothing else on it."""
+    owners = _forgejo_owners(user, orgs)
+    return erasemod._head(m, "-") + (
+        'up "$p-git" || { echo "Forgejo does not run there" >&2; exit 1; }\n'
+        '$rt exec "$p-git" sh -c %s kiwi %s\n'
+        % (shlex.quote(FORGEJO_ROOT + '[ $# -gt 0 ] || exit 0; tar -cf - "$@"'), " ".join(shlex.quote(o) for o in owners)))
+
+
+def forgejo_part(m, name, run, reach, ssh, room):
+    """What Forgejo keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    tgt = reach(m["host"], ssh)
+    out = run(tgt, erasemod.find_script("git", m, name), timeout=240).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Forgejo does not run there")
+    if "KIWI-END" not in lines:
+        raise KiwiError("Forgejo did not answer")
+    row = next((x.split()[1:] for x in lines if x.startswith("KIWI-USER ")), None)
+    if not row:
+        return {"found": False, "files": [], "what": ""}
+    user, mail = (row + [""])[:2]
+    orgs = sorted({x.split()[1] for x in lines if x.startswith("KIWI-ORG ") and len(x.split()) == 2})
+    said = run(tgt, forgejo_size_script(m, user, orgs), timeout=600).decode(errors="replace").splitlines()
+    if "KIWI-DOWN" in said or "KIWI-END" not in said:
+        raise KiwiError("Forgejo did not say what it keeps")
+    sizes = {}
+    for x in said:
+        parts = x.split()
+        if len(parts) == 3 and parts[0] == "KIWI-DIR" and parts[2].isdigit():
+            sizes[parts[1]] = int(parts[2]) * 1024
+    total = sum(sizes.values())
+    if total and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their repositories where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    files = [("user.json", _json({"username": user, "email": mail, "organisations_owned_alone": orgs}))]
+    if total:
+        script = forgejo_files_script(m, user, orgs)
+        files.append(("repositories.tar", lambda fh: remote.run_into(tgt, script, fh)))
+    return {"found": True, "files": files, "what": "their details and their repositories (%s)%s" % (
+        erasemod._size(total), ", with those of %s" % ", ".join(orgs) if orgs else "")}
+
+
 def _json(data):
     return (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
 
@@ -523,6 +596,8 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                     row.update(immich_part(m, name, run, reach, ssh, room))
                 elif part == "paperless":
                     row.update(paperless_part(m, name, run, reach, ssh, room))
+                elif part == "git":
+                    row.update(forgejo_part(m, name, run, reach, ssh, room))
                 else:
                     out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
                     row.update(read_part(part, out, name))

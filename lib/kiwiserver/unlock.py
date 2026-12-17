@@ -1470,9 +1470,28 @@ def _initramfs_ssh_argv(host, address, options=(), command=()):
     counts. Before the first apply nothing can have vouched for the host key, and what goes
     over that session is a key that dies at that apply."""
     strict = "accept-new" if luks.at_first_boot(host) else "yes"
+    opts = list(options or ["-p", str(ssh_port(host))])
+    port = opts[opts.index("-p") + 1] if "-p" in opts[:-1] else str(ssh_port(host))
     return (["ssh", "-o", "UserKnownHostsFile=%s" % _known_hosts(host), "-o", "StrictHostKeyChecking=%s" % strict,
-             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
-            + list(options or ["-p", str(ssh_port(host))]) + ["root@%s" % address] + list(command))
+             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + _alias(host, address, port) + remote.ssh_opts(identities=False)
+            + opts + ["root@%s" % address] + list(command))
+
+
+def _alias(host, address, port):
+    """An address of its own given (`unlock --address`: a machine behind another site's NAT, reached through a jump host):
+    its boot key is on record under its name, so ssh checks it there. Before, it was "not on record" (nashi, 17 Dec 2026)."""
+    own = remote.addresses(host)
+    if address in own:
+        return []
+    try:
+        known = {line.split(" ", 1)[0] for line in util.read_text(_known_hosts(host)).splitlines() if line.strip()}
+    except OSError:
+        return []
+    for name in own:
+        tag = name if str(port) == "22" else "[%s]:%s" % (name, port)
+        if any(tag in entry.split(",") for entry in known):
+            return ["-o", "HostKeyAlias=%s" % tag]
+    return []
 
 
 def waiting_at(host, runner=subprocess.run):

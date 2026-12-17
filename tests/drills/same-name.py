@@ -10,24 +10,31 @@ and it could fetch the new one's secrets.
     PASS lines: the old one reports before; removed; added again; no report of the old one is taken for WAIT seconds; the new one
     is not counted as set up, and its install media are made.
 
+A machine at another site loses its way to the control node with its place on the VPN, so there "no report taken" is weak. The
+run of 17 Dec 2026 gave the old machine the control node's LAN address for its name and sent one report: the web server's log had
+POST /api/report 403 with 47 bytes, the size of "the signature is not this machine's" (an unknown name gets 27).
+
 Afterwards: tests/drills/machine-over-vpn.py FLEET down takes the new entry and the old VM away."""
 import argparse
 import os
-import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.environ.get("KIWI_SERVER_LIB", "/var/home/user/kiwi-dev/wt-join/lib"))
-from kiwiserver import controlsync  # noqa: E402
+from kiwiserver import cli, config, controlsync, remote  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
 ap.add_argument("--name", default="nashi")
 ap.add_argument("--ssh", default="core@192.168.2.71", help="the control node's machine, for a look at its reports folder")
 ap.add_argument("--wait", type=int, default=180)
+ap.add_argument("--target", default="debian", choices=["debian", "coreos", "ucore"], help="the new one's system")
+ap.add_argument("--removed", action="store_true", help="NAME is removed already and its machine still runs: from the add on")
 a = ap.parse_args()
 fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
 fails = 0
+_f = config.Fleet.load(os.path.expanduser(a.fleet))
+remote.configure(_f.resolve_path("secrets/known_hosts"), cli.fleet_identities(_f))      # the network's own keys
 
 
 def check(ok, what):
@@ -62,7 +69,7 @@ def report_age():
     """Seconds since the control node took a report of NAME, or None when it has none (its reports folder, over SSH)."""
     cmd = ("sudo podman exec kn-control sh -c 'f=$(ls -d /run/kiwi/kiwi-control-*/reports 2>/dev/null | head -1)/%s.txt; "
            "[ -f $f ] && echo $(( $(date +%%s) - $(stat -c %%Y $f) )) || echo none'" % a.name)
-    out = subprocess.run(["ssh", "-o", "BatchMode=yes", a.ssh, cmd], capture_output=True, text=True, timeout=60).stdout.strip()
+    out = remote.run(a.ssh, cmd).decode().strip()
     return None if out in ("none", "") else int(out)
 
 
@@ -70,17 +77,20 @@ def machine():
     return next((h for h in api("GET", "/api/machines")[1].get("hosts") or [] if h["name"] == a.name), {})
 
 
-before = machine()
-age = report_age()
-if not check(before.get("phase") == "applied" and age is not None and age < 120,
-             "%s is set up and reports (last report %ss ago)" % (a.name, age)):
-    sys.exit(1)
-state, said = job({"action": "remove", "hosts": [a.name]})
-check(state == "ok", "removed; its machine keeps running")
+if not a.removed:
+    before = machine()
+    age = report_age()
+    if not check(before.get("phase") == "applied" and age is not None and age < 120,
+                 "%s is set up and reports (last report %ss ago)" % (a.name, age)):
+        sys.exit(1)
+    state, said = job({"action": "remove", "hosts": [a.name]})
+    check(state == "ok", "removed; its machine keeps running")
 s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["reverse-proxy", "paste"],
-                                           "name": a.name, "target": before.get("target") or "debian", "address": ""})
-check(s == 200, "a new %s added at once: %s" % (a.name, got.get("error") or "ok"))
-s, _got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {"install.over_vpn": "yes", "disk": "/dev/vda"}})
+                                           "name": a.name, "target": "debian" if a.target == "debian" else "ucore", "address": ""})
+if not check(s == 200, "a new %s added at once: %s" % (a.name, got.get("error") or "ok")):
+    sys.exit(1)
+s, _got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {"install.over_vpn": "yes", "disk": "/dev/vda",
+                                                                                   "target": a.target}})
 end, taken = time.time() + a.wait, None
 while time.time() < end:
     age = report_age()

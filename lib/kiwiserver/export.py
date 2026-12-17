@@ -39,8 +39,8 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-APPS = ("cloud", "immich")              # asked on each machine that runs the app
-LATER = ("paperless", "git", "xmpp", "vault")    # their own data: the next steps
+APPS = ("cloud", "immich", "paperless")  # asked on each machine that runs the app
+LATER = ("git", "xmpp", "vault")        # their own data: the next steps
 # Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
 # own code, then the size of each folder of theirs that the files tar takes
 CLOUD = "nextcloud-aio-nextcloud"
@@ -64,7 +64,9 @@ echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_S
 """
 
 
-WHAT = {"immich": "their details (user.json), each photo's and video's record with its EXIF data (assets.jsonl), their "
+WHAT = {"paperless": "their details (user.json), each document's record with its tags, notes, custom fields and text "
+                      "(documents.jsonl), and the documents as they came and as archived (documents.tar)",
+        "immich": "their details (user.json), each photo's and video's record with its EXIF data (assets.jsonl), their "
                    "albums, people, faces, tags, shared links and partners (*.json), and the originals with their sidecar files "
                    "(photos.tar)",
         "cloud": "their details (user.json), each calendar (calendar-1.ics, ...) and address book (contacts-1.vcf, ...), "
@@ -314,6 +316,90 @@ def immich_part(m, name, run, reach, ssh, room):
         erasemod._plural(n, "photo"), "" if n == 1 else "s", erasemod._size(size), erasemod._plural(albums, "album"))}
 
 
+# Paperless: Django set up directly (manage.py shell prints a line of its own, which would land in a streamed file); the user
+# by the id erase found; their documents with what Paperless keeps about each, never a password
+PAPERLESS_SETUP = ("import json, os, sys\nsys.path.insert(0, '/usr/src/paperless/src')\n"
+                   "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'paperless.settings')\nimport django\ndjango.setup()\n"
+                   "from django.contrib.auth.models import User\nfrom documents.models import Document\n"
+                   "u = User.objects.get(id=int(os.environ['KIWI_UID']))\n"
+                   "docs = getattr(Document, 'global_objects', Document.objects).filter(owner=u).order_by('id')\n")
+PAPERLESS_USER = PAPERLESS_SETUP + (
+    "total = 0\nfor d in docs:\n    for p in (d.source_path, d.archive_path if d.has_archive_version else None):\n"
+    "        try:\n            total += os.path.getsize(p) if p else 0\n        except OSError:\n            pass\n"
+    "print('KIWI-USER ' + json.dumps({'username': u.username, 'email': u.email, 'first_name': u.first_name, 'last_name': u.last_name,"
+    " 'date_joined': str(u.date_joined), 'last_login': str(u.last_login) if u.last_login else None,"
+    " 'groups': sorted(g.name for g in u.groups.all())}))\nprint('KIWI-SIZE %d %d' % (docs.count(), total))\n")
+PAPERLESS_DOCS = PAPERLESS_SETUP + (
+    "def s(x):\n    return str(x) if x is not None else None\n"
+    "for d in docs.select_related('correspondent', 'document_type', 'storage_path').prefetch_related('tags'):\n"
+    "    notes = [{'note': n.note, 'created': s(n.created)} for n in d.notes.all()] if hasattr(d, 'notes') else []\n"
+    "    fields = [{'field': c.field.name, 'value': s(c.value)} for c in d.custom_fields.all()] if hasattr(d, 'custom_fields') else []\n"
+    "    print(json.dumps({'id': d.id, 'title': d.title, 'created': s(d.created), 'added': s(d.added), 'modified': s(d.modified),"
+    " 'correspondent': d.correspondent.name if d.correspondent else None, 'document_type': d.document_type.name if d.document_type"
+    " else None, 'tags': sorted(t.name for t in d.tags.all()), 'archive_serial_number': d.archive_serial_number,"
+    " 'original_filename': d.original_filename, 'mime_type': d.mime_type, 'notes': notes, 'custom_fields': fields,"
+    " 'deleted_at': s(getattr(d, 'deleted_at', None)), 'files': [os.path.relpath(p, '/usr/src/paperless') for p in"
+    " (d.source_path, d.archive_path if d.has_archive_version else None) if p], 'content': d.content}, ensure_ascii=False))\n")
+PAPERLESS_PATHS = PAPERLESS_SETUP + (
+    "for d in docs:\n    print(d.source_path)\n    if d.has_archive_version:\n        print(d.archive_path)\n")
+PAPERLESS_STOP = 'echo "Paperless does not run there" >&2; exit 1'
+
+
+def _paperless(m, uid, code, down="echo KIWI-DOWN; exit 0"):
+    """A script that runs `code` in Paperless's container with the user's id as KIWI_UID."""
+    if not re.match(r"^[0-9]{1,12}\Z", str(uid)):
+        raise KiwiError("not a Paperless user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-paperless" || { %s; }\n'
+        '$rt exec -e KIWI_UID=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 -c %s\n'
+        % (down, shlex.quote(str(uid)), shlex.quote(code)))
+
+
+def paperless_files_script(m, uid):
+    """Their documents as they came and as archived, one tar on stdout (the list first, its end checked)."""
+    if not re.match(r"^[0-9]{1,12}\Z", str(uid)):
+        raise KiwiError("not a Paperless user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-paperless" || { %s; }\n'
+        'paths=$($rt exec -e KIWI_UID=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 -c %s) || exit 1\n'
+        'printf \'%%s\\n\' "$paths" | $rt exec -i --user paperless "$p-paperless" tar -cf - --ignore-failed-read '
+        '--verbatim-files-from -T -\n' % (PAPERLESS_STOP, shlex.quote(str(uid)), shlex.quote(PAPERLESS_PATHS)))
+
+
+def paperless_part(m, name, run, reach, ssh, room):
+    """What Paperless keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, erasemod.find_script("paperless", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Paperless does not run there")
+    got = erasemod._payload(first)
+    if got is None:
+        raise KiwiError("Paperless did not answer")
+    if got.get("several"):
+        raise KiwiError("%d Paperless users fit %s: settle that in Paperless first" % (got["several"], name))
+    if not got:
+        return {"found": False, "files": [], "what": ""}
+    uid = int(got["id"])
+    out = run(tgt, _paperless(m, uid, PAPERLESS_USER), timeout=600).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Paperless does not run there")
+    user = next((x[len("KIWI-USER "):] for x in lines if x.startswith("KIWI-USER ")), None)
+    size = next((x.split()[1:] for x in lines if x.startswith("KIWI-SIZE ")), None)
+    if user is None or not size or len(size) != 2 or not all(v.isdigit() for v in size):
+        raise KiwiError("Paperless did not say what it keeps")
+    n, total = int(size[0]), int(size[1])
+    if n and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their documents where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    docs, tar = _paperless(m, uid, PAPERLESS_DOCS, down=PAPERLESS_STOP), paperless_files_script(m, uid)
+    files = [("user.json", _json(json.loads(user)))]
+    if n:
+        files += [("documents.jsonl", lambda fh: remote.run_into(tgt, docs, fh)),
+                  ("documents.tar", lambda fh: remote.run_into(tgt, tar, fh))]
+    return {"found": True, "files": files, "what": "their details, %s (%s)" % (erasemod._plural(n, "document"), erasemod._size(total))}
+
+
 def _json(data):
     return (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
 
@@ -435,6 +521,8 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                     row.update(cloud_part(m, name, run, reach, ssh, room))
                 elif part == "immich":
                     row.update(immich_part(m, name, run, reach, ssh, room))
+                elif part == "paperless":
+                    row.update(paperless_part(m, name, run, reach, ssh, room))
                 else:
                     out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
                     row.update(read_part(part, out, name))

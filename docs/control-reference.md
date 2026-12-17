@@ -906,8 +906,8 @@ run on a real machine yet. Known gaps:
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
 - *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
-  a terminal (see below). For Paperless and the others, each app's own download
-  is the way for now.
+  a terminal (see below). For Forgejo, XMPP and the passwords app, each app's own
+  download is the way for now.
 
 ## Download a person's data
 
@@ -921,7 +921,7 @@ This writes one zip file, encrypted with AES-256, and prints its password once.
 The password is not kept anywhere, so hand it to the person apart from the file.
 It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
 into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
-for each app (`accounts`, `signup`, `cloud`, `immich`, `audit`) and a `README.txt`. The README says
+for each app (`accounts`, `signup`, `cloud`, `immich`, `paperless`, `audit`) and a `README.txt`. The README says
 whose data it is, which machine each folder came from, and what is not in the file
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
@@ -935,16 +935,19 @@ versions and the trash as one `files.tar`. From Immich come their details, a
 record of each photo and video with its EXIF data (`assets.jsonl`), their albums,
 people, faces, tags, shared links and partners, and the originals with their
 sidecar files as one `photos.tar`. Immich's previews and thumbnails are not in
-it; they are made again from the originals. These tars are inside the encrypted
+it; they are made again from the originals. From Paperless come their details, a
+record of each document with its tags, notes, custom fields and text
+(`documents.jsonl`), and the documents as they came and as archived as one
+`documents.tar`. These tars are inside the encrypted
 file, so the names of their files are encrypted too. Before it takes the files,
 it checks that the disk where the file goes has room for them. On the control
-node the file goes into `control/exports/`. The data of Paperless and the other
-apps is not in it yet. The audit log
+node the file goes into `control/exports/`. The data of Forgejo, XMPP and the
+passwords app is not in it yet. The audit log
 notes who made the file and for which account, never its content.
 
-Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud
-and Immich parts ran once each against a real Nextcloud (AIO) and Immich (v3) on a
-test network.
+Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,
+Immich and Paperless parts ran once each against a real Nextcloud (AIO), Immich (v3)
+and Paperless (3.6) on a test network.
 
 ## What the control node did
 

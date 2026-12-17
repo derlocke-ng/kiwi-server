@@ -119,12 +119,12 @@ settings:
     group: Advanced
     label: Image
     help: "BTCPay Server's own image, pinned by version: its four images belong together, as the project's own set-up pins them."
-    default: docker.io/btcpayserver/btcpayserver:2.4.7
+    default: docker.io/btcpayserver/btcpayserver:2.5.0
   - key: nbxplorer_image
     group: Advanced
     label: Image of NBXplorer
     help: "Watches the chain for BTCPay Server's addresses."
-    default: docker.io/nicolasdorier/nbxplorer:2.6.23
+    default: docker.io/nicolasdorier/nbxplorer:2.6.27
   - key: bitcoin_image
     group: Advanced
     label: Image of Bitcoin Core

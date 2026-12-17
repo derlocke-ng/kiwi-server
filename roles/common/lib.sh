@@ -1831,6 +1831,9 @@ ks_time_sync_at_boot() {
     systemctl reset-failed "$wait" 2>/dev/null || true
 }
 
+# public time servers with NTS: Germany's national metrology institute (PTB) and Sweden's internet exchange (Netnod)
+KS_NTS_SERVERS=(ptbtime1.ptb.de ptbtime2.ptb.de nts.netnod.se)
+
 ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (its site's, else the master's)
     # The network's own Pi-hole answers time questions (the dns module); the public pool stays behind
     # it. timesyncd takes its fallbacks only when no server is named, so the pool is named after ours.
@@ -1845,6 +1848,11 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
         systemctl cat "$unit" >/dev/null 2>&1 || unit=chrony.service
         if [[ ${#servers[@]} -gt 0 ]]; then
             lines=$(printf '%s\n' "$begin (the network's time servers first, the pool below stays)"; printf 'server %s iburst prefer\n' "${servers[@]}"; printf '%s\n' "$end")
+        else
+            # none of the network's above it (a master, a machine that serves the time itself): the network's time
+            # comes from here, so from servers that prove who they are (NTS). chrony prefers them; where their port
+            # (4460/tcp) is closed, the pool below keeps the clock as before
+            lines=$(printf '%s\n' "$begin (time servers that prove who they are first, NTS; the pool below stays)"; printf 'server %s iburst nts\n' "${KS_NTS_SERVERS[@]}"; printf '%s\n' "$end")
         fi
         old=$(sed -n "/^$begin/,/^$end/p" "$f")
         if [[ $old != "$lines" ]]; then
@@ -1876,6 +1884,8 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
     if [[ -n $changed ]]; then
         if [[ ${#servers[@]} -gt 0 ]]; then
             ks_say "time: asks ${servers[*]} first ($changed), the public pool behind it"
+        elif [[ $changed == chrony ]]; then
+            ks_say "time: asks ${KS_NTS_SERVERS[*]} first, which prove who they are (NTS), the public pool behind it"
         else
             ks_say "time: the public pool only ($changed)"
         fi

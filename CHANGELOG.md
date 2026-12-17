@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.389.1 — the right LUKS password at once
+
+- **The page shows the right LUKS password right after New LUKS password**: a desktop's machine agent (28) works out which password its disk takes before its first report. With 2.389.0 a freshly updated agent said nothing of it in that report, and the page showed the new password while the disk still took the old one (found on a managed desktop on the test network).
+
 ## 2.389.0 — a desktop's own LUKS password
 
 - **A desktop gets its own LUKS password**: a desktop added under the name of a removed one no longer gets that one's password (it came from the name alone). **New LUKS password…** is in a desktop's ⋮ too (`kiwi-server rotate NETWORK luks DESKTOP`): its machine agent (27) adds the new one with the one its disk has, checks it and takes the old one off; the Clevis binding stays. Until its next report its page shows the password that still opens it.

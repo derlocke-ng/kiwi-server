@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.386.0 — an update no longer waits at a disk the control node opens
+
+- **An update no longer waits at a disk the control node opens.** *Update network* restarts a machine for its system update when the control node opens its disk by itself (its LUKS password over SSH, or a Tang server forwarded to it). The control node's watch, which opens it, waited for the update's lock, and the update waited for the machine: kiwi2's second master sat at its LUKS prompt for 11 minutes on 17 Dec. The watch no longer waits for a job: such a machine gets *Unlock disk* beside the update, once per restart.
+
 ## 2.385.0 — Debian time servers with NTS, newer Forgejo and registry
 
 - **Debian time servers with NTS** (kiwi-stack 0.9.73): a Debian or Armbian master, or a machine that serves the time itself, gets chrony in place of systemd-timesyncd, so it asks PTB and Netnod with NTS as Fedora CoreOS and uCore do. Machines that ask the network's time servers keep what they have.

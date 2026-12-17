@@ -4,7 +4,7 @@ module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
   summary: "Opens the apps by name, with https"
-  version: 1.5.1
+  version: 1.5.2
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
@@ -211,7 +211,7 @@ settings:
   - key: acme_image
     group: Advanced
     help: "The container image of certbot, which fetches the Let's Encrypt certificates of public names, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
-    default: docker.io/certbot/certbot:v5.11.0
+    default: docker.io/certbot/certbot:v5.12.0
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is the official nginx on Alpine: the same nginx in about a third of the room (a master in RAM keeps its images in memory); docker.io/library/nginx:1 is the Debian one."

@@ -49,13 +49,17 @@ Take these answers for the first network. Everything else has an answer that wor
 | Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
 | Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
-| Apps | the preset's are ticked. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
+| Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
 | Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups-reference.md#an-offsite-copy) |
 
 A *gateway* answers for names on the local network, blocks ads and leads the devices there into the VPN. Nothing uses it
 until you tell your router so, at the end of this guide.
+
+**Your admin account** in the Accounts app is named after your user on this computer (*More settings* changes it).
+Once that machine is set up, Controllers → Admins shows it with **Set password**; from then on you log in to the control
+page with it and its second factor. The network password stays for emergencies.
 
 At the end the **recovery key** is shown once. Write it down. It is the only way back when every device that manages
 the network is lost.

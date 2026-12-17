@@ -3739,8 +3739,49 @@ class Control:
             return {"state": "down", "why": str(e).splitlines()[-1][:80], "emergency_only": self.password_emergency()}
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
+        first = self.first_admin()
+        for p in admins:            # (first-run's admin: its password link until its first login)
+            if first and p["name"] == first["name"]:
+                p["link"] = first["link"]
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
                 "emergency_only": self.password_emergency(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or ""}
+
+    def first_admin(self):
+        """First-run's admin account and its password link ({name, link}), kept until its first login or a day."""
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, "first-admin.json")))
+        except (OSError, ValueError):
+            return None
+        return got if got.get("link") and float(got.get("until") or 0) > self.clock() else None
+
+    def first_admin_tick(self):
+        """First-run's admin account (backlog 187): once the Accounts app is set up, the account is made, put in admins,
+        the control page's account login connected, and its password link kept for Controllers → Admins."""
+        pending = os.path.join(self.fleet_dir, "secrets", "accounts", "first-admin")
+        if self.locked() or not os.path.isfile(pending):
+            return
+        hosts = (self.fleet_info() or {}).get("hosts") or []
+        if not any("accounts" in (h.get("modules") or []) and h.get("phase") == "applied" for h in hosts):
+            return
+        name = util.read_text(pending).strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+            os.remove(pending)
+            return
+        try:
+            made = self.accounts("create", name, user="control") or {}
+        except KiwiError as e:
+            if "exist" not in str(e).lower():
+                raise
+            made = self.accounts("link", name, user="control") or {}
+        self.accounts("member", "admins", name, "on", user="control")
+        me = os.environ.get("KIWI_CONTROL_HOST") or ""
+        if me and not self.admin_client():
+            self.accounts("connect", me, "control-page", user="control")
+        if made.get("link"):
+            util.write_text(os.path.join(self.dir, "first-admin.json"),
+                            json.dumps({"name": name, "link": made["link"], "until": self.clock() + 86400}) + "\n", 0o600)
+        os.remove(pending)
+        self.audit("control", "first admin account", name=name)
 
     def last_logins(self, lines=5000):
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
@@ -3787,6 +3828,9 @@ class Control:
             return None
         who = "account:" + person
         self.audit(who, "login", address=address)
+        first = self.first_admin()
+        if first and first["name"] == person:           # its password is set: the link goes
+            os.remove(os.path.join(self.dir, "first-admin.json"))
         return self._token(who, int(self.clock()))
 
     def play_ca(self):
@@ -6851,6 +6895,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # first-run's admin account, once the Accounts app is set up
+                    self.first_admin_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the first admin account: %s" % e)
                 try:                            # the one-time VPN key of install media that nobody used
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

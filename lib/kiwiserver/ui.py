@@ -2756,6 +2756,7 @@ def admins_group(a):
             when = "last login %s" % p["last"] if p.get("last") else "no login yet"
             rows.append(row(p["name"], " · ".join(x for x in (p.get("display") if p.get("display") != p["name"] else "", when) if x),
                             mark=("admin", p["name"]), gap=True,
+                            buttons=[button("Set password", p["link"], "suggested")] if p.get("link") else [],
                             menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
                                    "ask": ["Remove %s from admins?" % p["name"], "The account stays.", "Remove"]}]))
         if st == "on" and not a.get("people"):

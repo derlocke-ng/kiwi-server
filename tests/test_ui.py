@@ -933,7 +933,7 @@ class PlacesTest(unittest.TestCase):
             move = next(p for p in backups if p["kind"] == "form")
             self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
         fresh = dict(m, new=True, sites={}, logins=[], facts={})
-        self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services to show")
+        self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services")
 
     def test_a_desktop_as_kiwi_server(self):
         """A desktop's page from one definition (the page's /desktops/NAME and Kiwi Server's): its hero, its ⋮ with

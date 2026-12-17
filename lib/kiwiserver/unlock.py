@@ -1611,6 +1611,14 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     addresses = [address] if address else remote.addresses(host)
     sshport = port or ssh_port(host)
     deadline, last = clock() + timeout, ""
+    # on the control node, for a machine at another site: its boot system has no VPN, so nothing at this site reaches it
+    # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026)
+    fleet = getattr(host, "fleet", None)
+    me = (fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") if fleet is not None and not address
+          and not os.environ.get("KIWI_SSH_JUMP") else None)
+    elsewhere = me is not None and me.name != host.name and _site(me) != _site(host)
+    if elsewhere:
+        deadline = min(deadline, clock() + 30)
     while clock() < deadline:
         for a in addresses:
             if not remote._answers(a, sshport):
@@ -1637,6 +1645,9 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
         sleep(3)
+    if elsewhere:
+        raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
+                              "its site, via a Tang server, or at its console." % (host.name, _site(host)))
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
 
 

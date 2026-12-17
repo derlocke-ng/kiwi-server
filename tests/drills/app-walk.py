@@ -753,7 +753,7 @@ def script(win):
                     ["build", FLEET, node])
     yield from settled(400)
     d = win.get_visible_dialog()
-    if d is None or "build tools" not in (d.get_heading() if hasattr(d, "get_heading") else ""):
+    if d is None or "build tools" not in (d.get_heading() if hasattr(d, "get_heading") else "").lower():
         raise RuntimeError("install media failed for lack of the tools: no offer to build them (%r)" % d)
     close_dialogs(win)
     yield 300

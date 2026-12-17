@@ -894,7 +894,7 @@ class Form:
             switches[ring] = sw
             exp.add_row(sw)
         if not switches:
-            exp.add_row(Adw.ActionRow(title="No machine runs a Tang server yet (the tang app)", use_markup=False))
+            exp.add_row(Adw.ActionRow(title="No Tang server", use_markup=False))
         return exp
 
     def ring_picker(self, row):
@@ -904,7 +904,7 @@ class Form:
         rings = self.known_rings()
         chosen = set(row.get_text().split())
         if not rings:
-            box.append(Gtk.Label(label="No machine runs a Tang server yet (the tang app)", css_classes=["dim-label"]))
+            box.append(Gtk.Label(label="No Tang server", css_classes=["dim-label"]))
         for ring, machine in rings.items():
             check = Gtk.CheckButton(label="%s  (on %s)" % (ring, machine), active=ring in chosen)
 
@@ -1035,7 +1035,7 @@ class Form:
         page = Adw.PreferencesPage()
         grp = Adw.PreferencesGroup()
         name_row = Adw.EntryRow(title="Name", text=name or "")
-        subnet = Adw.EntryRow(title="VPN subnet (a /24 of the VPN)", text=str(g.get("subnet", "")))
+        subnet = Adw.EntryRow(title="VPN subnet (/24)", text=str(g.get("subnet", "")))
         reach = Adw.EntryRow(title="May reach", text=" ".join(g.get("reach", ["all"])))
         reach.add_suffix(help_button("all, nodes (every node), names of the network's machines, addresses or subnets, "
                                      "separated by spaces. Empty: only the server (its DNS)."))
@@ -1730,7 +1730,7 @@ class DisksDialog(Adw.Dialog):
             row = long_row(r.get("NAME", "?"), what + ((" · at " + at) if at else ""))
             line = r.get("mounts")
             if line and line.split()[0] not in set_up:
-                b = Gtk.Button(label="Use it as a data disk", valign=Gtk.Align.CENTER)
+                b = Gtk.Button(label="Data disk", valign=Gtk.Align.CENTER)
                 b.connect("clicked", lambda _b, ln=line: (self.use(ln), self.close(),
                                                           self.win.toast("%s: in Data disks; Apply mounts it" % ln, "ok")))
                 row.add_suffix(b)
@@ -1749,7 +1749,7 @@ class SnapshotsDialog(Adw.Dialog):
         super().__init__(title="Snapshots of %s" % host, content_width=620, content_height=640)
         self.win, self.host = win, host
         self.page = Adw.PreferencesPage()
-        self.status = Adw.StatusPage(title="Asking the backup servers…", child=Adw.Spinner())
+        self.status = Adw.StatusPage(title="Loading backups…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
         self.stack.add_named(self.page, "list")
@@ -2001,7 +2001,7 @@ class UnlockDialog(Area):
         super().__init__(title="NBDE", content_width=620, content_height=640)
         self.win = win
         self.page = Adw.PreferencesPage()
-        self.status = Adw.StatusPage(title="Looking at the network…", child=Adw.Spinner())
+        self.status = Adw.StatusPage(title="Loading…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
         self.stack.add_named(self.page, "list")
@@ -2108,7 +2108,7 @@ class RecoveryDialog(Area):
         # what the machines said at the last look: how old each one's backup is
         self.looked = {"hosts": list(win.live.values()), "time": win.checked} if win.live else None
         self.page = Adw.PreferencesPage()
-        self.status = Adw.StatusPage(title="Looking at the network…", child=Adw.Spinner())
+        self.status = Adw.StatusPage(title="Loading…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
         self.stack.add_named(self.status, "wait")
         self.stack.add_named(self.page, "list")
@@ -2242,7 +2242,7 @@ class RebuildDialog(Adw.Dialog):
                 ("it reboots by itself." if on_done == "reboot" else
                  "it powers itself off: take the install media out and power it on again."))))
             if st.get("address") == "dhcp" and role != "master":
-                self.address = Adw.EntryRow(title="IP address (your router's page lists it)")
+                self.address = Adw.EntryRow(title="IP address")
                 g.add(self.address)
             row = long_row("3. Set it up", "When it is on again.")
             row.add_suffix(self.button("Set it up", self.setup))
@@ -2434,10 +2434,10 @@ class FederationDialog(Area):
         link.connect("activated", lambda *_: self.link())
         intro.add(link)
         # a network of another operator, whose fleet file is not here: cards, as on the page (federate --invite/--accept)
-        card = Adw.ButtonRow(title="This network's link file…", start_icon_name="document-save-symbolic")
+        card = Adw.ButtonRow(title="Link file…", start_icon_name="document-save-symbolic")
         card.connect("activated", lambda *_: self.write_card())
         intro.add(card)
-        take = Adw.ButtonRow(title="Another network's link file…", start_icon_name="document-open-symbolic")
+        take = Adw.ButtonRow(title="Their link file…", start_icon_name="document-open-symbolic")
         take.connect("activated", lambda *_: self.take_card())
         intro.add(take)
         page.add(intro)
@@ -2447,7 +2447,7 @@ class FederationDialog(Area):
             g = Adw.PreferencesGroup(title=name)
             g.set_header_suffix(info_button("%s at %s, %s, its names .%s" % (
                 name, p.get("endpoint", "?"), p.get("mesh", "?"), p.get("domain", "?"))))
-            share = Adw.EntryRow(title="Shared here (ticked under Access rules)", text=" ".join(p.get("share") or []))
+            share = Adw.EntryRow(title="Shared here", text=" ".join(p.get("share") or []))
             frm = Adw.EntryRow(title="Allowed IPs", text=" ".join(p.get("from") or []))
             g.add(share)
             g.add(frm)
@@ -2457,7 +2457,7 @@ class FederationDialog(Area):
             let = Adw.SwitchRow(title="Allow as exit", active=bool(p.get("internet")),
                                 subtitle="%s's devices reach the Internet through your master. To the Internet only." % name)
             ex = p.get("exit")
-            only = Adw.EntryRow(title="Only these VPN groups (empty: every device)",
+            only = Adw.EntryRow(title="VPN groups (empty: all)",
                                 text=" ".join(ex) if isinstance(ex, list) else "")
             only.set_tooltip_text("Like family phones: only their devices use %s as exit, the others your own master" % name)
             g.add(out)
@@ -2794,7 +2794,7 @@ class AccessDialog(Area):
                                                                       "Devices, Add smartphone or PC.")
         self.new = Adw.EntryRow(title="Name, like family")
         more.add(self.new)
-        self.new_lan = Adw.EntryRow(title="LAN group: its subnet, like 192.168.20.0/24 (empty: a VPN group)")
+        self.new_lan = Adw.EntryRow(title="LAN subnet (optional)")
         more.add(self.new_lan)
         if data:
             page.add(more)
@@ -2990,7 +2990,7 @@ class SourcesDialog(Area):
         self.load()
 
     def load(self, check=False, said="", bad=False):
-        self.set_child(Adw.StatusPage(title="Looking at the module sources…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
+        self.set_child(Adw.StatusPage(title="Loading sources…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
         path = self.win.doc.path
 
         def work():
@@ -3089,7 +3089,7 @@ class SourcesDialog(Area):
             g.add(Gtk.Label(label=said, wrap=True, xalign=0, css_classes=["error" if bad else "success"]))
             page.add(g)
         if got is None:
-            tb.set_content(Adw.StatusPage(title="The module sources could not be read", description=why,
+            tb.set_content(Adw.StatusPage(title="Sources unreadable", description=why,
                                           icon_name="dialog-information-symbolic"))
             self.set_child(tb)
             return False
@@ -3127,8 +3127,8 @@ class SourcesDialog(Area):
                                  "machines that use them: add only sources you trust. Then a machine takes them as apps in its "
                                  "settings (Add or remove…), like the built-in ones.")
         url = Adw.EntryRow(title="Repository URL (https://…)")
-        name = Adw.EntryRow(title="Name (empty: from the URL)")
-        ref = Adw.EntryRow(title="Version (empty: its newest version tag)")
+        name = Adw.EntryRow(title="Name (optional)")
+        ref = Adw.EntryRow(title="Version (empty: latest)")
         for r in (url, name, ref):
             g.add(r)
         add = Gtk.Button(label="Add it", css_classes=["suggested-action", "pill"], halign=Gtk.Align.START, margin_top=10)
@@ -3220,7 +3220,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
         page.add(g)
         g = Adw.PreferencesGroup(title="Applying", description="Where the machines are applied when this network has a "
                                  "control node this controller belongs to.")
-        on_node = Adw.SwitchRow(title="On the control node", active=bool(gui_conf().get("apply_on_node", True)),
+        on_node = Adw.SwitchRow(title="Control node", active=bool(gui_conf().get("apply_on_node", True)),
                                 subtitle="This controller's network data goes there first, the job runs there and its log shows here. Off: "
                                          "this controller applies them itself.")
         on_node.connect("notify::active", lambda r, _p: gui_conf_set(apply_on_node=r.get_active()))
@@ -3267,7 +3267,7 @@ class DiffDialog(Adw.Dialog):
         self.load()
 
     def load(self):
-        self.set_child(Adw.StatusPage(title="Comparing the network data…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
+        self.set_child(Adw.StatusPage(title="Comparing…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
         path = self.win.doc.path
 
         def work():
@@ -3283,13 +3283,13 @@ class DiffDialog(Adw.Dialog):
         tb = Adw.ToolbarView()
         tb.add_top_bar(Adw.HeaderBar())
         if got is None:
-            tb.set_content(Adw.StatusPage(title="The network data could not be compared", description=why,
+            tb.set_content(Adw.StatusPage(title="Compare failed", description=why,
                                           icon_name="dialog-information-symbolic"))
             self.set_child(tb)
             return False
         page = Adw.PreferencesPage()
         if not got:
-            tb.set_content(Adw.StatusPage(title="Both sides have the same network data", icon_name="object-select-symbolic",
+            tb.set_content(Adw.StatusPage(title="Identical", icon_name="object-select-symbolic",
                                           description="Nothing to decide."))
             self.set_child(tb)
             return False
@@ -3329,7 +3329,7 @@ class DiffDialog(Adw.Dialog):
                                                   "the names that differ are shown, never a value.")
         page.add(legend)
         if both:
-            g = Adw.PreferencesGroup(title="For the files marked red, which side counts?",
+            g = Adw.PreferencesGroup(title="Conflicts: keep which?",
                                      description="Only those files: every other change of both sides is kept.")
             box = Gtk.Box(spacing=10, halign=Gtk.Align.START)
             for label, how, style in (("This controller's", "here", "suggested-action"), ("The other one's", "there", "")):
@@ -3386,7 +3386,7 @@ class ActivityDialog(Area):
         return not self.host or self.host in (x.get("hosts") or [])
 
     def load(self):
-        self.set_child(Adw.StatusPage(title="Asking the control node…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
+        self.set_child(Adw.StatusPage(title="Loading…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
         path = self.win.doc.path
 
         def work():
@@ -3760,7 +3760,7 @@ class AccountsDialog(Area):
                 row.add_suffix(gone)
                 g.add(row)
             # Delete takes the account only: what someone deleted before keeps in the parts, found by the name
-            before = Adw.EntryRow(title="Erase someone deleted before: their account's name")
+            before = Adw.EntryRow(title="Deleted account name")
             before.set_show_apply_button(True)
             before.add_suffix(help_button("Delete takes the account only: their files, documents and photos stay in the apps. "
                                        "This finds them by the account's name.", DOCS + "docs/control-reference.md#erase-a-person-everywhere"))
@@ -3855,7 +3855,7 @@ class EraseDialog(Adw.Dialog):
         except (ValueError, IndexError):
             got = None
         if got is None:
-            self.tb.set_content(Adw.StatusPage(title="The apps could not be asked", description=(
+            self.tb.set_content(Adw.StatusPage(title="Apps unreachable", description=(
                 (err.strip().splitlines() or ["no answer"])[-1].replace("error: ", ""))))
             return
         rows = sorted(got.get("parts") or [], key=lambda r: r.get("found") is False)
@@ -3952,11 +3952,11 @@ class LockDialog(Adw.Dialog):
         self.idle.set_selected(values.index(str(auto.get("idle"))) if str(auto.get("idle")) in values else 1)
         self.idle.connect("notify::selected", lambda *_: self.set_auto(["--idle", values[self.idle.get_selected()]]))
         g.add(self.idle)
-        self.screen = Adw.SwitchRow(title="When the screen locks", active=bool(auto.get("screen", True)))
+        self.screen = Adw.SwitchRow(title="On screen lock", active=bool(auto.get("screen", True)))
         self.screen.connect("notify::active", lambda *_: self.set_auto(["--screen", "on" if self.screen.get_active() else "off"]))
         g.add(self.screen)
         page.add(g)
-        p = Adw.PreferencesGroup(title="A password for the controller key",
+        p = Adw.PreferencesGroup(title="Key password",
                                  description="The keyring opens with your login, so anyone at your unlocked controller could "
                                              "open the secret store. With a password it opens only together with it, "
                                              "asked once each time it opens. Forgotten: the recovery key still opens it.")
@@ -3977,7 +3977,7 @@ class LockDialog(Adw.Dialog):
                                  description="It was shown once, when the secret store was made, and opens it when "
                                              "this controller is gone. Lost, or seen by someone: make a new one. The old one "
                                              "then opens only the network backups made before.")
-        renew = Adw.ButtonRow(title="A new recovery key…")
+        renew = Adw.ButtonRow(title="New recovery key…")
         renew.connect("activated", lambda *_: self.new_recovery())
         r.add(renew)
         page.add(r)
@@ -3988,7 +3988,7 @@ class LockDialog(Adw.Dialog):
         if st.get("move_pending"):
             k.add(plain_row("A rekey to hybrid waits for the control node's answer",
                             "This controller keeps its old controller key and its new one until the control node says"))
-            again = Adw.ButtonRow(title="Ask the control node again")
+            again = Adw.ButtonRow(title="Retry")
             again.connect("activated", lambda *_: self.settle_move())
             k.add(again)
         elif st.get("store") and not combined:
@@ -4015,7 +4015,7 @@ class LockDialog(Adw.Dialog):
     def add_old_row(self, where):
         if self.old_row is None:
             self.old_where = []
-            self.old_row = Adw.ButtonRow(title="Delete the secret store from before the rekey…")
+            self.old_row = Adw.ButtonRow(title="Delete old store…")
             self.old_row.connect("activated", lambda *_: self.delete_old())
             self.keys_group.add(self.old_row)
         self.old_where += [w for w in where if w not in self.old_where]
@@ -4025,7 +4025,7 @@ class LockDialog(Adw.Dialog):
         path = self.win.doc.path
 
         def go(password=None):
-            self.win.toast("Asking the control node…")
+            self.win.toast("Loading…")
 
             def work():
                 rc, out, err = run_cli(self.win.cli, ["secrets", "move-pq", path] + (["--password-stdin"] if password is not None else []),
@@ -4034,7 +4034,7 @@ class LockDialog(Adw.Dialog):
             threading.Thread(target=work, daemon=True).start()
         if not (self.win.store or {}).get("password"):
             return go()
-        dlg = Adw.AlertDialog(heading="Password of this controller's key", body="This controller's key opens only together with its password.")
+        dlg = Adw.AlertDialog(heading="Key password", body="This controller's key opens only together with its password.")
         entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
         dlg.set_extra_child(entry)
         dlg.add_response("cancel", "Cancel")
@@ -4123,7 +4123,7 @@ class LockDialog(Adw.Dialog):
         threading.Thread(target=made, daemon=True).start()
 
     def confirm_move(self, plan, key):
-        dlg = Adw.AlertDialog(heading="Your new recovery key",
+        dlg = Adw.AlertDialog(heading="New recovery key",
                               body="Write it down or put it in a password manager now. Nothing changes until you type its "
                                    "last 8 characters below and press Rekey.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -4135,7 +4135,7 @@ class LockDialog(Adw.Dialog):
         if plan.get("control_password"):
             asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="The control node's password"))
         if plan.get("key_password"):
-            asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Password of this controller's key"))
+            asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Key password"))
         for e in asked:
             box.append(e)
         dlg.set_extra_child(box)
@@ -4164,7 +4164,7 @@ class LockDialog(Adw.Dialog):
         dlg.present(self)
 
     def delete_old(self):
-        dlg = Adw.AlertDialog(heading="Delete the secret store from before the rekey?",
+        dlg = Adw.AlertDialog(heading="Delete old store?",
                               body="It is the secret store as it was, with its classic keys, kept on %s: the old recovery key and "
                                    "the controllers of then open it." % " and on ".join(self.old_where or ["this controller"]))
         dlg.add_response("cancel", "Keep it")
@@ -4196,7 +4196,7 @@ class LockDialog(Adw.Dialog):
         threading.Thread(target=made, daemon=True).start()
 
     def show_new(self, key):
-        dlg = Adw.AlertDialog(heading="Your new recovery key",
+        dlg = Adw.AlertDialog(heading="New recovery key",
                               body="Write it down or put it in a password manager now. It replaces the old one only once "
                                    "you have typed its last 8 characters below.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -4235,7 +4235,7 @@ class LockDialog(Adw.Dialog):
         threading.Thread(target=work, daemon=True).start()
 
     def password(self, change=False, off=False):
-        dlg = Adw.AlertDialog(heading="Remove the password" if off else "A password for the controller key",
+        dlg = Adw.AlertDialog(heading="Remove the password" if off else "Key password",
                               body="Its current password first." if off else
                               "8 characters or more. Asked once each time the secret store opens.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -5347,9 +5347,9 @@ class AddMachineDialog(Adw.Dialog):
             return False
         return True
 
-    def address_rows(self, g, title="Static IP address (empty: from DHCP)"):
+    def address_rows(self, g, title="Static IP (empty: DHCP)"):
         addr = Adw.EntryRow(title=title)
-        router = Adw.EntryRow(title="Default gateway (with a static IP address)", visible=not self.router_known())
+        router = Adw.EntryRow(title="Gateway", visible=not self.router_known())
         g.add(addr)
         g.add(router)
 
@@ -5361,7 +5361,7 @@ class AddMachineDialog(Adw.Dialog):
     # ---- the forms, one per way ----
     def stick_form(self, w):
         g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr, code = Adw.EntryRow(title="IP address (on its screen)"), Adw.EntryRow(title="Setup code (on its screen)")
+        addr, code = Adw.EntryRow(title="IP address"), Adw.EntryRow(title="Setup code")
         name = Adw.EntryRow(title="Name", text=self.free_name("node"))
         router = Adw.EntryRow(title="Default gateway", visible=not self.router_known())
         for r in (addr, code, name, router):
@@ -5381,7 +5381,7 @@ class AddMachineDialog(Adw.Dialog):
 
     def home_form(self, w, board=False):
         g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        which = Adw.EntryRow(title="Board (its name at dl.armbian.com, like odroidm1)") if board else None
+        which = Adw.EntryRow(title="Board (e.g. odroidm1)") if board else None
         if which:
             g.add(which)
         more = self.address_rows(g)
@@ -5393,7 +5393,7 @@ class AddMachineDialog(Adw.Dialog):
             g.add(system)
         plain = None
         if board:           # the image made here is not encrypted: no secret goes to it unless that is accepted
-            plain = Adw.SwitchRow(title="SD card not encrypted, and I accept that",
+            plain = Adw.SwitchRow(title="Accept unencrypted SD",
                                   subtitle="Its passwords and keys rest on an SD card that whoever takes it can read. "
                                            "Without this, the board gets none of them and is not set up.")
             g.add(plain)
@@ -5418,16 +5418,16 @@ class AddMachineDialog(Adw.Dialog):
 
     def debian_form(self, w):
         g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr = Adw.EntryRow(title="IP address (kept as its static IP address)")
+        addr = Adw.EntryRow(title="Static IP")
         login = Adw.EntryRow(title="User name", text="root")
-        pw = Adw.PasswordEntryRow(title="Password (used once, kept nowhere)")
+        pw = Adw.PasswordEntryRow(title="Password (once)")
         name = Adw.EntryRow(title="Name", text=self.free_name("node"))
         # its router: the one of the network it is in now (a machine elsewhere has another than the network's)
         raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
         known = next((str(h["network"]["gateway"]) for h in raw.values() if isinstance(h, dict)
                       and isinstance(h.get("network"), dict) and h["network"].get("gateway")), "")
-        router = Adw.EntryRow(title="Default gateway (of the LAN it is in now)", text=known)
-        plain = Adw.SwitchRow(title="Disk not encrypted, and I accept that",
+        router = Adw.EntryRow(title="Gateway", text=known)
+        plain = Adw.SwitchRow(title="Accept unencrypted disk",
                               subtitle="Its passwords and keys then rest on a disk that whoever takes it can read. Without "
                                        "this, a machine whose disk is not encrypted gets none of them and is not adopted.")
         for r in (addr, login, pw, name, router, plain):
@@ -5467,7 +5467,7 @@ class AddMachineDialog(Adw.Dialog):
 
     def standby_form(self, w):
         g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr = Adw.EntryRow(title="Public IP address (as your hosting provider shows it)")
+        addr = Adw.EntryRow(title="Public IP")
         name = Adw.EntryRow(title="Name", text="%s-b" % self.master if self.master else "")
         g.add(addr)
         g.add(name)
@@ -5482,7 +5482,7 @@ class AddMachineDialog(Adw.Dialog):
         g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
         name = Adw.EntryRow(title="Name", text="router")
         addr = Adw.EntryRow(title="IP address, like 192.168.1.1")
-        pw = Adw.PasswordEntryRow(title="Root password (used once, kept nowhere)")
+        pw = Adw.PasswordEntryRow(title="Root password")
         full = Adw.SwitchRow(title="Full tunnel", subtitle="Off: split tunnel, only the network goes through the VPN")
         for r in (name, addr, pw, full):
             g.add(r)
@@ -5504,11 +5504,11 @@ class AddMachineDialog(Adw.Dialog):
         doc = self.win.doc
         g = Adw.PreferencesGroup(title=addflow.ASK["what"], description=w["text"])
         picked = {"id": ""}
-        addr = Adw.EntryRow(title="Public IP address (as your hosting provider shows it)")
+        addr = Adw.EntryRow(title="Public IP")
         token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-netcup-%d.token" % os.getpid())
         if w["key"] == "netcup":            # as the first run and the page do: sign in, then the account's servers
-            pick = Adw.ActionRow(title="Your server at netcup", subtitle="Not chosen yet", use_markup=False)
-            go = Gtk.Button(label="Log in and pick it…", valign=Gtk.Align.CENTER)
+            pick = Adw.ActionRow(title="netcup server", subtitle="Not chosen yet", use_markup=False)
+            go = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
             pick.add_suffix(go)
             g.add(pick)
 
@@ -5606,7 +5606,7 @@ class SetupWizard(Adw.Dialog):
         super().__init__(title="A new network", content_width=660, content_height=700)
         self.win, self.path, self.closed, self.pages = win, path, False, []
         self.connect("closed", lambda *_: setattr(self, "closed", True))
-        tv = Adw.ToolbarView(content=Adw.StatusPage(title="Looking at this computer…", child=Adw.Spinner()))
+        tv = Adw.ToolbarView(content=Adw.StatusPage(title="Checking…", child=Adw.Spinner()))
         tv.add_top_bar(Adw.HeaderBar())
         self.set_child(tv)
 
@@ -5737,7 +5737,7 @@ class SetupWizard(Adw.Dialog):
         list. The address then stands in the address row; the login becomes the network's.
         Which hoster is another question's answer (q["lookup"]); netcup is the first."""
         row = Adw.ActionRow(use_markup=False, title=q["label"], subtitle="Not chosen. You can also type the address below.")
-        btn = Gtk.Button(label="Log in and pick it…", valign=Gtk.Align.CENTER)
+        btn = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
         row.add_suffix(btn)
         picked = {"id": "", "token": ""}
 
@@ -5949,11 +5949,11 @@ class SetupWizard(Adw.Dialog):
         details = Gtk.Expander(label="Details" if ok else "What went wrong", expanded=not ok)
         details.set_child(Gtk.ScrolledWindow(child=tv, vexpand=True, min_content_height=220))
         box.append(details)
-        b = Gtk.Button(label="Go to the first step" if ok else "Back", css_classes=["suggested-action", "pill"],
+        b = Gtk.Button(label="First step" if ok else "Back", css_classes=["suggested-action", "pill"],
                        halign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: (self.close(), ok and self.win.open_path(self.path)))
         if key:     # the key is shown this once: the way on asks whether it was kept, as the terminal and Protect do
-            kept = Gtk.CheckButton(label="I have written the recovery key down", halign=Gtk.Align.CENTER)
+            kept = Gtk.CheckButton(label="Key written down", halign=Gtk.Align.CENTER)
             kept.connect("toggled", lambda c: b.set_sensitive(c.get_active()))
             b.set_sensitive(False)
             box.append(kept)
@@ -5994,7 +5994,7 @@ class RecoveryKeyDialog(Adw.Dialog):
         copy = Gtk.Button(label="Copy the key", halign=Gtk.Align.START)
         copy.connect("clicked", lambda b: (Gdk.Display.get_default().get_clipboard().set(key), b.set_label("Copied")))
         box.append(copy)
-        done = Gtk.Button(label="I have written it down", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
+        done = Gtk.Button(label="Written down", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
         done.connect("clicked", lambda *_: (self.set_can_close(True), self.close()))
         box.append(done)
         self.set_child(box)
@@ -6025,24 +6025,24 @@ class CopyDialog(Adw.Dialog):
             self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file"]))
             self.source.connect("notify::selected", lambda *_: self.pick())
             g.add(self.source)
-            self.machine = Adw.EntryRow(title="Address of the machine (203.0.113.40, or 203.0.113.40:2222)")
+            self.machine = Adw.EntryRow(title="Address (IP[:port])")
             self.machine.connect("changed", lambda *_: self.check())
             g.add(self.machine)
         self.where = Adw.ActionRow(title="Network backup" if restore else "Folder", subtitle="Choose…", activatable=True)
         self.where.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
         self.where.connect("activated", lambda *_: self.choose())
         g.add(self.where)
-        self.pw1 = Adw.PasswordEntryRow(title="Recovery key or backup passphrase" if restore else "Backup passphrase")
+        self.pw1 = Adw.PasswordEntryRow(title="Key or passphrase" if restore else "Backup passphrase")
         self.pw1.connect("changed", lambda *_: self.check())
         if not self.keyed:
             g.add(self.pw1)
         if restore:
-            self.page_pw = Adw.PasswordEntryRow(title="Control page password, as it was last")
+            self.page_pw = Adw.PasswordEntryRow(title="Last page password")
             self.page_pw.connect("changed", lambda *_: self.check())
             g.add(self.page_pw)
         self.pw2 = None
         if not restore and not self.keyed:
-            self.pw2 = Adw.PasswordEntryRow(title="The backup passphrase again")
+            self.pw2 = Adw.PasswordEntryRow(title="Repeat passphrase")
             self.pw2.connect("changed", lambda *_: self.check())
             g.add(self.pw2)
         box.append(g)
@@ -6068,7 +6068,7 @@ class CopyDialog(Adw.Dialog):
         self.machine.set_visible(there)
         self.page_pw.set_visible(there)
         self.where.set_visible(not there)
-        self.pw1.set_title("Recovery key" if there else "Recovery key or backup passphrase")
+        self.pw1.set_title("Recovery key" if there else "Key or passphrase")
         self.check()
 
     def choose(self):
@@ -6188,7 +6188,7 @@ class ControlSetupDialog(Adw.Dialog):
             g.add(self.ring)
             self.host.connect("notify::selected", lambda *_: self.offer_rings())
             self.offer_rings()
-        self.pw1 = Adw.PasswordEntryRow(title="Control page password (12 characters or more)")
+        self.pw1 = Adw.PasswordEntryRow(title="Page password (12+)")
         self.pw2 = Adw.PasswordEntryRow(title="The password again")
         for row in (self.pw1, self.pw2):
             row.connect("changed", lambda *_: self.check())
@@ -6326,7 +6326,7 @@ class DeviceDialog(Area):
         # the form of a phone and of a computer with only its VPN (made here, shown by add_one's steps)
         self.form_kind = "phone"
         self.form = Adw.PreferencesGroup(title="Smartphone")
-        self.go = Gtk.Button(label="Make its QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
+        self.go = Gtk.Button(label="QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
                              sensitive=False)
         self.go.connect("clicked", lambda *_: self.add())
         self.name = Adw.EntryRow(title="Name, like annas-phone")
@@ -6451,7 +6451,7 @@ class DeviceDialog(Area):
                                  "May manage the network, with the Kiwi Server app on it")
         self.touched = False
         self.set_manage(phone and addone.opens_admin(self.choices, self.picked_group()))
-        self.go.set_label("Make its QR code" if phone else "Add it")
+        self.go.set_label("QR code" if phone else "Add it")
         self.go.set_sensitive(bool(self.clean()))
         self.note.set_visible(False)
         if self.form_page.get_parent() is None:
@@ -7076,7 +7076,7 @@ class DeviceDialog(Area):
         copy.connect("clicked", lambda *_: (self.get_clipboard().set(data["link"]), copy.set_label("Copied")))
         buttons.append(copy)
         app_link = addone.app_link(data["link"])        # kiwi://…: on the phone it opens Kiwi, straight into joining
-        copy_app = Gtk.Button(label="Copy the link for the Kiwi app")
+        copy_app = Gtk.Button(label="Copy Kiwi link")
         copy_app.set_tooltip_text(app_link[:60] + "…")
         copy_app.connect("clicked", lambda *_: (self.get_clipboard().set(app_link), copy_app.set_label("Copied")))
         buttons.append(copy_app)
@@ -7148,7 +7148,7 @@ class DeviceDialog(Area):
         buttons.append(save)
         if control and qr is None:
             host = (self.win.status.get(control) or {}).get("hostname") or control
-            page = Gtk.Button(label="Open the control page")
+            page = Gtk.Button(label="Control page")
             page.connect("clicked", lambda *_: Gtk.UriLauncher.new("https://control.%s/devices" % host).launch(self.win, None, None))
             buttons.append(page)
         close = Gtk.Button(label="Done", css_classes=["suggested-action"])
@@ -7240,7 +7240,7 @@ class ComputerJoinDialog(Adw.Dialog):
         self.win, self.name = win, name
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        self.lead = Gtk.Label(label="Asking the control node…", wrap=True, xalign=0)
+        self.lead = Gtk.Label(label="Loading…", wrap=True, xalign=0)
         box.append(self.lead)
         self.page = Gtk.Label(xalign=0.5, selectable=True, css_classes=["dim-label", "monospace"])
         self.text = Gtk.Label(wrap=True, wrap_mode=2, xalign=0.5, selectable=True, css_classes=["monospace", "title-3"])
@@ -7429,7 +7429,7 @@ class JoinDialog(Adw.Dialog):
             if "/#join=" in text and "\n" not in text and not self.link.get_text():
                 self.link.set_text(text)
         win.get_clipboard().read_text_async(None, from_clipboard)
-        self.shared = Adw.EntryRow(title="…or the synced folder")
+        self.shared = Adw.EntryRow(title="Synced folder")
         if os.path.isfile(os.path.join(likely_folder(), "kiwi-fleet.json")):
             self.shared.set_text(tilde(likely_folder()))          # a network is waiting there
         self.shared.connect("changed", lambda *_: self.ready())
@@ -7689,7 +7689,7 @@ class Window(Adw.ApplicationWindow):
         eb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER)
         b1 = Gtk.Button(label="Open fleet file…")
         b1.connect("clicked", lambda *_: self.open_dialog())
-        b2 = Gtk.Button(label="Start a new network")
+        b2 = Gtk.Button(label="New network")
         b2.add_css_class("suggested-action")
         b2.connect("clicked", lambda *_: self.new_dialog())
         b3 = Gtk.Button(label="Join as controller")
@@ -7938,7 +7938,7 @@ class Window(Adw.ApplicationWindow):
             dlg.set_body("Add controller makes a link. Paste it into the Kiwi Server app on the other computer (Join as "
                          "controller): it fetches the network data and both stay in sync by themselves. The control "
                          "page makes the same link: Controllers, Add controller.")
-            dlg.add_response("page", "Open the control page")
+            dlg.add_response("page", "Control page")
             dlg.add_response("invite", "Add controller")
             dlg.set_response_appearance("invite", Adw.ResponseAppearance.SUGGESTED)
             dlg.connect("response", lambda _d, r: self.invite() if r == "invite" else r == "page" and Gtk.UriLauncher.new(
@@ -7991,7 +7991,7 @@ class Window(Adw.ApplicationWindow):
             return
         self._lost_asked = True
         dlg = Adw.AlertDialog(
-            heading="The control node does not know this controller",
+            heading="Unknown controller",
             body="Its network data is damaged, or it was installed anew. This controller's network data can go there "
                  "over SSH: it replaces what the control node has, and the control node knows this controller again.")
         dlg.add_response("cancel", "Not now")
@@ -8048,7 +8048,7 @@ class Window(Adw.ApplicationWindow):
             name = (self.status.get(control) or {}).get("hostname") or control
             body += ("\n\nFirst remove that controller on the control page (Controllers), and change the control page's "
                      "password there.")
-            dlg.add_response("page", "Open the control page")
+            dlg.add_response("page", "Control page")
         pending = self.rotation_pending()
         rings = self.rings_named()
         if rings:
@@ -8220,7 +8220,7 @@ class Window(Adw.ApplicationWindow):
         """This computer and another changed the same thing: a person says which counts."""
         what = text.split("last sync:", 1)[-1].split(". Which", 1)[0].strip()
         what = what.replace("fleet.yaml", "the settings").replace("secrets/", "")
-        dlg = Adw.AlertDialog(heading="Changed in two places",
+        dlg = Adw.AlertDialog(heading="Conflict",
                               body="This controller and another one both changed %s since they last agreed. "
                                    "Which side counts for that? Everything else of both sides is kept." % what)
         dlg.add_response("later", "Decide later")
@@ -9725,7 +9725,7 @@ class Window(Adw.ApplicationWindow):
             e = Adw.EntryRow(title=title, text=str(inst[key]), show_apply_button=True)
             e.connect("apply", lambda r_, key=key: set_install(**{key: r_.get_text()}))
             ins.add(e)
-        disk = Adw.EntryRow(title="Install disk (all (wipes every disk) or /dev/nvme0n1)", text=str(inst["disk"]),
+        disk = Adw.EntryRow(title="Install disk", text=str(inst["disk"]),
                             show_apply_button=True)
         disk.connect("apply", lambda r_: set_install(disk=r_.get_text()))
         ins.add(disk)
@@ -9734,7 +9734,7 @@ class Window(Adw.ApplicationWindow):
         dk.connect("notify::active", lambda r_, _p: set_install(disk_key="network" if r_.get_active() else "own"))
         ins.add(dk)
         net = inst["network"] if isinstance(inst["network"], dict) else {}
-        addr = Adw.EntryRow(title="Static IP address (empty: from DHCP)", text=net.get("address", ""), show_apply_button=True)
+        addr = Adw.EntryRow(title="Static IP (empty: DHCP)", text=net.get("address", ""), show_apply_button=True)
         gw = Adw.EntryRow(title="Default gateway", text=net.get("gateway", ""), show_apply_button=True)
         dns = Adw.EntryRow(title="DNS servers (empty: from DHCP)", text=", ".join(net.get("dns") or []), show_apply_button=True)
 
@@ -9747,7 +9747,7 @@ class Window(Adw.ApplicationWindow):
             e.connect("apply", set_net)
             ins.add(e)
         wifi = inst.get("wifi") or {}
-        ssid = Adw.EntryRow(title="Wi-Fi SSID (empty: a cable)", text=wifi.get("ssid", ""), show_apply_button=True)
+        ssid = Adw.EntryRow(title="Wi-Fi SSID", text=wifi.get("ssid", ""), show_apply_button=True)
         wpw = Adw.PasswordEntryRow(title="Wi-Fi password" + (" (kept: type to change it)" if wifi.get("password") else ""),
                                    show_apply_button=True)
 
@@ -9759,7 +9759,7 @@ class Window(Adw.ApplicationWindow):
         wpw.connect("apply", set_wifi)
         ins.add(ssid)
         ins.add(wpw)
-        adm = Adw.EntryRow(title="Admin SSH key (logs in as kiwi)", text=str(inst.get("admin_key") or ""),
+        adm = Adw.EntryRow(title="Admin SSH key", text=str(inst.get("admin_key") or ""),
                            show_apply_button=True)
         adm.connect("apply", lambda r_: set_install(admin_key=r_.get_text()))
         ins.add(adm)
@@ -9820,7 +9820,7 @@ class Window(Adw.ApplicationWindow):
              "on_vpn": os.path.isfile(conf), "links": ", ".join(x.get("link") or "" for x in f.get("vpn") or [] if x.get("link")),
              "added": machtable.added_mode(conf), "exit": machtable.desk_exit(f, machtable.masters_in_use(self.fleet_info)),
              "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
-             "locked": self.locked(), "orders": None, "why": "Asking the control node…" if not self.locked() and self.doc.path
+             "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
         place = uimod.desktop_place(v)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
@@ -10578,7 +10578,7 @@ class Window(Adw.ApplicationWindow):
 
     def kept_on_dialog(self):
         """A control node or a synced folder, each to its own dialog (what Controllers had as two rows)."""
-        dlg = Adw.AlertDialog(heading="Where the network data is kept",
+        dlg = Adw.AlertDialog(heading="Network data location",
                               body="On a control node: one of your nodes looks after the network, with the control page. In a "
                                    "synced folder (Nextcloud, Syncthing, a USB stick): the network data, encrypted, without a "
                                    "control node.")
@@ -10636,7 +10636,7 @@ class Window(Adw.ApplicationWindow):
                 self._controllers = known = (path, None, None, [])
         _path, rows, said, invites = known
         if rows is None and said is None:
-            g.add(plain_row("Asking the control node…"))
+            g.add(plain_row("Loading…"))
             return None
         if rows is None:                    # not asked of a control node: what opens this copy's secret store
             rows = [{"name": n, "words": areasmod.CONTROLLER_WORDS.get(n, ""), "me": False, "removable": False}
@@ -10811,7 +10811,7 @@ class Window(Adw.ApplicationWindow):
             create = Gtk.Button(label="Create…", valign=Gtk.Align.CENTER)
 
             def ask(*_):
-                dlg = Adw.AlertDialog(heading="Create the network's SSH CA?", body="Each machine takes it at its next apply.")
+                dlg = Adw.AlertDialog(heading="Create SSH CA?", body="Each machine takes it at its next apply.")
                 dlg.add_response("cancel", "Cancel")
                 dlg.add_response("create", "Create")
                 dlg.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
@@ -10846,7 +10846,7 @@ class Window(Adw.ApplicationWindow):
                     return
                 run(["sign", key, "--days", str(int(days.get_value()))], "Signing the key…")
             dlg.open(self, None, done)
-        pick = Adw.ButtonRow(title="Choose a public key and sign it…")
+        pick = Adw.ButtonRow(title="Sign public key…")
         pick.connect("activated", sign)
         s.add(pick)
         return [g, s]
@@ -11686,8 +11686,8 @@ class Window(Adw.ApplicationWindow):
                 g.add(row)
             parts.append(g)
         if self.store and not self.store.get("store"):
-            g = Adw.PreferencesGroup(title="Protect the secret store")
-            row = Adw.ActionRow(use_markup=False, title="The secret store lies on this controller as plain files",
+            g = Adw.PreferencesGroup(title="Store protection")
+            row = Adw.ActionRow(use_markup=False, title="Store unencrypted",
                                 subtitle="Protect encrypts it. This controller then opens it by itself when you are "
                                          "logged in, and you get a recovery key to write down.", subtitle_lines=4)
             b = Gtk.Button(label="Protect", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
@@ -11851,7 +11851,7 @@ class Window(Adw.ApplicationWindow):
         if tab == "services":
             parts = [g for g in (self.web_group(name, st, f), self.services_group(f, name) if f else None) if g is not None]
             if not parts:
-                parts = [Adw.StatusPage(icon_name="view-app-grid-symbolic", title="No services to show",
+                parts = [Adw.StatusPage(icon_name="view-app-grid-symbolic", title="No services",
                                         description="Not installed yet." if state == "new" else
                                         "The machine is unreachable, and none of its apps has a service to open.")]
             return self.host_columns["services"].show(parts)
@@ -11859,7 +11859,7 @@ class Window(Adw.ApplicationWindow):
             parts = [g for g in (self.backup_group(name, f), self.move_group(name) if live and live.get("ok") else None)
                      if g is not None]
             if not parts:
-                parts = [Adw.StatusPage(icon_name="drive-harddisk-symbolic", title="No backups to show",
+                parts = [Adw.StatusPage(icon_name="drive-harddisk-symbolic", title="No backups",
                                         description="A machine backs up when it has the app Backup and another "
                                                     "machine has the app Backup server.")]
             return self.host_columns["backups"].show(parts)
@@ -11883,7 +11883,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title="Address")
             row = plain_row("Its name does not resolve from here, and no other address of it is on record",
                             "Applied once over its IP address, Kiwi Server remembers that address.")
-            b = Gtk.Button(label="Apply over IP address…", valign=Gtk.Align.CENTER)
+            b = Gtk.Button(label="Apply via IP…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda *_: self.apply_at_dialog(name))
             row.add_suffix(b)
             g.add(row)
@@ -12412,7 +12412,7 @@ class Window(Adw.ApplicationWindow):
         """What `secrets open`/`close` said when it failed; a store that did not open is offered the recovery key."""
         if action != "unlock":
             return self.alert("The secret store did not close", text.strip())
-        dlg = Adw.AlertDialog(heading="The secret store did not open",
+        dlg = Adw.AlertDialog(heading="Store not opened",
                               body="%s\n\nYour recovery key opens it as well." % text.strip())
         dlg.add_response("close", "Close")
         dlg.add_response("recovery", "Open with recovery key…")
@@ -12427,7 +12427,7 @@ class Window(Adw.ApplicationWindow):
         path = self.doc.path
         if not path:
             return
-        dlg = Adw.AlertDialog(heading="Open with recovery key",
+        dlg = Adw.AlertDialog(heading="Recovery key",
                               body="The recovery key you wrote down when the network was made. It starts with AGE-SECRET-KEY-.")
         entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
         note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
@@ -12456,7 +12456,7 @@ class Window(Adw.ApplicationWindow):
             if self.doc.path != path:
                 return False
             if rc != 0:
-                self.alert("The secret store did not open", "%s\n\nIs it this network's recovery key?" % said)
+                self.alert("Store not opened", "%s\n\nIs it this network's recovery key?" % said)
             else:
                 self.store = dict(self.store or {}, open=True)
                 self.toast("The secret store is open")
@@ -12494,7 +12494,7 @@ class Window(Adw.ApplicationWindow):
             return False
 
         def ask_password(wrong):
-            dlg = Adw.AlertDialog(heading="Password of this controller's key",
+            dlg = Adw.AlertDialog(heading="Key password",
                                   body=("That was not it. " if wrong else "") +
                                   "This controller's key opens only together with its password.")
             entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
@@ -13391,7 +13391,7 @@ class Window(Adw.ApplicationWindow):
         and their container image is not built: offered right here, and the media are made afterwards. The job
         ended with "run: kiwi-server toolchain build" in an output nobody had open (the review of 1 Dec 2026)."""
         dlg = Adw.AlertDialog(
-            heading="The build tools are not here yet",
+            heading="Build tools missing",
             body="Making install media needs three tools (butane, coreos-installer, xorriso). The Kiwi Server app can build "
                  "them once, as a container image with podman or docker: a few minutes and a download. Then it "
                  "makes the install media.")

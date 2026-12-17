@@ -10050,6 +10050,31 @@ class TestUnlock(Base):
         h.cfg["unlock"].update(via={"infra": "http://127.0.0.1:7500"}, ssh=True)
         return f, h
 
+    def test_a_boot_system_at_another_site_is_said_unreachable_after_a_short_look(self):
+        """The control node's Unlock disk for a machine behind another site's router (nashi, 17 Dec 2026): it waited 300 s and
+        said "no initramfs answered". Its boot system has no VPN: after 30 s it says so, and what unlocks it."""
+        f, h = self.tunnel_host()
+        other = next(x for x in f.hosts.values() if x.name != h.name)
+        h.cfg.setdefault("network", {})["site"] = "office"
+        once = f.resolve_path("secrets/luks/%s.once" % h.name)
+        os.makedirs(os.path.dirname(once), exist_ok=True)
+        util.write_text(once, "theonetimekey")
+        now = [0.0]
+
+        def sleep(s):
+            now[0] += s
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": other.name}), \
+                mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: False), \
+                self.assertRaisesRegex(util.NamedError, "boot system unreachable from the control node \\(site office\\)"):
+            unlock.type_key(h, runner=lambda *a, **k: None, sleep=sleep, clock=lambda: now[0])
+        self.assertLess(now[0], 40)
+        h.cfg["network"]["site"] = "home"           # the same site: the usual wait
+        now[0] = 0.0
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": other.name}), \
+                mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: False), \
+                self.assertRaisesRegex(KiwiError, "no initramfs answered within 300 s"):
+            unlock.type_key(h, runner=lambda *a, **k: None, sleep=sleep, clock=lambda: now[0])
+
     def test_the_initramfs_key_goes_on_record_while_the_machine_can_vouch_for_it(self):
         f, h = self.tunnel_host()
         self.addCleanup(lambda: None)
@@ -22164,7 +22189,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("<b>Other provider</b>", body)
         body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
         self.assertIn('action="/machines/add-master"', body)
-        self.assertNotIn("Log in at netcup and pick it", body)                  # (only on the netcup way)
+        self.assertNotIn("netcup login", body)                  # (only on the netcup way)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&error="), where)    # back on its step
@@ -22292,7 +22317,7 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "mango", "hostname": "mango.home", "role": "node", "phase": "build", "modules": ["dns"], "sites": []}]}))
         body = self.ask("/machines/add?kind=rented&way=netcup", cookie=cookie)[1]
-        self.assertIn("Log in at netcup and pick it", body)
+        self.assertIn("netcup login", body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
 
         def post(data):
@@ -22343,7 +22368,7 @@ class TestFirstRunPage(StoreBase):
                     return e.code, json.loads(e.read())
         body = self.ask("/setup")[1]
         self.assertIn('class="q lookup" data-when="master_where in netcup"', body)
-        self.assertIn(">Log in and pick it</button>", body)
+        self.assertIn(">Log in, pick</button>", body)
         self.assertEqual(post({"provider": "netcup", "code": self.c.setup_code()}, kind="text/plain")[0], 415)
         st, out = post({"provider": "netcup", "code": "0000-0000"})
         self.assertEqual(st, 403)

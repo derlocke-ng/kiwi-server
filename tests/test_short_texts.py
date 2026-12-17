@@ -158,3 +158,46 @@ class ShortTemplatesTest(unittest.TestCase):
                 if len(words) > 100 and not re.search(r"[{};]\s*\w+:", words):     # (not CSS)
                     long.append("%s: %s" % (name, words[:90]))
         self.assertEqual(long, [])
+
+
+class KiwiServerWordsTest(unittest.TestCase):
+    """Kiwi Server's own widgets (the owner, 17 Dec 2026): a button, a heading, a field's or a row's title in three words at
+    most; what the shared places draw is checked above."""
+    HEAD = {"Gtk.Button": "label", "Adw.ButtonContent": "label", "Adw.EntryRow": "title", "Adw.PasswordEntryRow": "title",
+            "Adw.ActionRow": "title", "Adw.SwitchRow": "title", "Adw.ComboRow": "title", "Adw.PreferencesGroup": "title",
+            "Adw.AlertDialog": "heading", "Adw.StatusPage": "title", "Adw.ExpanderRow": "title", "Adw.SpinRow": "title",
+            "Adw.Dialog": "title", "Adw.WindowTitle": "title", "Gtk.CheckButton": "label", "Adw.ButtonRow": "title",
+            "Adw.NavigationPage": "title", "Gtk.ToggleButton": "label", "Gtk.MenuButton": "label"}
+
+    def test_its_buttons_and_headings_are_three_words_at_most(self):
+        import re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")).read()
+        known, out = names(), []
+        for m in re.finditer(r"\b(%s)\(" % "|".join(re.escape(k) for k in self.HEAD), src):
+            k = re.search(r'\b%s="([^"%%{]+)"' % self.HEAD[m.group(1)], src[m.end(): m.end() + 400])
+            if k and len(words(k.group(1), known)) > WORDS:
+                out.append("%s: %s" % (m.group(1), k.group(1)))
+        self.assertEqual(out, [])
+
+
+class TemplateWordsTest(unittest.TestCase):
+    """The page's own templates still drawn (ShortTemplatesTest.DRAWN): headings and buttons in three words at most, and
+    none of the phrasings of BANNED."""
+
+    def test_headings_buttons_and_phrasings(self):
+        import re
+        from kiwiserver import web
+        src = open(web.__file__).read()
+        known, out = names(), []
+        for name, body in re.findall(r'"([\w.-]+\.html)":\s*"""(.*?)"""', src, re.S) + \
+                re.findall(r'TEMPLATES\["([\w.-]+\.html)"\]\s*=\s*"""(.*?)"""', src, re.S):
+            if name not in ShortTemplatesTest.DRAWN:
+                continue
+            text = re.sub(r"\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\}", " ", body, flags=re.S)
+            for tag in re.findall(r"<(?:h1|h2|h3|button|summary)[^>]*>([^<]+)<", text):
+                if len(words(" ".join(tag.split()), known)) > WORDS:
+                    out.append("%s: %s" % (name, " ".join(tag.split())))
+            plain = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+            out += ["%s: %s" % (name, b) for b in BANNED if re.search(b, plain, re.I)]
+        self.assertEqual(out, [])
+

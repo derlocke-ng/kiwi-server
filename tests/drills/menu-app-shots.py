@@ -150,7 +150,7 @@ def script(win):
     if hasattr(win, "store_did_not_open"):
         win.store_did_not_open("unlock", said)
     else:
-        win.alert("The secret store did not open", "%s\n\nThe recovery key opens it as well, from the command line." % said)
+        win.alert("Store not opened", "%s\n\nThe recovery key opens it as well, from the command line." % said)
     yield from settled(600)
     yield from shot(name("60", "store-alert"), win)
     if hasattr(win, "recovery_key_dialog"):

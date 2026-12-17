@@ -175,12 +175,7 @@ def iso(tc, host, ign_path, out_iso, cache_dir):
     argv = ["coreos-installer", "iso", "customize", "--live-ignition", ign_path]
     for k in live_kargs(host):
         argv += ["--live-karg-append", k]
-    argv += ["-o", out_iso, base]
-    if os.path.exists(out_iso):
-        os.unlink(out_iso)   # coreos-installer will not replace an existing output file
-    tc.run(argv, mounts=[util.parent(ign_path), util.parent(out_iso), cache_dir])
-    if os.path.isfile(out_iso):
-        os.chmod(out_iso, 0o600)   # it carries the host key
+    isomod.customized(tc, argv, base, out_iso, [util.parent(ign_path), util.parent(out_iso), cache_dir])     # it carries the host key
     return out_iso
 
 

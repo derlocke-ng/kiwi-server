@@ -24,6 +24,9 @@
   next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
 - A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.
 - **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
+- **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
+  its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
+  Fedora's public image while you download. What you get is the same file, byte for byte.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

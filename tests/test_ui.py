@@ -1337,7 +1337,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
-        self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
+        self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
         for title in ("SSH keys", "Service secrets", "Control page password"):

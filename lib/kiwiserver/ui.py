@@ -2731,6 +2731,52 @@ CONTROLLERS_INFO = ("Kiwi Server and Kiwi app instances, each with its own key. 
 SSHCA_INFO = ("Host certificates for every machine; signed user keys valid for a set time.")
 
 
+ADMINS_INFO = "Kanidm group admins: own account and second factor, named in the audit log."
+PASSWORD_INFO = "On: the network password logs in only while the store is closed or the accounts are down."
+
+
+def admins_group(a):
+    """Controllers' Admins (backlog 184, step 1): the people who manage the network, each with their own account; the
+    network password as the emergency login. `a`: {state: on|off|none|locked|down, people: [{name, display, last}],
+    emergency_only, why}."""
+    a = a or {}
+    st, rows = a.get("state"), []
+    add = [button("Add admin…", "/controllers/admins", "flat", icon="list-add-symbolic")] if st in ("on", "off") else []
+    if st == "locked":
+        rows.append(row("Store closed", "Admins are listed once it is open", lines=0))
+    elif st == "none":
+        rows.append(row("Account login", "Needs the Accounts app", buttons=[button("Add app…", "add:app", "flat")]))
+    elif st == "down":
+        rows.append(row("Accounts unreachable", a.get("why") or "", lines=0, dot="warn"))
+    else:
+        if st == "off":
+            rows.append(row("Account login", "Off", buttons=[button("Turn on…", "admins-login:on", "", [
+                "Turn on account login?", "Admins log in with their account and second factor.", "Turn on"])]))
+        for p in a.get("people") or []:
+            when = "last login %s" % p["last"] if p.get("last") else "no login yet"
+            rows.append(row(p["name"], " · ".join(x for x in (p.get("display") if p.get("display") != p["name"] else "", when) if x),
+                            mark=("admin", p["name"]), gap=True,
+                            menu=[{"label": "Remove…", "line": "The account stays", "apart": True, "do": "account-group:admins:off:%s" % p["name"],
+                                   "ask": ["Remove %s from admins?" % p["name"], "The account stays.", "Remove"]}]))
+        if st == "on" and not a.get("people"):
+            rows.append(row("No admins yet", "Add admin… makes one", lines=0))
+    rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
+                    switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
+                    if st == "on" else None))
+    return group("Admins", rows, info=ADMINS_INFO, buttons=add)
+
+
+def admins_add_place(people):
+    """Add admin: the accounts that are no admin yet, each with Make admin; New account… for someone without one."""
+    rows = [row(p["name"], p["display"] if p.get("display") != p["name"] else "", mark=("account", p["name"]),
+                buttons=[button("Make admin", "account-group:admins:on:%s" % p["name"], "", [
+                    "Make %s an admin?" % p["name"], "Manages the network; admin in Forgejo, Nextcloud, Immich.", "Make admin"])])
+            for p in people or [] if not p.get("admin")]
+    return {"key": "admins-add", "title": "Add admin", "sub": "", "back": {"to": "/controllers", "label": "Controllers"},
+            "parts": [group("Accounts", rows or [row("No other accounts", "New account… makes one", lines=0)],
+                            buttons=[button("New account…", "/accounts/new", "flat", icon="list-add-symbolic")])]}
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -2763,7 +2809,7 @@ def controllers(net):
         rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
-    parts = [group("Controllers", rows, info=CONTROLLERS_INFO,
+    parts = ([admins_group(net["admins"])] if "admins" in net else []) + [group("Controllers", rows, info=CONTROLLERS_INFO,
                    buttons=[button("Add controller…", "add-controller", "flat", icon="list-add-symbolic")])]
     inv = net.get("invites")
     if inv:
@@ -2789,8 +2835,8 @@ def controllers(net):
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
         parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
-                                                row("This page", "logged in with the control page password",
-                                                    buttons=[button("Log out", "logout")]),
+                                                row("This page", ("Logged in as %s" % net["session"][8:]) if str(net.get("session") or "").startswith("account:")
+                                                    else "Network password", buttons=[button("Log out", "logout")]),
                                                 # a new one on the page too (the research of 13 Dec 2026, D2: Kiwi Server only)
                                                 go_row("Recovery key", "Opens the store if all controllers are lost",
                                                        "New…", "/controllers/recovery")],

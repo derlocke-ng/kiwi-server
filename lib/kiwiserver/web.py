@@ -6851,6 +6851,28 @@ def make_app(control: Control):
             return login_page()
         return shared_place(request, "/accounts", uimod.invite_place(bool(xmpp)))
 
+    @app.get("/accounts/import")
+    def account_import_page(request: Request):
+        if not user(request):
+            return login_page()
+        return shared_place(request, "/accounts", uimod.account_import_place())
+
+    @app.post("/accounts/import")
+    async def account_import_do(request: Request, csv: str = Form(""), csrf: str = Form("")):
+        """Import CSV: the accounts made, their reset links shown this once (never in a URL or a log)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            people = await run_in_threadpool(control.accounts_import, csv, u)
+        except KiwiError as e:
+            place = uimod.account_import_place(csv)
+            place["parts"].insert(0, uimod.group("", [uimod.row(str(e), icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
+            return shared_place(request, "/accounts", place)
+        r = shared_place(request, "/accounts", uimod.account_imported_place(people))
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
     @app.get("/accounts/erase-deleted")
     def account_erase_page(request: Request):
         if not user(request):
@@ -8123,7 +8145,7 @@ def make_app(control: Control):
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
                 return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
-                                 "erase": "/accounts/erase-deleted"}.get(rest, "/accounts")}
+                                 "erase": "/accounts/erase-deleted", "import": "/accounts/import"}.get(rest, "/accounts")}
             if verb == "netboot-cancel":
                 return {"post": "/hosts/%s/netboot/cancel" % host}
             if verb == "firmware":
@@ -8197,7 +8219,7 @@ def make_app(control: Control):
                 "signup-deny": {"post": "/accounts/%sdeny" % xmpp, "fields": {"hint": host}},
                 "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
-                "account-new": {"post": "/accounts/create"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
                 "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},

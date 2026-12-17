@@ -2625,6 +2625,39 @@ def invite_place(xmpp=False):
             "parts": [dict(_invite_form(xmpp), title="")]}
 
 
+IMPORT_INFO = ("Columns: name, display name, groups (computers, tech, admins …). Any wrong line: nothing is made. "
+               "At most 150 per file.")
+
+
+def account_import_place(text=""):
+    """Import CSV: many accounts at once, a page of its own (backlog 186, B1)."""
+    return {"key": "account-import", "title": "Import CSV", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": "", "do": "account-import", "submit": button("Import", "account-import", "suggested"),
+         "info": IMPORT_INFO, "link": "docs/accounts.md#from-a-csv-file",
+         "fields": [{"kind": "text", "name": "csv", "label": "CSV", "file": True, "accept": ".csv,text/csv,text/plain",
+                     "hint": "name,display name,groups\nanna,Anna Berg,computers tech", "value": text, "required": True}]}]}
+
+
+def account_imported_place(people):
+    """What an import made: each new account's reset link, shown this once; the ones there already; what failed."""
+    ok, bad = ["emblem-ok-symbolic", "ok", ""], ["dialog-warning-symbolic", "bad", ""]
+    made = [p for p in people if p.get("link")]
+    rows = [row(p["name"], p["link"], copy=True, lines=0, buttons=[button("Copy", "copy:" + p["link"], icon="edit-copy-symbolic")])
+            for p in made]
+    there = [row(p["name"], "Groups: %s" % (", ".join(p["groups"]) or "none"), icon=ok) for p in people if p.get("exists")]
+    failed = [row(p["name"], "Not made" if p.get("error") else "Groups not set: %s" % ", ".join(p["failed"]), icon=bad)
+              for p in people if p.get("error") or p.get("failed")]
+    parts = []
+    if rows:
+        parts.append(group("Reset links", rows, desc="Shown once. One per person, valid for a day.", where="page", once=True))
+    if failed:
+        parts.append(group("Failed", failed))
+    if there:
+        parts.append(group("Existing", there))
+    return {"key": "account-imported", "title": "Imported", "sub": "%d new, %d existing" % (len(made), len(there)),
+            "back": BACK_TO_ACCOUNTS, "parts": parts}
+
+
 def account_erase_place():
     """Erase someone deleted before: what is left of a person in the apps, found by their account's name."""
     return {"key": "account-erase", "title": "Erase someone deleted before", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
@@ -2722,7 +2755,8 @@ def accounts(v, now=None):
                                   desc="Enable, then apply its machine." if sso else "",
                                   info="OpenID Connect: the service logs people in with these accounts; a person's first login "
                                        "makes their user there.")]})
-    menu = [{"label": "Erase deleted user…", "line": "Leftover app data by account name",
+    menu = [{"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
+            {"label": "Erase deleted user…", "line": "Leftover app data by account name",
              "do": "accounts:erase"}]
     if site:
         menu.insert(0, {"label": "Sign-up page", "line": "%s/join, where people sign up" % site, "do": "https://%s/join" % site})

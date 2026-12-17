@@ -322,8 +322,8 @@ Both values are templates; an entry that renders to nothing is left out. The com
 program runs directly, its words split at spaces. The last lines the command prints go into the
 apply's output and the machine's role log, so do not ask a program that prints a config with
 secrets in it. It is not asked when the container image is not on the machine yet (a first
-apply), or when neither the container's files nor its unit change. A question that fails by
-itself (podman, a timeout of 90 seconds, no `sh` in the container image) is a warning, not a
+apply), or when neither the container's files nor its unit change. A question that fails
+to run (podman, a timeout of 90 seconds, no `sh` in the container image) is a warning, not a
 stop. Podman only. The reverse proxy and the accounts (Kanidm) use it;
 `tests/drills/preflight.sh` proves both with a broken template.
 
@@ -486,7 +486,7 @@ A folder on your controller is for the terminal only.
 
 `add` pins the repository to its newest version tag (`v0.2.0`), or to the commit its default
 branch is at when it has none; `--ref` takes a branch or tag instead. A source made with
-`sources new` tags every `VERSION` merged to its main branch by itself, and its check asks a
+`sources new` automatically tags every `VERSION` merged to its main branch, and its check asks a
 changed module to bump its version and the source's:
 
 ```yaml
@@ -500,7 +500,7 @@ module_sources:
 Whatever renders the network fetches that commit into its cache (`~/.cache/kiwi-server/module-sources`):
 this controller, another one, the control node. Nothing of the source changes until `update`,
 which says which modules changed their version. Then a module of the source goes into a
-machine's modules like a built-in one, in the fleet file, Kiwi Server or the control page;
+machine's modules as a built-in one does, in the fleet file, Kiwi Server or the control page;
 `list`, Kiwi Server and the control page say which source it is from. A source's module
 never takes the name of a built-in module or of another source's; `remove` refuses while a
 machine uses one of its modules.

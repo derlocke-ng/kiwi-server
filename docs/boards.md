@@ -128,8 +128,8 @@ lime:
   initramfs and kiwi-server's SSH keys for it (`kiwi-server unlock`, the openers: the helpers
   that open an SSH tunnel to a waiting initramfs).
 - Proven on an Odroid N2+ (19 November 2026): flashed anew, its first start brought its
-  apps and its Tang server's keys back from the backup by itself; bound to three Tang servers,
-  its disk unlocks by itself 48 seconds after a reboot, and it acts as an opener for the master.
+  apps and its Tang server's keys back from the backup automatically; bound to three Tang servers,
+  its disk unlocks automatically 48 seconds after a reboot, and it acts as an opener for the master.
 - The first `apply` grows the encrypted volume to the disk's size (Armbian's first start
   grows the partition only), with the disk's LUKS password and once: a volume of full size is
   left alone.

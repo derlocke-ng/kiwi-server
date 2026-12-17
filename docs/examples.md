@@ -42,7 +42,7 @@ Wi-Fi with a subnet of its own becomes a
 
 - **Offsite backups.** `papaya` and `guava` keep each other's backups. A fire or a
   theft at one site costs its machines, not its data ([Backups](backups.md)).
-- **Encrypted disks that start by themselves.** Each runs a Tang server for the
+- **Encrypted disks with NBDE.** Each runs a Tang server for the
   other's disk. A machine that is stolen does not start anywhere else; after a
   power cut it does so with nobody at the keyboard ([Security](security.md)).
 
@@ -61,10 +61,10 @@ partner may open, here `cloud` on `papaya`, and everything else stays closed
 
 | You want | Look at |
 |---|---|
-| different rights for staff, visitors and contractors | [Who may open what](network.md#who-may-open-what) |
+| different rights for staff, visitors and contractors | [Access control](network.md#access-control) |
 | computers that staff log in to with their account | [Managed desktops](managed-desktops.md) |
 | a service with a public address | [Open a service to the Internet](public-services.md) |
-| a service for people who may not be traced | [Onion services](network-reference.md#onion-services) |
+| a service for anonymous users | [Onion services](network-reference.md#onion-services) |
 | a second master that takes over | [Standby master](recovery-reference.md#the-master-is-lost) |
 | a machine or a master that is lost | [Recovery](recovery.md) |
 

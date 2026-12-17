@@ -484,13 +484,17 @@ def roles():
     on = until(lambda: desk("systemctl is-active fapolicyd").strip() == "active", 300)
     if not check(bool(on), "fapolicyd holds the roles (machine agent 29, lock software on)"):
         return
+    if "(tech)" in desk("id %s" % a.person):           # left in tech by a run before: people first (the desktop caches groups)
+        api("POST", "/api/accounts", {"op": "tech", "name": a.person, "note": "off"})
+        if not check(bool(until(lambda: "(tech)" not in desk("id %s" % a.person), 900, 20)), "%s is out of tech on the desktop" % a.person):
+            return
     who = desk("id %s" % a.person)
     groups = ",".join(g for g in re.findall(r"\d+\(([^)]+)\)", who.split("groups=")[-1]) if g != a.person)
     home = desk("getent passwd %s | cut -d: -f6" % a.person).strip()
 
     def run(cmd):
         return "allowed" if "ran" in desk("sudo systemd-run --quiet --wait --pipe --uid=%s --gid=%s -p SupplementaryGroups=%s %s >/dev/null 2>&1 "
-                                          "&& echo ran" % (a.person, a.person, groups.replace(",", " "), cmd), 60) else "denied"
+                                          "&& echo ran" % (a.person, a.person, shlex.quote(groups.replace(",", " ")), cmd), 60) else "denied"
     desk("sudo cp /usr/bin/true %s/kiwi-drill-bin && printf '#!/bin/sh\\necho hi\\n' | sudo tee %s/kiwi-drill.sh >/dev/null && "
          "sudo chown %s %s/kiwi-drill-bin %s/kiwi-drill.sh && sudo chmod 755 %s/kiwi-drill.sh" % ((home,) * 2 + (a.person,) + (home,) * 3))
     terminal = "/usr/bin/ptyxis --version"

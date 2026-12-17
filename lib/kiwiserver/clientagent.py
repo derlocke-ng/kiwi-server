@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 29
+VERSION = 30
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -438,15 +438,19 @@ allow perm=any all : dir=/var/opt/
 allow perm=any all : dir=/var/lib/flatpak/"
     for x in $(gids "${login:-computers}"); do want="$want
 deny_audit perm=any gid=$x : ftype=text/x-shellscript trust=0"; done
-    changed=
+    changed=; restart=
     if [ "$(cat "$rules" 2>/dev/null)" != "$want" ]; then
         mkdir -p /etc/fapolicyd/rules.d && printf '%%s\n' "$want" > "$rules" && chmod 0644 "$rules"; changed=1
     fi
     # the read-only image is an overlay (composefs): fapolicyd looks at it only when told so
     if [ "$(findmnt -no FSTYPE / 2>/dev/null)" = overlay ] && ! grep -qE '^watch_fs *=.*\boverlay\b' "$conf" 2>/dev/null; then
-        sed -i 's/^\(watch_fs *=.*\)$/\1,overlay/' "$conf" && changed=1
+        sed -i 's/^\(watch_fs *=.*\)$/\1,overlay/' "$conf" && changed=1 && restart=1
     fi
-    if [ -n "$changed" ] || ! systemctl is-active -q fapolicyd; then
+    # new rules for a running fapolicyd: loaded in place (a restart denies for a moment; agent 30, backlog 191)
+    if [ -n "$changed" ] && [ -z "$restart" ] && systemctl is-active -q fapolicyd && [ -e "$st/fapolicyd.on" ] &&
+        fagenrules >/dev/null 2>&1 && fapolicyd-cli --reload-rules >/dev/null 2>&1; then
+        say "its roles' rules are loaded anew"
+    elif [ -n "$changed" ] || ! systemctl is-active -q fapolicyd; then
         fagenrules >/dev/null 2>&1
         if systemctl enable -q fapolicyd 2>/dev/null && systemctl restart fapolicyd; then
             : > "$st/fapolicyd.on"; say "its roles hold: people without a terminal or programs of their own, tech with a terminal and KVM"

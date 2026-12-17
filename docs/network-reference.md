@@ -239,7 +239,7 @@ own, named after the controller, and where NetworkManager runs it gets a VPN con
 - carries only your network: its machines and services, nothing else;
 - asks your network's DNS only for names with your ending (`.home`), so the controller's
   other names and its Internet stay as they are;
-- comes up by itself after a reboot.
+- comes up automatically after a reboot.
 
 Your browsers learn to trust the network's certificates (Chromium and its kin, each
 Firefox profile, Flatpak browsers), without administrator rights. For every other program
@@ -267,7 +267,7 @@ says what the machine has and what the fleet file wants.
 
 ## A machine at another site
 
-A node need not stand at home: at a friend's, in an office, behind someone else's
+A node need not stand at home: in an office or behind a third-party
 router. It connects to the VPN like any node, through the master, and the others reach it
 over the VPN. Machines with static IP addresses in one LAN reach each other there
 directly (their DNS answers with the LAN address); one at another site is never taken
@@ -291,7 +291,7 @@ without it, home would send the machine's name to an address in its own LAN.
 
 Nothing at home reaches a machine there before it is on the VPN, so its first setup
 cannot come over SSH from home. Either a controller at its site does it (`apply … --ssh`),
-or the machine comes onto the VPN by itself first (*Install over VPN* in its settings):
+or the machine joins the VPN automatically first (*Install over VPN* in its settings):
 
 ```yaml
 hosts:
@@ -312,7 +312,7 @@ Clevis on the machine has bound its disk to Tang servers, and the disk opens whe
 answer. The Tang server can stand at the machine's own site, or at home and be reached
 through the master: the master only forwards the Tang port over the VPN (a Tang port
 forward) and keeps no Tang keys, and it lets in only the addresses the network's machines
-last connected from. kiwi-server sets that up by itself (`vpn-server.unlock_relay` and the
+last connected from. kiwi-server sets that up automatically (`vpn-server.unlock_relay` and the
 machine's `unlock.via`); apply the master once after the machine is on the VPN. A Tang
 server at home is no help to it directly: its initramfs has no VPN yet.
 
@@ -370,7 +370,7 @@ from here.
 
 ## Access rules
 
-The access rules say what each group may reach. A device on the VPN belongs to a group:
+The access rules set each group's access. A device on the VPN belongs to a group:
 you choose it when you add the device (`enroll --group`, or *Group* on the control page).
 A group is a VPN subnet on the master. Each group reaches what it is given, and nothing
 else. A new network has five:
@@ -378,7 +378,7 @@ else. A new network has five:
 | Group | For | Reaches | Reach other devices | Admin services |
 |---|---|---|---|---|
 | `devices` | your own devices | everything | yes | yes |
-| `family` | the people of the house | every app | yes | no |
+| `family` | app users | every app | yes | no |
 | `routers` | a router that brings a whole LAN | everything | yes | no |
 | `guests` | visitors | every node | no | no |
 | `pentest` | someone testing the network | nothing | no | no |
@@ -411,7 +411,7 @@ phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)).
 kiwi-server access ~/kiwi/fleet.yaml
 ```
 
-That lists every group and every linked network with what it reaches. To change
+That lists every group and every linked network with its access. To change
 one, name it and what it gets:
 
 ```bash
@@ -488,8 +488,8 @@ name that is not a master in use is refused.
 - A phone or another device of the group gets one config with that master
   first: its Internet goes through it. When you change the exit, kiwi-server
   rewrites the configs of the group's devices at once, without asking a master.
-  Scan the device's QR code again. A phone does not move to the other master by
-  itself.
+  Scan the device's QR code again. A phone does not move to the other master
+  automatically.
 - A desktop of the group (a person's computer with Kiwi Agent) makes its first
   connection to that master. When that master does not answer, its machine agent moves
   the desktop's Internet to the other master, and back when it answers again.
@@ -603,7 +603,7 @@ network opened through Tor.
 
 ### https at the address
 
-Tor encrypts the way to your machine by itself, so `http://….onion` is not
+Tor encrypts the connection to your machine end to end, so `http://….onion` is not
 plain text on the way. With `onion: { tls: true }` each onion service answers
 `https://….onion` as well. The certificate is your network's CA's when the CA
 may vouch for such a name; a CA limited to your network's names
@@ -745,7 +745,7 @@ the first's.
   and needs no VPN client and no second tunnel for it.
 - The second network sees the first one's master, not which of its devices asks.
 - The first network gets out to the Internet only: never to a private address of the
-  second network. What it may reach there is still `share`.
+  second network. Its access there is still set by `share`.
 - With the link down, the first network's devices have no Internet. They do not fall
   back to their master's own connection.
 - A network has one such exit, and two networks cannot be each other's exit.

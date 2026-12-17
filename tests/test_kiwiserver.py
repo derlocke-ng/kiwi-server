@@ -10209,6 +10209,28 @@ class TestUnlock(Base):
             self.assertEqual(cli.main(["unlock", f.path, "lychee", "--ring", "infra"]), 1)      # a Tang server asked for: said
         self.assertEqual(typed, [])
 
+    def test_a_machine_whose_tang_servers_are_not_forwarded_gets_its_password_without_a_warning(self):
+        """The NBDE switch drill on Debian (17 Dec 2026): damson, switched off and restarted, was opened from a computer
+        with a warning cut off in mid-word ("crumble (away). Power"). Its Tang servers being elsewhere is no fault."""
+        f = self.unlock_fleet()
+        f.hosts["lychee"].cfg["unlock"]["ssh"] = True
+        util.write_text(f.path, util.read_text(f.path).replace("rings:", "ssh: true\n      rings:", 1))
+        typed, err, out = [], io.StringIO(), io.StringIO()
+
+        def elsewhere(*a, **kw):
+            raise unlock.NotForwarded("lychee: this controller cannot unlock it (none of its Tang servers is forwarded, "
+                                      "unlock.via): the machines that unlock it are unreachable: plum (infra). Power one "
+                                      "of them on and it unlocks automatically within a minute; or Unlock disk sends it")
+        with mock.patch.object(unlock, "open_disk", elsewhere), \
+                mock.patch.object(unlock, "type_key", lambda h, **kw: typed.append(h.name) or True), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["unlock", f.path, "lychee"]), 0)
+        self.assertEqual(typed, ["lychee"])
+        said = err.getvalue() + out.getvalue()
+        self.assertIn("its LUKS password opens it", said)
+        self.assertNotIn("warning", said.lower())
+        self.assertNotIn("Power", said)
+
     def test_a_coreos_disk_with_its_password_only_opens_by_a_person(self):
         """Such a machine (the starter's TPM gave way to its LUKS password) was "not encrypted" to the NBDE area and to
         the guard of an update's reboot (the research of 13 Dec 2026)."""

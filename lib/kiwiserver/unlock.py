@@ -1447,6 +1447,11 @@ def _forward(host, servers, ring=None):
     return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
 
 
+class NotForwarded(KiwiError):
+    """None of a machine's Tang servers is forwarded to it (unlock.via): this computer cannot bring one to its boot
+    system. Usual for a machine whose Tang servers are elsewhere, or whose own one is switched off on purpose."""
+
+
 def forwarded_ring(host, ring=None):
     """(ring, port inside the initramfs) of a ring reached through a forwarded port."""
     via = host.cfg["unlock"].get("via") or {}
@@ -1454,7 +1459,7 @@ def forwarded_ring(host, ring=None):
     if ring and ring not in choices:
         raise KiwiError("%s: unlock.via does not forward the Tang server %s to 127.0.0.1" % (host.name, ring))
     if not choices:
-        raise KiwiError("%s: this controller cannot unlock it (none of its Tang servers is forwarded, unlock.via): %s"
+        raise NotForwarded("%s: this controller cannot unlock it (none of its Tang servers is forwarded, unlock.via): %s"
                         % (host.name, locked_advice(host, host.fleet.path)))
     name = ring or choices[0]
     return name, urllib.parse.urlsplit(str(via[name])).port

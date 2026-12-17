@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.389.0 — a desktop's own LUKS password
+
+- **A desktop gets its own LUKS password**: a desktop added under the name of a removed one no longer gets that one's password (it came from the name alone). **New LUKS password…** is in a desktop's ⋮ too (`kiwi-server rotate NETWORK luks DESKTOP`): its machine agent (27) adds the new one with the one its disk has, checks it and takes the old one off; the Clevis binding stays. Until its next report its page shows the password that still opens it.
+- Opening a machine whose Tang servers this computer cannot reach (its NBDE switch off, or Tang servers at another site) says so in one plain line instead of a warning cut off in mid-word. The NBDE switch on a Debian control node is proven on kiwi2 (`tests/drills/nbde-switch.py`).
+
 ## 2.388.0 — a person's data from Forgejo and XMPP
 
 - **Download their data takes Forgejo and XMPP too**: their repositories with their wikis, and those of the organisations they own alone (`repositories.tar`, streamed into the encrypted file); for each XMPP address, their contacts, vCard, rooms, when they were last seen and how many messages wait. Not in it, and the README says so: their Forgejo issues and comments in other people's repositories, and their chat history. Tried against a real Forgejo 17 and the module's ejabberd.

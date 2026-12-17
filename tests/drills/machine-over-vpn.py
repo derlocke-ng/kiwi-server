@@ -66,7 +66,7 @@ def typed(text):
 
 
 def job(body, minutes=40):
-    """A job on the control node, to its end: (state, its last lines)."""
+    """A job on the control node, to its end: (state, its log)."""
     s, got = api("POST", "/api/jobs", body)
     if s != 200:
         return "refused", str(got.get("error"))
@@ -78,8 +78,12 @@ def job(body, minutes=40):
         except Exception:           # noqa: BLE001 -- the control node answers again in a moment
             continue
         if state not in ("running", "waiting"):
-            return state, "\n".join(str(api("GET", "/api/jobs/%s/log" % jid)[1].get("text")).splitlines()[-8:])
+            return state, str(api("GET", "/api/jobs/%s/log" % jid)[1].get("text"))
     return "still running", ""
+
+
+def last(text):
+    return "\n".join(text.splitlines()[-8:])
 
 
 def machine():
@@ -99,8 +103,8 @@ def up():
         if state != "ok" or api("GET", path + "?info=1")[1].get("state") == "ready":
             break
     if not check(api("GET", path + "?info=1")[1].get("state") == "ready", "the control node made its install media (%s)" % state):
-        return print(said)
-    m = re.search(r"join-%s at ([0-9.]+)" % a.name, said + "\n" + said)
+        return print(last(said))
+    m = re.search(r"join-%s at ([0-9.]+)" % a.name, said)
     groups = {g["name"]: g for g in api("GET", "/api/access")[1].get("who") or [] if g.get("kind") == "group"}
     closed = [g for g in groups.values() if not g.get("reach") and g.get("peers") is False]
     nets = [x.get("subnet") or x.get("range") for x in closed if x.get("subnet") or x.get("range")]
@@ -133,13 +137,13 @@ def up():
         time.sleep(60)
         state, said = job({"action": "setup", "hosts": [a.name], "only": True})
     if not check(state == "ok", "the control node set it up over its one-time way (%d minutes)" % ((time.time() - t0) / 60)):
-        return print(said)
+        return print(last(said))
     check("one-time VPN key is off the VPN" in said, "the one-time key is gone from the master")
     virsh("change-media %s sda --eject --config" % vm)
     host("rm -f %s/%s.iso" % (d, a.name))
-    time.sleep(90)
-    m = machine()
-    check(m.get("state") in ("ok", "warn"), "it answers at its own VPN address: %s" % m.get("state"))
+    job({"action": "status", "hosts": [a.name]})
+    m = next((h for h in api("GET", "/api/status")[1].get("hosts") or [] if h.get("host") == a.name), {})
+    check(m.get("state") in ("ok", "warn"), "it is reached at its own VPN address: %s" % m.get("state"))
 
 
 def down():
@@ -147,7 +151,7 @@ def down():
     host("rm -f {d}/{n}.qcow2 {d}/{n}.iso".format(d=a.vmdir, n=a.name))
     state, said = job({"action": "remove", "hosts": [a.name]})
     if not check(state == "ok", "it is out of the network"):
-        print(said)
+        print(last(said))
 
 
 globals()[a.step]()

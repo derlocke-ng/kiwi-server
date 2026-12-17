@@ -1725,6 +1725,9 @@ def cmd_remove(args):
     except OSError:
         pass
     setupmod.remove_host(fleet.path, name)
+    # its SSH host keys too: the next machine may get its VPN address or its name
+    others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
+    remote.forget([a for a in remote.addresses(h) if a not in others])
     if unlocks:
         text = util.read_text(fleet.path)
         for other, block in sorted(unlocks.items()):
@@ -1816,7 +1819,8 @@ def cmd_list(args):
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": unlock._way(h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
-                     "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.current_key(h)),
+                     "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
+                     "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up
                      "vpn_ip": mesh_ip,
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),

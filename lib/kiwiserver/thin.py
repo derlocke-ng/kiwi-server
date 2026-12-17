@@ -29,9 +29,18 @@ def wanted():
     return bool(os.environ.get("KIWI_MEDIA_DIR"))
 
 
+_seen = {}      # path -> (its size and time, what it says): the page asks at every look
+
+
 def _read(path):
     try:
-        d = json.loads(util.read_text(path))
+        st = os.stat(path)
+        have = _seen.get(path)
+        if not have or have[0] != (st.st_size, st.st_mtime_ns):
+            for gone in [p for p in _seen if not os.path.exists(p)]:
+                _seen.pop(gone, None)
+            have = _seen[path] = ((st.st_size, st.st_mtime_ns), json.loads(util.read_text(path)))
+        d = have[1]
         return d if isinstance(d, dict) and d.get("base") and isinstance(d.get("ranges"), list) else None
     except (OSError, ValueError):
         return None

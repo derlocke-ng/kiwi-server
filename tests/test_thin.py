@@ -68,6 +68,9 @@ class Media(unittest.TestCase):
             thin.open_media(path)
         os.remove(self.base)
         self.assertIsNone(thin.find(self.out))
+        with open(self.base, "wb") as f:
+            f.write(os.urandom(5 * thin.STEP + 1234))
+        self.assertEqual(thin.find(self.make()[:-len(".thin")]), path)          # made again: read again
         self.assertTrue(thin.drop(self.out))
         self.assertFalse(os.path.exists(path))
 

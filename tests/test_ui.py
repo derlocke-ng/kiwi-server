@@ -942,8 +942,18 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(place["hero"]["pill"], ("Reporting", "ok"))
         self.assertEqual([t["title"] for t in place["tabs"]], ["Overview", "Settings", "Jobs"])
         self.assertEqual([e["label"] for e in ui.menu_lines(place["menu"]) if e], ["Enrolment code…", "Make install media…",
-                                                                                   "Install settings", "Remove…"])
+                                                                                   "Install settings", "New LUKS password…", "Remove…"])
         self.assertIsNone(ui.menu_lines(place["menu"])[-2])                  # (a line before Remove…)
+        new = next(e for e in place["menu"] if e["label"] == "New LUKS password…")
+        self.assertEqual((new["do"], new["ask"][2]), ("desk-luks-new:" + place["title"], "New LUKS password"))
+        # its person keeps its LUKS password: nothing to make new here
+        own = made_up_desktop()
+        own["block"] = dict(own.get("block") or {}, install={"disk_key": "own"})
+        self.assertNotIn("New LUKS password…", [e["label"] for e in ui.desktop_place(own)["menu"]])
+        # a new one that its disk has not taken yet: said above the one that still opens it
+        waits = dict(made_up_desktop(), luks="abcdefgh23456789", luks_waits=True)
+        luks = next(p for p in ui.desktop_place(waits)["parts"] if p.get("title") == "LUKS password")
+        self.assertEqual(luks["desc"], ui.DESK_LUKS_WAITS)
         groups = [p.get("title") for p in ui.for_side(place["parts"], "app")]
         self.assertEqual(groups, ["Actions", "Status"])
         self.assertIn("LUKS password", [p.get("title") for p in ui.for_side(place["parts"], "page")])

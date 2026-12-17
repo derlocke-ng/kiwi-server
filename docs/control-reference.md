@@ -906,8 +906,8 @@ run on a real machine yet. Known gaps:
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
 - *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
-  a terminal (see below). For Immich, Paperless and the others, each app's own
-  download is the way for now.
+  a terminal (see below). For Paperless and the others, each app's own download
+  is the way for now.
 
 ## Download a person's data
 
@@ -921,7 +921,7 @@ This writes one zip file, encrypted with AES-256, and prints its password once.
 The password is not kept anywhere, so hand it to the person apart from the file.
 It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
 into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
-for each app (`accounts`, `signup`, `cloud`, `audit`) and a `README.txt`. The README says
+for each app (`accounts`, `signup`, `cloud`, `immich`, `audit`) and a `README.txt`. The README says
 whose data it is, which machine each folder came from, and what is not in the file
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
@@ -931,15 +931,20 @@ So far it takes their account and its groups, their request at the sign-up page,
 their data in Nextcloud and, when it runs on the control node, the lines of the
 audit log that name them. From Nextcloud come their details, each calendar as one
 `.ics` file, each address book as one `.vcf` file, and their files with older
-versions and the trash as one `files.tar`. That tar is inside the encrypted file,
-so the names of their files are encrypted too. Before it takes their files, it
-checks that the disk where the file goes has room for them. On the control node
-the file goes into `control/exports/`. The data of Immich, Paperless and the
-other apps is not in it yet. The audit log
+versions and the trash as one `files.tar`. From Immich come their details, a
+record of each photo and video with its EXIF data (`assets.jsonl`), their albums,
+people, faces, tags, shared links and partners, and the originals with their
+sidecar files as one `photos.tar`. Immich's previews and thumbnails are not in
+it; they are made again from the originals. These tars are inside the encrypted
+file, so the names of their files are encrypted too. Before it takes the files,
+it checks that the disk where the file goes has room for them. On the control
+node the file goes into `control/exports/`. The data of Paperless and the other
+apps is not in it yet. The audit log
 notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud
-part ran once against a real Nextcloud (AIO) on a test network.
+and Immich parts ran once each against a real Nextcloud (AIO) and Immich (v3) on a
+test network.
 
 ## What the control node did
 

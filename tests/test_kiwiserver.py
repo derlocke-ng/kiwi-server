@@ -11682,11 +11682,13 @@ class TestManage(Base):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
         f = self.manage_fleet()
-        # the node has no config yet: it does not even validate (no vpn_ip to derive)
+        # the node has no config yet: a step still to take, as when the fleet file names the config that is not there
         rc, out, err = self.run_cli("validate", f.path)
-        self.assertEqual(rc, cli.EXIT_INVALID)
-        self.assertIn("needs wireguard_config", err)
-        self.assertIn("kiwi-server enroll", err)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("still to do: sh3: not enrolled yet: kiwi-server device add", out + err)
+        self.assertNotIn("needs wireguard_config", err)
+        rc, out, err = self.run_cli("script", f.path, "sh3", "--offline")
+        self.assertNotEqual(rc, 0)                                  # and nothing is made for it before that
         rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url)
         self.assertEqual(rc, 0, err)
         dest = os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")
@@ -15369,8 +15371,8 @@ class TestCli(Base):
         # the example validates once its secrets exist (throw-away ones here)
         home = os.path.join(self.tmp, "home")
         write(os.path.join(home, ".ssh", "id_ed25519.pub"), KEY + "\n")
-        write(os.path.join(self.tmp, "secrets", "m1.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n")
-        write(os.path.join(self.tmp, "secrets", "sh3.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n")
+        write(os.path.join(self.tmp, "secrets", "lime.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n")
+        write(os.path.join(self.tmp, "secrets", "papaya.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n")
         old_home = os.environ.get("HOME")
         os.environ["HOME"] = home
         try:

@@ -42,6 +42,7 @@ pages:
   - security-reference.md: Security in detail
   - gui-reference.md: Kiwi Server in detail
   - roles-reference.md: Roles and modules in detail
+  - fleet-reference.md: The fleet file in detail
   - development.md: Development
   - testing-hardware.md: Testing on real hardware
   - ROADMAP.md: Roadmap

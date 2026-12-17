@@ -10,7 +10,7 @@
 #            coreos-ram — a master in RAM only: the CoreOS live ISO, its role sent by
 #                     kiwi-server watch after every boot (docs/design/ram-master.md)
 #   role:    bare | master | node
-#            master and node are MODULE roles: a list of kiwi-v2 modules
+#            master and node are MODULE roles: a list of modules
 #            (vpn-client, vpn-server, dns, reverse-proxy, cloud, vault, downloader,
 #            gateway, tor, portainer, sftp, dhcp-relay) rendered into a container
 #            stack the machine starts on first boot. A node picks a preset
@@ -27,14 +27,14 @@
 # output contains secrets. Keep output/ and secrets/ private.
 #
 # Check what you wrote with:  kiwi-server validate fleet.yaml
-# See the effective config:   kiwi-server show fleet.yaml sh3
+# See the effective config:   kiwi-server show fleet.yaml papaya
 
 defaults:
   target: ucore
   role: bare
-  domain: home                      # host "sh3" becomes sh3.home unless hostname: is set.
+  domain: home                      # host "papaya" becomes papaya.home unless hostname: is set.
                                     # .home is never delegated as a public TLD (.kiwi is one,
-                                    # and anyone can register sh3.kiwi); .internal is the
+                                    # and anyone can register papaya.kiwi); .internal is the
                                     # reserved alternative. Names are service.hostname.home.
   timezone: Europe/Berlin
   locale: en_US.UTF-8
@@ -105,8 +105,8 @@ defaults:
   #   boot_device: { luks: { tpm2: true } }
 
 hosts:
-  # the kiwi-master on Debian: WireGuard entry point, Mullvad exit, Pi-hole, Tor
-  gate:
+  # the master on Debian: WireGuard entry point, Mullvad exit, Pi-hole, Tor
+  sorbet:
     role: master
     target: debian
     disk: /dev/vda
@@ -123,13 +123,13 @@ hosts:
         wg_host: vpn.example.org          # what clients and nodes connect to
         # public_ip: 203.0.113.5          # bind the WireGuard port to one address only
       # Service passwords left out are generated from secrets/seed. To read one:
-      #   kiwi-server secrets show fleet.yaml gate vpn-server.wg_password
+      #   kiwi-server secrets show fleet.yaml sorbet vpn-server.wg_password
       # dns:
       #   mullvad_socks: false            # on in the master preset: Mullvad's SOCKS5 proxies by name,
       #                                   # de-fra-001.mullvad.home, refreshed every 6 hours
 
-  # a kiwi-node in gateway mode on uCore: the LAN's gateway
-  m1:
+  # a node on uCore with the preset gateway: the LAN's gateway
+  lime:
     role: node
     node:
       preset: gateway                     # vpn-client, dns, dhcp-relay, reverse-proxy, gateway, portainer
@@ -137,7 +137,7 @@ hosts:
       # master_ip: 10.8.0.1               # the master's Pi-hole is this node's DNS upstream — taken from the fleet's master
       pub_iface: eth0                     # the LAN side
       vpn-client:
-        wireguard_config: secrets/m1.home.conf    # the client config wg-easy issued
+        wireguard_config: secrets/lime.home.conf    # the client config wg-easy issued
         # extra_dnat_rules: ["2222/tcp:172.128.0.1:22"]   # ssh to this node from the mesh:
         #                                 # mesh address port 2222 -> the host (docker gateway) port 22
       # dns:
@@ -150,9 +150,9 @@ hosts:
       # downloader:
       #   download_dir: /mnt/data/downloads
 
-  # a kiwi-node in cloud mode on uCore (hci): Nextcloud + Vaultwarden.
+  # a node on uCore (hci) with the preset cloud: Nextcloud + Vaultwarden.
   # Containers run as podman quadlets (systemd units) unless runtime: docker is set.
-  sh3:
+  papaya:
     role: node
     ucore:
       image: ghcr.io/ublue-os/ucore-hci:stable
@@ -168,7 +168,7 @@ hosts:
       #   docker_subnet: 172.129.0.0/24
       #   kmvpn-server -> km-vpn-server, knvault -> kn-vault, kntransmission -> kn-transmission, …
       vpn-client:
-        wireguard_config: secrets/sh3.home.conf
+        wireguard_config: secrets/papaya.home.conf
       cloud:
         nextcloud_datadir: /mnt/data/nextcloud
         memory_limit: 8192M
@@ -178,6 +178,6 @@ hosts:
         signups_allowed: true             # for the first account; turn it off afterwards
 
   # just the base system
-  lab1:
+  mango:
     target: coreos
     role: bare

@@ -7,6 +7,9 @@
 - **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
   to log in. A removed machine's keys go with it now.
 - **Docs: [An app of your own](docs/own-apps.md)**, from an empty folder to a running app. A test builds its example as it is written there.
+  The [fleet file](docs/fleet.md) has a short page too; the long one is [in detail](docs/fleet-reference.md).
+- **A machine that has not joined the VPN yet is a step, not a mistake**, also where the fleet file says nothing of its VPN config.
+  `validate` named two settings nobody has to set.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

@@ -71,7 +71,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 
 Everything the short pages leave out, with the commands and settings: [starting](getting-started-reference.md), [machines](machines-reference.md), [the network](network-reference.md),
 [backups](backups-reference.md), [recovery](recovery-reference.md), [security](security-reference.md), [Kiwi Server](gui-reference.md),
-[roles and modules](roles-reference.md).
+[roles and modules](roles-reference.md), [the fleet file](fleet-reference.md).
 
 ## For developers
 

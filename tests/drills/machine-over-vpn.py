@@ -87,13 +87,17 @@ def machine():
 
 
 def up():
-    s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["vpn-client", "reverse-proxy"],
+    s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["reverse-proxy", "paste"],
                                                "name": a.name, "target": "debian", "address": ""})
-    check(s == 200 or bool(machine()), "added as a machine: %s" % (got.get("error") or a.name))
+    if not check(s == 200 or bool(machine()), "added as a machine: %s" % (got.get("error") or a.name)):
+        return
     s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {"install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda"}})
     check(s == 200, "installed over the VPN: its settings")
-    state, said = job({"action": "setup", "hosts": [a.name]})
     path = "/api/machines/%s/media" % a.name
+    for _ in range(3):                  # (a step each: its place on the VPN, then its media)
+        state, said = job({"action": "setup", "hosts": [a.name]})
+        if state != "ok" or api("GET", path + "?info=1")[1].get("state") == "ready":
+            break
     if not check(api("GET", path + "?info=1")[1].get("state") == "ready", "the control node made its install media (%s)" % state):
         return print(said)
     m = re.search(r"join-%s at ([0-9.]+)" % a.name, said + "\n" + said)

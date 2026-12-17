@@ -3827,7 +3827,7 @@ class Control:
         if name not in self._client_keys():
             raise KiwiError("no desktop called %s" % name)
         self._drop_media(name)
-        command = self.client_invite(name, user, hours=14 * 24)
+        command = self.client_invite(name, user, hours=14 * 24, media=True)
         return self.start("desk-build", [name], user=user, secret=command)
 
     def set_desk_install(self, name, user="admin", **changes):
@@ -5252,10 +5252,11 @@ class Control:
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")
 
-    def client_invite(self, name, user="admin", hours=None, both=False):
+    def client_invite(self, name, user="admin", hours=None, both=False, media=False):
         """The command a person runs on the computer, once, within a day (`hours`: up to two weeks,
         for install media that lies around a while): it fetches the agent with its key from this
-        page, checked against the network's CA, which the command carries."""
+        page, checked against the network's CA, which the command carries. `media`: the code goes onto install media. A
+        desktop has one code of each kind: one made by hand leaves the one on its stick good, until either is used."""
         import base64
         from . import clientagent, config, machineagent
         if name not in self._client_keys():
@@ -5274,10 +5275,10 @@ class Control:
             except (OSError, ValueError):
                 held = {}
             now = int(self.clock())
-            held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("name") != name}
+            held = {k: v for k, v in held.items() if v.get("until", 0) > now and (v.get("name"), bool(v.get("media"))) != (name, media)}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
             held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
-                "name": name, "until": now + hours * 3600, "id": clientagent.code_id(code),
+                "name": name, "until": now + hours * 3600, **({"media": True} if media else {}), "id": clientagent.code_id(code),
                 "mac": clientagent.code_mac(code, util.read_bytes(ca))}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         self.audit(user, "made the enrolment code of the desktop %s (one use, %d hours)" % (name, hours))
@@ -5323,6 +5324,8 @@ class Control:
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
+            if got:         # it is in now: a second code of it, on a stick say, would only let somebody else in
+                held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         if not got or got.get("until", 0) < self.clock():
             return None
@@ -5331,7 +5334,7 @@ class Control:
         if name not in clientagent.names(fleet):
             return None
         self.audit("control", "the desktop %s fetched Kiwi Agent" % name)
-        # whatever install media it has here carry this code or an older one: nobody can use them again, and they fill the
+        # whatever install media it has here carry a code that is used up with this: nobody can use them again, and they fill the
         # control node's memory (1.2 GB of a machine's 2, 17 Dec 2026)
         if self.media(name):
             try:

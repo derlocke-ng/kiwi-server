@@ -27,6 +27,7 @@
 - **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
   its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
   Fedora's public image while you download. What you get is the same file, byte for byte.
+- A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

@@ -752,8 +752,14 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("bin/getent", 'case "$2" in computers) echo computers:x:2001: ;; staff) echo staff:x:2002: ;; tech) echo tech:x:2003: ;;'
                ' admins) echo admins:x:2004: ;; wheel) echo wheel:x:10: ;; ops) echo ops:x:2009: ;; *) exec /usr/bin/getent "$@" ;; esac\n', 0o755)
         self.w("state/roles.in", self.read("state/roles.in").replace("admin_groups admins", "admin_groups admins,ops"))
+        # fapolicyd runs now: the new rules are loaded in place, without a restart (agent 30: a restart denies for a moment)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/fapolicyd-cli", 'echo "fapolicyd-cli $*" >> %s/said\n' % self.t, 0o755)
+        restarts = self.read("said").count("restart fapolicyd")
         self.run_agent()
         self.assertIn("allow perm=any gid=2009 : all", self.read("sys/fapolicyd/rules.d/05-kiwi-roles.rules").splitlines())
+        self.assertIn("fapolicyd-cli --reload-rules", self.read("said"))
+        self.assertEqual(self.read("said").count("restart fapolicyd"), restarts)
         n = self.read("said").count("fagenrules")
         self.run_agent()                                            # nothing new: not written again
         self.assertEqual(self.read("said").count("fagenrules"), n)

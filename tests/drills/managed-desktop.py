@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A managed desktop from its install media to a person's Nextcloud, its update and the way back, on a VM.
 
-    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|ring|update|back|down|all [--name office-1] [--group guests]
+    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|ring|update|back|luks|down|all [--name office-1] [--group guests]
         [--system phoenix] [--install-tag stable-20261209] [--person mira] [--ring RING] [--vmhost sh3]
 
 Needs a test network (never one that people use) with the apps Accounts and Nextcloud, single sign-on connected, a control
@@ -16,6 +16,8 @@ VMHOST's NAT (libvirt's `default` network): another site, whose router knows not
     restart Restart from the control node while the person is logged in: they are told, and it waits five minutes
     apps    an app ticked in its settings is installed, and gone again when it is taken off
     ring    with --ring: the disk is bound to that Tang server, and a restart opens it with nobody at the keyboard
+    luks    New LUKS password from the control node: its machine agent gives it to the disk, the old one opens it no
+            longer, the new one does, and a restart opens it with nobody at the keyboard (machine agent 28, 2.389.1)
     update  Update OS from the control node, a restart, and the same person with the same files
     back    bootc rollback, a restart, and the same again
     down    the desktop, the person and the VM are gone
@@ -42,7 +44,7 @@ from kiwiserver import controlsync, util  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
-ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "ring", "update", "back", "down", "all"])
+ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "ring", "update", "back", "luks", "down", "all"])
 for o, d in (("--name", "office-1"), ("--group", "guests"), ("--system", "phoenix"), ("--install-tag", ""), ("--person", "mira"),
              ("--ring", ""), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--shots", "")):
     ap.add_argument(o, default=d)
@@ -94,6 +96,20 @@ def desk(cmd, timeout=90):
         r = subprocess.run(["ssh", "-n", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
                             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
                             "kiwi@" + ip.group(1), cmd], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return ""
+    return r.stdout
+
+
+def desk_in(cmd, data, timeout=90):
+    """A command on the desktop with DATA on its stdin (a password: never on a command line)."""
+    ip = re.search(r"(\d+\.\d+\.\d+\.\d+)/", virsh("domifaddr %s" % vm) or "")
+    if not ip:
+        return ""
+    try:
+        r = subprocess.run(["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
+                            "kiwi@" + ip.group(1), cmd], input=data, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return ""
     return r.stdout
@@ -376,6 +392,54 @@ def back():
     restarted()
     check(digest() not in ("", new), "the system from before runs again: %s" % desk(". /usr/lib/os-release; echo $PRETTY_NAME").strip())
     same("after going back")
+
+
+def luks():
+    """New LUKS password from the control node (17 Dec 2026): its machine agent gives it to the disk with the one it has; the
+    old one opens it no longer, the new one does, and a restart opens it by its Tang servers. The passwords go from the
+    control node to the disk's check on stdin and are shown nowhere (each Show is in the network's audit log)."""
+    from kiwiserver import clientagent
+    dev = "$(sudo blkid -t TYPE=crypto_LUKS -o device | head -n 1)"
+
+    def shown():
+        s, got = api("GET", "/api/hosts/%s/luks-password" % a.name)
+        return ((got.get("shown_once") or [{}])[0].get("code") or "") if s == 200 else ""
+
+    def opens(pw):
+        return desk_in("sudo cryptsetup open --test-passphrase --key-file - %s && echo opens" % dev, pw).strip() == "opens"
+
+    def disk_sum():
+        return desk("sudo cat /var/lib/kiwi-client/disk.sum").strip()
+
+    def reported():             # what the control node has of it: its last report (agent 28 says it in its first one)
+        return str(((listed() or {}).get("facts") or {}).get("disk") or "")
+    def agent_now():
+        v = str(((listed() or {}).get("facts") or {}).get("agent") or "")
+        return v.isdigit() and int(v) >= clientagent.VERSION
+    agent = until(agent_now, 360)
+    if not check(bool(agent), "its machine agent is %d, the newest" % clientagent.VERSION):
+        return
+    old = shown()
+    if not check(bool(until(reported, 240)) and reported() == clientagent.disk_sum(old) == disk_sum(),
+                 "its report says which LUKS password its disk takes: the one its page shows"):
+        return
+    check(opens(old), "that one opens its disk")
+    s, got = api("POST", "/api/jobs", {"action": "rotate-luks", "hosts": [a.name]})
+    done = s == 200 and until(lambda: api("GET", "/api/jobs/%s" % got.get("job"))[1].get("state") in ("ok", "failed") and
+                              api("GET", "/api/jobs/%s" % got.get("job"))[1].get("state"), 120, 4)
+    if not check(done == "ok", "New LUKS password at the control node"):
+        return
+    check(shown() == old or reported() != clientagent.disk_sum(old), "until its disk has the new one, its page shows the one that opens it")
+    check(bool(until(lambda: disk_sum() not in ("", clientagent.disk_sum(old)), 360)), "its machine agent gave its disk a new one")
+    new = until(lambda: (lambda p: p if p and p != old else "")(shown()), 240)
+    check(bool(new) and clientagent.disk_sum(new) == disk_sum() == reported(), "its page shows the new one, the one its disk reports")
+    check(opens(new or "x") and not opens(old), "the new one opens its disk, the old one no longer")
+    check("its disk has its new LUKS password" in desk("sudo journalctl -t kiwi-client-agent --no-pager -n 200"), "its agent says so")
+    was = desk("cat /proc/sys/kernel/random/boot_id")
+    desk("sudo systemd-run --quiet --on-active=3 systemctl reboot")
+    time.sleep(40)
+    check(bool(until(lambda: desk("cat /proc/sys/kernel/random/boot_id") not in ("", was), 240, 5)),
+          "it starts again with nobody at the keyboard: its Tang servers open it as before")
 
 
 def down():

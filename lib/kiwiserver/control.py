@@ -3374,7 +3374,7 @@ class Control:
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
-                               timeout=300 if words[:1] == ["where"] else 180)
+                               timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
@@ -3388,6 +3388,21 @@ class Control:
             return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
             raise KiwiError("the accounts' answer could not be read")
+
+    def accounts_import(self, text, user="admin"):
+        """People from a CSV file (Accounts' Import): made, put in their groups; their links shown once."""
+        if len(text) > 200000:
+            raise KiwiError("the file is too big (200 KB at most)")
+        d = tempfile.mkdtemp(prefix="kiwi-import-")
+        try:
+            path = os.path.join(d, "people.csv")
+            util.write_text(path, text, 0o600)
+            people = (self.accounts("import", path, user=user) or {}).get("people") or []
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        made = [p["name"] for p in people if p.get("link")]
+        self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
+        return people
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine

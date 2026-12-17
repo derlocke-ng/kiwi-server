@@ -20007,7 +20007,12 @@ if args[0] == "enroll":
                 return {"code": "CODE-OF-THE-TEST"}
             if w in ("create", "link"):
                 return {"name": argv[1], "link": "https://id.home/reset/LINK-OF-THE-TEST"}
+            if w == "import":                           # the CSV as a file of the control node's own, gone afterwards
+                kept.append((argv[1], open(argv[1]).read(), oct(os.stat(argv[1]).st_mode & 0o777)))
+                return {"people": [{"name": "zoe", "groups": ["computers"], "link": "https://id.home/reset/Z"},
+                                   {"name": "anna", "groups": [], "exists": True}]}
             return {}
+        kept = []
         self.assertEqual(api("GET", "/api/accounts")[0], 401)
         self.assertEqual(api("POST", "/api/accounts", body={"op": "invite"})[0], 401)
         with mock.patch.object(self.c, "accounts", accounts), mock.patch.object(self.c, "has_accounts", lambda: True), \
@@ -20025,6 +20030,12 @@ if args[0] == "enroll":
             self.assertIn((("accept", "r1"), "phone"), asked)
             code, out = api("POST", "/api/accounts", "tok", {"op": "link", "name": "Anna"})
             self.assertEqual(out["shown"]["value"], "https://id.home/reset/LINK-OF-THE-TEST")
+            code, out = api("POST", "/api/accounts", "tok", {"op": "import", "csv": "name,groups\nzoe,computers\nanna,\n"})
+            self.assertEqual((code, [p["name"] for p in out["people"]], out["people"][0]["link"]), (200, ["zoe", "anna"], "https://id.home/reset/Z"))
+            self.assertEqual(kept[0][1:], ("name,groups\nzoe,computers\nanna,\n", "0o600"))
+            self.assertFalse(os.path.exists(kept[0][0]))
+            self.assertIn('"name": "1 made, 1 there already"', open(os.path.join(self.c.dir, "audit.jsonl")).read().replace('":"', '": "'))
+            self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "import", "csv": "x" * 200001})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "rm"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "invite", "uses": "many"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", ["invite"])[0], 400)

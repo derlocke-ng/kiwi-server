@@ -7013,6 +7013,12 @@ def make_app(control: Control):
             uses, days = int(body.get("uses") or 1), int(body.get("days") or 14)
         except (TypeError, ValueError):
             return JSONResponse({"error": "uses and days are numbers"}, status_code=400)
+        if body["op"] == "import":          # {csv}: people from a CSV file; their links shown once
+            try:
+                people = await run_in_threadpool(control.accounts_import, str(body.get("csv") or ""), who)
+            except KiwiError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"done": "import", "people": people}, headers={"Cache-Control": "no-store"})
         if body["op"] == "erase":           # {name, parts}: Erase everywhere's button, as a job
             parts = body.get("parts") if isinstance(body.get("parts"), list) else []
             try:

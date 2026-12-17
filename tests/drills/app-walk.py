@@ -260,7 +260,7 @@ def script(win):
                                          "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
                              ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
                               "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
-                              "Full tunnel", "Change to", "Show QR code", "Add device…")}[key]:
+                              "Full tunnel", "Split tunnel", "Show QR code", "Add device…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":

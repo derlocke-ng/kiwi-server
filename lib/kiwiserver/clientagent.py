@@ -438,7 +438,7 @@ browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its
     done
 }
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
-    local p=$1 ca f upd vpn con mode search tmp ks nd
+    local p=$1 ca f upd vpn con mode search tmp ks nd made=
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
     if [ -n "$ca" ]; then
         if [ -d /etc/pki/ca-trust/source/anchors ]; then f=/etc/pki/ca-trust/source/anchors/kiwi-$NETWORK.pem; upd=update-ca-trust
@@ -505,7 +505,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$(printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && rm -f "$st/exit"
         printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1 > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
-        say "its VPN connection $con is made"
+        say "its VPN connection $con is made"; made=1
     fi
     if [ -n "$ks" ]; then
         :   # kiwi-killswitch owns the connection's routing: the mode its person or the network chose
@@ -519,6 +519,9 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             ipv6.method disabled connection.autoconnect yes wireguard.fwmark $fw
     fi
     nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
+    # the accounts' client started without this connection and asks its server again only after minutes: until then the login
+    # screen of a new desktop knew nobody (17 Dec 2026)
+    [ -n "$made" ] && [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && systemctl try-restart kanidm-unixd.service 2>/dev/null
     # the second master in use (docs/design/two-masters.md): a connection of its own to its range, its DNS asked as
     # the first one's (the same priority: a negative one shuts every other link's DNS out). When one master is
     # gone, the other answers, and its answers lead through it

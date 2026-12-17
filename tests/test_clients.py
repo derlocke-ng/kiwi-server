@@ -543,6 +543,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertNotIn("apply-changes", self.read("said"))
         self.assertNotIn("semodule -i", self.read("said"))                  # in once: not again
 
+    def test_its_logins_look_again_once_its_vpn_is_there(self):
+        """The accounts' client starts before the VPN connection is made: restarted once, when the connection is new."""
+        self.managed_stubs()
+        self.run_managed()
+        self.assertEqual(self.read("said").count("try-restart kanidm-unixd.service"), 1)
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_managed()                                                            # the same connection: left alone
+        self.assertEqual(self.read("said").count("try-restart kanidm-unixd.service"), 1)
+
     def test_a_profile_an_older_agent_made_is_repaired(self):
         """Agents before 8 changed only the first sss of each line: the lines in use kept sss and the
         network's people were not found. The next profile repairs it."""

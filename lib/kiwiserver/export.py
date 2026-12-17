@@ -39,8 +39,8 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-APPS = ("cloud",)                       # asked on each machine that runs the app
-LATER = ("immich", "paperless", "git", "xmpp", "vault")    # their own data: the next steps
+APPS = ("cloud", "immich")              # asked on each machine that runs the app
+LATER = ("paperless", "git", "xmpp", "vault")    # their own data: the next steps
 # Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
 # own code, then the size of each folder of theirs that the files tar takes
 CLOUD = "nextcloud-aio-nextcloud"
@@ -64,7 +64,10 @@ echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_S
 """
 
 
-WHAT = {"cloud": "their details (user.json), each calendar (calendar-1.ics, ...) and address book (contacts-1.vcf, ...), "
+WHAT = {"immich": "their details (user.json), each photo's and video's record with its EXIF data (assets.jsonl), their "
+                   "albums, people, faces, tags, shared links and partners (*.json), and the originals with their sidecar files "
+                   "(photos.tar)",
+        "cloud": "their details (user.json), each calendar (calendar-1.ics, ...) and address book (contacts-1.vcf, ...), "
                   "and their files with older versions and the trash (files.tar)",
         "accounts": "their account (account.json) and its groups (groups.json)",
         "signup": "their request for an account, with the words they gave (requests.json)",
@@ -218,6 +221,99 @@ def cloud_part(m, name, run, reach, ssh, room):
         what[0], what[1], ", their files (%s)" % erasemod._size(total) if total else ", no files")}
 
 
+# Immich (v3): what the database keeps of the user, each as JSON read with to_jsonb (a column added later comes along), never
+# their password's hash or PIN; the originals and sidecars, by the paths the database names, packed in the server's container
+IMMICH_UID = re.compile(r"^[0-9a-f-]{36}\Z")
+IMMICH_SMALL = (
+    ("user.json", "select (to_jsonb(u) - 'password' - 'pinCode')::text from \"user\" u where u.id = :'uid'"),
+    ("albums.json", "select coalesce(json_agg(to_jsonb(al) || jsonb_build_object('role', au.role, 'assets', (select "
+                    "coalesce(json_agg(aa.\"assetId\"), '[]') from album_asset aa where aa.\"albumId\" = al.id))), '[]')::text "
+                    "from album al join album_user au on au.\"albumId\" = al.id where au.\"userId\" = :'uid'"),
+    ("people.json", "select coalesce(json_agg(to_jsonb(p) - 'thumbnailPath'), '[]')::text from person p where p.\"ownerId\" = :'uid'"),
+    ("faces.json", "select coalesce(json_agg(to_jsonb(f)), '[]')::text from asset_face f where f.\"ownerId\" = :'uid'"),
+    ("tags.json", "select coalesce(json_agg(to_jsonb(t) || jsonb_build_object('assets', (select coalesce(json_agg(ta.\"assetId\"), "
+                  "'[]') from tag_asset ta where ta.\"tagId\" = t.id))), '[]')::text from tag t where t.\"userId\" = :'uid'"),
+    ("shared-links.json", "select coalesce(json_agg(to_jsonb(l) - 'key' - 'password'), '[]')::text from shared_link l "
+                          "where l.\"userId\" = :'uid'"),
+    ("partners.json", "select coalesce(json_agg(to_jsonb(x)), '[]')::text from partner x where x.\"sharedById\" = :'uid' "
+                      "or x.\"sharedWithId\" = :'uid'"),
+)
+IMMICH_SIZE = ("select coalesce(sum(e.\"fileSizeInByte\"), 0) from asset a join asset_exif e on e.\"assetId\" = a.id "
+               "where a.\"ownerId\" = :'uid'")
+IMMICH_ASSETS = ("select (to_jsonb(a) - 'thumbhash' || jsonb_build_object('exif', to_jsonb(e) - 'assetId'))::text from asset a "
+                 "left join asset_exif e on e.\"assetId\" = a.id where a.\"ownerId\" = :'uid' order by a.\"fileCreatedAt\", a.id")
+IMMICH_PATHS = ("select a.\"originalPath\" from asset a where a.\"ownerId\" = :'uid' union all select f.path from asset_file f "
+                "join asset a on a.id = f.\"assetId\" where a.\"ownerId\" = :'uid' and f.type = 'sidecar'")
+
+
+IMMICH_STOP = 'echo "Immich does not run there" >&2; exit 1'    # a stream's answer to a database that does not run
+
+
+def _immich_psql(m, uid, sql, down="echo KIWI-DOWN; exit 0"):
+    """A script that asks Immich's database `sql` with the user's id as :'uid', each row on a line of its own. `down`: what it
+    does when the database does not run (a stream fails instead, IMMICH_STOP: nothing of it may land in the file)."""
+    if not IMMICH_UID.match(uid or ""):
+        raise KiwiError("not an Immich user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-immich-db" || { %s; }\n'
+        '$rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v uid=%s <<\'SQL\'\n%s;\nSQL\n'
+        % (down, shlex.quote(uid), sql))
+
+
+def immich_files_script(m, uid):
+    """Their originals and sidecars as one tar on stdout: the paths from the database, packed in the server's container
+    (where /data is). One that is not there (an external library's) is skipped, not the end of it. The list first, its end
+    checked: dash has no pipefail, and a database that failed half-way made a tar of nothing."""
+    if not IMMICH_UID.match(uid or ""):
+        raise KiwiError("not an Immich user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-immich-db" && up "$p-immich" || { %s; }\n'
+        'paths=$($rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v uid=%s <<\'SQL\'\n%s;\nSQL\n'
+        ') || exit 1\n'
+        'printf \'%%s\\n\' "$paths" | $rt exec -i "$p-immich" tar -cf - --ignore-failed-read --verbatim-files-from -T -\n'
+        % (IMMICH_STOP, shlex.quote(uid), IMMICH_PATHS))
+
+
+def immich_part(m, name, run, reach, ssh, room):
+    """What Immich keeps of the person: {found, files, what}; their records and their photos written later, straight into the
+    zip (see cloud_part). The user is the one erase finds: by the whole address the accounts gave them."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, erasemod.find_script("immich", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Immich does not run there")
+    got = erasemod._payload(first)
+    if got is None:
+        raise KiwiError("Immich did not answer")
+    if int(got.get("count") or 0) > 1:
+        raise KiwiError("%d Immich users have the address %s: settle that in Immich first" % (got["count"], erasemod._mail(name, m)))
+    user = got.get("user")
+    if not user:
+        return {"found": False, "files": [], "what": ""}
+    uid = str(user.get("id") or "")
+    files = []
+    for fname, sql in IMMICH_SMALL:
+        out = run(tgt, _immich_psql(m, uid, sql), timeout=600).decode(errors="replace").strip()
+        if out == "KIWI-DOWN":
+            raise KiwiError("Immich's database does not run there")
+        try:
+            files.append((fname, _json(json.loads(out or "null"))))
+        except ValueError:
+            raise KiwiError("Immich's answer about %s could not be read" % fname[:-5])
+    size = run(tgt, _immich_psql(m, uid, IMMICH_SIZE), timeout=240).decode(errors="replace").strip()
+    size = int(size) if size.isdigit() else 0
+    n = int(user.get("assets") or 0)
+    if n and room is not None and size + (64 << 20) > room:
+        raise KiwiError("not enough room for their photos where the export goes: %s needed, %s free"
+                        % (erasemod._size(size), erasemod._size(room)))
+    assets, photos = _immich_psql(m, uid, IMMICH_ASSETS, down=IMMICH_STOP), immich_files_script(m, uid)
+    files.append(("assets.jsonl", lambda fh: remote.run_into(tgt, assets, fh)))
+    if n:
+        files.append(("photos.tar", lambda fh: remote.run_into(tgt, photos, fh)))
+    albums = len(json.loads(dict(files)["albums.json"]))
+    return {"found": True, "files": files, "what": "their details, %s and video%s (%s), %s" % (
+        erasemod._plural(n, "photo"), "" if n == 1 else "s", erasemod._size(size), erasemod._plural(albums, "album"))}
+
+
 def _json(data):
     return (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
 
@@ -337,6 +433,8 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
             try:
                 if part == "cloud":
                     row.update(cloud_part(m, name, run, reach, ssh, room))
+                elif part == "immich":
+                    row.update(immich_part(m, name, run, reach, ssh, room))
                 else:
                     out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
                     row.update(read_part(part, out, name))

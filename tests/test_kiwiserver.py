@@ -22524,6 +22524,25 @@ class TestFirstRunPage(StoreBase):
         self.c.kiwi = real
         self.assertEqual(self.data()["hosts"][node].get("mounts"), ["LABEL=data /mnt/data"])
 
+    def test_an_order_that_cannot_be_given_says_why_on_the_machines_page(self):
+        """Kiwi's session, 17 Dec 2026: Restart now and Try again went back to the machine's page and said nothing when the
+        order could not be given."""
+        cookie, csrf = self.made()
+        node = self.node()
+        with mock.patch.object(controlmod.Control, "order", side_effect=KiwiError("its agent does not take orders yet")):
+            for what in ("now", "again"):
+                status, where, _ = self.ask("/hosts/%s/%s" % (node, what), {"csrf": csrf}, cookie)
+                self.assertEqual(status, 303)
+                self.assertTrue(where.startswith("/hosts/%s?refused=" % node), where)
+                self.assertNotIn("agent", where)                           # the words stay on the node, not in the link
+                page = self.ask(where, cookie=cookie)[1]
+                self.assertIn('<p class="banner bad">its agent does not take orders yet</p>', page)
+                self.assertNotIn('class="banner bad"', self.ask(where, cookie=cookie)[1])                     # said once
+        forged = self.ask("/hosts/%s?refused=Anyone%%20can%%20write%%20here" % node, cookie=cookie)[1]
+        self.assertNotIn('class="banner bad"', forged)                   # a link's own words are never shown
+        with mock.patch.object(controlmod.Control, "order", return_value={"id": "o1"}):
+            self.assertEqual(self.ask("/hosts/%s/now" % node, {"csrf": csrf}, cookie)[:2], (303, "/hosts/%s" % node))
+
     def test_a_machines_time_zone_and_update_time_are_changed_on_its_page(self):
         cookie, csrf = self.made()
         node, page = self.node(), "/hosts/%s/settings" % self.node()

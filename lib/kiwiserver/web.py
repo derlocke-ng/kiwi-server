@@ -13,6 +13,7 @@ import math
 import ipaddress
 import os
 import re
+import secrets as pysecrets
 import subprocess
 import threading
 import time
@@ -1120,7 +1121,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 <hr><a class="mi" role="menuitem" href="/hosts/{{ m.name }}/install-media">{{ item(*machine_more.media) }}<span class="go">›</span></a>
 <a class="mi" role="menuitem" href="/hosts/{{ m.name }}/inspect">{{ item(*machine_more.inspect) }}<span class="go">›</span></a>
 <hr>{% if m.phase == "applied" %}<a class="mi" role="menuitem" href="#rebuild">{{ item(*machine_menu.rebuild) }}</a>{% endif %}
-<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
+<a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
@@ -5323,6 +5324,7 @@ def make_app(control: Control):
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
         return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
+                    error=refusal(request),
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
@@ -5987,17 +5989,38 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
+    refusals = {}           # token -> (until, the words): why an order from a machine's page was not given, said there once
+
+    def order_and_back(name, what, u):
+        """The order for the machine's agent, then its page; one that cannot be given says why there (Kiwi's session, 17 Dec
+        2026: both went back to the page and said nothing). The words stay here under a token: a link that carried them would
+        let anyone put their own sentence on this page."""
+        if not HOST.match(name or ""):
+            return RedirectResponse("/", status_code=303)
+        try:
+            control.order(name, what, user=u)
+        except KiwiError as e:
+            now = time.time()
+            for k in [k for k, (until, _w) in refusals.items() if until < now][:100]:
+                refusals.pop(k, None)
+            if len(refusals) < 200:
+                token = pysecrets.token_urlsafe(9)
+                refusals[token] = (now + 300, str(e)[:400])
+                return RedirectResponse("/hosts/%s?refused=%s" % (name, token), status_code=303)
+        return RedirectResponse("/hosts/%s" % name, status_code=303)
+
+    def refusal(request):
+        """The words a refused order left for this page, once; "" for none (or a token that is not one of them)."""
+        got = refusals.pop(str(request.query_params.get("refused") or ""), None)
+        return got[1] if got and got[0] >= time.time() else ""
+
     @app.post("/hosts/{name}/now")
     def host_now(request: Request, name: str, csrf: str = Form("")):
         """What waits for the machine's update window restarts now: an order for its agent (held)."""
         u = posted(request, csrf)
         if not u:
             return login_page()
-        try:
-            control.order(name, "held", user=u)
-        except KiwiError:
-            pass
-        return RedirectResponse("/hosts/%s" % name if HOST.match(name or "") else "/", status_code=303)
+        return order_and_back(name, "held", u)
 
     @app.post("/hosts/{name}/again")
     def host_again(request: Request, name: str, csrf: str = Form("")):
@@ -6005,11 +6028,7 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        try:
-            control.order(name, "again", user=u)
-        except KiwiError:
-            pass
-        return RedirectResponse("/hosts/%s" % name if HOST.match(name or "") else "/", status_code=303)
+        return order_and_back(name, "again", u)
 
     @app.post("/run-many")
     async def run_many(request: Request):

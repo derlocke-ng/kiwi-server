@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.384.0 — a removed machine's key opens nothing of the next one, time that proves itself
+
+- **A removed machine or desktop holds nothing of the next one of its name.** The key with which a machine reports and fetches its settings and secrets came from its name alone: a machine removed, and still running, could read its successor's. Each removal now leaves a fresh mark for the name, from which the next one's key is made. A last report of the removed machine also no longer counts the new one as set up.
+- **The control node knows machines added after it started by name.** It brings its own hosts file up to date from the network's zone; the Accounts page reached a newly added accounts server only after a restart.
+- **The network's time from servers that prove who they are** (kiwi-stack 0.9.72): a master, and a machine that serves the time itself, ask PTB and Netnod first with NTS, where chrony runs. The public pool stays behind them.
+- kiwi-modules 0.193.0: **BTCPay Server 2.5.0**, **Tika 3.4.0**, and a gateway switched back from `mesh` takes out the mesh rules.
+
 ## 2.383.0 — Install media that take no room, open ports, a new LUKS password
 
 - **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in

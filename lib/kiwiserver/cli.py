@@ -3949,24 +3949,39 @@ def secrets_keep(path, st):
 def secrets_forget(path, st, host, setting):
     """A password kept in the secret store (`secrets keep`, the page's or the app's field) taken out
     again: the machine gets a generated one with its next apply, or the one written in the fleet
-    file. HOST "defaults" with notify.mail.password or notify.ntfy.token."""
-    if not st.is_open():
-        raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
-            "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
-            util.STORE_CLOSED if st.exists() else util.NO_STORE)
+    file. HOST "defaults" with notify.mail.password or notify.ntfy.token. With a control node it is forgotten there
+    (POST /api/settings, the setting cleared as its page clears it), and the copy here follows (engine step 4)."""
     fleet = config.Fleet.load(path)
     parts = str(setting or "").split(".")
     if host == "defaults":
         if len(parts) != 3 or parts[0] != "notify" or tuple(parts[1:]) not in NOTIFY_SECRETS:
             raise KiwiError("Defaults: notify.mail.password or notify.ntfy.token")
-        key = "notify/%s/%s" % (parts[1], parts[2])
+        key, field = "notify/%s/%s" % (parts[1], parts[2]), setting
     else:
         h = fleet.hosts.get(host or "")
         if h is None:
             raise KiwiError("no such machine: %s" % host)
         if len(parts) != 2:
             raise KiwiError("a module's setting, like vpn-server.wg_password")
-        key = "%s/%s/%s" % (h.hostname, parts[0], parts[1])
+        key, field = "%s/%s/%s" % (h.hostname, parts[0], parts[1]), "%s.%s" % (h.role, setting)
+    if to_control_node(fleet.dir):
+        from . import controlsync
+        body = {"host": "" if host == "defaults" else host, "values": {}, "clear": [field]}
+
+        def said(got):
+            if got["saved"]:
+                util.say("%s %s: out of the secret store on the control node; with the next apply the machine gets the one "
+                         "written for it, or a generated one" % (host, setting))
+        got = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.settings_api(fleet.dir, [body]), said)
+        if got["error"]:
+            raise KiwiError(got["error"])
+        if not got["saved"]:
+            raise KiwiError("%s %s is not kept in the secret store" % (host, setting))
+        return
+    if not st.is_open():
+        raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
+            "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
+            util.STORE_CLOSED if st.exists() else util.NO_STORE)
     pins_path = fleet.resolve_path("secrets/pins.json")
     pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
     if key not in pins:

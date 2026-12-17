@@ -11084,6 +11084,7 @@ class Window(Adw.ApplicationWindow):
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
                                "update": self.update_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
+                               "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
 

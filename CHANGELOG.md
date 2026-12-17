@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no
+  browser to open your services with. Its settings change the list.
+- **Install over VPN works for a desktop that is installed anew.** Its old system was still reporting while the new install media were made, and
+  the control node took that for the new one: the one-time key was gone before the stick was used. A desktop now names the key it came in with.
+- **A managed desktop knows its people as soon as it has joined.** It took two to three minutes until the login screen took them.
+- **Kanidm 1.12.4** (kiwi-modules 0.190.0). It closes a hole rated high that no machine or desktop set up by kiwi-server was open to.
+- **Restart for several desktops at once**: tick them under *Machines*. Managed desktops restart; whoever is logged in has five minutes to save.
+
 ## 2.380.0 — Install over VPN for desktops, and one-time VPN keys that reach nothing
 
 - **Install over VPN for desktops**: for a person who works from home, where no machine of the network stands. The install media carry a

@@ -11824,6 +11824,13 @@ class TestManage(Base):
         self.assertEqual(added, [("managed", "lab-pc", {"group": "staff", "traffic": "network", "vpn": True}),
                                  ("desktop", "home-pc", {"group": "", "traffic": None, "vpn": False})])
         self.assertEqual(util.read_text(f.path), before)
+        # where it is written (the control node, a network without one): a managed desktop starts with a browser and an office
+        with mock.patch.object(cli, "to_control_node", lambda d: False), mock.patch.object(controlsync, "remote_of", lambda d: None):
+            self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--managed"]), 0)
+            self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
+        clients = config.Fleet.load(f.path).raw["clients"]
+        self.assertEqual(clients["lab-pc"], {"kind": "managed", "apps": ["org.mozilla.firefox", "org.libreoffice.LibreOffice"]})
+        self.assertEqual(clients["home-pc"] or {}, {})
 
     def test_a_host_is_taken_out_as_text_and_the_comments_of_the_others_stay(self):
         path = os.path.join(self.tmp, "f.yaml")
@@ -24125,13 +24132,13 @@ class TestFirstRunPage(StoreBase):
         # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
         started, sec = [], os.path.join(self.c.fleet_dir, "secrets")
         write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "Address = 10.9.1.9/32\n")
-        write(os.path.join(sec, "devices", "pentest-1.conf"), "[Interface]\nAddress = 10.9.1.3/24\n")
         with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw))):
             self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\n")                                 # only the one-time one
-            self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\nvpn kiwi-home 10.9.1.3/24\n")      # both: its agent is at it
+            self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")              # the system before, while the new media are made
+            self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\njoined 10.9.1.5\n")        # it came in with another one, once
             self.assertEqual(started, [])
             for _ in range(2):
-                self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")
+                self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\njoined 10.9.1.9\n")
         self.assertEqual(started, [("desk-joined", ["pentest-1"], {"user": "control"})])
         # media nobody used: the key ends with the enrolment code
         now, started[:] = int(self.c.clock()), []
@@ -24144,8 +24151,7 @@ class TestFirstRunPage(StoreBase):
             self.c.join_tick(), self.c.join_tick()
         self.assertEqual(started, [("desk-joined", ["pentest-1"])])
         self.assertEqual(self.c.argv("desk-joined", ["pentest-1"])[-4:], ["client", "joined", self.c.fleet_path, "pentest-1"])
-        for d in ("join", "devices"):
-            shutil.rmtree(os.path.join(sec, d))
+        shutil.rmtree(os.path.join(sec, "join"))
         page = self.ask("/devices", cookie=cookie)[1]                        # and on the Devices page
         self.assertIn("<h2 id=\"computers\">Desktops</h2>", page)
         self.assertIn("Kali GNU/Linux Rolling", page)
@@ -24183,6 +24189,9 @@ class TestFirstRunPage(StoreBase):
         status, where, _ = self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m, "managed": "yes"}, cookie=cookie)
         self.assertEqual(status, 303)
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"], {"kind": "managed"})
+        # Restart for the ticked ones: a managed desktop's; a person's own says why not
+        _s, where, _ = self.ask("/run-many", {"csrf": csrf_m, "action": "desk-restart", "desk": "pentest-1"}, cookie=cookie)
+        self.assertEqual((self.c.orders("pentest-1")[-1]["what"], "ordered=pentest-1" in where), ("restart", True))
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         # its kill switch: its person's own on their computer, the network's on a managed desktop

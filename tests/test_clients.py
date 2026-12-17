@@ -150,7 +150,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         """Installed over the VPN (17 Dec 2026): kiwi-join came with the install media. It goes when the desktop's own connection
         leads to the control node, and comes back when it does not."""
         os.makedirs(os.path.join(self.t, "sys", "NetworkManager", "system-connections"))
-        self.w("sys/NetworkManager/system-connections/kiwi-join.nmconnection", "x\n")
+        self.w("sys/NetworkManager/system-connections/kiwi-join.nmconnection", "[ipv4]\naddress1=10.9.1.9/32\n")
         self.w("state/vpn.name", "kiwi-home\n")
         self.run_agent()
         self.assertNotIn("kiwi-join", self.read("nm"))                                # its own is not up yet
@@ -165,6 +165,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertIn("nmcli connection delete kiwi-join", self.read("nm"))
         self.assertIn("its one-time way onto the VPN is gone", self.read("logged"))
+        self.assertEqual(self.read("state/joined"), "10.9.1.9\n")                     # what it tells the control node: the key it came in with
+        self.assertEqual(clientagent.parse("joined 10.9.1.9\n")["joined"], "10.9.1.9")
 
     def test_firefox_trusts_the_networks_ca(self):
         """Firefox has a list of authorities of its own: on a managed desktop every service of the network was "Not
@@ -540,6 +542,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertNotIn("authselect select", self.read("said"))
         self.assertNotIn("apply-changes", self.read("said"))
         self.assertNotIn("semodule -i", self.read("said"))                  # in once: not again
+
+    def test_its_logins_look_again_once_its_vpn_is_there(self):
+        """The accounts' client starts before the VPN connection is made: restarted once, when the connection is new."""
+        self.managed_stubs()
+        self.run_managed()
+        self.assertEqual(self.read("said").count("try-restart kanidm-unixd.service"), 1)
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_managed()                                                            # the same connection: left alone
+        self.assertEqual(self.read("said").count("try-restart kanidm-unixd.service"), 1)
 
     def test_a_profile_an_older_agent_made_is_repaired(self):
         """Agents before 8 changed only the first sss of each line: the lines in use kept sss and the

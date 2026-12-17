@@ -6846,7 +6846,7 @@ def cmd_client(args):
             return
         before = util.read_text(path)
         raw = yaml.safe_load(before) or {}
-        block = {"kind": "managed"} if args.managed else {}
+        block = {"kind": "managed", "apps": list(clientagent.FIRST_APPS)} if args.managed else {}
         text = fleettext.put(before, ["clients", name], block) if isinstance(raw.get("clients"), dict) else \
             fleettext.put(before, ["clients"], {name: block})
         if text is None:

@@ -44,7 +44,7 @@ On its page under **Devices**:
 
 - **Update OS** fetches the newest system now. It counts from the next start, and the old system stays on the disk.
 - **Restart** starts it again. Whoever is logged in sees a notice and has five minutes to save.
-- **Settings**, *Apps*: tick what it has, Firefox or LibreOffice for example, or name any other app of Flathub. They are installed for everyone
+- **Settings**, *Apps*: a new one has Firefox and LibreOffice. Tick others, or name any app of Flathub. They are installed for everyone
   on it, and uninstalled when you take them off. *Apply profile* brings it at once.
 - **Apply profile** sets the VPN, the certificates and the logins up again.
 - **LUKS password** shows the disk's password, for a start where no Tang server answers.

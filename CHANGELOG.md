@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.387.0 — a person's data from Nextcloud, Immich and Paperless
+
+- **Download their data takes the apps' data** (`kiwi-server accounts NETWORK export NAME`): besides their account, sign-up request and audit lines, now their Nextcloud (details, each calendar as an .ics, each address book as a .vcf, their files with older versions and trash), their Immich (each photo's and video's record with EXIF, albums, people, faces, tags, shared links, partners, the originals with their sidecars) and their Paperless (each document's record with tags, notes and text, the documents as they came and as archived). Large files go straight from the machine into the AES-256 zip, so their names are encrypted too and nothing large sits in memory; the room is checked first. Tried against a real Nextcloud, Immich and Paperless.
+- **Restart now and Try again say why** an order for a machine's agent could not be given, on the machine's page and in Kiwi (as `error` in the page's data).
+
 ## 2.386.0 — an update no longer waits at a disk the control node opens
 
 - **An update no longer waits at a disk the control node opens.** *Update network* restarts a machine for its system update when the control node opens its disk by itself (its LUKS password over SSH, or a Tang server forwarded to it). The control node's watch, which opens it, waited for the update's lock, and the update waited for the machine: kiwi2's second master sat at its LUKS prompt for 11 minutes on 17 Dec. The watch no longer waits for a job: such a machine gets *Unlock disk* beside the update, once per restart.

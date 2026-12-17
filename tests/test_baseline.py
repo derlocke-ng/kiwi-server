@@ -39,6 +39,7 @@ class TestWhatIsOpen(unittest.TestCase):
         fleet["hosts"]["board"] = {"target": "armbian", "role": "bare", "armbian": {"board": "odroidn2"},
                                    "firewall": False, "admin": {"ssh_port": 2222}}
         fleet["hosts"]["ucore"] = {"role": "bare"}
+        fleet["hosts"]["fcos"] = {"target": "coreos", "role": "bare"}
         path = os.path.join(cls.g.tmp, "fleet.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(fleet, f, sort_keys=False)
@@ -91,7 +92,22 @@ class TestWhatIsOpen(unittest.TestCase):
             self.assertLess(text.index("iifname {"), text.index("@ssh_new4 {"), name)
             self.assertLess(text.index("@ssh_new6 {"), text.index('tcp dport @ssh_ports accept comment "ssh"'), name)
 
-    def test_the_role_script_carries_it_on_debian_and_armbian_only(self):
+    def test_fedora_coreos_gets_the_firewall_and_keeps_its_sysctl(self):
+        """It ships no firewall (backlog 157): everything that listened there was open to its LAN."""
+        for name in ("fcos", "min"):            # with apps and without
+            s = self.out[name][0]
+            self.assertIn("KS_BASELINE_NFT=$'# kiwi-server: what may reach", s)
+            self.assertIn("KS_BASELINE_FIREWALL=1", s)
+            self.assertIn("KS_BASELINE_SYSCTL=$''\n", s)
+            self.assertNotIn("the sysctl baseline of a", s)
+            self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'))
+            self.assertEqual(subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True).returncode, 0)
+        self.assertIn("KS_BASELINE_OPEN='tcp:80 tcp:443'", self.out["min"][0])
+        ram = types.SimpleNamespace(target="coreos-ram", cfg={})
+        self.assertTrue(baseline.firewall_on(ram))          # a master in RAM stands at a hosting provider
+        self.assertEqual(baseline.sysctl_text(ram), "")
+
+    def test_the_role_script_carries_it_on_debian_and_armbian(self):
         for name in ("gate", "m1", "plain", "board"):
             s = self.out[name][0]
             self.assertTrue(s.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; ks_baseline; exit 0; fi\n'
@@ -104,12 +120,11 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertIn("KS_BASELINE_FIREWALL=0", self.out["board"][0])
         self.assertIn("KS_BASELINE_SSH='2222'", self.out["board"][0])
         self.assertIn("KS_BASELINE_OPEN='tcp:53 udp:53 udp:123 udp:67 tcp:80 tcp:443 tcp:2224'", self.out["m1"][0])
-        # uCore (firewalld) and CoreOS keep Fedora's settings: not a line of it
-        for name in ("ucore", "min"):
-            s = self.out[name][0]
-            self.assertNotIn("KS_BASELINE", s, name)
-            self.assertNotIn("ks_baseline", s, name)
-            self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\n'), name)
+        # uCore has firewalld: not a line of it
+        s = self.out["ucore"][0]
+        self.assertNotIn("KS_BASELINE", s)
+        self.assertNotIn("ks_baseline", s)
+        self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\n'))
 
     def test_firewall_false_is_a_small_step_and_a_change_of_what_the_network_says(self):
         h = self.fleet.hosts["plain"]
@@ -212,7 +227,7 @@ class TestRuleset(unittest.TestCase):
 
 class TestSysctl(unittest.TestCase):
     def test_conservative_values_each_explained(self):
-        text = baseline.sysctl_text()
+        text = baseline.SYSCTL
         values = dict(ln.split(" = ") for ln in text.splitlines() if ln and not ln.startswith("#"))
         self.assertEqual(values["net.ipv4.conf.all.rp_filter"], "2")           # loose: never strict
         self.assertEqual(values["net.ipv4.conf.default.rp_filter"], "2")
@@ -308,7 +323,7 @@ class TestTheStep(unittest.TestCase):
         nft = [x for x in said if x.startswith("nft ")]
         self.assertEqual([x.split()[1] for x in nft], ["-c", "-f"])     # checked, then loaded
         self.assertIn("sysctl-load %s%s" % (self.root, baseline.SYSCTL_PATH), said)
-        self.assertEqual(self.read(baseline.SYSCTL_PATH), baseline.sysctl_text())
+        self.assertEqual(self.read(baseline.SYSCTL_PATH), baseline.SYSCTL)
         rules = self.read(baseline.NFT_PATH)
         self.assertIn("elements = { 22 }", rules)            # sshd said nothing: 22 beside the network's port
         self.assertNotIn(baseline.SSH_PORTS, rules)
@@ -381,6 +396,8 @@ class TestTheStep(unittest.TestCase):
         'tcp LISTEN 0 128 [::1]:631 [::]:* users:(("cupsd",pid=4,fd=4))',
         'tcp LISTEN 0 128 [::ffff:127.0.0.1]:9000 *:* users:(("java",pid=9,fd=4))',
         'tcp LISTEN 0 128 0.0.0.0:111 0.0.0.0:* users:(("rpcbind",pid=7,fd=3),("systemd",pid=1,fd=40))',
+        'tcp LISTEN 0 4096 0.0.0.0:5355 0.0.0.0:* users:(("systemd-resolve",pid=8,fd=13))',
+        'udp UNCONN 0 0 [::]:5355 [::]:* users:(("systemd-resolve",pid=8,fd=14))',
         'udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("conmon",pid=3,fd=3))',
         'udp UNCONN 0 0 0.0.0.0:51821 0.0.0.0:*',
         'udp UNCONN 0 0 0.0.0.0:40123 0.0.0.0:* users:(("avahi-daemon",pid=6,fd=4))',

@@ -1,6 +1,41 @@
 # Changelog
 
-## Unreleased
+## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
+
+- **A machine at another site: its setup step says what to do there.** At its first start the disk asks for a password, and the step shows it;
+  the page said there was none. It no longer asks for an IP address that nobody at the other site has.
+- **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
+  to log in. A removed machine's keys go with it now.
+- **Docs: [An app of your own](docs/own-apps.md)**, from an empty folder to a running app. A test builds its example as it is written there.
+  The [fleet file](docs/fleet.md) has a short page too; the long one is [in detail](docs/fleet-reference.md).
+- **A machine that has not joined the VPN yet is a step, not a mistake**, also where the fleet file says nothing of its VPN config.
+  `validate` named two settings nobody has to set.
+- **A VPN group's Internet is the Internet alone** (kiwi-modules 0.191.0). A group that may reach nothing here still got to the master's own
+  containers at their addresses, Portainer's page among them, and without an exit to the LAN of a master at home or a hosting
+  provider's internal services. Groups that reach everything, with the admin services, keep both. No restart: the rules load by themselves.
+- **A managed desktop's apps no longer hold up its first start.** It downloaded Firefox and LibreOffice before it had its VPN connection, so on
+  a slow line nobody could log in for that long. Apps now install last, in a job of their own, and one that failed is tried again by itself.
+- **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
+  Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
+  The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.
+- **Newer images for nine apps, most of them for security** (kiwi-modules 0.192.0): 2FAuth 9.1, OpenCloud 9.3, Paperless 3.6.1, CoreDNS 1.15,
+  restic 0.20, rest-server 0.15, rclone 1.76, coturn 4.19, certbot 5.12. Tried with data in them, a backup and a restore included.
+- **A desktop's install media go by themselves once it has joined.** Their code works once, and they filled the control node's memory: the
+  next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
+- A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.
+- **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
+
+## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
+
+- **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no
+  browser to open your services with. Its settings change the list.
+- **Install over VPN works for a desktop that is installed anew.** Its old system was still reporting while the new install media were made, and
+  the control node took that for the new one: the one-time key was gone before the stick was used. A desktop now names the key it came in with.
+- **A managed desktop knows its people as soon as it has joined.** It took two to three minutes until the login screen took them.
+- **Kanidm 1.12.4** (kiwi-modules 0.190.0). It closes a hole rated high that no machine or desktop set up by kiwi-server was open to.
+- **Restart for several desktops at once**: tick them under *Machines*. Managed desktops restart; whoever is logged in has five minutes to save.
+
+## 2.380.0 — Install over VPN for desktops, and one-time VPN keys that reach nothing
 
 - **Install over VPN for desktops**: for a person who works from home, where no machine of the network stands. The install media carry a
   one-time VPN key in the desktop's own VPN group. It is deleted once the desktop has its own connection, or after 14 days.

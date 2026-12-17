@@ -95,15 +95,14 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         "Devices and machines reach the network over the VPN, its admins too.", "/devices")
     # the network's firewall is the master's: the one door from the Internet, and what each group may reach past it (the
     # owner, 16 Dec 2026: "aren't our iptables and our vpn setup a firewall? and don't we have access groups"). A machine's
-    # own comes on top: uCore has firewalld, Debian and Armbian the network's rules, Fedora CoreOS none (backlog 157)
+    # own comes on top: uCore has firewalld, every other system the network's rules (baseline.py)
     rules = facts.get("groups") or []
     add("firewall", "A firewall for the network", "ok" if master and rules else "partly",
         "%d groups, each with what it may reach" % len(rules) if master and rules else
         "No groups: every device reaches everything" if master else "No master: the site's router only",
         [("BSI", "NET.3.2"), ("NIS2", "§30 (9)"), (CRC, "Nr. 21, 22")],
         "Only the master is open to the Internet. It and the machines drop what Access rules do not allow.", "/access")
-    bare = [n for n, h in hosts.items() if str(getattr(h, "target", "")).startswith("coreos")
-            or (baseline.applies(h) and not baseline.firewall_on(h))]
+    bare = [n for n, h in hosts.items() if baseline.applies(h) and not baseline.firewall_on(h)]
     add("hostfw", "A firewall on each machine too", "partly" if bare else "ok",
         "None of its own: %s" % _names(sorted(bare)) if bare else "Only the ports their apps need",
         [("BSI", "SYS.1.1")],

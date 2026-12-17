@@ -4,7 +4,7 @@ module:
   name: turn
   title: TURN server (coturn)
   summary: "Gets calls through where networks block them"
-  version: 1.0.1
+  version: 1.0.2
   description: "coturn on a master's public address: a hub's calls get through where two networks allow no direct path (two phones on mobile data, a strict firewall). It passes the browsers' encrypted media on and cannot hear them; a hub on the same machine names it to its pages by itself"
   category: network
   node_types: [master]
@@ -95,4 +95,4 @@ settings:
     group: Advanced
     label: Image
     help: "The coturn container image. Change it only to pin another release."
-    default: docker.io/coturn/coturn:4.18.0
+    default: docker.io/coturn/coturn:4.19.2

@@ -4,7 +4,7 @@ module:
   name: opencloud
   title: Files (OpenCloud)
   summary: "Files and sharing, smaller than Nextcloud"
-  version: 1.0.1
+  version: 1.0.2
   description: "OpenCloud, files and sharing in one Go binary, behind the reverse proxy at opencloud.<hostname>"
   category: productivity
   node_types: [node]
@@ -108,4 +108,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
-    default: docker.io/opencloudeu/opencloud-rolling:9.0.0
+    default: docker.io/opencloudeu/opencloud-rolling:9.3.0

@@ -38,9 +38,11 @@ LATER = {"hosts": [
     row("mango", phase="install", here=True),
     row("lime", phase="install", address="dhcp", on_done="reboot"),
     row("pear", phase="install", address="192.168.1.40", standby_of="lime"),
+    row("nashi", phase="install", address="dhcp", on_done="reboot", over_vpn=True, luks_kept=True),        # at another site
+    row("ringo", phase="install", address="dhcp", on_done="reboot", over_vpn=True, target="ucore"),
     row("lychee", phase="build", target="debian", address="192.168.1.41/24"),         # it runs Debian: added to be adopted
 ]}
-SIZES = {"sorbet": 812 * MB, "lime": 1500 * MB + 1}
+SIZES = {"sorbet": 812 * MB, "lime": 1500 * MB + 1, "nashi": 758 * MB, "ringo": 939 * MB}
 
 
 def plain(text):
@@ -202,10 +204,17 @@ class TestSteps(WebBase):
     def test_every_other_branch_as_the_page_has_it(self):
         self.login()
         steps, order, home = self.steps(LATER)
-        self.assertEqual(order, ["bad", "empty", "fig", "vps", "plain", "mango", "lime", "pear", "lychee"])   # Home's: set up ones not
+        self.assertEqual(order, ["bad", "empty", "fig", "vps", "plain", "mango", "lime", "pear", "nashi", "ringo", "lychee"])   # Home's: set up ones not
         phases = {n: s["phase"] for n, s in steps.items()}
         self.assertEqual(phases, {"bad": "invalid", "empty": "bare", "fig": "enroll", "vps": "build", "plain": "build",
-                                  "mango": "install", "lime": "install", "pear": "install", "lychee": "build"})
+                                  "mango": "install", "lime": "install", "pear": "install", "nashi": "install", "ringo": "install", "lychee": "build"})
+        # installed over the VPN: the password its disk asks for at another site, and no address to look up (17 Dec 2026)
+        self.assertIn("3. At its first start its disk asks for a LUKS password: somebody types it at the machine.", steps["nashi"]["text"])
+        self.assertEqual([a["label"] for a in steps["nashi"]["actions"]], ["Fetch the install media", "Remove them from here", "Show its LUKS password", "Set it up"])
+        self.assertNotIn("needs", steps["nashi"]["actions"][-1])
+        # one whose disk asks for nothing at its first start (uCore): no word of a password
+        self.assertIn("3. At its first start it comes onto the VPN by itself.", steps["ringo"]["text"])
+        self.assertEqual([a["label"] for a in steps["ringo"]["actions"]], ["Fetch the install media", "Remove them from here", "Set it up"])
         self.assertEqual((steps["bad"]["title"], steps["bad"]["text"]),
                          ("Its settings are not complete", "fix the fleet file: bad: disk is not set"))
         self.assertEqual(steps["bad"]["actions"], [{"label": "Open its settings", "href": "/hosts/bad/settings"}])
@@ -323,7 +332,7 @@ class TestSteps(WebBase):
                     self.assertEqual(len(started), 2, started)
                     self.assertEqual(started[0], started[1], (name, a["label"]))
                     tried += 1
-        self.assertEqual(tried, 8)            # fig, vps, plain, mango, lime, pear's two, and the master's in the first
+        self.assertEqual(tried, 10)           # fig, vps, plain, mango, lime, pear's two, nashi, ringo, and the master's in the first
 
     def test_a_starter_machine_whose_adoption_failed(self):
         """The lab, 16 Dec 2026: it installed its first system update just then, and its card said to make a USB stick for it."""

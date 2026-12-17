@@ -495,8 +495,8 @@ class TestChecks(Base):
             self.assertLessEqual(len(c["title"]), limits["title"], c["title"])
             self.assertLessEqual(len(c["line"]), limits["sub"], c["line"])
             self.assertLessEqual(len(c["info"]), limits["info"], c["info"])
-        # a machine with Fedora CoreOS has no firewall of its own (backlog 111), one with Debian has the network's
-        bare = [h for h in fleet.hosts.values() if h.target.startswith("coreos")]
+        # every machine has one: uCore's firewalld, or the network's rules, Fedora CoreOS too (backlog 157)
+        bare = [h for h in fleet.hosts.values() if h.target != "ucore" and h.cfg.get("firewall") is False]
         self.assertEqual(by["hostfw"]["state"], "partly" if bare else "ok")
         # the network's firewall is the master with its groups, whatever runs on the machines behind it
         self.assertEqual(by["firewall"]["state"], "ok")

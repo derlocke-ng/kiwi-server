@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 24
+VERSION = 26
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -58,6 +58,7 @@ elif command -v apt-get >/dev/null 2>&1; then
     echo "updates $(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c '^Inst ')"
 fi
 [ -s /var/lib/kiwi-client/profile.sum ] && echo "profile $(cut -c1-12 /var/lib/kiwi-client/profile.sum)"
+[ -s /var/lib/kiwi-client/joined ] && echo "joined $(cat /var/lib/kiwi-client/joined)"     # the one-time VPN address it came in with (agent 25)
 [ -e /var/lib/kiwi-client/ca.none ] && echo "trust none"       # its system has no place for the network's CA (agent 24)
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
@@ -164,6 +165,29 @@ if [ "${1:-}" = update ]; then          # the system's update now, as the order 
         --setenv=DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update -q && apt-get upgrade -y -q'
     fi
     echo "no rpm-ostree, no apt-get here" >&2; exit 2
+fi
+if [ "${1:-}" = apps ]; then            # a managed computer's apps as its profile lists them (apps.want): run by apps_job
+    exec 8>/run/kiwi-client-apps.lock; flock -n 8 || exit 0
+    [ -f "$st/apps.want" ] && err=$(mktemp) || exit 0; trap 'rm -f "$err"' EXIT
+    say() { logger -t kiwi-client-agent "$*"; }
+    apps=$(cat "$st/apps.want"); left=
+    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
+    for a in $(cat "$st/apps" 2>/dev/null); do
+        case ",$apps," in *",$a,"*) continue ;; esac
+        if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
+            grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
+        else left=yes; say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
+    done
+    [ -z "$apps" ] || flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
+    for a in $(printf '%%s' "$apps" | tr ',' ' '); do
+        flatpak info --system "$a" >/dev/null 2>&1 && continue
+        if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
+        else left=yes; say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
+    done
+    # done, unless something is left or the list changed meanwhile: then it runs again
+    [ "$(cat "$st/apps.want")" = "$apps" ] || { rm -f "$st/apps.tried"; left=yes; }
+    [ -n "$left" ] || rm -f "$st/apps.want"
+    exit 0
 fi
 if [ "${1:-}" = now ]; then             # report now, not with the next minute (the app's Refresh)
     exec systemctl start kiwi-client-agent.service
@@ -324,25 +348,12 @@ $sudo_rules"
     [ -n "$changed" ] && say "logins with the network's accounts ($idm; groups: ${login:-computers}; sudo: ${admins:-admins})"
     return 0
 }
-software() {    # PROFILE: a managed computer's software: the Flatpaks it has, and who may install
-    local p=$1 apps lock admins rules want a g
+software() {    # PROFILE: a managed computer's software: the Flatpaks it should have (apps.want), and who may install
+    local p=$1 apps lock admins rules want g
     apps=$(sed -n 's/^apps //p' "$p"); lock=$(sed -n 's/^lock_software //p' "$p"); admins=$(sed -n 's/^admin_groups //p' "$p")
-    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
-    if [ -s "$st/apps" ] && command -v flatpak >/dev/null 2>&1; then
-        for a in $(cat "$st/apps"); do
-            case ",$apps," in *",$a,"*) continue ;; esac
-            if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
-                grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
-            else say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
-        done
-    fi
-    if [ -n "$apps" ] && command -v flatpak >/dev/null 2>&1; then
-        flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
-        for a in $(printf '%%s' "$apps" | tr ',' ' '); do
-            flatpak info --system "$a" >/dev/null 2>&1 && continue
-            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
-            else say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
-        done
+    # the apps themselves: a job of their own, after everything else (apps_job)
+    if command -v flatpak >/dev/null 2>&1; then
+        printf '%%s\n' "$apps" > "$st/apps.want.new" && mv -f "$st/apps.want.new" "$st/apps.want"; rm -f "$st/apps.tried"
     fi
     rules=/etc/polkit-1/rules.d/49-kiwi-managed.rules
     if [ "$lock" = yes ]; then
@@ -437,7 +448,7 @@ browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its
     done
 }
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
-    local p=$1 ca f upd vpn con mode search tmp ks nd
+    local p=$1 ca f upd vpn con mode search tmp ks nd made=
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
     if [ -n "$ca" ]; then
         if [ -d /etc/pki/ca-trust/source/anchors ]; then f=/etc/pki/ca-trust/source/anchors/kiwi-$NETWORK.pem; upd=update-ca-trust
@@ -504,7 +515,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$(printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1)" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && rm -f "$st/exit"
         printf '%%s%%s' "$vpn" "$ks" | sha256sum | cut -d' ' -f1 > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
-        say "its VPN connection $con is made"
+        say "its VPN connection $con is made"; made=1
     fi
     if [ -n "$ks" ]; then
         :   # kiwi-killswitch owns the connection's routing: the mode its person or the network chose
@@ -518,6 +529,9 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
             ipv6.method disabled connection.autoconnect yes wireguard.fwmark $fw
     fi
     nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
+    # the accounts' client started without this connection and asks its server again only after minutes: until then the login
+    # screen of a new desktop knew nobody (17 Dec 2026)
+    [ -n "$made" ] && [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && systemctl try-restart kanidm-unixd.service 2>/dev/null
     # the second master in use (docs/design/two-masters.md): a connection of its own to its range, its DNS asked as
     # the first one's (the same priority: a negative one shuts every other link's DNS out). When one master is
     # gone, the other answers, and its answers lead through it
@@ -747,14 +761,21 @@ ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] &
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
 joined_over_vpn() {      # its install media's one-time way onto the VPN (kiwi-join) goes, once its own connection leads to the control node
-    local con
-    [ -e /etc/NetworkManager/system-connections/kiwi-join.nmconnection ] || return 0
+    local con kf=/etc/NetworkManager/system-connections/kiwi-join.nmconnection came
+    [ -e "$kf" ] || return 0
+    came=$(sed -n 's/^address1=\([0-9.]*\).*/\1/p' "$kf" | head -n 1)
     con=$(cat "$st/vpn.name" 2>/dev/null)
     [ -n "$con" ] && nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$con" || return 0
     nmcli connection down kiwi-join >/dev/null 2>&1
     if curl -sS "${lan_opt[@]}" --connect-timeout 5 --max-time 10 --cacert "$d/ca.pem" -o /dev/null "$URL/api/client/ca" 2>/dev/null; then
-        nmcli connection delete kiwi-join >/dev/null 2>&1 && say "its one-time way onto the VPN is gone: its own connection $con works"
+        nmcli connection delete kiwi-join >/dev/null 2>&1 && echo "$came" > "$st/joined" && say "its one-time way onto the VPN is gone: its own connection $con works"
     else nmcli connection up kiwi-join >/dev/null 2>&1; fi
+}
+apps_job() {    # its apps, last and apart: a download keeps neither its VPN nor its people nor a report waiting (a desktop on a
+    # slow line had no logins for as long as LibreOffice took, 17 Dec 2026). What failed is tried again after ten minutes
+    [ -f "$st/apps.want" ] && [ -z "$(find "$st/apps.tried" -mmin -10 2>/dev/null)" ] || return 0
+    : > "$st/apps.tried"
+    systemd-run --quiet --collect --unit=kiwi-client-apps "$0" apps >/dev/null 2>&1
 }
 wg_next
 exit_watch
@@ -781,6 +802,7 @@ if [ "$out" = 200 ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
+apps_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
@@ -926,7 +948,7 @@ def parse(text):
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
-        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust"):
+        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
@@ -1026,6 +1048,11 @@ APPS = (("org.mozilla.firefox", "Firefox", "Web browser"), ("org.mozilla.thunder
         ("org.keepassxc.KeePassXC", "KeePassXC", "Passwords in a file"), ("com.bitwarden.desktop", "Bitwarden", "Passwords, works with Vaultwarden"),
         ("org.gnome.SimpleScan", "Document Scanner", "Scans to PDF"), ("org.remmina.Remmina", "Remmina", "Remote desktop, RDP and VNC"),
         ("org.gimp.GIMP", "GIMP", "Photos and images"))
+
+
+# what a new managed desktop starts with: the image brings a file manager and a store that its people may not use, and no browser to
+# open the network's services with (the test drive, 17 Dec 2026). Its settings change it
+FIRST_APPS = ("org.mozilla.firefox", "org.libreoffice.LibreOffice")
 
 
 def app_ids(apps):

@@ -4,7 +4,7 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.5.0
+  version: 1.5.1
   description: "Where the backup app of other machines stores its snapshots: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -167,7 +167,7 @@ settings:
   - key: offsite_image
     group: Advanced
     help: "rclone, which makes the offsite copy."
-    default: docker.io/rclone/rclone:1.75.2
+    default: docker.io/rclone/rclone:1.76.1
   - key: client_hashes
     type: map
     group: Generated
@@ -179,4 +179,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
-    default: docker.io/restic/rest-server:0.14.0
+    default: docker.io/restic/rest-server:0.15.0

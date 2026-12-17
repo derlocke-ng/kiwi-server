@@ -560,6 +560,11 @@ class TestProvisionApi(StoreBase):
                 break
             time.sleep(0.05)
         self.assertIn("/api/client/join/", made[1][1])
+        # the desktop installed with them joins: their code is used up, and so are they (17 Dec 2026)
+        code = re.search(r"/api/client/join/([^);\s]+)", made[1][1]).group(1)
+        self.assertEqual(self.call("GET", "/api/desktops/pentest-1/media?info=1")[1]["state"], "ready")
+        self.assertEqual(self.call("GET", "/api/client/join/" + code, raw=True)[0], 200)
+        self.assertEqual(self.call("GET", "/api/desktops/pentest-1/media")[1]["state"], "none")
         st, out, _h = self.call("POST", "/api/desktops/pentest-1/media", {"what": "drop"})
         self.assertEqual((st, out["media"]["state"]), (200, "none"))
         self.assertEqual(self.call("GET", "/api/desktops/nobody/media?info=1")[0], 404)

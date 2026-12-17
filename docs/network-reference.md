@@ -431,6 +431,11 @@ with the next free VPN subnet. `--internet no` keeps a group off the Internet th
 the VPN, `--peers no` away from other devices, `--admin yes` lets it open the
 admin services.
 
+A group's Internet is the Internet alone. It never includes the master's own containers and its host,
+except for a group that reaches everything and has the admin services. On a master without an exit it does
+not include private addresses either (its LAN, a hosting provider's internal services), except for a group
+that reaches everything. With an exit, private addresses leave through its tunnel: Mullvad's proxies have such addresses.
+
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml family --new papaya lychee:22
 ```

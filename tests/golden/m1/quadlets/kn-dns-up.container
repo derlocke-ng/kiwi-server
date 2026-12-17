@@ -6,7 +6,7 @@ After=kn-pihole.service
 StartLimitIntervalSec=0
 
 [Container]
-Image=docker.io/coredns/coredns:1.12.4
+Image=docker.io/coredns/coredns:1.15.0
 ContainerName=kn-dns-up
 Network=container:kn-pihole
 AutoUpdate=registry

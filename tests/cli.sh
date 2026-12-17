@@ -29,36 +29,36 @@ ls "$HOME/.local/lib/kiwi-server/kiwiserver/__pycache__"/cli.*.pyc >/dev/null
 mkdir -p "$tmp/fleet/secrets"
 cd "$tmp/fleet"
 "$ks" init fleet.yaml --example
-printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n' > secrets/sh3.home.conf
-printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n' > secrets/m1.home.conf
+printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n' > secrets/papaya.home.conf
+printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n' > secrets/lime.home.conf
 "$ks" validate fleet.yaml
 "$ks" render fleet.yaml --toolchain native
-"$ks" render fleet.yaml sh3 --bare --no-backup --toolchain native -o "$tmp/bare" 2>&1 | grep -q 'bare media'
-grep -q 'KS_STACK=0' "$tmp/bare/sh3/sh3.role.sh"
-if grep -q 'KS_FILES\[stack/docker-compose.yml\]=' "$tmp/bare/sh3/sh3.role.sh"; then echo "--bare must not embed the stack" >&2; exit 1; fi
-"$ks" list fleet.yaml | grep -q '^sh3 '
+"$ks" render fleet.yaml papaya --bare --no-backup --toolchain native -o "$tmp/bare" 2>&1 | grep -q 'bare media'
+grep -q 'KS_STACK=0' "$tmp/bare/papaya/papaya.role.sh"
+if grep -q 'KS_FILES\[stack/docker-compose.yml\]=' "$tmp/bare/papaya/papaya.role.sh"; then echo "--bare must not embed the stack" >&2; exit 1; fi
+"$ks" list fleet.yaml | grep -q '^papaya '
 "$ks" list fleet.yaml --porcelain | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["hosts"])==4; assert all(not h["errors"] for h in d["hosts"])'
-"$ks" logins fleet.yaml sh3 --porcelain | python3 -c 'import json,sys; l=json.load(sys.stdin)["hosts"][0]["logins"][0]; assert (l["label"], l["address"], l["user"]) == ("Files (Nextcloud)", "https://cloud.sh3.home", "admin") and l["password"]'
-"$ks" logins fleet.yaml gate | grep -q 'DNS server (Pi-hole)  *https://pihole.gate.home/admin  *-  *[A-Za-z0-9]'
-"$ks" script fleet.yaml gate --offline 2>/dev/null | bash -n
-test -f output/gate/gate.preseed.cfg
-test -f output/gate/gate.stack/km-vpn-server/start.sh
-test -f output/sh3/sh3.bu
-test -f output/sh3/sh3.stack/docker-compose.yml
-test -f output/sh3/sh3.stack/quadlets/kn-vpn-client.container
-test -f output/sh3/sh3.stack/stack.sh && bash -n output/sh3/sh3.stack/stack.sh
-bash -c '. output/sh3/sh3.stack/stack.sh; [[ $KS_HOSTNAME == sh3.home && ${#KS_STACK_FILES[@]} -gt 3 && $KS_STACK_RUNTIME == podman ]]'
-grep -q "KS_FILES\[kiwi-stack-lib\]" output/sh3/sh3.role.sh
-test -f output/sh3/sh3.stack/quadlets/nextcloud-aio-nextcloud.container
+"$ks" logins fleet.yaml papaya --porcelain | python3 -c 'import json,sys; l=json.load(sys.stdin)["hosts"][0]["logins"][0]; assert (l["label"], l["address"], l["user"]) == ("Files (Nextcloud)", "https://cloud.papaya.home", "admin") and l["password"]'
+"$ks" logins fleet.yaml sorbet | grep -q 'DNS server (Pi-hole)  *https://pihole.sorbet.home/admin  *-  *[A-Za-z0-9]'
+"$ks" script fleet.yaml sorbet --offline 2>/dev/null | bash -n
+test -f output/sorbet/sorbet.preseed.cfg
+test -f output/sorbet/sorbet.stack/km-vpn-server/start.sh
+test -f output/papaya/papaya.bu
+test -f output/papaya/papaya.stack/docker-compose.yml
+test -f output/papaya/papaya.stack/quadlets/kn-vpn-client.container
+test -f output/papaya/papaya.stack/stack.sh && bash -n output/papaya/papaya.stack/stack.sh
+bash -c '. output/papaya/papaya.stack/stack.sh; [[ $KS_HOSTNAME == papaya.home && ${#KS_STACK_FILES[@]} -gt 3 && $KS_STACK_RUNTIME == podman ]]'
+grep -q "KS_FILES\[kiwi-stack-lib\]" output/papaya/papaya.role.sh
+test -f output/papaya/papaya.stack/quadlets/nextcloud-aio-nextcloud.container
 test -f secrets/seed
-test -f output/m1/m1.stack/kiwi/gw.sh
+test -f output/lime/lime.stack/kiwi/gw.sh
 test -f secrets/ca/kiwiCA.pem
-grep -q 'KS_FILES\[ca_cert\]' output/lab1/lab1.role.sh
-grep -q "KS_ROLE_VPN_IP='10.8.0.6'" output/m1/m1.role.sh        # from the WireGuard config's Address
-grep -qx '10.8.0.25 cloud.sh3.home' output/m1/m1.stack/kn-pihole/names/kiwi.hosts       # a file Pi-hole reads by itself
-grep -q 'set $backend http://nextcloud-aio-apache:11000;' output/sh3/sh3.stack/kn-nginx/nginx.conf
-test ! -e output/m1/m1.stack/kn-sftp        # a gateway has no SFTP (nor downloads) since 2.306.2
-"$ks" script fleet.yaml sh3 --offline 2>/dev/null | head -1 | grep -q '^#!/usr/bin/env bash$'   # nothing but the script on stdout
+grep -q 'KS_FILES\[ca_cert\]' output/mango/mango.role.sh
+grep -q "KS_ROLE_VPN_IP='10.8.0.6'" output/lime/lime.role.sh        # from the WireGuard config's Address
+grep -qx '10.8.0.25 cloud.papaya.home' output/lime/lime.stack/kn-pihole/names/kiwi.hosts       # a file Pi-hole reads by itself
+grep -q 'set $backend http://nextcloud-aio-apache:11000;' output/papaya/papaya.stack/kn-nginx/nginx.conf
+test ! -e output/lime/lime.stack/kn-sftp        # a gateway has no SFTP (nor downloads) since 2.306.2
+"$ks" script fleet.yaml papaya --offline 2>/dev/null | head -1 | grep -q '^#!/usr/bin/env bash$'   # nothing but the script on stdout
 printf '[Interface]\nPrivateKey = x\nAddress = 10.8.4.2/24\n[Peer]\nPublicKey = y\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n' > secrets/router.conf
 "$ks" openwrt fleet.yaml --wireguard secrets/router.conf | grep -q "server='/home/10.8.0.1'"
 "$ks" openwrt fleet.yaml --via 192.168.1.5 | grep -q "kiwi_route.gateway='192.168.1.5'"
@@ -70,9 +70,9 @@ grep -q 'exactly one machine' "$tmp/err"
 "$ks" roles -v | grep -q 'vpn-server.wg_host'
 if command -v shellcheck >/dev/null; then shellcheck -S warning output/*/*.stack/kiwi/gw.sh; fi
 if command -v shellcheck >/dev/null; then shellcheck -S warning output/*/*.role.sh; fi
-if command -v butane >/dev/null; then butane --strict output/sh3/sh3.bu >/dev/null; fi
+if command -v butane >/dev/null; then butane --strict output/papaya/papaya.bu >/dev/null; fi
 # build must refuse politely without the tools, never half-build
-if ! "$ks" build fleet.yaml lab1 --toolchain native 2>"$tmp/err"; then
+if ! "$ks" build fleet.yaml mango --toolchain native 2>"$tmp/err"; then
     grep -qiE 'coreos-installer|not installed|missing' "$tmp/err"
 fi
 # the starter image takes no fleet file, and refuses one (no tools are run here: it would fetch Fedora CoreOS)

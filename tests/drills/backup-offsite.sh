@@ -34,7 +34,7 @@ at() {  # MACHINE COMMAND: as root there, by its home address
     ssh -i "$S/admin_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
         -o UserKnownHostsFile="$S/known_hosts" -o ConnectTimeout=10 "$user@$(lan "$1")" "sudo sh -c $(printf '%q' "$2")"
 }
-image=docker.io/rclone/rclone:1.75.2
+image=docker.io/rclone/rclone:1.76.1
 pw=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 if [ "$kind" = sftp ]; then
     url="sftp://$dav.$domain:18022/kiwi"

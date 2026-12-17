@@ -1,6 +1,7 @@
 """The security baseline of a Debian or Armbian machine (docs/design/debian-baseline.md, backlog 35): a firewall for
-what reaches the machine itself, a guard against SSH logins in bulk, and a sysctl baseline. Nothing of it is rendered
-for uCore (firewalld) and CoreOS, which keep Fedora's own settings.
+what reaches the machine itself, a guard against SSH logins in bulk, and a sysctl baseline. Fedora CoreOS, also in RAM,
+gets the firewall and the guard: it ships none (backlog 157); its sysctl stays Fedora's. Nothing of it is rendered for
+uCore, which has firewalld.
 
 The role script carries the texts (roles.baseline_setting_lines) and writes them at every apply, a small step of its
 own after the role's (roles.baseline_lines, ks_baseline): /etc/kiwi-server/firewall.nft, loaded at once and at every
@@ -16,7 +17,8 @@ import re
 
 from . import modules as modmod
 
-TARGETS = ("debian", "armbian")
+TARGETS = ("debian", "armbian", "coreos", "coreos-ram")
+SYSCTL_TARGETS = ("debian", "armbian")
 TABLE = "inet kiwi"
 NFT_PATH = "/etc/kiwi-server/firewall.nft"
 UNIT = "kiwi-firewall.service"
@@ -38,7 +40,7 @@ _PORT = re.compile(r"^(\d{1,5})(?:-(\d{1,5}))?/(tcp|udp)$")
 
 
 def applies(host):
-    """Is the baseline rendered for this machine at all? Debian and Armbian only."""
+    """Is the baseline rendered for this machine at all? Not on uCore, whose firewalld kiwi-stack sets up."""
     return host.target in TARGETS
 
 
@@ -223,5 +225,6 @@ fs.protected_regular = 2
 """
 
 
-def sysctl_text():
-    return SYSCTL
+def sysctl_text(host):
+    """Its sysctl baseline; "" on Fedora CoreOS, which keeps Fedora's."""
+    return SYSCTL if host.target in SYSCTL_TARGETS else ""

@@ -16,7 +16,8 @@ built-in one. Its templates and scripts run as root on that machine: add only so
 
 ## Write one
 
-Copy `modules/hello`, rename the folder and the `name:` in its `module.yaml`. The keys a module
+Copy `modules/hello`, rename the folder and the `name:` in its `module.yaml`.
+[An app of your own](https://kiwi-network.eu/docs/server/kiwi-server/own-apps/) shows it step by step. The keys a module
 has: [the module reference](https://github.com/derlocke-ng/kiwi-server/blob/main/docs/modules.md).
 A name that a built-in module has is refused.
 

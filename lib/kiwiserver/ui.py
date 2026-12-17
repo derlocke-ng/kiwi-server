@@ -962,6 +962,9 @@ def machines(net, q="", now=None):
                                                                               "where an update needs it.", "Update"]),
                                        tip="OS and app updates of the ticked machines, one after the other")],
                      "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
+                                  dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
+                                                                                     "minutes to save. Only managed desktops restart.", "Restart"]),
+                                       tip="The ticked managed desktops restart: a new system image starts with it"),
                                   dict(button("Apply profile", "ticked:desk-profile"),
                                        tip="The network's CA and VPN set up again on the ticked desktops")]}}
     parts = [table]
@@ -2243,7 +2246,7 @@ def module_sources(sources, checked=False, said="", bad=False, error=""):
                              {"name": "ref", "label": "Version", "hint": "empty: its newest version tag",
                               "pattern": "[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"}]})
     parts.append({"kind": "note", "text": "How a source of your own is made:",
-                  "links": [("Modules", "https://kiwi-network.eu/docs/server/kiwi-server/modules/#modules-from-elsewhere")]})
+                  "links": [("An app of your own", "https://kiwi-network.eu/docs/server/kiwi-server/own-apps/")]})
     return {"key": "modules", "title": "Module sources", "sub": "", "parts": parts}
 
 

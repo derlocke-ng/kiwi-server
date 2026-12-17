@@ -67,8 +67,8 @@ root after the network is up, and never again once
 
 ## Firewall
 
-A Debian or Armbian machine has a firewall of its own (nftables, the table
-`inet kiwi`). Only SSH and the ports its apps need are open to its networks.
+A Debian, Armbian or Fedora CoreOS machine has a firewall of its own (nftables, the table
+`inet kiwi`); uCore brings firewalld, which kiwi-server sets up. Only SSH and the ports its apps need are open to its networks.
 Its containers, and what comes to it over the VPN, reach it as before. New SSH
 connections from one address are limited to 20 a minute. A machine with the
 `fail2ban` app (every master) keeps that app's own limit instead.
@@ -88,7 +88,7 @@ connections from one address are limited to 20 a minute. A machine with the
   port that listens and stays closed. Switch *Firewall* off, apply, switch it on
   and apply again: it then leaves open what listens at that time.
 
-The same machines get kernel settings of their own in
+Debian and Armbian machines get kernel settings of their own in
 `/etc/sysctl.d/60-kiwi-baseline.conf`: a loose reverse path filter, SYN cookies,
 no ICMP redirects, kernel addresses and the kernel log for root only. uCore and
 CoreOS machines are not changed. The

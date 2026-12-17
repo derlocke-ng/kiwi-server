@@ -176,6 +176,11 @@ def at_first_boot(host):
     return uses_one_time_key(host) and bool(one_time_key(host)) and not _read(key_file(host))
 
 
+def shown_key(host):
+    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install."""
+    return one_time_key(host) if at_first_boot(host) else current_key(host)
+
+
 def key_file(host):
     return _path(host.fleet, host.name, "key")
 

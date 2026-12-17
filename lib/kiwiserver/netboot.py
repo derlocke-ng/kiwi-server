@@ -291,8 +291,7 @@ def fcos_pxe_files(tc, stream, cache_dir, arts):
             if isomod.through_cache(tc, a["signature"], out[k] + ".sig", cache_dir) and \
                     not isomod.through_cache(tc, a["location"], out[k], cache_dir):
                 os.unlink(out[k] + ".sig")
-    r = tc.run(["coreos-installer", "download", "-s", stream, "-p", "metal", "-f", "pxe", "-C", cache_dir,
-                "--fetch-retries", "3"], mounts=[cache_dir], capture=True)
+    r = isomod.fcos_download(tc, stream, "pxe", cache_dir)
     said = {os.path.basename(ln.strip()) for ln in (r.stdout or "").splitlines() if ln.strip()}
     for k, path in out.items():
         if os.path.basename(path) not in said or not os.path.isfile(path):

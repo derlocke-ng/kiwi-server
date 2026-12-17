@@ -7661,6 +7661,26 @@ def cmd_rotate(args):
         if left:
             raise SystemExit(1)
         return
+    if args.action == "luks":       # a machine's LUKS password: somebody was told it
+        if not args.hosts:
+            raise KiwiError("which machine? kiwi-server rotate %s luks <machine>" % args.fleet)
+        hosts = fleet.select(args.hosts)
+        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts], ""):
+            return
+        remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        st, left = store.Store.for_fleet(fleet.path), []
+        for h in hosts:
+            try:
+                if unlock._way(h) in ("not encrypted", "in RAM"):
+                    raise KiwiError("%s has no encrypted disk" % h.name)
+                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync())
+            except KiwiError as e:
+                left.append(h.name)
+                util.error(e)
+        share(args.fleet, "push")
+        if left:
+            raise KiwiError("the LUKS password stays as it was: %s" % ", ".join(left))
+        return
     if args.action == "ca":         # docs/design/rotate-ca-vpn.md: a new CA beside the old one, or the end of it
         if sum(bool(x) for x in (args.finish, args.undo)) > 1:
             raise KiwiError("--finish or --undo, not both")
@@ -10739,12 +10759,13 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
-                   "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same)")
+                   "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
+                   "luks MACHINE: a new LUKS password for its disk, the old one out")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (off for good, or about to be installed anew); --waive is its old name")

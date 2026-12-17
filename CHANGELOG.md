@@ -10,6 +10,9 @@
   everything closed that is not one of its apps, and until now only switching the firewall off and on opened more. uCore's firewalld too.
 - **The network map's lines are whole again**: the one along the top of each site was missing on wide screens, so a machine's line ended in the
   air. Captions stay inside their boxes, and no line runs through a site's name any more. Kiwi Server's map says the same words.
+- **New LUKS password, for a machine whose password somebody was told** (its ⋮ menu, or `kiwi-server rotate NETWORK luks MACHINE`). The new one is
+  kept before the disk changes and tried there; then the old one opens the disk no longer. It goes on running, and its Tang servers go on
+  unlocking it. *LUKS password* in Kiwi Server shows the one-time one too, before a machine is set up.
 
 ## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
 

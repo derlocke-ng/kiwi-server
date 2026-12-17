@@ -23,7 +23,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
-         "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-ring": "Rotated the Tang keys of a Tang server",
+         "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "nbde-tang": "Set up automated unlocking",
          "nbde-off": "Turned automated unlocking off:", "nbde-on": "Turned automated unlocking on:",
@@ -35,7 +35,7 @@ VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": 
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
           "switch": "Switchover failed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
-          "rotate-ring": "Tang key rotation failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
+          "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
           "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
@@ -46,7 +46,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "boot-keys": "Writing the boot systems' SSH keys", "rotate": "Rotating the SSH keys", "setup": "Setting up", "build": "Making the install media of", "desk-build": "Making the install media of", "desk-joined": "Removing the one-time VPN key of", "restore": "Restoring on", "unlock": "Unlocking", "wake": "Powering on", "remove": "Removing", "reboot": "Rebooting", "poweroff": "Powering off",
         "firmware": "Installing firmware updates on", "firmware-now": "Installing firmware updates and rebooting",
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
-        "rotate-ring": "Rotating the Tang keys of a Tang server",
+        "rotate-ring": "Rotating the Tang keys of a Tang server", "rotate-luks": "Giving a new LUKS password to",
         "window": "Opening an unlock window:",
         "nbde-tang": "Setting up automated unlocking",
         "nbde-off": "Turning automated unlocking off:", "nbde-on": "Turning automated unlocking on:",
@@ -59,7 +59,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "netboot": "Preparing a reinstall over the network of",
         "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
-           "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "update": "update",
+           "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update",

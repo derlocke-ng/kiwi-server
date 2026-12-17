@@ -8041,6 +8041,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
                     return {"href": "/hosts/%s?show=luks" % host}
+                if key == "luks-new":
+                    return dict(run("rotate-luks"), confirm=uimod.luks_new_ask(host))
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
                 if key == "media":          # Kiwi Server's submenus: a place of their own each, with their entries

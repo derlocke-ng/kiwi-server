@@ -249,3 +249,27 @@ def swap(host, tgt):
     os.remove(once_file(host))
     util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
              % (host.name, key_path))
+
+
+def renew(host, tgt, keep=lambda: None):
+    """A new LUKS password for a machine that has one on record: somebody was told the old one, typed it on site, or left.
+    The new one goes into the secret store first (`keep` writes it to the disk here), then into the disk in place of the old
+    one, and is tried there; only then it is the one on record. A run that is cut off goes on where it was, with the same
+    new one. The Tang servers' bindings are key slots of their own and stay."""
+    key = current_key(host)
+    if not key:
+        raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
+    if at_first_boot(host):
+        raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
+    renew_path = _path(host.fleet, host.name, "renew")
+    new = _read(renew_path) or _make(renew_path, KEY_LENGTH)
+    keep()
+    words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
+    if not words or words[0] not in ("swapped", "already"):
+        os.remove(renew_path)
+        raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+    util.settle(renew_path, key_file(host))
+    if os.path.isfile(opens_path(host)):
+        os.remove(opens_path(host))
+    keep()
+    util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)

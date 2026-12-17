@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no
+  browser to open your services with. Its settings change the list.
+- **Restart for several desktops at once**: tick them under *Machines*. Managed desktops restart; whoever is logged in has five minutes to save.
+
 ## 2.380.0 — Install over VPN for desktops, and one-time VPN keys that reach nothing
 
 - **Install over VPN for desktops**: for a person who works from home, where no machine of the network stands. The install media carry a

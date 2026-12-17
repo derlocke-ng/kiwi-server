@@ -284,7 +284,7 @@ ol.steps{display:flex;gap:6px 14px;flex-wrap:wrap;padding:0;margin:2px 0 16px;li
 .pic text{fill:var(--fg);font:600 14px system-ui,sans-serif}.pic text.c{fill:var(--muted);font-weight:400;font-size:11px}
 .pic path{fill:none;stroke:var(--line2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .pic path.stub.up,.pic path.away.up{stroke:var(--ok);stroke-opacity:.8}.pic path.stub.off,.pic path.away.off{stroke:var(--off)}
-.pic path.stub.off{stroke-dasharray:4 4}.pic path.away{stroke-dasharray:7 5}.pic path.bar,.pic path.drop{stroke-width:1.6}
+.pic path.stub.off{stroke-dasharray:4 4}.pic path.away{stroke-dasharray:7 5}.pic path.bar,.pic path.drop{stroke-width:1.6}.pic path.bar{display:inline}
 .pic path.standby{stroke:var(--muted);stroke-dasharray:6 5;stroke-width:1.4}.pic rect.sb{stroke-dasharray:6 4}
 .pic path.link{stroke:var(--fed);stroke-width:2.2;stroke-dasharray:9 3 2 3}.pic path.reach{stroke:var(--fed);stroke-width:1.5;stroke-dasharray:1 4}
 .pic rect.ln{stroke:var(--fed);stroke-dasharray:2 3}.pic rect.pt{stroke:var(--fed);stroke-opacity:.6}
@@ -485,7 +485,7 @@ only). When the machine is installed and on:</p>{% endif %}
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
-<button class="primary" style="margin-top:8px">Set it up</button></form>
+<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set it up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make the install media again</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
@@ -2636,13 +2636,12 @@ def picture_layout(machines, devices=0, per_row=4, linked=()):
     master = masters[0]
     cap = lambda m: ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731
     mcap = "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
-    standbys = [dict(name=m["name"], state=m["state"], cap="standby master: failover for %s" % master["name"])
+    standbys = [dict(name=m["name"], state=m["state"], cap=picmod.standby_cap(master["name"]))
                 for m in machines if m.get("standby_of") == master["name"]]
     said = (master.get("facts") or {}).get("opened") or {}        # what each opens to us, as its DNS told the master
     masters_of = (master.get("facts") or {}).get("partner_masters") or {}
     nets = [dict(name=n["name"], state="", reach=list(n.get("reach") or []), theirs=said.get(n["name"]),
-                 cap="linked network · %s%s%s" % (masters_of.get(n["name"]) or n.get("mesh") or "", " · exit" if n.get("exit") else "",
-                                                  " · opens nothing to you" if said.get(n["name"]) == [] else ""))
+                 cap=picmod.linked_cap(masters_of.get(n["name"]) or n.get("mesh"), bool(n.get("exit")), said.get(n["name"])))
             for n in linked or []]
     others = [m for m in masters[1:]] + rest
     rows = [dict(name=m["name"], state=m["state"], cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
@@ -2702,7 +2701,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
         out.append('<g class="x" data-k="%s" data-h="%s" data-n="%s"><a href="%s"><title>%s</title><rect %sx="%d" y="%d" width="%d" '
                    'height="%d" rx="12"/>%s<text x="%d" y="%d">%s</text><text class="c" x="%d" y="%d">%s</text>%s</a></g>'
                    % (kind, esc(h), esc(n), href, esc(title), 'class="%s" ' % cls if cls else "", b["x"], b["y"], b["w"], b["h"], dot,
-                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["cap"]), "".join(chips)))
+                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
     return markupsafe.Markup('<svg viewBox="0 0 %d %d" style="max-width:%dpx" role="img" aria-label="Your network: the masters on top, '
                              'the machines under them, and what the linked networks may reach">%s</svg>%s'
                              % (lay["w"], lay["h"], lay["w"], "".join(out), PICTURE_JS))

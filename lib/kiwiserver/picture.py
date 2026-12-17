@@ -150,7 +150,31 @@ def fit_width(machines, linked=(), rows=3, least=860, most=1400):
     return int(max(least, min(most, 2 * PAD + cols * CW + len(zones) * 14 + (len(zones) - 1) * ZGAP)))
 
 
-def layout(master, machines, standbys=(), linked=(), width=860, narrow=False):
+def standby_cap(master):
+    """What a standby's box says under its name, on the page and in the app alike."""
+    return "standby of %s" % master
+
+
+def linked_cap(where, exits=False, opens=None):
+    """The same for a linked network: `where` its master is, its exit in use here, and that it opens nothing (`opens` is [])."""
+    return "linked%s · %s" % (", exit" if exits else "", "opens nothing to you" if opens == [] else where or "no word of it yet")
+
+
+def fit(text, width):
+    """`text` as it fits into a box of that width, beside its dot (5.5 units a letter): cut with … when it does not."""
+    room = int((width - 44) / 5.5)
+    return text if len(text) <= room else text[:max(1, room - 1)].rstrip(" ·,") + "…"
+
+
+def layout(*args, **kw):
+    """_layout, and in each box `line`: its caption as it fits there (`cap` stays whole, for what pointing at it says)."""
+    out = _layout(*args, **kw)
+    for b in out["boxes"]:
+        b["line"] = fit(str(b.get("cap") or ""), b["w"])
+    return out
+
+
+def _layout(master, machines, standbys=(), linked=(), width=860, narrow=False):
     standbys, linked = list(standbys), list(linked)
     reach, by = _reached(list(machines), master, standbys, linked)
     master = dict(master, reached=by.get(master["name"], []))
@@ -259,7 +283,9 @@ def _wide(master, zones, standbys, linked, reach, width):
             drops[j][2].append(mm["name"])
         for dx, end, hs in drops:
             _line(lines, [["M", dx, bar_y], ["L", dx, end]], "fed" if net else "drop", hosts=hs, nets=nets)
-        tx = x + zw / 2
+        # its line comes in at the middle, or right of the label where that is longer: it ran through "over the Internet"
+        label = net + " · opened to you" if net else zone_label(site)
+        tx = min(max(x + zw / 2, x + 14 + 5.6 * len(label) + 8), x + zw - 10)
         if not net:
             for dx, _end, hs in drops:
                 for h in hs:
@@ -275,7 +301,7 @@ def _wide(master, zones, standbys, linked, reach, width):
         mid = (top + zy) / 2
         _line(lines, [["M", sx, top], ["C", sx, mid, tx, mid, tx, zy], ["L", tx, bar_y]],
               "fed" if net else "away" if away else "trunk", hosts=hosts + ([] if net else [m["name"]]), nets=nets)
-        zlist.append({"label": net + " · opened to you" if net else zone_label(site), "site": site, "away": away, "partner": net,
+        zlist.append({"label": label, "site": site, "away": away, "partner": net,
                       "x": int(x), "y": int(zy), "w": int(zw), "h": int(zh), "hosts": hosts, "nets": nets or _nets_of(ms)})
         x += zw + ZGAP
     # each linked network to what it may reach here, along the way its traffic goes: over the

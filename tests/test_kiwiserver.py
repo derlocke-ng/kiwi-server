@@ -14737,6 +14737,30 @@ class TestPicture(unittest.TestCase):
     def overlap(a, b):
         return a["x"] < b["x"] + b["w"] and b["x"] < a["x"] + a["w"] and a["y"] < b["y"] + b["h"] and b["y"] < a["y"] + a["h"]
 
+    def test_a_caption_stays_in_its_box(self):
+        """"standby master: failover for sorbet" ran under the master's box (seen on a picture of the page, 17 Dec 2026)."""
+        from kiwiserver import picture
+        self.assertEqual(picture.standby_cap("sorbet"), "standby of sorbet")
+        self.assertEqual(picture.linked_cap("crumble.internal"), "linked · crumble.internal")
+        self.assertEqual(picture.linked_cap("10.10.0.0/16", True), "linked, exit · 10.10.0.0/16")
+        self.assertEqual(picture.linked_cap("crumble.internal", opens=[]), "linked · opens nothing to you")
+        long = "linked · a-very-long-name.of-a-network.example"
+        lay = picture.layout({"name": "sorbet", "state": "ok", "cap": "master"}, [{"name": "papaya", "state": "ok", "cap": "node", "up": True, "site": "home"}],
+                             [{"name": "sorbet-b", "state": "ok", "cap": picture.standby_cap("sorbet")}],
+                             [{"name": "kiwi2", "state": "", "cap": long, "reach": [], "theirs": None}])
+        said = {b["name"]: b for b in lay["boxes"]}
+        self.assertEqual(said["sorbet-b"]["line"], "standby of sorbet")
+        self.assertEqual((said["kiwi2"]["cap"], said["kiwi2"]["line"][-1]), (long, "…"))            # whole when pointed at
+        self.assertLessEqual(len(said["kiwi2"]["line"]) * 5.5, said["kiwi2"]["w"] - 44)
+        # and a zone's line comes in beside its label
+        lay = picture.layout({"name": "sorbet", "state": "ok", "cap": "master"}, [
+            {"name": "papaya", "state": "ok", "cap": "node", "up": True, "site": "home"}, {"name": "kumquat", "state": "ok", "cap": "node", "up": True, "site": "friend"}])
+        zone = next(z for z in lay["zones"] if z["site"] == "friend")
+        line = next(x for x in lay["lines"] if x["kind"] == "away")
+        self.assertEqual(zone["label"], "Friend · over the Internet")
+        self.assertGreater(line["d"][-1][1], zone["x"] + 14 + 5.6 * len(zone["label"]))
+        self.assertLess(line["d"][-1][1], zone["x"] + zone["w"])
+
     def lay(self, nodes, standbys=(), linked=(), width=860, narrow=False):
         from kiwiserver import picture
         master = {"name": "sorbet", "state": "ok", "cap": "master"}

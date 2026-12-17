@@ -4,10 +4,10 @@ A Debian or Armbian machine had no firewall at all: every port that something
 listened on was open to its LAN, and a master's to the Internet. This baseline
 gives Debian and Armbian machines three things by default, from the
 [Roadmap](../ROADMAP.md)'s "security baseline per target": a firewall, a guard
-against SSH logins in bulk, and a set of kernel settings (sysctl). uCore runs
-firewalld, and uCore and CoreOS keep Fedora's own settings; they are not
-changed. Status: built, not yet released, not yet
-tested on real hardware. The code is `lib/kiwiserver/baseline.py` and the role's
+against SSH logins in bulk, and a set of kernel settings (sysctl). Fedora CoreOS,
+also in RAM, gets the firewall and the guard since 17 December 2026: it ships no
+firewall. Its kernel settings stay Fedora's. uCore runs firewalld and is not
+changed. Status: released for Debian and Armbian in December 2026. The code is `lib/kiwiserver/baseline.py` and the role's
 step `ks_baseline` (`roles.baseline_lines`).
 
 ## The firewall

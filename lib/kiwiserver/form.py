@@ -218,6 +218,11 @@ BASE_GROUPS = [
                   "address. Empty: for good",
              doc="docs/security.md"),
     ]),
+    ("Firewall", [
+        dict(path=("firewall",), type="bool", label="Firewall", default=True,
+             help="On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network",
+             doc="docs/machines-reference.md"),
+    ]),
     ("uCore", [
         dict(path=("ucore", "image"), type="string", label="OS image", default="ghcr.io/ublue-os/ucore:stable",
              help="ucore-minimal, ucore, ucore-hci — with -nvidia / -zfs variants; :stable or :testing"),
@@ -239,9 +244,6 @@ BASE_GROUPS = [
         dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
-        dict(path=("firewall",), type="bool", label="Firewall", default=True,
-             help="On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network",
-             doc="docs/design/debian-baseline.md"),
     ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),
@@ -258,7 +260,7 @@ BASE_GROUPS = [
 
 
 # the target groups a host shows only for its own target
-SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",),
+SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram"),
                    "CoreOS (advanced)": ("coreos", "ucore", "coreos-ram")}
 # the groups a settings page shows open; the others are for the rare case
 MAIN_GROUPS = ("Machine", "LAN", "OS updates")

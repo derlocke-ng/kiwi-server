@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A machine at a site where nothing can reach it: installed over the VPN, on a VM behind VMHOST's NAT.
 
-    tests/drills/machine-over-vpn.py FLEET up|down [--name nashi] [--vmhost sh3] [--vmdir DIR] [--mb 2048]
+    tests/drills/machine-over-vpn.py FLEET up|down [--name nashi] [--vmhost sh3] [--vmdir DIR] [--mb 2048] [--target debian|coreos|ucore]
 
 Needs a test network with a control node this computer is joined to, and the group that reaches nothing (a new network's `pentest`).
 
@@ -26,7 +26,7 @@ from kiwiserver import controlsync  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
 ap.add_argument("step", choices=["up", "down"])
-for o, d in (("--name", "nashi"), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--mb", "2048")):
+for o, d in (("--name", "nashi"), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--mb", "2048"), ("--target", "debian")):
     ap.add_argument(o, default=d)
 a = ap.parse_args()
 fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
@@ -92,7 +92,7 @@ def machine():
 
 def up():
     s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["reverse-proxy", "paste"],
-                                               "name": a.name, "target": "debian", "address": ""})
+                                               "name": a.name, "target": a.target, "address": ""})
     if not check(s == 200 or bool(machine()), "added as a machine: %s" % (got.get("error") or a.name)):
         return
     s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {"install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda"}})

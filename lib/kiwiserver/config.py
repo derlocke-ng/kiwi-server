@@ -210,8 +210,8 @@ DEFAULTS = {
     # the hardware watchdog, where the machine has one: a machine that hangs, also in the
     # middle of a restart, is reset by it (roles.render_script, ks_watchdog)
     "watchdog": True,
-    # Debian and Armbian: the machine's own firewall and its sysctl baseline (baseline.py, docs/design/debian-baseline.md):
-    # only SSH and what its modules open may reach it. false: no firewall from the network. Not on uCore and CoreOS
+    # the machine's own firewall (baseline.py, docs/design/debian-baseline.md): only SSH and what its modules open may
+    # reach it. false: no firewall from the network. Debian, Armbian and Fedora CoreOS; uCore has firewalld
     "firewall": True,
     # data disks beside the system disk: "LABEL=data /mnt/data" or {device, at, format}. Mounted
     # before the role and its services start; never erased (mounts_of, roles.render_script)

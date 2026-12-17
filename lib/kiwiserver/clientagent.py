@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 27
+VERSION = 28
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -408,6 +408,11 @@ killswitch() {  # POLICY: kiwi-killswitch's network file (the modes, the network
     say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"
 }
 disksum() { printf 'kiwi-disk\n%%s' "$(cat "$1")" | sha256sum | cut -c1-16; }     # FILE: what its report says of it
+disk_known() {  # $st/disk.sum: the sum of the LUKS password its disk takes, or "unknown" when the one here does not open it
+    local dev; dev=$(luks); [ -n "$dev" ] && [ -s "$st/disk.key" ] || return 0
+    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then disksum "$st/disk.key" > "$st/disk.sum"
+    else echo unknown > "$st/disk.sum"; fi
+}
 disksay() {     # WORDS: said once, not with every report while it is tried again
     [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
     printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
@@ -445,8 +450,7 @@ disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS p
     fi
     [ -s "$pw" ] || return 0
     [ -n "$dev" ] || return 0
-    # which one its disk takes, asked once (its report says it)
-    [ -s "$st/disk.sum" ] || { cryptsetup open --test-passphrase --key-file "$pw" "$dev" >/dev/null 2>&1 && disksum "$pw" > "$st/disk.sum"; }
+    [ -s "$st/disk.sum" ] || disk_known            # which one its disk takes (its report says it)
     # a system that needs clevis layered first (Bluefin) binds after its next start; until then it is not asked again
     boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
     if [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$boot" ]; then
@@ -698,6 +702,9 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
 if [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ "$(timedatectl show -p NTP --value 2>/dev/null)" = no ]; then
     timedatectl set-ntp true >/dev/null 2>&1 && say "the time service was off: on from now on"
 fi
+# which LUKS password its disk takes, known before the report: a new agent's first report said nothing of it, and the page took
+# the network's new one for the one that opens the disk (17 Dec 2026). Asked once; "unknown" when its password does not open it
+[ -s "$st/disk.key" ] && [ ! -s "$st/disk.sum" ] && disk_known
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 [ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
 now=$(date +%%s)

@@ -447,6 +447,24 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()                                                    # the same again: nothing more is done
         self.assertEqual(self.read("cryptsetup"), ran)
 
+    def test_the_sum_of_its_disk_password_is_known_before_its_report(self):
+        """A new agent's first report said nothing of its disk, and the page took the network's new password for the one
+        that opens it (kiwi2, 17 Dec 2026): the sum is made before the report, once; "unknown" when its password does not open it."""
+        self.cryptsetup_stub("its-password-23")
+        self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
+        self.w("state/disk.key", "its-password-23")
+        self.answer("nothing new")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.sum").strip(), clientagent.disk_sum("its-password-23"))
+        self.assertEqual(self.read("cryptsetup").count("open"), 1)
+        self.run_agent()
+        self.assertEqual(self.read("cryptsetup").count("open"), 1)          # asked once
+        os.remove(os.path.join(self.t, "state", "disk.sum"))
+        self.w("state/disk.key", "not-its-password")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.sum").strip(), "unknown")
+        self.assertNotIn("disk", clientagent.parse("disk unknown\n"))
+
     def test_a_disk_that_does_not_take_the_new_password_keeps_the_old_one(self):
         self.clevis_stub()
         self.cryptsetup_stub("old-password-23", "clevis-key")

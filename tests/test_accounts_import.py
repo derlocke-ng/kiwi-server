@@ -60,5 +60,26 @@ class ImportScriptTest(unittest.TestCase):
         json.dumps(got)
 
 
+
+class ImportPlacesTest(unittest.TestCase):
+    """The page's and Kiwi Server's Import CSV (Accounts ⋮), and what it shows afterwards: each link once."""
+
+    def test_the_form_and_the_result(self):
+        from kiwiserver import ui
+        form = ui.account_import_place()["parts"][0]
+        self.assertEqual((form["do"], form["fields"][0]["name"], form["fields"][0]["file"]), ("account-import", "csv", True))
+        self.assertIn({"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
+                      ui.accounts({"available": True, "people": []})["menu"])
+        got = ui.account_imported_place([{"name": "jonas", "groups": ["computers"], "link": "https://id/reset?t=J"},
+                                         {"name": "anna", "groups": ["computers"], "exists": True},
+                                         {"name": "lena", "groups": [], "link": "https://id/reset?t=L", "failed": ["tech"]}])
+        self.assertEqual((got["title"], got["sub"]), ("Imported", "2 new, 1 existing"))
+        titles = [g["title"] for g in got["parts"]]
+        self.assertEqual(titles, ["Reset links", "Failed", "Existing"])
+        links = got["parts"][0]
+        self.assertTrue(links["once"])
+        self.assertEqual([r["buttons"][0]["do"] for r in links["rows"]], ["copy:https://id/reset?t=J", "copy:https://id/reset?t=L"])
+
+
 if __name__ == "__main__":
     unittest.main()

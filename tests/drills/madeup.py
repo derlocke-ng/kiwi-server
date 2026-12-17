@@ -518,6 +518,12 @@ def accounts(*argv, user="admin"):
         return {"code": "kiwi-6350-7b83-4a21"}
     if what in ("create", "link"):
         return {"name": argv[1], "link": "https://id.papaya.example/ui/reset?token=made-up-token"}
+    if what == "import":                    # the CSV as the real one reads it; anna, bert and carla are there already
+        from kiwiserver import cli
+        with open(argv[1], encoding="utf-8-sig") as f:
+            people = cli.import_rows(f.read())
+        return {"people": [dict(p, exists=True) if p["name"] in ("anna", "bert", "carla") else
+                           dict(p, link="https://id.papaya.example/ui/reset?token=made-up-%s" % p["name"]) for p in people]}
     return {"state": "done"}
 
 

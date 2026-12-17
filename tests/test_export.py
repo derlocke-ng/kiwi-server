@@ -627,3 +627,52 @@ class TestPaperless(ExportBase):
         for uid in ("3; rm -rf /", "", "x"):
             with self.assertRaises(KiwiError):
                 exportmod.paperless_files_script(ms[1], uid)
+
+
+class TestForgejo(ExportBase):
+    """Forgejo's part: the user erase finds, and the folders of bare repositories of them and of the organisations they own
+    alone, as one tar written straight into its entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.find = "KIWI-USER Dora dora@id.lychee.kiwi\nKIWI-ORG acme\nKIWI-END\n"
+        self.sizes, self.asked = "KIWI-DIR dora 200\nKIWI-DIR acme 100\nKIWI-END\n", []
+
+    def run_git(self, tgt, script, data=None, timeout=None):
+        self.asked.append(script)
+        return (self.find if "admin user list" in script else self.sizes).encode()
+
+    def part(self, room=10 << 30):
+        ms, _acc = self.machines()
+        return exportmod.forgejo_part(ms[0], "dora", self.run_git, lambda h, o=None: "core@" + h.name, None, room)
+
+    def test_their_details_and_repositories(self):
+        got = self.part()
+        self.assertEqual([f for f, _d in got["files"]], ["user.json", "repositories.tar"])
+        self.assertEqual(got["what"], "their details and their repositories (300.0 KB), with those of acme")
+        files = dict(got["files"])
+        self.assertEqual(json.loads(files["user.json"]), {"username": "Dora", "email": "dora@id.lychee.kiwi",
+                                                          "organisations_owned_alone": ["acme"]})
+        self.assertIn("kiwi Dora acme", self.asked[1])                         # the owners, as arguments, never in the code
+        streamed = []
+        with mock.patch.object(exportmod.remote, "run_into", lambda tgt, script, fh: streamed.append(script) or fh.write(b"x")):
+            files["repositories.tar"](io.BytesIO())
+        self.assertIn('tar -cf - "$@"', streamed[0])
+        self.assertIn('[ $# -gt 0 ] || exit 0;', streamed[0])
+        self.assertNotIn('echo "$d"', streamed[0])                            # nothing but the tar on its output
+
+    def test_none_no_room_not_running_and_strange_names(self):
+        self.find = "KIWI-END\n"
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
+        self.find = "KIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\n"
+        with self.assertRaisesRegex(KiwiError, "not enough room for their repositories where the export goes"):
+            self.part(room=1 << 10)
+        self.sizes = "KIWI-END\n"
+        self.assertEqual([f for f, _d in self.part(room=1)["files"]], ["user.json"])       # no repositories: no tar
+        self.find = "KIWI-DOWN\n"
+        with self.assertRaisesRegex(KiwiError, "Forgejo does not run there"):
+            self.part()
+        ms, _acc = self.machines()
+        for bad in (("dora; rm -rf /", []), ("dora", ["../x"]), ("", [])):
+            with self.assertRaises(KiwiError):
+                exportmod.forgejo_files_script(ms[0], *bad)

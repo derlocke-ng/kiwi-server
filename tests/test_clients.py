@@ -24,6 +24,9 @@ class FakeFleet:
         self.raw = {"clients": clients}
         self.hosts = {h: object() for h in hosts}
 
+    def name_mark(self, kind, name):
+        return ()
+
     def derive_secret(self, *parts, length=32):
         return ("".join(parts).replace("-", "") + "x" * length)[:length]
 

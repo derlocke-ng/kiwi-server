@@ -389,8 +389,10 @@ it needs, is for your data protection officer to decide.
 The machine agent on each machine (the background service that reports to the control node)
 signs its report with a key of its own,
 `derive(seed, machine, "agent", "key")`, kept on the machine in `/etc/kiwi-server/agent/key`
-(root only, on its encrypted disk). The key can do one thing: say how that machine is. A
-machine that was broken into can lie about itself and about nothing else. The report is the
+(root only, on its encrypted disk). The key does two things: it says how that machine is, and
+it opens the settings and secrets made for that machine. A machine that was broken into can
+lie about itself and about nothing else. When a machine or desktop is removed, its key counts
+no longer, and one that you add later under the same name gets another key. The report is the
 output of the same script the control node runs over SSH for its status check; it holds no
 password and no private key. It travels over HTTPS with the network's CA certificate, on the
 VPN or the LAN. The machine agent takes no jobs from the answer: it changes nothing on the

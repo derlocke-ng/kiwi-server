@@ -3740,7 +3740,7 @@ class Control:
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
-                "emergency_only": self.password_emergency()}
+                "emergency_only": self.password_emergency(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or ""}
 
     def last_logins(self, lines=5000):
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""

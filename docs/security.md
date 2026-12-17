@@ -35,6 +35,13 @@ If no Tang server answers, the machine shows *Waiting for unlock*, and you press
 
 After a power cut at a site all its machines are off at once. The page says which one then needs its password from you.
 
+## Admins
+
+Each admin logs in to the control page with their own account (the accounts' group `admins`, with its second factor); the
+audit log names them. Controllers lists them with their last login; **Add admin…** makes one. The network password
+stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
+or the accounts are down, and each use is in the audit log.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,

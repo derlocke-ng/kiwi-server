@@ -1,0 +1,123 @@
+"""Admins (backlog 184, step 1; the owner approved the pictures on 17 Dec 2026): the people who manage the network, each
+with their own account (the accounts' group admins) and its second factor, on Controllers; the login with the account
+first and the network password for emergencies; the audit log naming people."""
+import os
+import re
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
+from kiwiserver import timeline, ui  # noqa: E402
+
+PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
+          {"name": ["bert"], "displayname": ["Bert"], "memberof": ["admins@id.papaya.example", "computers@id.papaya.example"]},
+          {"name": ["carla"], "displayname": ["Carla Weiss"], "memberof": []}]
+CLIENT = {"client": "control-page", "secret": "x", "issuer": "https://id.papaya.example/oauth2/openid/control-page"}
+
+
+class AdminsWordsTest(unittest.TestCase):
+    def test_the_audit_log_names_the_person(self):
+        self.assertEqual([timeline.person(x) for x in ("account:anna", "admin", "lime", "")], ["anna", "network password", "lime", ""])
+
+    def test_the_group_on_controllers(self):
+        a = {"state": "on", "emergency_only": True, "people": [{"name": "anna", "display": "Anna Berg", "last": "17 Dec 14:02"},
+                                                               {"name": "bert", "display": "bert"}]}
+        g = ui.admins_group(a)
+        self.assertEqual([r["title"] for r in g["rows"]], ["anna", "bert", "Network password"])
+        self.assertEqual(g["rows"][0]["sub"], "Anna Berg · last login 17 Dec 14:02")
+        self.assertEqual(g["rows"][1]["sub"], "no login yet")
+        self.assertEqual(g["rows"][0]["menu"][0]["do"], "account-group:admins:off:anna")
+        self.assertEqual(g["rows"][2]["switch"], {"on": True, "do": "password-emergency:off"})
+        self.assertEqual(g["buttons"][0]["do"], "add-admin")
+        off = ui.admins_group({"state": "off"})
+        self.assertEqual((off["rows"][0]["title"], off["rows"][0]["buttons"][0]["do"]), ("Account login", "admins-login:on"))
+        self.assertIsNone(off["rows"][-1]["switch"])                # the password's use only once account login is on
+        self.assertEqual(ui.admins_group({"state": "none"})["rows"][0]["sub"], "Needs the Accounts app")
+        self.assertEqual(ui.admins_group({"state": "locked"})["buttons"], [])
+        place = ui.admins_add_place([{"name": "anna", "display": "Anna Berg", "admin": True},
+                                     {"name": "carla", "display": "Carla Weiss", "admin": False}])
+        rows = place["parts"][0]["rows"]
+        self.assertEqual([(r["title"], r["buttons"][0]["do"]) for r in rows], [("carla", "account-group:admins:on:carla")])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class AdminsPageTest(WebBase):
+    def accounts_on(self):
+        self.c.has_accounts = lambda: True
+        self.c.accounts_read = lambda *a: PEOPLE
+        self.c.admin_client = lambda: CLIENT
+        self.c.admin_back = lambda: "https://control.papaya.example/login/back"
+
+    def csrf(self):
+        return re.search(r'name="csrf" value="([^"]+)"', self.ask("/controllers")[1]).group(1)
+
+    def test_controllers_lists_the_admins_with_their_last_login(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.accounts_on()
+        self.c.audit("account:anna", "login", address="10.9.2.14")
+        a = self.c.admins()
+        self.assertEqual((a["state"], [p["name"] for p in a["people"]]), ("on", ["anna", "bert"]))
+        self.assertTrue(a["people"][0]["last"])
+        self.assertIsNone(a["people"][1]["last"])
+        status, body = self.ask("/controllers?look=shared")         # (the tests draw the former templates by default)
+        self.assertEqual(status, 200)
+        for words in (">Admins<", ">anna<", "last login", ">Network password<", "Daily login"):
+            self.assertIn(words, body)
+        self.assertLess(body.index(">Admins<"), body.index(">Controllers</h2>"))
+        status, body = self.ask("/controllers/admins")
+        self.assertIn(">carla<", body)
+        self.assertNotIn(">anna<", body)
+        status, where = self.ask("/controllers/password", {"emergency_only": "on", "csrf": self.csrf()})
+        self.assertEqual((status, where), (303, "/controllers"))
+        self.assertTrue(self.c.password_emergency())
+        self.assertIn("network password: emergency only", [e.get("what") for e in self.c.audit_tail(5)])
+        # without the accounts app: one row that says so; with the store closed: nothing of the people
+        self.c.has_accounts = lambda: False
+        self.assertEqual(self.c.admins()["state"], "none")
+        with mock.patch.object(self.c, "locked", lambda: True):
+            self.assertEqual(self.c.admins(), {"state": "locked"})
+
+    def test_the_network_password_is_for_emergencies_while_the_accounts_answer(self):
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))            # (it opens the store)
+        self.c.set_password_emergency(True)
+        self.accounts_on()
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
+            self.assertIn("log in with your account", self.c.login_why)
+        self.assertIn("login refused: network password is for emergencies", [e.get("what") for e in self.c.audit_tail(5)])
+        with mock.patch.object(self.c, "accounts_answer", lambda: False):    # the accounts are down: the way in
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.c.set_password_emergency(False)
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+
+    def test_the_login_page_puts_the_account_first(self):
+        self.accounts_on()
+        self.c.password_emergency = lambda: True
+        with mock.patch.object(self.c, "locked", lambda: False):
+            body = self.ask("/login")[1]
+        self.assertLess(body.index("Log in with account"), body.index("Network password"))
+        self.assertIn("<details", body[body.index("Log in with account"):])
+        self.assertIn("emergency only", body)
+        body = self.ask("/login")[1]                                  # the store is closed (as after a restart)
+        self.assertIn("Open and log in", body)
+        self.assertIn("Account login once the store is open", body)
+
+    def test_the_api_gives_kiwi_server_the_admins(self):
+        import json
+        import urllib.request
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.accounts_on()
+        req = urllib.request.Request(self.url + "/api/controllers", headers={"Cookie": self.cookie, "Accept": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            got = json.loads(r.read().decode())
+        self.assertEqual([p["name"] for p in got["admins"]["people"]], ["anna", "bert"])
+        self.assertEqual(got["admins"]["state"], "on")
+
+
+if __name__ == "__main__":
+    unittest.main()

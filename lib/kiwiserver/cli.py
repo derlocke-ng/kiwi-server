@@ -5391,6 +5391,15 @@ def cmd_control(args):
         if not out:
             util.say("no controller invite is out")
         return
+    if args.action == "admins":         # Controllers' Admins on the control node; --emergency on|off: the network password's use
+        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key)
+        if args.porcelain:
+            print(json.dumps({"admins": got}))
+            return
+        for p in got.get("people") or []:
+            print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
+        print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        return
     if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
         out = controlsync.controllers_api(fleet_dir, args.remove, key)
         if args.porcelain:
@@ -10593,7 +10602,7 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "settings"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
@@ -10610,6 +10619,7 @@ def build_parser():
                    help="add: what goes through its VPN: everything (full tunnel) or network (split tunnel); default: full "
                         "tunnel for a phone or a device, split tunnel for a desktop; a controller phone: the Kiwi app sets it")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
+    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")

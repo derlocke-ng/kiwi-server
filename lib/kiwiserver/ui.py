@@ -2741,7 +2741,7 @@ def admins_group(a):
     emergency_only, why}."""
     a = a or {}
     st, rows = a.get("state"), []
-    add = [button("Add admin…", "/controllers/admins", "flat", icon="list-add-symbolic")] if st in ("on", "off") else []
+    add = [button("Add admin…", "add-admin", "flat", icon="list-add-symbolic")] if st in ("on", "off") else []
     if st == "locked":
         rows.append(row("Store closed", "Admins are listed once it is open", lines=0))
     elif st == "none":

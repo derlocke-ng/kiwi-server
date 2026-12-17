@@ -7210,7 +7210,11 @@ def make_app(control: Control):
         if not who and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         rot = control.rotation()        # the page's `rot`: names, dates and what waits, no keys
-        return {"controllers": controller_rows(who),
+        try:
+            admins = control.admins()
+        except (KiwiError, OSError) as e:
+            admins = {"state": "down", "why": str(e)[:80]}
+        return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
@@ -8158,6 +8162,7 @@ def make_app(control: Control):
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
+                "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "password-emergency": {"post": "/controllers/password", "fields": {"emergency_only": rest}},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
@@ -8357,6 +8362,19 @@ def make_app(control: Control):
         place = uimod.machine_place(net, m["name"])
         x = next(y for y in net["machines"] if y["name"] == m["name"])
         return place, x
+
+    @app.post("/api/controllers/password")
+    async def api_password_mode(request: Request):
+        """{emergency_only: bool}: the network password for emergencies only, or the daily login (Kiwi Server's Admins)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+            control.set_password_emergency(bool((body or {}).get("emergency_only")), who)
+        except (ValueError, KiwiError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"emergency_only": control.password_emergency()}
 
     @app.post("/controllers/password")
     def password_mode(request: Request, emergency_only: str = Form(""), csrf: str = Form("")):

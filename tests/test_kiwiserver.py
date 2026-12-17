@@ -22538,6 +22538,17 @@ class TestFirstRunPage(StoreBase):
                 page = self.ask(where, cookie=cookie)[1]
                 self.assertIn('<p class="banner bad">its agent does not take orders yet</p>', page)
                 self.assertNotIn('class="banner bad"', self.ask(where, cookie=cookie)[1])                     # said once
+            # Kiwi asks the same page as data: the words as `error`, apart from `said`, once (kiwi-app #145)
+            import urllib.request
+
+            def as_data(path):
+                req = urllib.request.Request(self.url + path, headers={"Cookie": cookie, "Accept": "application/json"})
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read().decode())
+            status, where, _ = self.ask("/hosts/%s/now" % node, {"csrf": csrf}, cookie)
+            st, got = as_data(where)
+            self.assertEqual((st, got["error"], got["said"]), (200, "its agent does not take orders yet", ""))
+            self.assertNotIn("error", as_data(where)[1])
         forged = self.ask("/hosts/%s?refused=Anyone%%20can%%20write%%20here" % node, cookie=cookie)[1]
         self.assertNotIn('class="banner bad"', forged)                   # a link's own words are never shown
         with mock.patch.object(controlmod.Control, "order", return_value={"id": "o1"}):

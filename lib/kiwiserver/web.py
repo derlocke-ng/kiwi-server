@@ -3035,6 +3035,9 @@ def make_app(control: Control):
                   "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else act(d)) for d in sorted(dos)} if act else {}}
         if once:
             answer["shown_once"] = once
+        error = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(kw.get("error") or ""))).strip()
+        if error:                       # what the page shows in red at its top (a refused order): Kiwi shows it so, apart from said
+            answer["error"] = error
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row

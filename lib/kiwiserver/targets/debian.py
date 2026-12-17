@@ -69,6 +69,13 @@ def preseed(host, version, poweroff=None):
         "d-i mirror/http/hostname string %s" % d["mirror"],
         "d-i mirror/http/directory string %s" % d["directory"],
         ("d-i mirror/http/proxy string %s" % (d.get("proxy") or "")).rstrip(),
+    ]
+    cache = getattr(host, "install_cache", None)
+    if cache and not d.get("proxy"):
+        # the site's package cache, when it answers for this mirror now; else straight to the mirror (local-first.md)
+        L += ["d-i preseed/early_command string P=%s; http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release "
+              "&& debconf-set mirror/http/proxy $P/ || true" % (cache, d["mirror"], d["directory"], d["release"])]
+    L += [
         "d-i mirror/suite string %s" % d["release"],
         "",
         "### accounts — root is disabled; the admin user has passwordless sudo,",
@@ -186,6 +193,12 @@ def late_script(host):
         "cp $S/sshd-kiwi.conf $T/etc/ssh/sshd_config.d/50-kiwi.conf",
         "cp $S/sudoers-kiwi $T/etc/sudoers.d/kiwi-admin",
         "chmod 0440 $T/etc/sudoers.d/kiwi-admin",
+    ]
+    if getattr(host, "install_cache", None) and not host.cfg["debian"].get("proxy"):
+        # the installer's own way through the cache stays out of the system: its role asks the cache each time
+        # and goes direct while it is off (ks_apt_proxy); a fixed proxy here would stop apt then
+        L += ["if [ -f $T/etc/apt/apt.conf ]; then sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf; fi"]
+    L += [
         "if [ -s $S/motd ]; then cp $S/motd $T/etc/motd; fi",
         "if [ -s $S/authorized_keys ]; then",
         "    mkdir -p $T/home/$U/.ssh",

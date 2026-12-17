@@ -681,6 +681,11 @@ class Renderer:
         Only there: over the mesh every byte would cross the master. Then, for every machine with a stack, masters
         too: the network's copy of Docker Hub's core images (IMAGE_MIRROR), before Docker Hub itself."""
         self.scan()
+        # its installer too (install media, netboot): the package proxy of its site's cache, used when it answers then
+        own = static_lan(host)
+        apt = next((c for c in self._caches if c[3] and c[4] == site_of(host) and (not own or c[0].ip in own.network)), None) \
+            if role.node_type != "master" and host.target == "debian" else None
+        host.install_cache = "http://%s:3142" % apt[0].ip if apt else None
         if not role.stack:
             return
         rs = host.role_settings

@@ -10,6 +10,7 @@
   The [fleet file](docs/fleet.md) has a short page too; the long one is [in detail](docs/fleet-reference.md).
 - **A machine that has not joined the VPN yet is a step, not a mistake**, also where the fleet file says nothing of its VPN config.
   `validate` named two settings nobody has to set.
+- **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

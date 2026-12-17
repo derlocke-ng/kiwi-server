@@ -5861,6 +5861,9 @@ def make_app(control: Control):
             body = None
         if not isinstance(body, dict) or not isinstance(body.get("values") or {}, dict):
             return JSONResponse({"error": "a JSON object: {host, values, clear, apply}"}, status_code=400)
+        odd = sorted(str(k) for k in set(body) - {"host", "values", "clear", "apply"})
+        if odd:         # a misspelt key was a 200 that had saved nothing (17 Dec 2026)
+            return JSONResponse({"error": "not a key of this call: %s (host, values, clear, apply)" % ", ".join(odd)}, status_code=400)
         host = str(body.get("host") or "") or None
         try:
             groups = control.settings(host)["groups"]

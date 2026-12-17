@@ -19992,6 +19992,8 @@ if args[0] == "enroll":
             self.assertIsNone(out["job"])
             self.assertEqual(saved[-1][0::2], ("a", "phone"))                      # in the controller's name
             self.assertIn("enabled: false", util.read_text(self.c.fleet_path))
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "set": {"updates.enabled": False}})
+            self.assertEqual((code, out["error"]), (400, "not a key of this call: set (host, values, clear, apply)"))
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"no.such": "x"}})
             self.assertEqual((code, out["wrong"]), (400, {"no.such": "no such setting"}))
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.length_minutes": "ninety"}})

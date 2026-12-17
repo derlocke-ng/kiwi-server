@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import ROOT, FakeNetcup, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import addflow, control as controlmod, fleettext, util  # noqa: E402
+from kiwiserver import addflow, control as controlmod, fleettext, thin, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -425,13 +425,28 @@ class TestProvisionApi(StoreBase):
         self.assertIn("install media fetched", str(self.c.audit_tail(5)))
 
     def test_install_media_stream_with_range_and_sha256(self):
+        self.streamed(lambda iso, data: util.write_bytes(iso, data, 0o600))
+
+    def test_media_kept_thin_stream_the_same(self):
+        """What a control node keeps of Fedora CoreOS' image is its difference from the stock one (thin.py)."""
+        def keep(iso, data):
+            stock = os.path.join(self.c.media_dir(), "stock.iso")
+            util.write_bytes(stock, data[:99990] + b"-" * 20 + data[100010:])           # (the range below starts in the machine's own)
+            whole = os.path.join(self.c.media_dir(), "whole")
+            util.write_bytes(whole, data)
+            thin.write(["cat", whole], stock, iso)
+            os.remove(whole)
+        self.streamed(keep)
+        self.assertEqual([x for _d, _s, f in os.walk(self.c.media_dir()) for x in f if x.endswith((".iso", ".thin"))], ["stock.iso"])
+
+    def streamed(self, keep):
         self.network()
         master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
         data = os.urandom(300000)
         iso = os.path.join(self.c.media_dir(), master, master + ".iso")
         os.makedirs(os.path.dirname(iso), exist_ok=True)
-        with open(iso, "wb") as fh:
-            fh.write(data)
+        keep(iso, data)
+        self.assertEqual(b"".join(iter(lambda f=thin.open_media(thin.find(iso)): f.read(70001), b"")), data)
         sha = hashlib.sha256(data).hexdigest()
         st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
         self.assertEqual(st, 200, info)

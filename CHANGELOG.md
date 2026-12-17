@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
+  its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
+  Fedora's public image while you download. What you get is the same file, byte for byte.
+- A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
+- **Open ports, in a machine's settings**: for a service of your own on it, such as Home Assistant on a board you adopted. Its firewall keeps
+  everything closed that is not one of its apps, and until now only switching the firewall off and on opened more. uCore's firewalld too.
+- **The network map's lines are whole again**: the one along the top of each site was missing on wide screens, so a machine's line ended in the
+  air. Captions stay inside their boxes, and no line runs through a site's name any more. Kiwi Server's map says the same words.
+- **New LUKS password, for a machine whose password somebody was told** (its ⋮ menu, or `kiwi-server rotate NETWORK luks MACHINE`). The new one is
+  kept before the disk changes and tried there; then the old one opens the disk no longer. It goes on running, and its Tang servers go on
+  unlocking it. *LUKS password* in Kiwi Server shows the one-time one too, before a machine is set up.
+
 ## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
 
 - **A machine at another site: its setup step says what to do there.** At its first start the disk asks for a password, and the step shows it;

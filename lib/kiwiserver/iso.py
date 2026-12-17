@@ -21,7 +21,7 @@ import shutil
 import time
 from urllib.parse import urlparse
 
-from . import util
+from . import thin, util
 from .util import KiwiError
 from .targets import debian as debian_target
 
@@ -86,7 +86,8 @@ def _fcos_from_cache(tc, stream, cache_dir):
 
 MEDIA_ROOM = 1000 * 1024 * 1024     # what one machine's install media may take
 DESK_ROOM = 1400 * 1024 * 1024      # ...and a person's computer's: Fedora's installer with its kickstart
-MEDIA_ENDS = (".iso", ".img", ".img.xz")
+THIN_ROOM = 8 * 1024 * 1024         # ...and the ones kept thin (Fedora CoreOS, uCore, in RAM; thin.py)
+MEDIA_ENDS = (".iso", ".iso.thin", ".img", ".img.xz")
 
 
 def room_for(media_dir, name, need=MEDIA_ROOM):
@@ -364,6 +365,18 @@ def customize_args(host, ign_path, poweroff=True):
     return argv, mid, live_bu
 
 
+def customized(tc, argv, base, out_iso, mounts):
+    """`argv` (coreos-installer iso customize …) over the stock ISO `base`, as `out_iso`: a whole file, or on a control node
+    what differs from the stock one (thin.py). 0600: it carries the Ignition config and every secret in it."""
+    thin.drop(out_iso)          # coreos-installer will not replace an existing output file, -f or not
+    if thin.wanted():
+        return thin.write(tc.argv_for(argv + ["-o", "-", base], mounts), base, out_iso)
+    tc.run(argv + ["-o", out_iso, base], mounts=mounts)
+    if os.path.isfile(out_iso):
+        os.chmod(out_iso, 0o600)
+    return out_iso
+
+
 def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
     if not host.cfg.get("disk"):
         raise KiwiError("%s: disk: is required to build its install media" % host.name)
@@ -373,12 +386,7 @@ def coreos_iso(tc, host, ign_path, out_iso, cache_dir):
     live_ign = os.path.join(util.parent(ign_path), host.name + ".live.ign")
     coreos_t.to_ignition(tc, live_bu, live_ign)
     argv = ["coreos-installer", "iso", "customize"] + opts + ["--live-ignition", live_ign]
-    argv += ["-f", "-o", out_iso, base]
-    if os.path.exists(out_iso):
-        os.unlink(out_iso)   # coreos-installer will not replace an existing output file, -f or not
-    tc.run(argv, mounts=[util.parent(ign_path), util.parent(out_iso), cache_dir])
-    if os.path.isfile(out_iso):
-        os.chmod(out_iso, 0o600)   # it carries the Ignition config and every secret in it
+    customized(tc, argv + ["-f"], base, out_iso, [util.parent(ign_path), util.parent(out_iso), cache_dir])
     util.write_text(out_iso + ".id", mid + "\n", 0o644)     # which media these are (vps install: not the same twice)
     return out_iso
 

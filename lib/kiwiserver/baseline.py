@@ -49,6 +49,24 @@ def firewall_on(host):
     return applies(host) and host.cfg.get("firewall", True) is not False
 
 
+def own_ports(host):
+    """The ports a person opens on this machine for services of their own (`open_ports` in its settings, like 8123/tcp or
+    5000-5010/udp): [("tcp", "8123")], each once. On uCore the role's step gives them to firewalld."""
+    out = []
+    for raw in host.cfg.get("open_ports") or []:
+        p = _port(raw)
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
+def port_problems(value):
+    """What is wrong with an `open_ports` setting: [sentence]."""
+    if not isinstance(value or [], list):
+        return ["open_ports must be a list, like [8123/tcp, 5000-5010/udp] (got %r)" % (value,)]
+    return ["open_ports: %r is no port: like 8123/tcp, or 5000-5010/udp for several" % (x,) for x in value or [] if _port(x) is None]
+
+
 def ssh_port(host):
     return int((host.admin or {}).get("ssh_port") or 22)
 
@@ -91,8 +109,14 @@ def open_ports(host, bundle):
     render worked them out (module.yaml network.open_ports; kiwi-stack opens the same list in firewalld and ufw),
     then VRRP for the vip module's keepalived. A machine without a stack (bare) has SSH only."""
     out = [("tcp %d" % ssh_port(host), "ssh")]
-    if bundle is None:
+    def extra():
+        # what its settings open beside its apps' (a service of a person's own), last
+        for p in own_ports(host):
+            if all("%s %s" % p != o[0] for o in out):
+                out.append(("%s %s" % p, "open_ports in its settings"))
         return out
+    if bundle is None:
+        return extra()
     owners = getattr(bundle, "port_modules", None) or {}
     mods = list(getattr(bundle, "modules", None) or [])
     for raw in getattr(bundle, "ports", None) or []:
@@ -106,7 +130,7 @@ def open_ports(host, bundle):
             out.append(item)
     if "vip" in mods:
         out.append(("vrrp", "vip"))
-    return out
+    return extra()
 
 
 def trusted_interfaces(bundle):

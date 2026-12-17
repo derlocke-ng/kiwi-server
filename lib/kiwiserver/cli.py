@@ -22,7 +22,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import baseline as baselinemod, front as frontmod, windows as windowsmod
+from . import baseline as baselinemod, front as frontmod, thin, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -183,8 +183,8 @@ class Outputs:
             "config": os.path.isfile(self.script if self.host.target == "armbian" else self.preseed if debian else self.bu),
             "ignition": (not debian) and os.path.isfile(self.ign),
             "stack": os.path.isfile(os.path.join(self.stack, "docker-compose.yml")),
-            "iso": os.path.isfile(self.iso),
-            "iso_size": os.path.getsize(self.iso) if os.path.isfile(self.iso) else 0,
+            "iso": bool(thin.find(self.iso)),
+            "iso_size": thin.size(thin.find(self.iso)) if thin.find(self.iso) else 0,
         }
 
 
@@ -1199,7 +1199,8 @@ class Renderer:
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
         os.makedirs(o.media, exist_ok=True)
-        isomod.room_for(os.path.dirname(o.media), host.name)
+        isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and host.target in ("coreos", "ucore") else isomod.MEDIA_ROOM)
+        thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
         if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)
@@ -3236,7 +3237,8 @@ def _iso_key(host):
 
 def vps_boot_ram(args, fleet, client, server, h):
     base = os.path.join(media_dir_for(args, fleet), h.name, h.name)
-    if not os.path.isfile(base + ".iso"):
+    media = thin.find(base + ".iso")
+    if not media:
         raise util.Worded("no RAM image for %s yet: kiwi-server build %s %s" % (h.name, typed_path(fleet.path), h.name),
                           "%s has no RAM image yet: Make its install media first" % h.name)
     label = server.get("nickname") or server.get("name")
@@ -3246,7 +3248,7 @@ def vps_boot_ram(args, fleet, client, server, h):
         if input("%s boots the RAM image from now on (its disk is left as it is). Type its name to go ahead: "
                  % label).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
-    netcup.boot_live(client, server, base + ".iso", _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)))
+    netcup.boot_live(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)))
     util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
 
 
@@ -3280,7 +3282,8 @@ def vps_install(args, fleet, client, server):
         raise KiwiError("%s: disk: says %s, but the server's disk is %s (%s): set disk: %s and build again"
                         % (h.name, h.cfg.get("disk"), want, disks[0].get("storageDriver"), want))
     base = os.path.join(media_dir_for(args, fleet), h.name, h.name)
-    if not os.path.isfile(base + ".iso"):
+    media = thin.find(base + ".iso")
+    if not media:
         raise util.Worded("no ISO for %s yet: kiwi-server build %s %s" % (h.name, typed_path(fleet.path), h.name),
                           "%s has no ISO yet: Make its install media first" % h.name)
     if not os.path.isfile(base + ".iso.bare"):
@@ -3303,7 +3306,7 @@ def vps_install(args, fleet, client, server):
                           "Build it again, then install: kiwi-server build %s %s" % (h.name, h.name, typed_path(fleet.path), h.name),
                           "%s's install media installed it already, and install media do not install a machine a second "
                           "time: Make its install media again, then install" % h.name)
-    netcup.install(client, server, base + ".iso", _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)))
+    netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)))
     if mid:
         change_state(fleet, lambda state: state.setdefault("installed_media", {}).__setitem__(h.name, mid))
     addresses = [a["ip"] for a in server.get("ipv4Addresses") or []]
@@ -7244,7 +7247,7 @@ def _render_or_build(args, build):
             if build:
                 util.say("building %s (%s, %s) -> %s" % (h.name, h.target, h.role, out_dir))
                 o = r.build(h, cache_dir_for(args))
-                util.say("%s: %s (%d MB)" % (h.name, o.iso, os.path.getsize(o.iso) >> 20))
+                util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
                 if luks.uses_one_time_key(h):
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
@@ -7657,6 +7660,27 @@ def cmd_rotate(args):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
+        return
+    if args.action == "luks":       # a machine's LUKS password: somebody was told it
+        if not args.hosts:
+            raise util.Worded("which machine? kiwi-server rotate %s luks <machine>" % args.fleet,
+                              "which machine? New LUKS password is in a machine's menu")
+        hosts = fleet.select(args.hosts)
+        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts], ""):
+            return
+        remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
+        st, left = store.Store.for_fleet(fleet.path), []
+        for h in hosts:
+            try:
+                if unlock._way(h) in ("not encrypted", "in RAM"):
+                    raise KiwiError("%s has no encrypted disk" % h.name)
+                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync())
+            except KiwiError as e:
+                left.append(h.name)
+                util.error(e)
+        share(args.fleet, "push")
+        if left:
+            raise KiwiError("the LUKS password stays as it was: %s" % ", ".join(left))
         return
     if args.action == "ca":         # docs/design/rotate-ca-vpn.md: a new CA beside the old one, or the end of it
         if sum(bool(x) for x in (args.finish, args.undo)) > 1:
@@ -10736,12 +10760,13 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
-                   "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same)")
+                   "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
+                   "luks MACHINE: a new LUKS password for its disk, the old one out")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (off for good, or about to be installed anew); --waive is its old name")

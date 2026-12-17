@@ -1015,6 +1015,7 @@ def plan(fleet, control_ways=(), ms=None):
                          "not built yet: %s" % ", ".join(rest)))
     else:
         rows.append(("Generated passwords (databases, admin logins)", "", "rotate seed"))
+    rows.append(("LUKS passwords of the machines", "", "rotate luks <machine>, or New LUKS password on its page"))
     rows.append(("WireGuard keys of the machines", "not built yet", "a later release"))
     wg = wireguard_under_way(fleet, state)
     for m in sorted(x.name for x in fleet.hosts.values()

@@ -10,7 +10,7 @@ import glob
 import os
 import time
 
-MEDIA = ("*.iso", "*.img")
+MEDIA = ("*.iso", "*.iso.thin", "*.img")
 
 
 def media_time(media_dir, name):

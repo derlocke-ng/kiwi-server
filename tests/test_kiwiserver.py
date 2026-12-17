@@ -360,8 +360,8 @@ class TestRoles(Base):
         self.assertIn("KS_STACK_RUNTIME='podman'", s)
         self.assertIn("KS_FILES[quadlet/kn-vpn-client.container]=", s)
         self.assertIn("KS_FILES[quadlet/kiwi-stack.target]=", s)
-        # (its maintenance window and its OS updates after it)
-        self.assertTrue(s.rstrip().endswith('ks_main "$@"\nks_update_window\nks_os_updates'))
+        # (its maintenance window, its OS updates and the ports its settings open after it)
+        self.assertTrue(s.rstrip().endswith('ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline'))
         # the embedded file round-trips
         import base64, re
         m = re.search(r"KS_FILES\[stack/kn-vpn-client/wg0.conf\]='?([A-Za-z0-9+/=]+)'?", s)
@@ -12138,6 +12138,40 @@ class TestManage(Base):
             r = subprocess.run(["shellcheck", "-S", "warning", path], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_a_new_luks_password_for_a_machine(self):
+        """Somebody on site was told it (17 Dec 2026): the new one is in the store before the disk changes, and on record only
+        once the disk took it; a run that was cut off goes on with the same new one."""
+        f = self.luks_host()
+        h = next(iter(f.hosts.values()))
+        with self.assertRaisesRegex(KiwiError, "one-time|no LUKS password on record"):
+            luks.renew(h, "core@a")                                 # not set up yet
+        write(luks.key_file(h), "old-one\n")
+        renew, seen, kept = luks.key_file(h)[:-len(".key")] + ".renew", [], []
+
+        def machine(says):
+            def run(tgt, script, data=None, **kw):
+                seen.append(data.decode().split("\n"))
+                self.assertEqual(kept[-1:], [seen[-1][1]])          # written down here before the machine hears of it
+                if isinstance(says, Exception):
+                    raise says
+                return says
+            return run
+        keep = lambda: kept.append(open(renew).read().strip() if os.path.exists(renew) else "settled")       # noqa: E731
+        with mock.patch.object(remote, "run", machine(KiwiError("a: the connection broke"))), self.assertRaises(KiwiError):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual(luks.current_key(h), "old-one")            # nobody knows which one counts: both are kept
+        with mock.patch.object(remote, "run", machine(b"already /dev/vda3\n")):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual((seen[0][0], seen[0][1], seen[1][1], seen[1][2]), ("old-one", seen[1][1], luks.current_key(h), ""))
+        self.assertNotEqual(luks.current_key(h), "old-one")
+        self.assertFalse(os.path.exists(renew))
+        self.assertEqual(kept[-1], "settled")
+        # a disk that does not open with the one on record: nothing changes
+        was = luks.current_key(h)
+        with mock.patch.object(remote, "run", machine(b"none\n")), self.assertRaisesRegex(KiwiError, "stays as it is"):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual((luks.current_key(h), os.path.exists(renew)), (was, False))
+
     def test_reencrypt_setting_beats_the_default(self):
         _rc, _out, _err, calls = self.luks_apply(self.luks_host(role="master", reencrypt=False))
         self.assertFalse(any("cryptsetup reencrypt" in c[0] for c in calls))
@@ -14737,6 +14771,30 @@ class TestPicture(unittest.TestCase):
     def overlap(a, b):
         return a["x"] < b["x"] + b["w"] and b["x"] < a["x"] + a["w"] and a["y"] < b["y"] + b["h"] and b["y"] < a["y"] + a["h"]
 
+    def test_a_caption_stays_in_its_box(self):
+        """"standby master: failover for sorbet" ran under the master's box (seen on a picture of the page, 17 Dec 2026)."""
+        from kiwiserver import picture
+        self.assertEqual(picture.standby_cap("sorbet"), "standby of sorbet")
+        self.assertEqual(picture.linked_cap("crumble.internal"), "linked · crumble.internal")
+        self.assertEqual(picture.linked_cap("10.10.0.0/16", True), "linked, exit · 10.10.0.0/16")
+        self.assertEqual(picture.linked_cap("crumble.internal", opens=[]), "linked · opens nothing to you")
+        long = "linked · a-very-long-name.of-a-network.example"
+        lay = picture.layout({"name": "sorbet", "state": "ok", "cap": "master"}, [{"name": "papaya", "state": "ok", "cap": "node", "up": True, "site": "home"}],
+                             [{"name": "sorbet-b", "state": "ok", "cap": picture.standby_cap("sorbet")}],
+                             [{"name": "kiwi2", "state": "", "cap": long, "reach": [], "theirs": None}])
+        said = {b["name"]: b for b in lay["boxes"]}
+        self.assertEqual(said["sorbet-b"]["line"], "standby of sorbet")
+        self.assertEqual((said["kiwi2"]["cap"], said["kiwi2"]["line"][-1]), (long, "…"))            # whole when pointed at
+        self.assertLessEqual(len(said["kiwi2"]["line"]) * 5.5, said["kiwi2"]["w"] - 44)
+        # and a zone's line comes in beside its label
+        lay = picture.layout({"name": "sorbet", "state": "ok", "cap": "master"}, [
+            {"name": "papaya", "state": "ok", "cap": "node", "up": True, "site": "home"}, {"name": "kumquat", "state": "ok", "cap": "node", "up": True, "site": "friend"}])
+        zone = next(z for z in lay["zones"] if z["site"] == "friend")
+        line = next(x for x in lay["lines"] if x["kind"] == "away")
+        self.assertEqual(zone["label"], "Friend · over the Internet")
+        self.assertGreater(line["d"][-1][1], zone["x"] + 14 + 5.6 * len(zone["label"]))
+        self.assertLess(line["d"][-1][1], zone["x"] + zone["w"])
+
     def lay(self, nodes, standbys=(), linked=(), width=860, narrow=False):
         from kiwiserver import picture
         master = {"name": "sorbet", "state": "ok", "cap": "master"}
@@ -16527,6 +16585,9 @@ class TestControl(StoreBase):
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
         self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        self.assertEqual(c.argv("rotate-luks", ["a"])[-4:], ["rotate", c.fleet_path, "luks", "a"])
+        with self.assertRaises(KiwiError):
+            c.argv("rotate-luks", [])                   # never every machine by leaving the name out
         self.assertEqual(c.argv("boot-key-accept", ["a"], at="SHA256:" + "x" * 43)[-4:],
                          [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
         with self.assertRaises(KiwiError):
@@ -24287,6 +24348,13 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("NAME=pentest-1\n", script)
         self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)               # once
         self.assertEqual(self.ask("/api/client/join/" + "x" * 32)[0], 410)
+        # a code made by hand leaves the one on its stick good, and the first one used ends both (17 Dec 2026)
+        codes = lambda **kw: re.search(r"/api/client/join/([A-Za-z0-9_-]+)", self.c.client_invite("pentest-1", **kw)).group(1)    # noqa: E731
+        held = lambda c: self.ask("/api/client/code/" + clientagent.code_id(c))[0]      # noqa: E731
+        stick, first, second = codes(media=True), codes(), codes()
+        self.assertEqual([held(c) for c in (stick, first, second)], [200, 404, 200])
+        self.assertEqual(self.ask("/api/client/join/" + second)[0], 200)
+        self.assertEqual((held(stick), self.ask("/api/client/join/" + stick)[0]), (404, 410))
         # a newer agent, asked with the client's key: the installer without the key, signed
         req = urllib.request.Request(self.url + "/api/client/agent", headers={
             "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),

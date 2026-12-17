@@ -4944,7 +4944,7 @@ class NetworkPicture(Gtk.DrawingArea):
             ink(.3)
         cr.arc(cx, cy, 5, 0, 6.2831853)
         cr.fill()
-        for markup, dy, alpha in (("<b>%s</b>" % esc(b["name"]), -18, 1), ("<small>%s</small>" % esc(b["cap"]), 1, .6)):
+        for markup, dy, alpha in (("<b>%s</b>" % esc(b["name"]), -18, 1), ("<small>%s</small>" % esc(b.get("line", b["cap"])), 1, .6)):
             text = self.create_pango_layout("")
             text.set_markup(markup)
             text.set_width(int((w - 46) * Pango.SCALE))
@@ -8814,14 +8814,12 @@ class Window(Adw.ApplicationWindow):
         machine = lambda r: {"name": r[0], "state": r[1], "up": r[2], "cap": r[3],                          # noqa: E731
                              "site": (self.status.get(r[0]) or {}).get("site") or "home"}
         # a standby is no host of its own in the fleet file (its master's standby: block): `list` names it
-        standbys = [{"name": h, "state": self.state_of(h), "cap": "standby master of %s" % master[0]}
+        standbys = [{"name": h, "state": self.state_of(h), "cap": kiwi_picture.standby_cap(master[0])}
                     for h, st in sorted(self.status.items()) if st.get("standby_of") == master[0]]
         said = ((self.live.get(master[0]) or {}).get("facts") or {}).get("opened") or {}    # what each opens to us
         masters_of = ((self.live.get(master[0]) or {}).get("facts") or {}).get("partner_masters") or {}
         linked = [{"name": x["name"], "state": "", "reach": list(x.get("reach") or []), "theirs": said.get(x["name"]),
-                   "cap": "linked network · %s%s%s" % (masters_of.get(x["name"]) or x.get("mesh") or "",
-                                                       " · exit" if x.get("exit") else "",
-                                                       " · opens nothing to you" if said.get(x["name"]) == [] else "")}
+                   "cap": kiwi_picture.linked_cap(masters_of.get(x["name"]) or x.get("mesh"), bool(x.get("exit")), said.get(x["name"]))}
                   for x in (self.fleet_info or {}).get("linked") or []]
         return NetworkPicture(self, {"name": master[0], "state": master[1], "cap": cap},
                               [machine(r) for r in masters[1:] + rest], standbys, linked)
@@ -12748,6 +12746,7 @@ class Window(Adw.ApplicationWindow):
                 "vps-restart": (lambda: self.vps_restart_ask(name)) if (self.status.get(name) or {}).get("provider") else False,
                 "vps-server": (lambda: ServerDialog(self, name).present(self)) if (self.status.get(name) or {}).get("provider") else False,
                 "luks": (lambda: self.show_luks(name)) if (self.status.get(name) or {}).get("luks_kept") else False,
+                "luks-new": ((lambda: self.luks_new_ask(name)) if answers else None) if (self.status.get(name) or {}).get("luks_kept") else False,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(self.ui_machine(name))
@@ -13554,12 +13553,21 @@ class Window(Adw.ApplicationWindow):
                                                                          "Restarting %s at its provider…" % name))
         dlg.present(self)
 
+    def luks_new_ask(self, name):
+        dlg = Adw.AlertDialog(heading="New LUKS password", body=uimod.luks_new_ask(name))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("new", "New LUKS password")
+        dlg.set_response_appearance("new", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "new" and self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name))
+        dlg.present(self)
+
     def show_luks(self, name):
         """A machine's LUKS password from the network's secrets here (the store is open), with Copy: for its screen when
         nothing else opens it. The page and Kiwi ask the control node, which writes each time into its audit log."""
         from kiwiserver import config as configmod, luks as luksmod
         try:
-            pw = luksmod.current_key(configmod.Fleet.load(self.doc.path).hosts[name])
+            pw = luksmod.shown_key(configmod.Fleet.load(self.doc.path).hosts[name])
         except (KiwiError, KeyError, OSError) as e:
             pw, why = "", str(e)
         else:

@@ -30,7 +30,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import facts, store as storemod, titles as titlesmod, windows as windowsmod
+from . import facts, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -284,7 +284,7 @@ ol.steps{display:flex;gap:6px 14px;flex-wrap:wrap;padding:0;margin:2px 0 16px;li
 .pic text{fill:var(--fg);font:600 14px system-ui,sans-serif}.pic text.c{fill:var(--muted);font-weight:400;font-size:11px}
 .pic path{fill:none;stroke:var(--line2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .pic path.stub.up,.pic path.away.up{stroke:var(--ok);stroke-opacity:.8}.pic path.stub.off,.pic path.away.off{stroke:var(--off)}
-.pic path.stub.off{stroke-dasharray:4 4}.pic path.away{stroke-dasharray:7 5}.pic path.bar,.pic path.drop{stroke-width:1.6}
+.pic path.stub.off{stroke-dasharray:4 4}.pic path.away{stroke-dasharray:7 5}.pic path.bar,.pic path.drop{stroke-width:1.6}.pic path.bar{display:inline}
 .pic path.standby{stroke:var(--muted);stroke-dasharray:6 5;stroke-width:1.4}.pic rect.sb{stroke-dasharray:6 4}
 .pic path.link{stroke:var(--fed);stroke-width:2.2;stroke-dasharray:9 3 2 3}.pic path.reach{stroke:var(--fed);stroke-width:1.5;stroke-dasharray:1 4}
 .pic rect.ln{stroke:var(--fed);stroke-dasharray:2 3}.pic rect.pt{stroke:var(--fed);stroke-opacity:.6}
@@ -485,7 +485,7 @@ only). When the machine is installed and on:</p>{% endif %}
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
-<button class="primary" style="margin-top:8px">Set it up</button></form>
+<button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set it up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make the install media again</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
@@ -2636,13 +2636,12 @@ def picture_layout(machines, devices=0, per_row=4, linked=()):
     master = masters[0]
     cap = lambda m: ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731
     mcap = "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
-    standbys = [dict(name=m["name"], state=m["state"], cap="standby master: failover for %s" % master["name"])
+    standbys = [dict(name=m["name"], state=m["state"], cap=picmod.standby_cap(master["name"]))
                 for m in machines if m.get("standby_of") == master["name"]]
     said = (master.get("facts") or {}).get("opened") or {}        # what each opens to us, as its DNS told the master
     masters_of = (master.get("facts") or {}).get("partner_masters") or {}
     nets = [dict(name=n["name"], state="", reach=list(n.get("reach") or []), theirs=said.get(n["name"]),
-                 cap="linked network · %s%s%s" % (masters_of.get(n["name"]) or n.get("mesh") or "", " · exit" if n.get("exit") else "",
-                                                  " · opens nothing to you" if said.get(n["name"]) == [] else ""))
+                 cap=picmod.linked_cap(masters_of.get(n["name"]) or n.get("mesh"), bool(n.get("exit")), said.get(n["name"])))
             for n in linked or []]
     others = [m for m in masters[1:]] + rest
     rows = [dict(name=m["name"], state=m["state"], cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
@@ -2702,7 +2701,7 @@ def picture(machines, devices=0, per_row=4, linked=()):
         out.append('<g class="x" data-k="%s" data-h="%s" data-n="%s"><a href="%s"><title>%s</title><rect %sx="%d" y="%d" width="%d" '
                    'height="%d" rx="12"/>%s<text x="%d" y="%d">%s</text><text class="c" x="%d" y="%d">%s</text>%s</a></g>'
                    % (kind, esc(h), esc(n), href, esc(title), 'class="%s" ' % cls if cls else "", b["x"], b["y"], b["w"], b["h"], dot,
-                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["cap"]), "".join(chips)))
+                      b["x"] + 36, cy - 4, esc(b["name"]), b["x"] + 36, cy + 13, esc(b["line"]), "".join(chips)))
     return markupsafe.Markup('<svg viewBox="0 0 %d %d" style="max-width:%dpx" role="img" aria-label="Your network: the masters on top, '
                              'the machines under them, and what the linked networks may reach">%s</svg>%s'
                              % (lay["w"], lay["h"], lay["w"], "".join(out), PICTURE_JS))
@@ -4581,8 +4580,10 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/hosts/" + name, status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        kind = "application/x-iso9660-image" if m[0].endswith(".iso") else "application/octet-stream"     # or a board's image
+        kind = "application/x-iso9660-image" if thin.name_of(m[0]).endswith(".iso") else "application/octet-stream"     # or a board's image
         # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
+        if m[0].endswith(thin.END):
+            return media_send(request, m[0], thin.sha256(m[0]), kind)[0]
         return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
 
     @app.post("/hosts/{name}/media/{what}")
@@ -4904,29 +4905,34 @@ def make_app(control: Control):
             why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
             return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
                                 headers={"Cache-Control": "no-store"})
-        path = os.path.join(control.media_dir(), name, state["file"])
+        path = thin.find(os.path.join(control.media_dir(), name, state["file"])) or ""
+        answer, part = media_send(request, path, state["sha256"], MEDIA_TYPES[state["kind"]])
+        if answer.status_code in (200, 206) and request.method != "HEAD":
+            control.audit(who, "install media fetched", hosts=[name], address=address(request), **({"range": part} if part else {}))
+        return answer
+
+    def media_send(request, path, sha, kind):
+        """(the answer with install media, whole or the range asked for; the range as it was asked, or ""). Read through
+        thin.open_media: a thin file gives the whole image."""
         try:
-            fh = open(path, "rb")           # held open: removed meanwhile, it is still sent whole
-        except OSError:
-            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404)
-        size = os.fstat(fh.fileno()).st_size
-        span = media_range(request, size, state["sha256"])
-        headers = {"Cache-Control": "no-store", "X-Content-SHA256": state["sha256"], "ETag": '"%s"' % state["sha256"],
-                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % state["file"]}
+            fh = thin.open_media(path)      # held open: removed meanwhile, it is still sent whole
+        except (OSError, KiwiError):
+            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404), ""
+        size = thin.size(path) if path.endswith(thin.END) else os.fstat(fh.fileno()).st_size
+        span = media_range(request, size, sha)
+        headers = {"Cache-Control": "no-store", "X-Content-SHA256": sha, "ETag": '"%s"' % sha,
+                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % thin.name_of(path)}
         if span is None:
             fh.close()
-            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size}))
+            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size})), ""
         start, end = span
         headers["Content-Length"] = str(end - start)
         if (start, end) != (0, size):
             headers["Content-Range"] = "bytes %d-%d/%d" % (start, end - 1, size)
         if request.method == "HEAD":
             fh.close()
-            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers,
-                            media_type=MEDIA_TYPES[state["kind"]])
+            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers, media_type=kind), ""
         said = request.headers.get("range")
-        control.audit(who, "install media fetched", hosts=[name], address=address(request),
-                      **({"range": said[:60]} if said and (start, end) != (0, size) else {}))
 
         def chunks():
             with fh:
@@ -4939,8 +4945,8 @@ def make_app(control: Control):
                     left -= len(data)
                     yield data
         from fastapi.responses import StreamingResponse
-        return StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206,
-                                 media_type=MEDIA_TYPES[state["kind"]], headers=headers)
+        return (StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206, media_type=kind, headers=headers),
+                said[:60] if said and (start, end) != (0, size) else "")
 
     def media_range(request, size, sha):
         """(start, end) of the file to send: all of it, or the one byte range asked for (`Range: bytes=A-B`, `A-`,
@@ -8035,6 +8041,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/server" % host}
                 if key == "luks":           # shown on its page once, in the audit log
                     return {"href": "/hosts/%s?show=luks" % host}
+                if key == "luks-new":
+                    return dict(run("rotate-luks"), confirm=uimod.luks_new_ask(host))
                 if key == "netboot":        # (the model's question, with its switch: restart=1)
                     return {"post": "/hosts/%s/netboot" % host}
                 if key == "media":          # Kiwi Server's submenus: a place of their own each, with their entries

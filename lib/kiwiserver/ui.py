@@ -625,7 +625,7 @@ def machine_place(net, name, tab="overview"):
                            **(netboot_entry(m) if key == "netboot" else {}))
                       for key, label, line, sec in areas.MACHINE_MENU
                       if (key != "mtu" or m["role"] == "node") and (key not in ("vps-restart", "vps-server") or m.get("provider"))
-                      and (key != "luks" or m.get("luks_kept"))],
+                      and (key not in ("luks", "luks-new") or m.get("luks_kept"))],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
              "parts": machine_overview(m) if tab == "overview" else machine_services(m, net) if tab == "services" else
@@ -1841,6 +1841,12 @@ ORDER_STATES = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting"
 DESK_EXIT_INFO = ("Full tunnel: everything of it goes through the VPN, through the master its group uses as exit (the first "
                   "master, unless the group names another), and through the other while that one is unreachable. Its "
                   "machine agent moves it.")
+def luks_new_ask(name):
+    """What New LUKS password asks first, on the page and in Kiwi Server."""
+    return ("Give %s a new LUKS password? The old one opens its disk no longer. It goes on running, and its Tang servers go on "
+            "unlocking it." % name)
+
+
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "
                      "Keep it where you would keep a house key.")
 DESK_LUKS_INFO = "NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password."

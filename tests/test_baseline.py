@@ -120,11 +120,12 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertIn("KS_BASELINE_FIREWALL=0", self.out["board"][0])
         self.assertIn("KS_BASELINE_SSH='2222'", self.out["board"][0])
         self.assertIn("KS_BASELINE_OPEN='tcp:53 udp:53 udp:123 udp:67 tcp:80 tcp:443 tcp:2224'", self.out["m1"][0])
-        # uCore has firewalld: not a line of it
+        # uCore has firewalld: the ports its settings open, nothing else of it
         s = self.out["ucore"][0]
-        self.assertNotIn("KS_BASELINE", s)
-        self.assertNotIn("ks_baseline", s)
-        self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\n'))
+        self.assertNotIn("KS_BASELINE_NFT", s)
+        self.assertNotIn("ks_baseline_firewall", s)
+        self.assertIn("KS_BASELINE_PORTS=''\n", s)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True).returncode, 0)
 
     def test_firewall_false_is_a_small_step_and_a_change_of_what_the_network_says(self):
         h = self.fleet.hosts["plain"]
@@ -138,6 +139,26 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertIn("KS_BASELINE_FIREWALL=0", off)
         self.assertEqual(cli._system_print(on), cli._system_print(off))
         self.assertNotEqual(rolesmod.data_print_of(on), rolesmod.data_print_of(off))
+
+    def test_a_port_is_a_number_and_a_protocol(self):
+        self.assertEqual(baseline.port_problems(["8123/tcp", "5000-5010/udp"]) + baseline.port_problems([]) + baseline.port_problems(None), [])
+        self.assertEqual(len(baseline.port_problems(["8123", "99999/tcp", "tcp/80", "9-8/udp", 80])), 5)
+        self.assertEqual(len(baseline.port_problems("8123/tcp")), 1)
+        h = self.fleet.hosts["plain"]
+        was = h.cfg.get("open_ports")
+        h.cfg["open_ports"] = ["8123"]
+        try:
+            self.assertIn("plain: open_ports: '8123' is no port: like 8123/tcp, or 5000-5010/udp for several", h.validate(self.g.roles))
+            # a change of it is a small step, and a change of what the network says
+            role = self.g.roles[h.role]
+            h.cfg["open_ports"] = []
+            none = rolesmod.render_script(h, role, "V")
+            h.cfg["open_ports"] = ["8123/tcp"]
+            one = rolesmod.render_script(h, role, "V")
+            self.assertEqual(cli._system_print(none), cli._system_print(one))
+            self.assertNotEqual(rolesmod.data_print_of(none), rolesmod.data_print_of(one))
+        finally:
+            h.cfg["open_ports"] = was
 
     def test_the_setting_is_true_or_false(self):
         h = self.fleet.hosts["board"]
@@ -422,6 +443,46 @@ class TestTheStep(unittest.TestCase):
         self.touch("listening", "")
         self.assertEqual([x for x in self.step(self.script()) if not x.startswith("systemctl is-")], [])
 
+    def test_the_ports_its_settings_open(self):
+        """A service of a person's own, put on it after its firewall came on (backlog 110)."""
+        self.step(self.script())
+        self.touch("listening", "\n".join(self.LISTENING + [""]))
+        said = self.step(self.script(open_ports=["8123/tcp", "5000-5010/udp", "8123/tcp"]))
+        rules = self.read(baseline.NFT_PATH)
+        self.assertIn('        tcp dport 8123 accept comment "open_ports in its settings"\n', rules)
+        self.assertIn('        udp dport 5000-5010 accept comment "open_ports in its settings"\n', rules)
+        self.assertEqual(rules.count("8123"), 1)
+        self.assertIn("warn these listen here for the network, and its firewall keeps them closed: udp 5353 "
+                      "(Open ports in its settings opens them)", said)
+        self.assertNotIn("8123", (self.step(self.script()), self.read(baseline.NFT_PATH))[1])       # off the list: closed again
+
+    def test_on_ucore_they_go_into_firewalld(self):
+        def step(open_files=True, **cfg):
+            s = self.script(target="ucore", **cfg)
+            fn = s[s.index("ks_baseline() {"):]
+            fn = fn[:fn.index("\n}\n") + 3]
+            sh = ("set -euo pipefail\nT=%s\n" % shlex.quote(self.t) + STUBS + 'firewall-cmd() { echo "fw $*"; [[ ! -f $T/fw-refuses ]]; }\n'
+                  + "\n".join(ln for ln in s.splitlines() if ln.startswith("KS_BASELINE_")) + "\n" + fn
+                  + "KS_BASELINE_ROOT=%s\nks_baseline\n" % shlex.quote(self.root))
+            r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return [ln for ln in r.stdout.splitlines() if not ln.startswith("systemctl")]
+        self.touch("firewalld")
+        self.assertEqual(step(), [])                                                # nothing named: nothing asked
+        self.assertEqual(step(open_ports=["8123/tcp", "5000-5010/udp"]), [
+            "fw -q --permanent --add-port=8123/tcp", "fw -q --add-port=8123/tcp", "say its firewall opens 8123/tcp, as its settings say",
+            "fw -q --permanent --add-port=5000-5010/udp", "fw -q --add-port=5000-5010/udp", "say its firewall opens 5000-5010/udp, as its settings say"])
+        self.assertEqual(step(open_ports=["8123/tcp", "5000-5010/udp"]), [])        # once
+        self.assertEqual(step(open_ports=["5000-5010/udp"]), [
+            "fw -q --permanent --remove-port=8123/tcp", "fw -q --remove-port=8123/tcp",
+            "say its firewall closes 8123/tcp again: its settings no longer open it"])
+        self.touch("fw-refuses")
+        self.assertIn("warn firewalld did not open 81/tcp", step(open_ports=["5000-5010/udp", "81/tcp"]))
+        os.remove(os.path.join(self.t, "fw-refuses"))
+        self.assertEqual(self.read("/etc/kiwi-server/firewall.ports"), "5000-5010/udp\n")
+        step()
+        self.assertFalse(os.path.exists(self.root + "/etc/kiwi-server/firewall.ports"))
+
     def test_what_comes_later_stays_closed_and_is_said(self):
         self.step(self.script())
         self.assertFalse(os.path.exists(self.root + baseline.OWN_PATH))
@@ -429,7 +490,7 @@ class TestTheStep(unittest.TestCase):
         self.touch("listening", "\n".join(self.LISTENING + [""]))
         said = self.step(self.script(admin={"ssh_port": 2200}))        # (its rules change)
         self.assertIn("warn these listen here for the network, and its firewall keeps them closed: tcp 8123, udp 5353 "
-                      "(switched off and on again, it leaves open what listens then)", said)
+                      "(Open ports in its settings opens them)", said)
         # off and on again: what listens now stays open
         self.step(self.script(firewall=False))
         self.step(self.script())

@@ -2061,6 +2061,26 @@ class TestIso(Base):
         self.assertNotIn("222", out)
         self.assertIn("b1946ac92492d2347c6235b4d2611184  ./install.amd/initrd.gz", out)
 
+    def test_a_coreos_download_that_breaks_off_is_tried_again(self):
+        """Fedora's server closed the connection in the middle of the file, and the install media failed (17 Dec 2026)."""
+        waits, said = [], ["coreos-installer failed (exit 1)\n  1: error reading a body from connection\n  2: end of file before message length reached"] * 2
+
+        class FakeTC:
+            def run(self, argv, **kw):
+                if said:
+                    raise KiwiError(said.pop())
+                return argv
+        self.assertEqual(iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)[:4], ["coreos-installer", "download", "-s", "stable"])
+        self.assertEqual(waits, [5, 10])
+        for words in ("coreos-installer failed (exit 1)\n  the signature is not valid: connection data", "coreos-installer is not installed"):
+            said[:] = [words]
+            with self.assertRaises(KiwiError):              # no hiccup: said at once
+                iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)
+        said[:] = ["request or response body error"] * 9
+        with self.assertRaises(KiwiError):
+            iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)
+        self.assertEqual((waits, len(said)), ([5, 10, 5, 10, 15], 5))
+
     def test_coreos_customize_argv(self):
         f = self.fleet({"defaults": self.base_defaults(coreos={"console": "ttyS0,115200n8",
                                                                "kernel_arguments": ["mitigations=auto"]}),

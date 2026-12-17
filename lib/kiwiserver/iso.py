@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import shutil
+import time
 from urllib.parse import urlparse
 
 from . import util
@@ -83,13 +84,27 @@ def _fcos_from_cache(tc, stream, cache_dir):
         os.unlink(path + ".sig")
 
 
+def fcos_download(tc, stream, form, cache_dir, sleep=time.sleep, tries=4):
+    """`coreos-installer download` of a stream's ISO or PXE files, its output. --fetch-retries covers a request that fails;
+    a connection that breaks in the middle of the file ended the whole build (Fedora's server, 17 Dec 2026): tried again
+    from the start. A file that is not Fedora's (its signature) is no hiccup: said at once."""
+    argv = ["coreos-installer", "download", "-s", stream, "-p", "metal", "-f", form, "-C", cache_dir, "--fetch-retries", "3"]
+    for n in range(1, tries + 1):
+        try:
+            return tc.run(argv, mounts=[cache_dir], capture=True)
+        except KiwiError as e:
+            if n == tries or not re.search(r"connection|timed out|timeout|request|end of file|dns|resolve", str(e), re.I) or "signature" in str(e).lower():
+                raise
+            util.say("the download of Fedora CoreOS broke off: again (%d of %d)" % (n + 1, tries))
+            sleep(5 * n)
+
+
 def fcos_base_iso(tc, stream, cache_dir):
     """coreos-installer download verifies the Fedora signature and prints the
     path; an already present, valid file is reused (one the LAN's cache gave too)."""
     os.makedirs(cache_dir, exist_ok=True)
     _fcos_from_cache(tc, stream, cache_dir)
-    r = tc.run(["coreos-installer", "download", "-s", stream, "-p", "metal", "-f", "iso",
-                "-C", cache_dir, "--fetch-retries", "3"], mounts=[cache_dir], capture=True)
+    r = fcos_download(tc, stream, "iso", cache_dir)
     lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
     if not lines or not os.path.isfile(lines[-1]):
         raise KiwiError("coreos-installer download did not report an ISO path:\n%s" % (r.stdout or r.stderr))

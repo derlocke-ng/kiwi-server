@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.391.0 — desktop roles
+
+- **Desktop roles** on a managed desktop: people (the login groups) have no terminal and run no programs or scripts of their own, **Tech** (a new switch on each account) gets a terminal, their scripts and KVM, admins everything. The machine agent (29) sets it with fapolicyd by group and polkit; the phoenix image brings fapolicyd. No sudo for anyone but admins, as before.
+- **First run for organisations:** the Accounts app on the first machine that keeps files, and your own admin account, made once that machine is set up (Controllers → Admins, Set password).
+- Account login for the control page connects the control page again (it connected Forgejo: "does not run git").
+
 ## 2.390.0 — admins by name
 
 - **Admins:** each admin logs in to the control page with their own account and its second factor; Controllers lists them with their last login (Add admin, Remove), and the audit log names them. **Network password · Emergency only**: then it logs in only while the secret store is closed or the accounts are down. Kiwi Server shows the same (`kiwi-server control admins`).

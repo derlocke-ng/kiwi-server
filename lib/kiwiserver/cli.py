@@ -1714,7 +1714,6 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     pins_path = fleet.resolve_path("secrets/pins.json")
     day = time.strftime("%Y-%m-%d")
-    aside = False
     if os.path.isfile(pins_path):
         pins = json.loads(util.read_text(pins_path))
         mine = [k for k in pins if k.startswith(h.hostname + "/")]
@@ -1722,26 +1721,28 @@ def cmd_remove(args):
             for k in mine:
                 pins["removed/%s/%s" % (day, k)] = pins.pop(k)
             util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
-            aside = True
             util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                      "later under its name does not get them" % (len(mine), name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     moved = luks.set_aside(fleet, name, day)
     if moved:
-        aside = True
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): the disk still unlocks with "
                  "them until it is wiped" % (day, ", ".join(moved)))
-    if aside:
-        store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
+    # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
+    fleet.name_is_free("machine", h.hostname)
+    store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
+    setupmod.remove_host(fleet.path, name)
+    # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
+    # of that name counted as set up)
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost"):
-            (state.get(key) or {}).pop(name, None)
+                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases"):
+            if isinstance(state.get(key), dict):
+                state[key].pop(name, None)
     try:
         change_state(fleet, forget)
     except OSError:
         pass
-    setupmod.remove_host(fleet.path, name)
     # its SSH host keys too: the next machine may get its VPN address or its name
     others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
     remote.forget([a for a in remote.addresses(h) if a not in others])
@@ -7011,6 +7012,8 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets another report key
+        store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too
             rc = main(["enroll", args.fleet, name, "--remove"])

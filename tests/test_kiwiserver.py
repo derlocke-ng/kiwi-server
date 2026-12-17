@@ -11810,6 +11810,10 @@ class TestManage(Base):
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--api", api.url)
         self.assertIn("add --yes to go ahead", err)
         self.assertTrue(os.path.isfile(conf))
+        from kiwiserver import fleetstate, fleettext, machineagent
+        block, was = [fn(config.Fleet.load(f.path)) for fn in (lambda x: x.raw["hosts"]["sh3"], lambda x: machineagent.key(x, x.hosts["sh3"]))]
+        other = (lambda x: machineagent.key(x, x.hosts["gate"]))(config.Fleet.load(f.path))
+        fleetstate.change(self.tmp, lambda st: st.update(applied={"sh3": 5, "gate": 5}, seen_ok={"sh3": 5.5}, cases={"sh3": {"opened": 5}}))
         # its kept secrets, and another machine's
         pins = os.path.join(self.tmp, "secrets", "pins.json")
         write(pins, json.dumps({"sh3.kiwi/cloud/admin_password": "kept", "gate.kiwi/dns/pihole_password": "other"}))
@@ -11832,6 +11836,22 @@ class TestManage(Base):
         self.assertFalse(os.path.exists(conf))
         self.assertEqual(sorted(config.Fleet.load(f.path).hosts), ["gate"])
         self.assertEqual(self.run_cli("validate", f.path)[0], 0)
+        state = fleetstate.read(self.tmp)
+        self.assertEqual((state["applied"], state["seen_ok"], state["cases"]), ({"gate": 5}, {}, {}))
+        # a new sh3 (17 Dec 2026): the one removed may still run, and its key opened the new one's reports and secrets
+        with_new = fleettext.put(util.read_text(f.path), ["hosts", "sh3"], block)
+        before = util.read_text(f.path)
+        util.write_text(f.path, with_new, 0o600)
+        again = config.Fleet.load(f.path)
+        self.assertNotEqual(machineagent.key(again, again.hosts["sh3"]), was)
+        new = machineagent.key(again, again.hosts["sh3"])
+        self.assertEqual(machineagent.key(again, again.hosts["gate"]), other)           # everybody else's stays
+        seed = os.path.join(self.tmp, "secrets", "seed")
+        old = util.read_bytes(seed)
+        util.write_bytes(seed, b"x" * 32, 0o600)                        # and a new seed still changes it
+        self.assertNotIn(machineagent.key(again, again.hosts["sh3"]), (new, was))
+        util.write_bytes(seed, old, 0o600)
+        util.write_text(f.path, before, 0o600)
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
         self.assertIn("no such machine: sh3", err)
         # the last machine stays: a network without machines is not a network
@@ -18000,6 +18020,9 @@ class TestWeb(WebBase):
             {"host": "kumquat", "ok": False, "state": "down", "problems": [], "notes": []}]}))
         util.write_text(os.path.join(self.c.run, "recover.json"), json.dumps([
             {"host": "a", "kind": "told", "text": "a has not answered for 50 minutes."}]))
+        for n in ("a.txt", "a.last", "kumquat.txt"):
+            util.write_text(os.path.join(self.c.reports_dir, n), "{}")
+        self.c._noted["a"], self.c._reported_at["a"] = ("x", "y"), 1
         jid = self.c.start("remove", ["a"])
         for _ in range(200):
             if self.c.job(jid)["state"] in ("ok", "failed"):
@@ -18007,6 +18030,8 @@ class TestWeb(WebBase):
             time.sleep(0.05)
         self.assertEqual(self.c.job(jid)["state"], "ok")
         self.assertEqual([h["host"] for h in self.c.status()["hosts"]], ["kumquat"])     # a is gone, the rest stays
+        self.assertEqual(sorted(os.listdir(self.c.reports_dir)), ["kumquat.txt"])          # the next "a" has said nothing yet
+        self.assertEqual((self.c._noted, self.c._reported_at), ({}, {}))
         self.assertEqual(self.c.gone(), [])                                                  # no "has not answered" for it
 
     def test_the_page_changes_its_password_and_replaces_the_keys(self):

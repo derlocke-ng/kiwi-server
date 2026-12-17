@@ -1129,6 +1129,21 @@ class Fleet:
         pin = self.pins().get("/".join(str(x) for x in parts)) if length == 32 else None
         return pin or derive_secret(self.seed(), *parts, length=length)
 
+    def name_mark(self, kind, name):
+        """What the report key of a machine ("machine", its host name) or desktop ("desktop", its name) is derived with besides
+        its name: () for the first one of that name, (MARK,) for one added after another was removed. That key opens the
+        pieces made for the machine, its secrets among them: by the name alone, a removed one held its successor's."""
+        mark = self.pins().get(".again/%s/%s" % (kind, name))
+        return (mark,) if mark else ()
+
+    def name_is_free(self, kind, name):
+        """One of that name leaves the network: the next one gets another report key (name_mark)."""
+        import secrets
+        path, pins = self.resolve_path("secrets/pins.json"), self.pins()
+        pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+
     def names(self):
         return list(self.hosts)
 

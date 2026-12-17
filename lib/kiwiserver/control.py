@@ -2957,6 +2957,7 @@ class Control:
                 if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
+                        self._forget_reports(meta["hosts"])
                         self.forget_waiting(*meta["hosts"])
                     except (OSError, ValueError) as e:
                         util.warn("control: the last status check still names %s: %s" % (", ".join(meta["hosts"]), e))
@@ -4364,6 +4365,19 @@ class Control:
         if len(kept) != len(gone):
             self._put(os.path.join(self.run, "recover.json"), json.dumps(kept))
 
+    def _forget_reports(self, names, desktops=False):
+        """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
+        from . import clientagent
+        for n in names:
+            paths = [clientagent.report_path(self.reports_dir, n), clientagent.clock_path(self.reports_dir, n)] if desktops \
+                else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
+            for path in paths:
+                if os.path.exists(path):
+                    os.remove(path)
+            if not desktops:
+                for kept in (self._boots, self._reported_at, self._engine_said, self._host_keys_asked, self._noted):
+                    kept.pop(n, None)
+
     def _write(self, meta):
         """A job's state into its file; kept in memory when the RAM disk refuses it, so that its thread goes on to its
         end and the page reads how it went (the review of 13 Dec 2026: a full RAM disk left it "running" for ever)."""
@@ -5208,6 +5222,7 @@ class Control:
                 self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
+        self._forget_reports([name], desktops=True)
         self.audit(user, "removed the desktop %s" % name)
 
     def set_computer_kind(self, name, managed, user="admin"):

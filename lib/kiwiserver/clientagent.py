@@ -863,8 +863,9 @@ def names(fleet):
 
 
 def key(fleet, name):
-    """The client's own key for its reports: from the seed, by its name."""
-    return fleet.derive_secret("client", name, "key")
+    """The client's own key for its reports and its profile: from the seed, by its name, and another one for each desktop
+    that gets the name of a removed one (config.Fleet.name_mark)."""
+    return fleet.derive_secret("client", name, "key", *fleet.name_mark("desktop", name))
 
 
 def salt(fleet):

@@ -25510,8 +25510,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Add controller…</button>", head)
         self.assertNotIn("<h2 id=\"add\"", body)
         rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
-        self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
-        self.assertIn("<b>control</b><small>the control node: your password</small>", rows)
+        self.assertIn("<b>recovery</b><small>Recovery key (paper)</small>", rows)
+        self.assertIn("<b>control</b><small>Control node password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
         rekey = '<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>'      # a row's button, not a link
         if self.c.store.pq():           # (a new store is hybrid where age makes it: the owner, 12 Dec 2026)

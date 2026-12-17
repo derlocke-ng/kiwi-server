@@ -1400,6 +1400,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn("Saved.", case.ask(where)[1])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
+        case.c._accounts_kept = {}                              # (Controllers asked the stand-in before, which is no accounts app)
         case.c.has_jabber_join = lambda: True
         status, body = case.ask("/accounts")
         self.assertEqual(status, 200)

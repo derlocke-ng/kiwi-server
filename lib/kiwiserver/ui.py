@@ -2825,7 +2825,7 @@ def controllers(net):
             for i in inv], info="Single use, valid 15 min. Revoke also drops a phone's one-time VPN."))
     # the network data: where it is kept and how the copies stay in step
     if side_page:
-        rows = [row("Kept on", "this control node", gap=True),
+        rows = [row("Kept on", "This control node", gap=True),
                 row("Sync", "Controllers sync automatically", gap=True)]
     else:
         rows = [row("Kept on", net.get("kept_on") or "only here", buttons=[button("Change…", "kept-on")], gap=True),

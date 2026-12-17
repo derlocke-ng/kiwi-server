@@ -1345,7 +1345,7 @@ def machine_services(m, net, now=None):
                                 "fields for it yet; the guide says how the network's file is changed.",
                            link="docs/control-reference.md#the-runbook", key="when", where="page"))
     if not parts:
-        parts.append({"kind": "status", "icon": "view-app-grid-symbolic", "title": "No services to show",
+        parts.append({"kind": "status", "icon": "view-app-grid-symbolic", "title": "No services",
                       "desc": "Not installed yet." if m["new"] else "The machine is unreachable, and none of its apps has a "
                                                                     "service to open."})
     return parts

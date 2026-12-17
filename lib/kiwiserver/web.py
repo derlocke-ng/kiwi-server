@@ -733,7 +733,7 @@ the secret store after every reboot of this machine.</p>
 })();
 </script>{% endblock %}""",
     "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
-<div class="card"><p><strong>Your {{ "new " if restored else "" }}recovery key. Write it down now</strong>, on paper or in a password manager.
+<div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down now</strong>, on paper or in a password manager.
 It is shown once. If you forget the control page password, it is the only way back into the secret store.</p>
 {% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
 backups, not the backup passphrase.</p>{% endif %}
@@ -1863,7 +1863,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 (<a href="/controllers">Add controller</a>): <strong>{{ done.dropped|join(", ") }}</strong>.</p>{% endif %}
 <p>The control page password stays the same. The old recovery key opens only the network backups made before.</p>
 {% if done.old %}<p class="muted">The secret store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
-{% elif key %}<div class="card"><p><strong>Your new recovery key. Write it down now</strong>, on paper or in a password manager.</p>
+{% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/move" autocomplete="off">{{ tok }}
@@ -1886,7 +1886,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
     "recovery-new.html": """{% extends "base.html" %}{% set bar = {"title": "New recovery key", "back": "/controllers", "to": "Controllers"} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if done %}<p class="banner ok">The secret store opens with the new recovery key. The old one opens only the network backups made before.</p>
-{% elif key %}<div class="card"><p><strong>Your new recovery key. Write it down now</strong>, on paper or in a password manager.</p>
+{% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}

@@ -89,6 +89,7 @@ apply: the control page's *clear* box, *Forget* in Kiwi Server, or
 kiwi-server secrets forget ~/kiwi/fleet.yaml papaya portainer.admin_password
 ```
 
+With a control node, the command clears it there, as the page does, and this computer's copy follows.
 A password that a database or an account keeps no longer fits after that: change it there too.
 
 ## How settings combine

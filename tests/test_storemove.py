@@ -981,7 +981,7 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertIn("<b>Secret store before the rekey</b>", body)
         self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])
-        self.assertNotIn("Secret store before the rekey", self.ask("/controllers")[1])
+        self.assertNotIn("Pre-rekey store", self.ask("/controllers")[1])
 
     def test_a_new_recovery_key_on_the_page(self):
         """The research of 13 Dec 2026 (D2), the owner's yes: a new recovery key only in Kiwi Server; a network started

@@ -149,8 +149,8 @@ class SavedWordsTest(unittest.TestCase):
     def test_saved_names_them_with_their_apply(self):
         partners = test_ui.made_up_partners()
         for apply, sub, buttons in (
-                (["sorbet"], "sorbet takes it with its next Apply", [("Apply", "apply:sorbet")]),
-                (["sorbet", "papaya", "quince"], "sorbet, papaya and quince take it with their next Apply",
+                (["sorbet"], "sorbet: at next apply", [("Apply", "apply:sorbet")]),
+                (["sorbet", "papaya", "quince"], "sorbet, papaya and quince: at next apply",
                  [("Apply sorbet", "apply:sorbet"), ("Apply papaya", "apply:papaya"), ("Apply quince", "apply:quince")]),
                 ([], "", [])):
             place = ui.linked_networks(partners, saved=True, apply=apply)
@@ -169,7 +169,7 @@ class NoCommandInAnyPlaceTest(unittest.TestCase):
                   "sudo systemctl restart x", "journalctl -u kiwi-update", "kiwi-stack apply", "with sudo cat /etc/x"):
             self.assertTrue(COMMAND.search(x), x)
         for x in ("kiwi-server 2.362.0 is out", "kiwi-server units", "Settings: what kiwi-server sets.",
-                  "New kiwi-server releases by themselves", "Passwordless sudo on every target; must not be root",
+                  "Auto-update kiwi-server", "Passwordless sudo on every target; must not be root",
                   "sudo on the managed desktops", "kiwi-servers"):
             self.assertIsNone(COMMAND.search(x), x)
         self.assertIn("link", subcommands())
@@ -248,7 +248,7 @@ class LinkedNetworksPageWordsTest(StoreBase):
             body = self.page(where)[1]
             said = body[body.rindex("<section", 0, body.index(">Saved<")):]
             said = said[:said.index("</section>")]
-            self.assertIn("%s and %s take it with their next Apply" % (master, node), said)
+            self.assertIn("%s and %s: at next apply" % (master, node), said)
             for m in (master, node):
                 self.assertRegex(said, r'<form class="adw-f" method="post" action="/run"[^>]*Apply to %s now\?[^>]*>'
                                        r'<input type="hidden" name="csrf" value="[^"]+"><input type="hidden" name="action" '

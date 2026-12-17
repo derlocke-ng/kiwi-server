@@ -47,15 +47,15 @@ class LinkedNetworksPlaceTest(unittest.TestCase):
 
     def test_the_certificates_to_send_back_are_shown_once(self):
         place = ui.linked_networks({"kiwi2": {"share": [], "domain": "kiwi2.home", "mesh": "10.77.0.0/16"}},
-                                   said=["kiwi2 is linked. Nothing is shared yet: set what each may reach."], signed=SIGNED)
-        back = next(p for p in place["parts"] if p.get("title") == "Send this back to kiwi2")
+                                   said=["kiwi2 linked: nothing shared. Set access."], signed=SIGNED)
+        back = next(p for p in place["parts"] if p.get("title") == "Return to kiwi2")
         self.assertEqual((back["where"], back["once"]), ("page", True))
         r = back["rows"][0]
         self.assertEqual((r["title"], [b["label"] for b in r["buttons"]]), (SIGNED["file"], ["Download", "Copy"]))
         self.assertEqual(r["buttons"][0]["do"], "download:%s:%s" % (SIGNED["file"], SIGNED["text"]))
         self.assertEqual(r["buttons"][1]["do"], "copy:" + SIGNED["text"])
         # a controller gets it as shown_once, in its own words, never in the place it keeps
-        self.assertEqual(place["shown_once"], [{"title": "Send this back to kiwi2", "code": SIGNED["text"], "note": "",
+        self.assertEqual(place["shown_once"], [{"title": "Return to kiwi2", "code": SIGNED["text"], "note": "",
                                                 "text": "node.signed-for-kiwi2.yaml: kiwi2's admin takes it as their link file."}])
         for side in ("app", "page"):
             for p in ui.for_side(place["parts"], side):
@@ -104,10 +104,10 @@ class LinkFilesOnThePageTest(StoreBase):
         domain, card = self.same_domain_card()
         status, body, _c = self.page("/federation/card", {"card": card, "csrf": self.csrf()})
         self.assertEqual(status, 200, body)
-        self.assertIn("kiwi2 is linked. Nothing is shared yet", body)
+        self.assertIn("kiwi2 linked: nothing shared", body)
         self.assertIn("kiwi2 has this network&#x27;s own domain", body)          # its alias here, in words
         self.assertNotIn("share and from in", body)                          # (backlog 97: a file and a command)
-        self.assertIn('<h2 class="heading">Send this back to kiwi2</h2>', body)
+        self.assertIn('<h2 class="heading">Return to kiwi2</h2>', body)
         got = re.search(r'<a class="adw-btn suggested" href="data:application/yaml;charset=utf-8,([^"]+)" '
                         r'download="node.signed-for-kiwi2.yaml">Download</a>', body)
         self.assertTrue(got, body)
@@ -149,16 +149,16 @@ class LinkFilesOnThePageTest(StoreBase):
         with mock.patch.object(self.c, "fleet_info", lambda fresh=False: dict(real(fresh=fresh) or {}, changed=[master])):
             status, body, _c = self.page("/federation/card", {"card": link.their_card(), "csrf": self.csrf()})
         self.assertEqual(status, 200, body)
-        said = body[body.rindex("<section", 0, body.index("kiwi2 is linked")):]
+        said = body[body.rindex("<section", 0, body.index("kiwi2 linked")):]
         said = said[:said.index("</section>")]                    # (Link network's lines: a group of their own)
-        self.assertIn("%s takes it with its next Apply." % master, said)
+        self.assertIn("%s: at next apply." % master, said)
         self.assertRegex(said, r'<form class="adw-f" method="post" action="/run"[^>]*Apply to %s now\?[^>]*>'
                                r'<input type="hidden" name="csrf" value="[^"]+"><input type="hidden" name="action" value="apply">'
                                r'<input type="hidden" name="host" value="%s"><button class="adw-btn suggested">Apply</button></form>'
                                % (master, master))
         words = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', said)
-        self.assertEqual(words, ["kiwi2 is linked. Nothing is shared yet", "Set what each may reach.",
-                                 "%s takes it with its next Apply." % master])
+        self.assertEqual(words, ["kiwi2 linked: nothing shared.", "Set access.",
+                                 "%s: at next apply." % master])
         self.assertEqual(link.said_cli_only(words), [])         # no file, folder or command in its lines
         for gone in ("federation.yaml", "share and from", "apply the master", self.c.fleet_dir):
             self.assertNotIn(gone, body)
@@ -169,7 +169,7 @@ class LinkFilesOnThePageTest(StoreBase):
         body = self.page("/federation")[1]
         self.assertIn('<form class="adw-form" method="post" action="/federation/card">', body)
         self.assertIn('<label class="adw-btn pill">Open…<input type="file"', body)
-        self.assertIn("This network&#x27;s link file", body)
+        self.assertIn("Link file", body)
 
 
 if __name__ == "__main__":

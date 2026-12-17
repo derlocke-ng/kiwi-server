@@ -127,7 +127,7 @@ class TestWhatAMachineSays(unittest.TestCase):
              "name": "Secure Boot Signature Database"}])
         state, problems, notes = facts.assess(f, now=1000)
         self.assertEqual((state, problems), ("ok", []))         # an update on offer is nothing broken
-        self.assertIn("fwupd offers 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
+        self.assertIn("2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
                       "Secure Boot Signature Database from 2011 to 2023", notes)
         fw = firmware.offer(f, "quince", "debian", WINDOW)
         self.assertEqual(fw["ask"], "Install the firmware updates on quince? ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
@@ -564,7 +564,7 @@ class TestTheJob(unittest.TestCase):
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sent, [firmware.LIST])                    # nothing prepared, nothing installed
-        self.assertIn("quince: fwupd offers 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
+        self.assertIn("quince: 2 firmware updates: ThinkPad P14s System Update from 0.1.2 to 0.1.4, "
                       "Secure Boot Signature Database from 2011 to 2023", out)
         self.assertIn("It reboots in its maintenance window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--porcelain")

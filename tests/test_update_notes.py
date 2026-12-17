@@ -147,7 +147,7 @@ class TestAssess(unittest.TestCase):
         _f, (state, problems, _notes) = assessed(NOTES[0])
         p = next(p for p in problems if p["key"] == "went-back")
         self.assertEqual((state, p["level"], p["target"], p["who"]), ("warn", "warn", "kn-nginx", "nginx"))
-        self.assertEqual(p["text"], "nginx went back a version: the new version was not well (unhealthy)")
+        self.assertEqual(p["text"], "nginx rolled back: new version failed (unhealthy)")
         self.assertIn("next update", p["hint"])
         self.assertTrue(p["hint"].endswith("Its new image: bbbbbbbbbbbb."))             # (the ID in the hint only)
         self.assertEqual([(a["label"], a["do"]) for a in p["actions"]], [("Try again…", "container:forget:{target}:{host}")])
@@ -156,10 +156,10 @@ class TestAssess(unittest.TestCase):
         state, problems, _notes = reported({"kn-vault": RUNS}, NOTES[1])
         p = next(p for p in problems if p["key"] == "image-kept")
         self.assertEqual((state, p["level"], p["target"]), ("bad", "bad", "kn-vault"))
-        self.assertTrue(p["text"].startswith("vault is not well on its new version; its earlier version is kept (never started"))
+        self.assertTrue(p["text"].startswith("vault failing after update; previous version kept (never started"))
         self.assertNotIn("aaaaaaaaaaaa", p["text"])
         self.assertTrue(p["hint"].endswith("Its earlier image: aaaaaaaaaaaa."))
-        self.assertEqual(labels(p), (["Go back…"], ["Keep the new version…", "Restart", "Log"]))
+        self.assertEqual(labels(p), (["Go back…"], ["Keep new version…", "Restart", "Log"]))
         self.assertEqual([a["do"] for a in p["actions"]][:2], ["container:go-back:{target}:{host}", "container:forget:{target}:{host}"])
         # stopped, or not seen at all: Keep would let go of its one way back, so it is not offered
         for services in ({"kn-vault": DOWN}, {}):
@@ -170,10 +170,10 @@ class TestAssess(unittest.TestCase):
         _f, (state, problems, _notes) = assessed(NOTES[2])
         p = next(p for p in problems if p["key"] == "image-moved")
         self.assertEqual((state, p["level"]), ("warn", "warn"))
-        self.assertEqual(p["text"], "db goes back at its next start: to its earlier version, as vault did (they run the same version)")
+        self.assertEqual(p["text"], "db: rollback on restart, as vault did (they run the same version)")
         self.assertEqual([a["do"] for a in p["actions"]], ["container:restart:{target}:{host}"])
         p = next(p for p in assessed(NOTES[2].split(" moved ")[0] + " moved")[1][1] if p["key"] == "image-moved")
-        self.assertEqual(p["text"], "db goes back at its next start: to its earlier version")
+        self.assertEqual(p["text"], "db: rollback on restart")
 
     def test_no_image_id_and_no_container_prefix_in_the_words(self):
         _st, problems, _notes = reported({"kn-vault": RUNS}, *NOTES)
@@ -191,14 +191,14 @@ class TestAssess(unittest.TestCase):
 
     def test_the_row_has_one_button_and_the_others_under_its_menu_each_asked_first(self):
         _st, problems, _notes = reported({"kn-vault": RUNS}, *NOTES)
-        rows = {r["title"].split(" ")[0].lower(): r for r in
+        rows = {r["title"].split(" ")[0].rstrip(":").lower(): r for r in
                 ui.problem_rows([("papaya", p) for p in problems if p["key"] in ("went-back", "image-kept", "image-moved")], False)}
         vault = rows["vault"]
         self.assertEqual([(b["label"], b["do"]) for b in vault["buttons"]], [("Go back…", "container:go-back:kn-vault:papaya")])
         self.assertEqual(vault["buttons"][0]["ask"], ["Go back to the earlier version of vault?",
                                                      "papaya restarts vault on the version it had before its update.", "Go back"])
         self.assertEqual([(e["label"], e["do"]) for e in vault["menu"]],
-                         [("Keep the new version…", "container:forget:kn-vault:papaya"), ("Restart", "container:restart:kn-vault:papaya"),
+                         [("Keep new version…", "container:forget:kn-vault:papaya"), ("Restart", "container:restart:kn-vault:papaya"),
                           ("Log", "container:logs:kn-vault:papaya")])
         self.assertEqual(vault["menu"][0]["ask"][0], "Keep the new version of vault?")
         self.assertEqual([(b["label"], b["do"]) for b in rows["nginx"]["buttons"]], [("Try again…", "container:forget:kn-nginx:papaya")])
@@ -210,7 +210,7 @@ class TestAssess(unittest.TestCase):
         # Kiwi's Home has no ⋮: all of them as its buttons there (GET /api/home)
         kept = next(p for p in problems if p["key"] == "image-kept")
         self.assertEqual([b["label"] for b in ui.problem_actions("papaya", kept, every=True)],
-                         ["Go back…", "Keep the new version…", "Restart", "Log"])
+                         ["Go back…", "Keep new version…", "Restart", "Log"])
         for key in ("went-back", "image-kept", "image-moved"):
             self.assertNotIn("kiwi-server ", facts.HINTS[key])
             self.assertTrue(all(len(a["label"]) <= ui.TEXT_LIMITS["label"] for a in facts.ACTIONS[key]))
@@ -236,7 +236,7 @@ class TestOneRowPerContainer(unittest.TestCase):
         p = rows[0]
         self.assertEqual((state, p["level"], p["target"]), ("bad", "bad", "kn-vault"))
         self.assertFalse(p["text"].endswith("now it reports unhealthy"))         # (its words say it already)
-        self.assertEqual(labels(p), (["Go back…"], ["Keep the new version…", "Restart", "Log"]))      # it runs
+        self.assertEqual(labels(p), (["Go back…"], ["Keep new version…", "Restart", "Log"]))      # it runs
         state, problems, _notes = reported({"kn-vault": DOWN}, NOTES[1])
         p, = self.rows_of(problems, "kn-vault")
         self.assertEqual(p["key"], "image-kept")
@@ -247,7 +247,7 @@ class TestOneRowPerContainer(unittest.TestCase):
         _st, problems, _notes = reported({"kn-nginx": DOWN, "kn-db": UNHEALTHY}, NOTES[0], NOTES[2])
         back, = self.rows_of(problems, "kn-nginx")
         self.assertEqual((back["key"], back["level"]), ("went-back", "bad"))     # down is worse than its warning
-        self.assertTrue(back["text"].endswith("was not well (unhealthy); now it is stopped (failed)"), back["text"])
+        self.assertTrue(back["text"].endswith("new version failed (unhealthy); now it is stopped (failed)"), back["text"])
         self.assertEqual(labels(back), (["Try again…"], ["Restart", "Log"]))
         moved, = self.rows_of(problems, "kn-db")
         self.assertEqual((moved["key"], moved["level"]), ("image-moved", "warn"))
@@ -266,7 +266,7 @@ class TestOneRowPerContainer(unittest.TestCase):
     def test_kiwi_stacks_word_for_a_container_that_is_down_is_said_as_the_places_say_it(self):
         _st, problems, _notes = reported({}, NOTES[0].replace(" back unhealthy", " back not running"))
         p, = [p for p in problems if p["key"] == "went-back"]
-        self.assertTrue(p["text"].endswith("was not well (stopped)"))
+        self.assertTrue(p["text"].endswith("new version failed (stopped)"))
         self.assertNotIn("not running", p["text"])           # (ui.in_plain_words would say a stopped container instead)
 
 
@@ -287,7 +287,7 @@ class TestThePartsName(tk.Base):
         vault, aio = [p for p in problems if p["key"] == "image-kept"]
         self.assertEqual((vault["part"], vault["text"].split(" ")[0]), ("vault", "vault"))      # as it was: its own name
         self.assertEqual(aio["part"], "cloud")
-        self.assertTrue(aio["text"].startswith("cloud: nextcloud-aio-apache is not well on its new version"), aio["text"])
+        self.assertTrue(aio["text"].startswith("cloud: nextcloud-aio-apache failing after update"), aio["text"])
 
 
 class TestTheMadeUpNetwork(unittest.TestCase):
@@ -428,13 +428,13 @@ class TestThePage(tk.WebBase):
         self.assertEqual({k: fields[k] for k in ("action", "host", "module", "at")},
                          {"action": "service", "host": "papaya", "module": "kn-vault", "at": "go-back"})
         self.assertIn("Go back to the earlier version of vault?", ask)
-        fields, ask, cls = found["Keep the new version…"]
+        fields, ask, cls = found["Keep new version…"]
         self.assertEqual((cls, fields["module"], fields["at"]), ("mf", "kn-vault", "forget"))    # under the row's ⋮
         self.assertIn(("Try again…", "adw-f", "kn-nginx", "forget"), every)
         self.assertIn(("Restart", "adw-f", "kn-db", "restart"), every)
         self.assertIn(("Restart", "mf", "kn-vault", "restart"), every)
         self.assertIn(("Log", "mf", "kn-vault", "logs"), every)
-        self.assertIn("vault is not well on its new version", body)
+        self.assertIn("vault failing after update", body)
         shown = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', body)        # (the IDs: in the ⓘ only)
         self.assertFalse([x for x in shown if re.search(r"[0-9a-f]{12}", x)])
         self.assertIn("Its earlier image: aaaaaaaaaaaa.", body)

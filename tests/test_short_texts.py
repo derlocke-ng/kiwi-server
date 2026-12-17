@@ -27,7 +27,53 @@ def too_long(x, where, out, seen):
             too_long(v, where, out, seen)
 
 
+# headlines, buttons, menu entries, row titles: at most three words (the owner, 17 Dec 2026: "short and direct for
+# headlines/buttons ... 1-3 words max"). A name is not a word here: a machine, an app, a person, a number, an address, a
+# unit, a version
+WORDS = 3
+UNITS = {"h", "d", "min", "s", "ms", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "%"}
+
+
+def names():
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "drills", "madeup.py")).read()
+    out = set(re.findall(r'\("([a-z0-9-]+)", "(?:node|master)"', src)) | set(re.findall(r'"name": \["([a-z]+)"\]', src))
+    out |= set(os.listdir(os.path.join(here, "..", "modules")))
+    return out | {"kiwi", "kiwi2", "phoenix", "crumble", "mira", "anna", "bert", "carla", "photos", "id", "desk", "office-1"}
+
+
+def words(text, known):
+    import re
+    toks = [t for t in re.split(r"\s+", text.replace("…", " ").strip()) if t and t not in ("·", "–", "-", "+", "→", "&")]
+    return [t for t in toks if not (t.lower().strip(",.:;()'") in known or t.lower().strip(",.:;()") in UNITS
+                                    or re.search(r"[./:0-9@_]", t.strip(",;()")))]
+
+
+def wordy(x, where, out, seen, known):
+    """Each title or label of a place with more than WORDS words: (where, key, text)."""
+    if isinstance(x, dict):
+        for key in ("title", "label"):
+            v = x.get(key)
+            if isinstance(v, str) and len(words(v, known)) > WORDS and (key, v) not in seen:
+                seen.add((key, v))
+                out.append((where, key, v))
+        for v in x.values():
+            wordy(v, where, out, seen, known)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            wordy(v, where, out, seen, known)
+
+
 class ShortTextsTest(unittest.TestCase):
+    def test_headlines_and_buttons_are_three_words_at_most(self):
+        out, seen, known = [], set(), names()
+        for place, _sides in test_ui.places():
+            wordy(place, place.get("key") or place.get("title") or "?", out, seen, known)
+        rows = [n for _k, n, _l, _p in areas.ADD] + [n for _k, n, _l, _s in areas.MACHINE_MENU]
+        out += [("menu", "label", n) for n in rows if len(words(n, known)) > WORDS]
+        self.assertEqual(["%s %s: %s" % x for x in out], [])
+
     def test_every_place_keeps_its_texts_short(self):
         out, seen = [], set()
         for place, _sides in test_ui.places():

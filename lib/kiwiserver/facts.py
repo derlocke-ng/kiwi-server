@@ -738,7 +738,7 @@ ACTIONS = {
                     "ask": ["Go back to the earlier version of {who}?", "{host} restarts {who} on the version it had "
                                                                         "before its update.", "Go back"]},
                    # (only while it runs on the new version: it lets the earlier one go, the one way back; assess)
-                   {"label": "Keep the new version…", "do": "container:forget:{target}:{host}", "more": True, "keep": True,
+                   {"label": "Keep new version…", "do": "container:forget:{target}:{host}", "more": True, "keep": True,
                     "ask": ["Keep the new version of {who}?", "{host} lets go of the earlier version; the next update "
                                                               "takes the newest one.", "Keep"]},
                    {"label": "Restart", "do": "container:restart:{target}:{host}", "more": True},
@@ -769,7 +769,7 @@ def actions(key):
 # the warnings a machine may leave out (its setting `quiet`): never one that says something is broken
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
-QUIETABLE = {"disk-plain": "The disk is not encrypted", "data-disk-plain": "A data disk is not encrypted",
+QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
@@ -834,16 +834,16 @@ def assess(f, quiet=(), now=None):
         who, short = n["name"], part_word(n["name"])
         why = " (%s)" % why_words(n["why"]) if n.get("why") else ""
         if n["kind"] == "back":
-            p = warn("%s went back a version: the new version was not well%s" % (short, why), "went-back")
+            p = warn("%s rolled back: new version failed%s" % (short, why), "went-back")
             p["hint"] += " Its new image: %s." % n["new"][:12]
         elif n["kind"] == "kept":
-            p = bad("%s is not well on its new version; its earlier version is kept%s" % (short, why), "image-kept")
+            p = bad("%s failing after update; previous version kept%s" % (short, why), "image-kept")
             p["hint"] += " Its earlier image: %s." % n["old"][:12]
             if who not in running:          # (down: Keep would let go of the one way back)
                 p["actions"] = [a for a in p["actions"] if not a.get("keep")]
         else:
             by = re.fullmatch(r"podman put the name back for (k[nm]-[a-z0-9-]+)", n.get("why") or "")
-            p = warn("%s goes back at its next start: to its earlier version%s"
+            p = warn("%s: rollback on restart%s"
                      % (short, ", as %s did (they run the same version)" % part_word(by.group(1)) if by else ""), "image-moved")
             p["hint"] += " Its earlier image: %s." % n["old"][:12]
         p.update(container=who, who=short)
@@ -926,7 +926,7 @@ def assess(f, quiet=(), now=None):
     elif f.get("reboot"):
         notes.append("an update is waiting for a reboot")
     if f.get("firmware"):
-        notes.append("fwupd offers %s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])))
+        notes.append("%s: %s" % (util.count(len(f["firmware"]), "firmware update"), firmware.listed(f["firmware"])))
     if f.get("banned"):
         notes.append("fail2ban keeps %d %s out right now" % (f["banned"], "address" if f["banned"] == 1 else "addresses"))
     if f.get("vip"):
@@ -941,9 +941,9 @@ def assess(f, quiet=(), now=None):
             # the first run follows the first apply: late only once the machine has been up a while
             (notes.append("no backup yet") if booting else problems.append(warn("no backup has succeeded yet", "backup-none")))
         elif b["age"] is not None and b["age"] > BACKUP_BAD:
-            problems.append(bad("the last backup is %d days old" % (b["age"] / 86400), "backup-old"))
+            problems.append(bad("backup %d days old" % (b["age"] / 86400), "backup-old"))
         elif b["age"] is not None and b["age"] > BACKUP_LATE:
-            problems.append(warn("the last backup is %d hours old" % (b["age"] / 3600), "backup-old"))
+            problems.append(warn("backup %d hours old" % (b["age"] / 3600), "backup-old"))
         elif b["age"] is not None:
             notes.append("last backup %d h ago" % (b["age"] / 3600))
         copies = b.get("copies") or []
@@ -984,7 +984,7 @@ def assess(f, quiet=(), now=None):
         notes.append("certificates good for %d days" % int(min(c["left"] for c in f["certificates"]) / 86400))
     encryption = f.get("encryption")
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
-        problems.append(warn("the disk is not encrypted: whoever takes it can read everything on it", "disk-plain"))
+        problems.append(warn("disk not encrypted: readable by whoever has it", "disk-plain"))
     elif encryption == "key":
         notes.append("the disk unlocks only with a typed LUKS password")
     elif encryption == "ram":

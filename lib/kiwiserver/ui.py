@@ -218,7 +218,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
     pending = ""
     if not locked and not whole:
         if name in (changed or ()) or (saved_after and saved_after > applied):
-            pending = "Changes not applied yet"
+            pending = "Not applied"
         elif phase in ("build", "install") and not new:
             pending = "Not applied yet"
     return {"name": name, "role": listed.get("role") or "bare", "standby_of": listed.get("standby_of") or "",
@@ -460,8 +460,8 @@ def home(net):
             info="This controller then opens it by itself when you are logged in. Write the recovery key down.",
             buttons=[button("Protect", "protect", "suggested")], lines=4)]))
     if (net.get("here") or {}).get("on_vpn") is False:
-        parts.append(group("This controller is not on your VPN yet", [row(
-            "Its services do not open from here", "Split tunnel: only your network goes through the VPN",
+        parts.append(group("Not on VPN", [row(
+            "Services unreachable", "Split tunnel: only your network goes through the VPN",
             buttons=[button("Connect", "connect", "suggested")], lines=4)],
             where="app"))
     silent = net.get("silent") or []
@@ -477,7 +477,7 @@ def home(net):
     parts.append({"kind": "slot", "name": "notices", "where": "page"})
     # changes not applied yet, as the control node judges them: a group of the place, so that Kiwi shows what the page
     # shows (owner, 13 Dec 2026: the page said crumble-b waits, Kiwi said all is well). Kiwi Server has its foot bar.
-    waits = [m for m in net.get("machines") or [] if m.get("pending") == "Changes not applied yet"]
+    waits = [m for m in net.get("machines") or [] if m.get("pending") == "Not applied"]
     if waits:
         parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
@@ -521,7 +521,7 @@ def home(net):
         row("Update network", "Every machine to its settings, newest versions", go="update-all", act=True),
         row("Machines", "The state of each, add one, update the network", go="/machines"),
         row("Services", "Open what runs on them, with its logins", go="/services"),
-        row("Add smartphone or PC", "Without a master: your services at home" if alone else
+        row("Add device", "Without a master: your services at home" if alone else
             "A smartphone or a PC: its VPN, a desktop, or a controller", go="add:device")]
         + ([] if alone else [row("Access rules", "Who may reach which machine or service", go="/access")])))
     return {"key": "home", "title": "Home", "sub": checked_line(net), "parts": parts}
@@ -643,14 +643,14 @@ def machine_banner(m, now=None):
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] == "down" and m.get("provider") and not m["locked"]:
         # a rented server that does not answer: off and on at its hosting provider is the next step there
-        seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
+        seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
                 "button": button("Restart at provider", "machine:vps-restart:%s" % name, "suggested")}
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
-        seen = " · last report %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
+        seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)
             return {"kind": "banner", "title": "Unreachable%s" % seen,
                     "level": "bad", "button": button("Wake", "run:wake:%s" % name, "suggested")}
@@ -780,7 +780,7 @@ def machine_overview(m):
                 if m["ok"] or m["new"] else row("Preview", "It does not answer now: Preview asks the machine.", off=True))
     fw = m.get("firmware")
     if m["ok"] and fw:
-        rows.append(row("Install firmware updates…", fit("fwupd offers %s" % fw["list"], TEXT_LIMITS["sub"])[0],
+        rows.append(row("Install firmware updates…", fit(fw["list"], TEXT_LIMITS["sub"])[0],
                         go="firmware:%s" % name, act=True))         # (what restarts: in its question)
         if fw.get("needs_restart"):     # the same, and it reboots at once to finish them
             rows.append(row("Install and reboot now…", fit(str(fw.get("now") or ""), TEXT_LIMITS["sub"])[0],
@@ -788,7 +788,7 @@ def machine_overview(m):
     parts.append(group("Actions", rows))
     menu = [label.rstrip("…") for _k, label, _l, _s in areas.MACHINE_MENU]
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})
-    parts.append({"kind": "fold", "title": "OS, addresses, software, runbook",
+    parts.append({"kind": "fold", "title": "System",
                   "parts": [{"kind": "slot", "name": "details"}]})
     return parts
 
@@ -948,7 +948,7 @@ def machines(net, q="", now=None):
                               tip="Every machine to the network's settings and the newest versions of what it runs"),
                          button("Add machine", "add:machine", "suggested")],
              "menu": [{"label": "Render every machine", "line": "Their files, to look at; nothing is applied", "do": "render-all"},
-                      {"label": "Make all install media…", "line": "An install medium for every machine", "do": "build-all"},
+                      {"label": "Build all media…", "line": "An install medium for every machine", "do": "build-all"},
                       {"label": "Defaults", "line": "What every machine takes unless it sets its own",
                        "do": "/settings"}],
              "bar": {"hint": "Tick machines or desktops to act on several at once:",
@@ -1042,7 +1042,7 @@ def service_items(m, known, onion, domain=".home", now=None):
              "ms": h.get("ms"), "bars": h.get("bars"), "menu": menu, "onion": None}
         if tor:
             check = checks.get(tor["address"])
-            who = "only " + ", ".join(tor["clients"]) if tor.get("clients") else "anyone with the address"
+            who = "only " + ", ".join(tor["clients"]) if tor.get("clients") else "public"
             x["onion"] = {"text": "Onion service: %s" % who, "address": "http://" + tor["address"],
                           "answers": check["ok"] if check else None}
         out.append(x)
@@ -1186,8 +1186,8 @@ def backups(net):
     """Backups as Kiwi Server has them: the network backup first, then each machine's backups in a group of its own
     (its last backup and where its copies are, a rebuilt machine that waits, a backup server's repository), then the
     machines nothing is backed up on."""
-    rows = [go_row("Back up the network now", "to the network's backup servers", "Back up now", "backup-now"),
-            go_row("Back up to a file", "one encrypted file, for a USB stick or another place", "Back up…", "backup-file"),
+    rows = [go_row("Network backup", "To the backup servers", "Back up now", "backup-now"),
+            go_row("Backup to file", "one encrypted file, for a USB stick or another place", "Back up…", "backup-file"),
             dict(go_row("Restore network", "on this controller, from such a file", "Restore…", "restore"), where="app"),
             row("Restore network", "on a new control node's first page, or in Kiwi Server", where="page")]
     parts = [group("Network backup", rows, info="The network's own settings and keys. A network backup and your recovery "
@@ -1259,13 +1259,13 @@ def backup_rows(m, listed=False, places=()):
                                           duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
         level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
         if listed:
-            said, rest = lines_in(["Last backup: %s%s" % (last, " · " + copies if copies else "")])
+            said, rest = lines_in(["Backup %s%s" % (last, " · " + copies if copies else "")])
             rows.append(row(name, said, info=info_of(*rest), dot=level or "ok",
                             buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
                             menu=[{"label": "Restore…", "line": "Its snapshots: an app back as it was then", "do": "snapshots:%s" % name}]
                             + list(places)))
         else:
-            rows.append(row("Last backup: %s" % last, copies, dot=level,
+            rows.append(row("Backup %s" % last, copies, dot=level,
                             buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
         if b.get("held"):
             rows.append(row("%s: rebuilt, waiting" % name if listed else "Rebuilt: waiting", b["held"], lines=3, buttons=[
@@ -1370,11 +1370,11 @@ def machine_backups(m, net):
                     go="/hosts/%s?tab=settings&section=parts" % name, dot="warn" if m["answered"] else None)]
     parts.append(group("Backups", rows, info=BACKUP_INFO, link="modules/backup/module.yaml", key="backups"))
     if m["ok"] and m["phase"] not in machtable.FRESH:
-        rows = [row("Move an app to another machine", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")],
+        rows = [row("Move app", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")],
                     where="app")]
         for x in (net.get("standby") or {}).get(name) or []:
             age = x.get("age")
-            rows.append(row("%s has a warm standby on %s" % (x["part"], x["ready_on"]),
+            rows.append(row("%s standby: %s" % (x["part"], x["ready_on"]),
                             "Switch over moves it there with all its data" if age is None and "age" not in x else
                             "No replica there yet" if age is None else "Its replica is current" if age < 90 else
                             "Its replica is %s old" % short(age),
@@ -1401,7 +1401,7 @@ def machine_backups(m, net):
 CHECK_ICONS = {True: ("emblem-ok-symbolic", "ok"), False: ("dialog-warning-symbolic", "warn"), None: ("dialog-question-symbolic", "dim")}
 # a scenario's step (the report's `app`): what each side does for it, and its button's words
 RECOVERY_STEPS = {"snapshots": ("snapshots", "Restore…"), "rebuild": ("rebuild", "Steps…"), "move": ("move-gone", "Move…"),
-                  "unlock": ("run:unlock", "Unlock disk"), "copy": ("backup-file", "Back up to a file…"),
+                  "unlock": ("run:unlock", "Unlock disk"), "copy": ("backup-file", "Backup to file…"),
                   "restore-copy": ("restore", "Restore network…"), "rotate": ("lost", "Rotate…"), "device": ("/devices", "Devices…")}
 
 
@@ -1637,7 +1637,7 @@ def nbde(machines, said, error="", waiting=()):
         if m.get("switch") in [r["ring"] for r in m.get("rings") or []]:
             pass
         elif m.get("switch"):
-            inside.append(row("Its own Tang server %s on %s" % (m["switch"], m.get("switch_server") or "nobody"),
+            inside.append(row("Own Tang: %s on %s" % (m["switch"], m.get("switch_server") or "nobody"),
                               "running" if m.get("switch_on") else "stopped"))
         r = row(m["name"], m.get("line") or m["way"], lines=0, mark=("machine", m["name"]),
                 icon=["dialog-warning-symbolic", "warn", "After a restart it waits for you"] if m.get("attention") else None)
@@ -1704,7 +1704,7 @@ def device_row(d):
                                       tip="Exit through %s: the first master in its WireGuard config" % d["internet"]
                                       if d.get("internet") else "")},
             "menu": [{"label": "Show QR code", "line": "Its WireGuard config again, to scan or save", "do": "device-qr:%s" % d["name"]},
-                     {"label": "Change to %s tunnel…" % change,
+                     {"label": "%s tunnel…" % change.capitalize(),
                       "line": "Everything, the Internet too, goes through the VPN" if change == "full" else "Only the network goes through the VPN",
                       "do": "device-tunnel:%s" % d["name"],
                       "ask": ["Traffic through the VPN of %s: %s tunnel?" % (d["name"], change.capitalize()),
@@ -1984,7 +1984,7 @@ def desktop_settings(v):
             field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. Taken off, an app is uninstalled.", key="apps"))
     else:
         added = KILLSWITCH_WORDS.get(v.get("added") or "network", v.get("added") or "").lower()
-        inner.append(group("Kill switch", [row("Its person picks it", "On the desktop; it started with %s" % added, lines=0,
+        inner.append(group("Kill switch", [row("User choice", "On the desktop; it started with %s" % added, lines=0,
                                                info="Full tunnel, split tunnel or off.")]))
     un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
     bound = [str(r) for r in un.get("rings") or []]
@@ -2128,24 +2128,24 @@ def help_place(version="", auto=None):
     tools; the control page How do I… and the glossary: both have all of it now. `auto`: the control node's own
     unlocking ({ring, server}), the page's."""
     read = [row(title, about, go="https://github.com/derlocke-ng/kiwi-server/blob/main/" + page, link=True) for title, about, page in DOCS]
-    how = [("…use my services on the go?", "Add your phone, then scan its QR code",
-            "With the Kiwi app, or without it the WireGuard app; then switch the VPN on.", "Add smartphone or PC", "add:device"),
-           ("…fix a critical machine?", "Open it: each problem has its button",
+    how = [("Remote access", "Add phone (QR)",
+            "With the Kiwi app, or without it the WireGuard app; then switch the VPN on.", "Add device", "add:device"),
+           ("Critical machine", "Machine → its fix",
             "Home lists it with what helps. Unreachable: check that it is on.", "Home", "/"),
-           ("…find the password of a service?", "Its machine's Logins",
+           ("Service passwords", "Its machine's Logins",
             "They list each service's user name and show the password when you ask.", "Services", "/services"),
-           ("…change a setting?", "Open the machine, then Settings",
+           ("…change a setting?", "Machine → Settings",
             "What all machines share is under Defaults. Save and apply brings it to the machines.",
             "Settings", "/settings"),
-           ("…restore something that broke?", "Recovery says what to press",
+           ("Restore", "See Recovery",
             "For an app's data, a lost machine, the master, a lost device or controller: what happens by itself and what "
             "to press. It also says now whether you could.", "Recovery", "/recovery"),
-           ("…hand an auditor the documents?", "Documents for audits, in Settings",
+           ("Audit documents", "Settings → Documents",
             "Under Defaults: drafts of the measures, the record of processing, the crypto and backup "
             "concepts, for your data protection officer or tax advisor to check and complete.", "Settings", "/settings"),
-           ("…add a machine?", "Add machine, at the top of Machines", "It asks its kind, install method, preset and name.",
+           ("…add a machine?", "Machines → Add", "It asks its kind, install method, preset and name.",
             "Add machine", "add:machine"),
-           ("…get an unreachable machine back?", "Check that it is on and online",
+           ("Unreachable machine", "Check power, link",
             "A rented server: Restart at provider, under ⋮ on its page. Or the control node does: choose restart in the "
             "runbook, in Defaults. It then powers a master unreachable for 15 minutes off and on, at most "
             "three times a day.",
@@ -2162,7 +2162,7 @@ def help_place(version="", auto=None):
         back = row("Log in here once", "That opens the secret store again", lines=0,
                    info="With the control node's disk encrypted it opens by itself from the next login on; or with a Tang "
                         "server on another machine (the control node's settings, NBDE).")
-    rows.append(row("…get in after a restart?", where="page", mark=("question", "power"), expand=[back]))
+    rows.append(row("Login after restart", where="page", mark=("question", "power"), expand=[back]))
     parts = [group("Read", read, desc="The documentation; a page opens in your browser."),
              group("How do I…", rows),
              group("Build tools", [go_row("Check tools", "Programs for install media; \"!!\" marks a missing one",
@@ -2213,7 +2213,7 @@ def audit_log(items, show="all", missing=(), host=None):
                       "desc": "Nothing of this kind in the last 30 days." if host
                       else "Nothing of this kind since the control node's secret store was last opened."})
     if not host:
-        parts.append(group("", [go_row("Close the secret store now", "Nothing is checked or done by itself until the next "
+        parts.append(group("", [go_row("Close store", "Nothing is checked or done by itself until the next "
                                                                      "login.", "Close…", "lock")], where="page"))
     return {"key": "activity", "title": "Audit log of %s" % host if host else "Audit log", "sub": "", "parts": parts}
 
@@ -2255,7 +2255,7 @@ def module_sources(sources, checked=False, said="", bad=False, error=""):
                                                     "a community one. Each is held at one version: nothing of it changes until "
                                                     "you update it.",
                        buttons=[button("Check for updates", "sources-check", "flat")] if sources else []))
-    parts.append({"kind": "form", "title": "Add a module source", "do": "source-add", "submit": button("Add it", "source-add", "suggested"),
+    parts.append({"kind": "form", "title": "Add source", "do": "source-add", "submit": button("Add it", "source-add", "suggested"),
                   "info": "Its modules' templates and scripts run as root on the machines that use them: add only sources you "
                           "trust. Then a machine takes them as apps in its settings, like the built-in ones.",
                   "fields": [{"name": "url", "label": "Repository URL", "hint": "https://…",
@@ -2345,7 +2345,7 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
         is_group = kind in ("group", "lan")
         rows = []
         if is_group:
-            rows.append(field("Everything on the VPN", "all." + n, "switch", bool(w["open"].get("all"))))
+            rows.append(field("All VPN", "all." + n, "switch", bool(w["open"].get("all"))))
             rows.append(field("Every app", "apps." + n, "switch", bool(w["open"].get("apps")),
                               sub="Every machine's services, no admin services"))
         for m in machines:
@@ -2356,20 +2356,20 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
                        for s in m["services"]]
             rows.append(row(m["name"], reaches(w, m, o), expand=inside, mark=("machine", "%s.%s" % (n, m["name"]))))
         extra = ["%s:%s" % (x, p) for x, o in w["open"]["machines"].items() for p in o["ports"]] + list(w["open"].get("other") or [])
-        rows.append(field("Single ports and linked networks" if kind == "group" else "Single ports", "p." + n, "entry", " ".join(extra),
+        rows.append(field("Ports, linked networks" if kind == "group" else "Single ports", "p." + n, "entry", " ".join(extra),
                           hint="like lychee:22 kiwi2" if kind == "group" else "like lychee:22",
                           info="A linked network by its name (kiwi2): what it opens to this network. Without it, or Everything "
                                "on the VPN, the group reaches nothing of it." if kind == "group" else ""))
         if kind == "group":
             rows.append(field("Reach other devices", "peers." + n, "switch", bool(w.get("peers"))))
-            rows.append(field("Internet through the VPN", "internet." + n, "switch", bool(w.get("internet"))))
+            rows.append(field("Internet egress", "internet." + n, "switch", bool(w.get("internet"))))
             if len(masters) > 1:
                 rows.append(field("Exit through", "exit." + n, "choice", w.get("exit") or masters[0],
                                   options=[(x, x) for x in masters], info=EXIT_INFO))
         if is_group:
             rows.append(field("Admin services", "admin." + n, "switch", bool(w.get("admin")), info=ADMIN_INFO))
         else:
-            rows.append(row("Allowed IPs and exit", "Under Linked networks", go="/federation"))
+            rows.append(row("Allowed IPs, exit", "Under Linked networks", go="/federation"))
         devices = ", ".join(w.get("devices") or [])
         desc, more = "%s · %s%s. Now: %s." % (KINDS.get(kind, kind), w["range"] or "?", (" · " + devices) if devices else "", w["says"]), ""
         if len(desc) > TEXT_LIMITS["desc"]:         # (its devices behind the ⓘ)
@@ -2399,7 +2399,7 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
                                     " ".join(has["clients"]) if has else "", hint="empty: anyone"))
                 inside += [row(c, "%s: may open it with a client authorization key" % s,
                                buttons=[button("Show key", "onion-key:%s:%s" % (what, c), "flat")]) for c in (has or {}).get("clients") or []]
-            inside += [field("%s: not seen to work through Tor" % s, "anyway.%s.%s" % (m["name"], s), "switch", False,
+            inside += [field("%s: Tor unverified" % s, "anyway.%s.%s" % (m["name"], s), "switch", False,
                              sub="It needs its VPN address. An onion service all the same?")
                        for s in m["services"] if s not in usable and s not in (m.get("admin") or [])]
             if inside:
@@ -2412,7 +2412,7 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
         field("Subnet", "new_lan", "entry", hint="empty: a VPN group",
               info="A subnet (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a LAN group: each machine enforces it itself."),
         field("Initial access", "new_as", "choice", "nothing", options=(
-            ("nothing", "Nothing"), ("apps", "Every app"), ("all", "Everything, admin services too")),
+            ("nothing", "Nothing"), ("apps", "Every app"), ("all", "All, incl. admin")),
             info="Nothing: switch on what it may open after saving. Every app: for the people of the house. Everything on "
                  "the VPN and admin services: for your own devices.")],
         desc="A device goes into it under Devices, Add smartphone or PC."))
@@ -2492,7 +2492,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
         parts.append(group("", rows, where="page"))
     if signed:
         them = signed["for"]
-        parts.append(group("Send this back to %s" % them, [
+        parts.append(group("Return to %s" % them, [
             row(signed["file"], "Certificates for %s's machines" % them, lines=0,
                 buttons=[button("Download", "download:%s:%s" % (signed["file"], signed["text"]), "suggested"),
                          button("Copy", "copy:" + signed["text"])])],
@@ -2502,8 +2502,8 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
             where="page", once=True))
     if saved:           # (who takes it, with their Apply, as after Link network: nothing to type, nothing to look for)
         who = ", ".join(apply[:-1]) + " and " + apply[-1] if len(apply) > 1 else "".join(apply)
-        parts.append(group("", [row("Saved", "%s takes it with its next Apply" % who if len(apply) == 1 else
-                                    "%s take it with their next Apply" % who if apply else "", icon=["emblem-ok-symbolic", "ok", ""],
+        parts.append(group("", [row("Saved", "%s: at next apply" % who if len(apply) == 1 else
+                                    "%s: at next apply" % who if apply else "", icon=["emblem-ok-symbolic", "ok", ""],
                                     lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
                                                       for m in apply])], where="page"))
     if error:
@@ -2513,9 +2513,9 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                       "desc": "Each reaches only what you share with it; one can be the other's exit.",
                       "buttons": [button("Link a network…", "link", "suggested")]})
     parts.append(group("Link a network", [
-        row("This network's link file", "Give it to the other network's admin", buttons=[button("Save…", "link-card")]),
+        row("Link file", "Give it to the other network's admin", buttons=[button("Save…", "link-card")]),
         row("Their link file", "The other network's admin gives it to you", buttons=[button("Open…", "link-take")], where="app"),
-        row("Another network of yours", "Its fleet file, on this computer: both are linked at once",
+        row("Own network", "Its fleet file, on this computer: both are linked at once",
             buttons=[button("Open…", "link-fleet")], where="app")], info=LINKED_INFO,
         link="docs/design/federation.md", key="link"))
     if not partners:                    # (the long how-to behind the ⓘ beside the empty state's own words)
@@ -2545,7 +2545,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
             field("Exit through %s" % n, "exit." + n, "switch", bool(ex),
                   sub="Your devices exit to the Internet through %s's master" % n,
                   info="%s has to allow that on its side." % n),
-            field("Only these VPN groups", "exit_groups." + n, "entry", " ".join(ex) if isinstance(ex, list) else "",
+            field("VPN groups only", "exit_groups." + n, "entry", " ".join(ex) if isinstance(ex, list) else "",
                   hint="empty: every device", info="Like family phones: only their devices exit through %s, the others through "
                                                    "your own master." % n),
             field("Allow as exit", "internet." + n, "switch", bool(p.get("internet")),
@@ -2560,7 +2560,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
 def shown_back(place, signed):
     """Linked networks with the certificates to send back, for a controller as `shown_once` (never in the place)."""
     if signed:
-        once_of(place, {"title": "Send this back to %s" % signed["for"], "value": signed["text"],
+        once_of(place, {"title": "Return to %s" % signed["for"], "value": signed["text"],
                         "text": "%s: %s's admin takes it as their link file." % (signed["file"], signed["for"])})
     return place
 
@@ -2752,7 +2752,7 @@ def accounts(v, now=None):
                                   desc="Enable it for one, then apply its machine: it offers “Sign in with accounts”." if sso else "",
                                   info="OpenID Connect: the service logs people in with these accounts; a person's first login "
                                        "makes their user there.")]})
-    menu = [{"label": "Erase someone deleted before…", "line": "What is left of them in the apps, by their account's name",
+    menu = [{"label": "Erase deleted user…", "line": "What is left of them in the apps, by their account's name",
              "do": "accounts:erase"}]
     if site:
         menu.insert(0, {"label": "Sign-up page", "line": "%s/join, where people sign up" % site, "do": "https://%s/join" % site})
@@ -2796,7 +2796,7 @@ def controllers(net):
                         buttons=[button("Rekey to hybrid…", "rekey")] if keys == "classic" and not net.get("rekey_pending") else [],
                         gap=True))
     if net.get("old_store"):
-        rows.append(row("Secret store before the rekey", "Kept beside it; the old keys open it",
+        rows.append(row("Pre-rekey store", "Kept beside it; the old keys open it",
                         buttons=[button("Delete…", "delete-old-store", "", ["Delete the secret store as it was before the rekey?",
                                                                             "The old keys open it.", "Delete"])], gap=True))
     parts = [group("Controllers", rows, info=CONTROLLERS_INFO,
@@ -2855,7 +2855,7 @@ def controllers(net):
                                 "them when you continue; one that is gone can be skipped there."))
     ca, link = net.get("sshca"), "docs/security-reference.md#ssh"
     if net.get("locked"):
-        parts.append(group("SSH CA", [row("Open the secret store", button_row=True, go="store")], info=SSHCA_INFO, link=link,
+        parts.append(group("SSH CA", [row("Open store", button_row=True, go="store")], info=SSHCA_INFO, link=link,
                            desc="The certificate authority is kept in the secret store, and it is closed."))
     elif ca is None:
         parts.append(group("SSH CA", [], info=SSHCA_INFO, link=link, desc="Asking…"))
@@ -3042,7 +3042,7 @@ def rotate_keys(net, rot):
                     menu=[{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
                            "ask": ["Forget the new WireGuard key of %s?" % m, "Nothing has switched yet.", "Forget"]}]))
             else:
-                back = [{"label": "Back to the old key…", "line": "Machines and desktops go back by themselves",
+                back = [{"label": "Revert key…", "line": "Machines and desktops go back by themselves",
                          "do": do + ":back", "ask": ["Put the old WireGuard key on %s again?" % m, "Its VPN server starts "
                                                      "again; machines and desktops go back by themselves.", "Back"]}]
                 if w.get("waits"):
@@ -3056,8 +3056,8 @@ def rotate_keys(net, rot):
                                         "machine and desktop keeps the new key.", "Finish"])], menu=back))
             if w.get("devices") and w.get("begun"):
                 said, rest = lines_in(["%s: a new WireGuard config each" % _names(w["devices"])])
-                rows.append(row("Devices of %s to update" % m, said, info=info_of(*rest), buttons=[button("Devices", "/devices", "flat")]))
-        parts.append(group("WireGuard keys of the masters", rows,
+                rows.append(row("%s: devices to update" % m, said, info=info_of(*rest), buttons=[button("Devices", "/devices", "flat")]))
+        parts.append(group("Master WireGuard keys", rows,
                            info="Announce: every machine and desktop learns the master's new WireGuard key. Switch, in its "
                                 "maintenance window: its VPN server takes it, the others follow. Finish, a day later. A device "
                                 "with only a WireGuard app needs a new WireGuard config."))
@@ -3130,7 +3130,7 @@ def find_index(net, settings=()):
             ("Adopt a machine…", "", "adopt"), (areas.add_label("device"), "Devices: a smartphone or a PC", "add:device"),
             (areas.add_label("desktop"), "Devices: a desktop or a managed desktop", "add:desktop"),
             ("Connect this controller…", "puts it on the VPN", "connect"), ("Sync now", "with the other controllers", "sync"),
-            ("Back up the network now", "to its backup servers", "backup-now"),
+            ("Network backup", "To the backup servers", "backup-now"),
             ("Back up the network to a file…", "", "backup-file"), ("Check now", "status check of every machine", "check"),
             ("Open or close the secret store", "", "store"), ("Preferences", "Kiwi Server's own", "preferences"),
             ("Start a new network…", "", "new"), ("Open fleet file…", "", "open"), ("Join as controller…", "", "join")):
@@ -3297,12 +3297,12 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
             later = [f for f in g["fields"] if list(f["path"]) in INSTALL_PATHS]
             rows = rows_of([f for f in g["fields"] if f not in later])
             if later:
-                rows.append(row("For its next install", "Operating system, disks, keyboard and language", expand=rows_of(later)))
+                rows.append(row("Next install", "Operating system, disks, keyboard and language", expand=rows_of(later)))
         else:
             rows = rows_of(g["fields"])
         if key == "notify" and not here:
             rows.append(row("Send test notification", button_row=True, go="tell-test", icon=["mail-send-symbolic", "", ""]))
-            for label, k in (("Open the status page", "status"), ("Open the game page", "games")):
+            for label, k in (("Status page", "status"), ("Game page", "games")):
                 if extras.get(k):
                     rows.append(row(label, button_row=True, go=extras[k], link=True))
         return key, group(SECTION_LABELS.get(key, title) if key in ADVANCED_SECTIONS else title, rows)
@@ -3344,7 +3344,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
         items.append({"key": "parts", "title": "Add or remove…", "parts": [{
             "kind": "apps", "name": modules["name"], "set": bool(modules.get("set")), "categories": cats,
             "on": picked if picked is not None else [o["value"] for o in modules["options"] if o["on"]],
-            "title": "Add or remove apps", "desc": "What runs on %s. Save, then Apply." % (
+            "title": "Apps", "desc": "What runs on %s. Save, then Apply." % (
                 "it" if here else "every machine that does not choose its own")}]})
         for g in found:
             if g.get("kind") != "module":
@@ -3398,7 +3398,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
             at = it["key"]
             break
     pages = {"kind": "pages", "items": items, "said": said, "at": at,
-             "only": {"label": "Only what %s sets itself" % host, "on": bool(only),
+             "only": {"label": "Overrides only", "on": bool(only),
                       "do": "/hosts/%s?tab=settings%s" % (host, "" if only else "&only=set")} if here else None,
              "buttons": [button("Save", "settings-save:" + (host or ""), "suggested"),
                          button("Save and apply", "settings-apply:" + (host or ""))]}
@@ -3461,7 +3461,7 @@ def conformity(v, only=""):
     parts.append({"kind": "tiles", "most": 7, "tiles": [
         {"value": "%d/%d" % (met, of), "label": fam, "level": "" if met == of else "warn", "on": fam == only,
          "go": "/compliance" if fam == only else "/compliance?rule=%s" % fam.replace(" ", "%20"),
-         "tip": "Show all" if fam == only else "Only what %s asks for" % fam}
+         "tip": "Show all" if fam == only else "%s only" % fam}
         for fam, (met, of) in score.items()]})
     only = only if only in score else ""
     asked = [c for c in v.get("checks") or [] if not only or any(f == only for f, _w in c["rules"])]

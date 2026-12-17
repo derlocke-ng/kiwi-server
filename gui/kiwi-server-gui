@@ -117,7 +117,7 @@ def base_key(fields):
 SECTION_LABELS = {"admin": "Local admin user", "coreos": "CoreOS", "post_script": "Post script"}
 # rarely changed: one page "Advanced" in the settings' list, a group each, instead of a page each
 ADVANCED_SECTIONS = ("admin", "ucore", "ram", "debian", "coreos", "post_script")
-# a machine's settings that matter for its next install only: folded under "For its next install"
+# a machine's settings that matter for its next install only: folded under "Next install"
 INSTALL_FIELDS = {("target",), ("disk",), ("mounts",), ("install", "on_done"), ("locale",), ("keyboard",)}
 
 
@@ -586,7 +586,7 @@ class Form:
             self.only = Gtk.CheckButton(active=bool(getattr(win, "settings_only_set", False)), margin_start=10, margin_end=6,
                                         margin_top=6, margin_bottom=8,
                                         tooltip_text="Hides what this machine takes from Defaults")
-            self.only.set_child(Gtk.Label(label="Only what %s sets itself" % scope, wrap=True, xalign=0, max_width_chars=18,
+            self.only.set_child(Gtk.Label(label="Overrides only", wrap=True, xalign=0, max_width_chars=18,
                                           css_classes=["caption"]))
             self.only.connect("toggled", lambda *_: None if self.quiet else self.show_only(True))
             column.append(Gtk.Separator())
@@ -840,7 +840,7 @@ class Form:
                     x.set_visible(not only or self.sets(x))
                 for fold in [x for x in below(g) if isinstance(x, Adw.ExpanderRow) and not hasattr(x, "ks_field")]:
                     inner = [x for x in below(fold) if hasattr(x, "ks_field")]
-                    if inner:               # rows folded away ("For its next install"): the fold goes with them
+                    if inner:               # rows folded away ("Next install"): the fold goes with them
                         fold.set_visible(not only or any(self.sets(x) for x in inner))
                 shown = not only or any(self.sets(x) for x in fields)
                 g.set_visible(shown)
@@ -1476,7 +1476,7 @@ class Form:
             self.write({"path": (name, "modules")}, None if same else new)
         find = Gtk.SearchEntry(placeholder_text="Find an app: files, photos, backup, vpn …", hexpand=True, margin_top=6)
         head = Adw.PreferencesGroup(
-            title="Add or remove apps",
+            title="Apps",
             description="What runs on %s. An app that is on has its own entry in the list on the left; one that another "
                         "app needs comes along by itself. Save, then Apply brings the change to the machine."
                         % ("it" if self.scope != "defaults" else "every machine that does not choose its own"))
@@ -2099,7 +2099,7 @@ class RecoveryDialog(Area):
     an icon, gaps first; then each case to open, with a button where the app does what it needs."""
     ICONS = {True: ("emblem-ok-symbolic", "success"), False: ("dialog-warning-symbolic", "warning"),
              None: ("dialog-question-symbolic", "dim-label")}
-    BUTTONS = {"snapshots": "Restore…", "rebuild": "Steps…", "unlock": "Unlock disk", "copy": "Back up to a file…",
+    BUTTONS = {"snapshots": "Restore…", "rebuild": "Steps…", "unlock": "Unlock disk", "copy": "Backup to file…",
                "restore-copy": "Restore network…", "rotate": "Rotate…", "device": "Devices…", "move": "Move…"}
 
     def __init__(self, win):
@@ -2675,7 +2675,7 @@ class AccessDialog(Area):
             r = {"all": None, "machines": {}, "flags": {}}
             r["apps"] = None
             if group:
-                r["all"] = Adw.SwitchRow(title="Everything on the VPN", active=w["open"]["all"])
+                r["all"] = Adw.SwitchRow(title="All VPN", active=w["open"]["all"])
                 g.add(r["all"])
                 r["apps"] = Adw.SwitchRow(title="Every app", active=w["open"].get("apps", False),
                                           subtitle="The services of every machine: no admin services, nothing else of the machines")
@@ -2717,7 +2717,7 @@ class AccessDialog(Area):
                                       text=" ".join(extra))
             g.add(r["extra"])
             if group:
-                for key, title in (("peers", "Reach other devices"), ("internet", "Internet through the VPN"),
+                for key, title in (("peers", "Reach other devices"), ("internet", "Internet egress"),
                                    ("admin", "Admin services (control page, Portainer, Pi-hole, backups)")):
                     if w["kind"] == "lan" and key != "admin":       # the home's router decides those
                         continue
@@ -3124,7 +3124,7 @@ class SourcesDialog(Area):
         if not got:
             g.add(plain_row("None yet: only the built-in modules."))
         page.add(g)
-        g = Adw.PreferencesGroup(title="Add a module source", description="Its modules' templates and scripts run as root on the "
+        g = Adw.PreferencesGroup(title="Add source", description="Its modules' templates and scripts run as root on the "
                                  "machines that use them: add only sources you trust. Then a machine takes them as apps in its "
                                  "settings (Add or remove…), like the built-in ones.")
         url = Adw.EntryRow(title="Repository URL (https://…)")
@@ -6557,7 +6557,7 @@ class DeviceDialog(Area):
             # one ⋮ per row, as on the control page (the owner, 8 Dec 2026: popup menus), each entry asking first as before
             more = menu_button(lambda n=name, w=whole: [
                 (None, "Show QR code", "Its WireGuard config again, to scan or save", lambda: self.done(0, "", n)),
-                (None, "Change to split tunnel…" if w else "Change to full tunnel…",
+                (None, "Split tunnel…" if w else "Full tunnel…",
                  "Only the network goes through the VPN" if w else "Everything, the Internet too, goes through the VPN",
                  lambda: self.ask_change(n, w)),
                 (None, "Remove…", "Off the VPN: its connection stops at once", lambda: self.ask_remove(n))],
@@ -7949,7 +7949,7 @@ class Window(Adw.ApplicationWindow):
                          "that folder, and on the other computer choose Join as controller in the Kiwi Server app; both stay in sync from "
                          "then on. Or carry it over once: back up the network to a file here and choose Restore network "
                          "there.")
-            dlg.add_response("copy", "Back up to a file…")
+            dlg.add_response("copy", "Backup to file…")
             dlg.add_response("folder", "Use a synced folder…")
             dlg.connect("response", lambda _d, r: CopyDialog(self).present(self) if r == "copy"
                         else FolderDialog(self).present(self) if r == "folder" else None)
@@ -8205,7 +8205,7 @@ class Window(Adw.ApplicationWindow):
     def follow_there(self):
         """The control node says something changed (a look, a job, an apply there): fetch what it
         holds and what it remembers (cheap when the fleet is the same), then ask again. Without
-        the fetch, a machine the control node had just applied stayed "Changes not applied yet"
+        the fetch, a machine the control node had just applied stayed "Not applied"
         here until the next sync (21 Nov 2026)."""
         if self.doc.dirty or self.busy or self.following:
             self.poll_soon()
@@ -8699,13 +8699,13 @@ class Window(Adw.ApplicationWindow):
             return ""
         st = self.status.get(name) or {}
         if name in (self.fleet_info.get("changed") or []):
-            return "Changes not applied yet"
+            return "Not applied"
         try:
             applied = float(st.get("applied") or 0)
         except (TypeError, ValueError):
             applied = 0
         if self.saved_at.get(name, 0) > applied:
-            return "Changes not applied yet"
+            return "Not applied"
         if self.phase_of(name) in ("build", "install") and not self.is_new(name):
             return "Not applied yet"
         return ""
@@ -9686,7 +9686,7 @@ class Window(Adw.ApplicationWindow):
             k.add(runs)
         else:
             k = Adw.PreferencesGroup(title="Kill switch")
-            k.add(Adw.ActionRow(title="Its person picks it", use_markup=False, subtitle="On the desktop: full tunnel, split tunnel or off. "
+            k.add(Adw.ActionRow(title="User choice", use_markup=False, subtitle="On the desktop: full tunnel, split tunnel or off. "
                                 "It started with %s, as it was added." % KILLSWITCH_WORDS.get(machtable.added_mode(conf),
                                                                                     machtable.added_mode(conf)).lower()))
         r = Adw.PreferencesGroup(title="Disk", description="Bound to these Tang servers of the network; its LUKS password "
@@ -10233,7 +10233,7 @@ class Window(Adw.ApplicationWindow):
                 (areasmod.add_label("desktop"), "Devices: a desktop or a managed desktop", lambda: self.add_one_flow("desktop")),
                 ("Connect this controller…", "puts it on the VPN", self.connect_dialog),
                 ("Sync now", "with the other controllers", lambda: self.sync(True)),
-                ("Back up the network now", "to its backup servers", lambda: self.activate_action("win.backup-now", None)),
+                ("Network backup", "To the backup servers", lambda: self.activate_action("win.backup-now", None)),
                 ("Back up the network to a file…", "", lambda: CopyDialog(self).present(self)),
                 ("Check now", "status check of every machine", self.refresh),
                 ("Open or close the secret store", "", self.toggle_store),
@@ -10471,9 +10471,9 @@ class Window(Adw.ApplicationWindow):
     def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
                                  description="Its settings and its keys: what sets every machine up again.")
-        self.go_row(g, "Back up the network now", "to the network's backup servers", "Back up now",
+        self.go_row(g, "Network backup", "To the backup servers", "Back up now",
                     lambda: self.activate_action("win.backup-now", None))
-        self.go_row(g, "Back up to a file", "one encrypted file, for a USB stick or another place", "Back up…",
+        self.go_row(g, "Backup to file", "one encrypted file, for a USB stick or another place", "Back up…",
                     lambda: CopyDialog(self).present(self))
         self.go_row(g, "Restore network", "on this controller, from such a file", "Restore…",
                     lambda: CopyDialog(self, restore=True).present(self))
@@ -10780,7 +10780,7 @@ class Window(Adw.ApplicationWindow):
                                         "certificate for a week.", DOCS + "docs/security-reference.md#ssh"))
         if self.locked():       # (the section was left out without a word while the store was locked)
             g.set_description("The certificate authority is kept in the secret store, and it is closed.")
-            row = Adw.ButtonRow(title="Open the secret store")
+            row = Adw.ButtonRow(title="Open store")
             row.connect("activated", lambda *_: self.toggle_store())
             g.add(row)
             return [g]
@@ -11684,8 +11684,8 @@ class Window(Adw.ApplicationWindow):
             g.add(row)
             parts.append(g)
         if self.on_network is False:
-            g = Adw.PreferencesGroup(title="This controller is not on your VPN yet")
-            row = Adw.ActionRow(use_markup=False, title="Its services do not open from here",
+            g = Adw.PreferencesGroup(title="Not on VPN")
+            row = Adw.ActionRow(use_markup=False, title="Services unreachable",
                                 subtitle="Connect puts this controller on the network's VPN. Split tunnel: only your network goes "
                                          "through it; everything else on this computer stays as it is.", subtitle_lines=4)
             b = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
@@ -11939,7 +11939,7 @@ class Window(Adw.ApplicationWindow):
                                              "has its data copied to a second machine every minute (Settings, warm standby): "
                                              "a switchover moves it there while this machine runs, with nothing "
                                              "lost. Nothing switches over by itself.")
-        row = plain_row("Move an app to another machine", "Preview first, then the move")
+        row = plain_row("Move app", "Preview first, then the move")
         b = Gtk.Button(label="Move…", valign=Gtk.Align.CENTER, css_classes=["flat"])
         b.connect("clicked", lambda *_: MoveDialog(self, name).present(self))
         row.add_suffix(b)

@@ -175,7 +175,7 @@ def copy_check(fleet, state, applied, fleet_arg, now):
     if rec.get("fetched"):
         places.append((rec["fetched"], "downloaded from the control page"))
     fix = "A network backup in a file can go on a USB stick, somewhere else than your machines."
-    do = (("Back up now", "backup-now"), ("Back up to a file…", "backup-file"))
+    do = (("Back up now", "backup-now"), ("Backup to file…", "backup-file"))
     if not places:
         if applied or (fleet.defaults.get("backup") or {}).get("hosts"):
             return _check("copy", None, "No network backup is noted here. One made by an older version, or on "
@@ -673,7 +673,7 @@ def ways_check(fleet, fleet_arg):
 
 
 def key_check():
-    return _check("recovery-key", None, "Your recovery key cannot be checked from here. Without it no network backup opens.",
+    return _check("recovery-key", None, "Recovery key unverified: required to open network backups.",
                   "Make sure you can find it: on paper or in a password manager, not on your machines. It starts "
                   "with AGE-SECRET-KEY-.")
 
@@ -721,7 +721,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # a machine
     from . import partstandby
     ready = [(a, part, m) for a, part, m in partstandby.links(fleet)]      # (runs it, the part, keeps it ready)
-    out.append({"id": "machine", "title": "A machine is lost",
+    out.append({"id": "machine", "title": "Machine lost",
                 "by_itself": "Nothing installs it again automatically; the other machines keep running. Once it is "
                              "installed anew and set up, a machine with the backup app finds itself in its backups and "
                              "restores its data automatically, then backs up as before. A machine without backups starts "
@@ -738,7 +738,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                              "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name) for h in backed]
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name,
                         "rebuild:%s" % h.name) for h in others]
-                + [_how("Unlock the disk of %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n) for n in ring_hosts]})
+                + [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n) for n in ring_hosts]})
 
     # the master
     ram = [h.name for h in masters if h.target == "coreos-ram"]
@@ -822,7 +822,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
         back = "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
     else:
         back = "kiwi-server restore <network backup>.tar --into ~/kiwi"
-    out.append({"id": "network", "title": "The controller or control node that holds the network data is lost",
+    out.append({"id": "network", "title": "Network data lost: controller or control node gone",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),

@@ -260,7 +260,7 @@ def script(win):
                                          "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
                              ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
                               "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
-                              "Full tunnel", "Change to", "Show QR code", "Add smartphone or PC…")}[key]:
+                              "Full tunnel", "Change to", "Show QR code", "Add device…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -426,7 +426,7 @@ def script(win):
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
             suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
             menu = [e[1] for e in win.machine_menu() if e]
-            waits = ("Changes not applied yet", "Not applied yet")     # (what waits is the row's title; its button Apply)
+            waits = ("Not applied", "Not applied yet")     # (what waits is the row's title; its button Apply)
             want = (any(r in waits for r in rows), "Apply again" in rows, suggested)
             if want != ((True, False, ["Apply"]) if changed else (False, False, [])):
                 raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
@@ -660,7 +660,7 @@ def script(win):
     finally:
         win.locked = real_locked
     said = [x for g in groups for x in words(g)]
-    if [g.get_title() for g in groups] != ["SSH CA"] or "Open the secret store" not in said:
+    if [g.get_title() for g in groups] != ["SSH CA"] or "Open store" not in said:
         raise RuntimeError("Controllers with the secret store closed: SSH CA shows %s" % said)
     if not FRESH:           # Ctrl+S saves an area's changes too (it said Saved and left a changed access rule)
         win.select_scope(":access")

@@ -6131,7 +6131,7 @@ def cmd_status(args):
                                                   % asleepmod.window(h)[1]], "facts": {}}
             if h.cfg.get("on_demand"):          # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
-                        "problems": [], "notes": ["off: it runs only when someone starts it (on_demand; Wake starts it)"],
+                        "problems": [], "notes": ["off: on demand"],
                         "facts": {}}
             at = unlock.waiting_at(h)
             stranger = None if at else unlock.boot_key_unknown(h)

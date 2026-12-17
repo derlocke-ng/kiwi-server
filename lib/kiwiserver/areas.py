@@ -35,7 +35,7 @@ ADD = (("phone", "Smartphone", "VPN, or a controller", "phone"),
 ADD_SECTION = {"phone": 1, "pc": 1, "node": 2, "board": 2, "master": 2, "router": 2}
 # a button that starts one of them says it by the entry's name (the UX review of 8 Dec 2026: the same thing was added
 # under three names); Add desktop… is the same flow at its desktop step (the word list: desktop, button Add desktop)
-ADD_LABELS = {"device": "Add smartphone or PC…", "desktop": "Add desktop…", "machine": "Add machine…", "controller": "Add controller…"}
+ADD_LABELS = {"device": "Add device…", "desktop": "Add desktop…", "machine": "Add machine…", "controller": "Add controller…"}
 
 
 def add_label(key):
@@ -62,14 +62,14 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("luks", "LUKS password…", "For its screen; each time in the audit log", 3),
                 # somebody was told it, or typed it on site (17 Dec 2026)
                 ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
-                ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
+                ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download
 MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
-                     (("build", "Make its install media…"), ("folder", "Open the output folder"))),
+                     (("build", "Make install media…"), ("folder", "Open the output folder"))),
                     ("inspect", "Inspect", "What kiwi-server makes of its settings", 3,
                      (("script", "Role script"), ("stack", "Compose file"), ("status", "Full status"), ("render", "Render"))))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a

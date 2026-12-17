@@ -219,8 +219,11 @@ BASE_GROUPS = [
              doc="docs/security.md"),
     ]),
     ("Firewall", [
-        dict(path=("firewall",), type="bool", label="Firewall", default=True,
+        dict(path=("firewall",), type="bool", label="Firewall", default=True, on=("debian", "armbian", "coreos", "coreos-ram"),
              help="On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network",
+             doc="docs/machines-reference.md"),
+        dict(path=("open_ports",), type="list", label="Open ports", default=[],
+             help="For services of your own on this machine, with spaces between them: 8123/tcp, or 5000-5010/udp for several. Its apps' ports are open without it",
              doc="docs/machines-reference.md"),
     ]),
     ("uCore", [
@@ -260,7 +263,7 @@ BASE_GROUPS = [
 
 
 # the target groups a host shows only for its own target
-SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram"),
+SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
                    "CoreOS (advanced)": ("coreos", "ucore", "coreos-ram")}
 # the groups a settings page shows open; the others are for the rare case
 MAIN_GROUPS = ("Machine", "LAN", "OS updates")
@@ -594,6 +597,8 @@ def groups(schema, targets, data, host=None):
         for f in fields:
             scope = f.get("scope", "all")
             if scope != "all" and (scope == "defaults") != (host is None):
+                continue
+            if host is not None and target not in f.get("on", (target,)):        # (uCore has firewalld: nothing to switch)
                 continue
             row = _field(doc, host, f["path"], f, f.get("default"))
             if f["path"] == ("target",):

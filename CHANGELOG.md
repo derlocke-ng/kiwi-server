@@ -6,6 +6,8 @@
   its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
   Fedora's public image while you download. What you get is the same file, byte for byte.
 - A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
+- **Open ports, in a machine's settings**: for a service of your own on it, such as Home Assistant on a board you adopted. Its firewall keeps
+  everything closed that is not one of its apps, and until now only switching the firewall off and on opened more. uCore's firewalld too.
 
 ## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
 

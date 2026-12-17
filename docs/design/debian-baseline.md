@@ -122,8 +122,8 @@ another firewall manages the machine.
 ## Known gaps
 
 - A service of your own added after the firewall came on (a port that no module
-  opens) is closed. When the rules change, the apply names it. Off and on again
-  learns it; a list of extra ports per machine in the settings is not built.
+  opens) is closed. When the rules change, the apply names it, and *Open ports* in
+  the machine's settings (`open_ports`) opens it, since 17 December 2026.
 - A service that was stopped when the firewall came on is not on the list either.
 - Containers on a docker network of your own (`br-…`) reach the machine's
   services only through published ports.

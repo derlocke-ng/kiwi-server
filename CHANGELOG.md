@@ -10,6 +10,9 @@
   The [fleet file](docs/fleet.md) has a short page too; the long one is [in detail](docs/fleet-reference.md).
 - **A machine that has not joined the VPN yet is a step, not a mistake**, also where the fleet file says nothing of its VPN config.
   `validate` named two settings nobody has to set.
+- **A VPN group's Internet is the Internet alone** (kiwi-modules 0.191.0). A group that may reach nothing here still got to the master's own
+  containers at their addresses, Portainer's page among them, and without an exit to the LAN of a master at home or a hosting
+  provider's internal services. Groups that reach everything, with the admin services, keep both. No restart: the rules load by themselves.
 - **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
   Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
   The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.

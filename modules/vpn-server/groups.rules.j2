@@ -122,6 +122,17 @@
 {% if not internet %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} ! -d {{ mesh_subnet }} -j DROP
 {% else %}
+{# the Internet is the Internet: not this server's own containers and its host beside them, whose admin pages the group may not
+   open (only a group with all of it and the admin pages had them by name), and where its traffic leaves here without an exit not
+   the LAN or the hosting provider's internal addresses either. With an exit those go into its tunnel (Mullvad's proxies) #}
+{% if not ('all' in reach and admin) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -o eth0 -d {{ docker_subnet }} -j DROP
+{% endif %}
+{% if 'all' not in reach and not has_vpn_client %}
+{% for net in ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16'] %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -o eth0 -d {{ net }} -j DROP
+{% endfor %}
+{% endif %}
 -A KIWI_GROUPS_NAT -s {{ subnet }} -o eth0 -j MASQUERADE
 {% endif %}
 {% endfor %}

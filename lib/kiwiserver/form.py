@@ -579,7 +579,7 @@ def _role_groups(doc, host, role, mods):
     return out
 
 
-def groups(schema, targets, data, host=None):
+def groups(schema, targets, data, host=None, fleet_dir=None):
     """What a settings form needs for one machine (its host name) or for the defaults (None):
     the groups in the order a page shows them, the everyday ones first. Each group: id, title,
     help, kind (base, role or module), advanced, fields. Each field: path, name (the path with
@@ -620,13 +620,13 @@ def groups(schema, targets, data, host=None):
                 f["picks"] = [{"value": r, "label": r, "on": m} for r, m in rings.items()]
     if host is not None:            # its maintenance window: after its Tang servers' machines' (windows.py), or why not
         from . import windows
-        e = windows.from_data(doc.data).get(host)
+        e = windows.from_data(doc.data, fleet_dir).get(host)
         for g in out:
             for f in g["fields"]:
                 if e and tuple(f["path"]) == ("updates", "time"):
                     # would its window move without a time of its own? Then the time Defaults have, typed here, is kept
                     # (changes(): Kept), and one kept so says it
-                    free = windows.without_own_time(doc.data, host) if f["set"] else e
+                    free = windows.without_own_time(doc.data, host, fleet_dir) if f["set"] else e
                     f["moves"] = bool(free and free["after"])
                     if e["after"] and not f["set"]:
                         f["help"] = "%s. Its window now: %s. %s" % (f["help"], windows.words(e["updates"]), windows.why(e))

@@ -4194,7 +4194,7 @@ class Control:
         schema = self.schema()
         doc = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path)))
         doc.block(host)             # says so when there is no such machine
-        groups = form.groups(schema, schema.get("targets") or {}, doc, host)
+        groups = form.groups(schema, schema.get("targets") or {}, doc, host, self.fleet_dir)
         kept = self._kept(host)
         for g in groups:            # a password kept in the secret store (`secrets keep`) is set too
             for f in g["fields"]:
@@ -4331,7 +4331,7 @@ class Control:
                     wrong = [e for e in wrong if e not in was]
                     if wrong:
                         schema = self.schema()
-                        found = form.groups(schema, schema.get("targets") or {}, form.Doc.parse(before), host)
+                        found = form.groups(schema, schema.get("targets") or {}, form.Doc.parse(before), host, self.fleet_dir)
                         refused = KiwiError(form.plain(wrong[0], found, host) + (
                             "" if len(wrong) == 1 else " (and %d more)" % (len(wrong) - 1)))
                         refused.field = form.named(wrong[0], found, host)      # (a controller shows it on that field)

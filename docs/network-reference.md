@@ -175,7 +175,8 @@ Pi-hole is the DHCP server. `dns.ntp: false` switches a Pi-hole's time server of
 The masters, and every other machine whose Pi-hole serves the time, are where the network's time comes from.
 With chrony (Fedora CoreOS, uCore, a Debian that has it), they ask two public servers first that prove who they
 are with NTS: PTB, Germany's national metrology institute, and Netnod. Where their port 4460 is closed, the
-public pool keeps the clock. Debian's systemd-timesyncd cannot do NTS and asks the pool alone.
+public pool keeps the clock. A Debian or Armbian machine there gets chrony in place of systemd-timesyncd,
+which cannot do NTS.
 
 A machine without a time service gets one with its first apply (systemd-timesyncd on Debian and Armbian). A managed
 computer's is switched on when it is off; a computer of your own only says on *Devices* when its clock is not

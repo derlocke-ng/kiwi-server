@@ -18,6 +18,8 @@
 - **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
   Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
   The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.
+- **Newer images for nine apps, most of them for security** (kiwi-modules 0.192.0): 2FAuth 9.1, OpenCloud 9.3, Paperless 3.6.1, CoreDNS 1.15,
+  restic 0.20, rest-server 0.15, rclone 1.76, coturn 4.19, certbot 5.12. Tried with data in them, a backup and a restore included.
 - **A desktop's install media go by themselves once it has joined.** Their code works once, and they filled the control node's memory: the
   next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
 - A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.

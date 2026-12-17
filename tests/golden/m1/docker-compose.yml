@@ -85,7 +85,7 @@ services:
     - /home/user/docker/kn-pihole/etc-dnsmasq.d:/etc/dnsmasq.d:z
     - /home/user/docker/kn-pihole/names:/etc/kiwi-names:ro,z
   kn-dns-up:
-    image: docker.io/coredns/coredns:1.12.4
+    image: docker.io/coredns/coredns:1.15.0
     container_name: kn-dns-up
     network_mode: service:kn-pihole
     depends_on:

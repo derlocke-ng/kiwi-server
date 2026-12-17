@@ -4,7 +4,7 @@ module:
   name: backup
   title: Backup (restic)
   summary: "Backs this machine up every night"
-  version: 1.3.1
+  version: 1.3.2
   description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest snapshot is restored into a scratch folder each week and checked."
   category: storage
 
@@ -93,4 +93,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
-    default: docker.io/restic/restic:0.19.1
+    default: docker.io/restic/restic:0.20.0

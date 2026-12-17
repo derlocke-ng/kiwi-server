@@ -21,6 +21,12 @@ class ImportRowsTest(unittest.TestCase):
         got = cli.import_rows("\ufeffname;display name;groups\r\ncarl;Carl Öz;computers,admins\r\n;;\r\n")
         self.assertEqual(got, [{"name": "carl", "display": "Carl Öz", "groups": ["computers", "admins"]}])
 
+    def test_what_powershell_export_csv_writes(self):
+        # Export-Csv -NoTypeInformation -Encoding UTF8 (Windows PowerShell 5.1): a BOM, every field quoted, CRLF
+        got = cli.import_rows('\ufeff"name","display name","groups"\r\n"anna-berg","Anna Berg","computers"\r\n"bo","Bo ""B"" Li",""\r\n')
+        self.assertEqual(got, [{"name": "anna-berg", "display": "Anna Berg", "groups": ["computers"]},
+                               {"name": "bo", "display": 'Bo "B" Li', "groups": []}])
+
     def test_one_wrong_line_and_nothing_is_made(self):
         for text, said in (("name\nanna\nanna\n", "anna twice"), ("name\nA b\n", "line 2: name"),
                            ("name,groups\nanna,idm_admins\n", "group idm_admins"), ("name,groups\nanna,system_admins\n", "system_admins"),

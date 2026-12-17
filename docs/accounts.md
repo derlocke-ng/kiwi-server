@@ -34,6 +34,16 @@ kiwi-server accounts ~/kiwi/fleet.yaml import people.csv
 - **Checks:** one wrong line and nothing is made. At most 150 people per file. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are refused.
 - **API:** `POST /api/accounts` with `{"op": "import", "csv": "…"}` on the control node.
 
+From Active Directory, a CSV for this import (Windows PowerShell with the AD module; not tried on Windows here):
+
+```powershell
+Get-ADUser -Filter 'Enabled -eq $true' -Properties DisplayName |
+  Select-Object @{n='name';e={$_.SamAccountName.ToLower().Replace('.','-')}}, @{n='display name';e={$_.DisplayName}}, @{n='groups';e={'computers'}} |
+  Export-Csv people.csv -NoTypeInformation -Encoding UTF8
+```
+
+There is no live sync from Active Directory: Kanidm's LDAP sync needs RFC 4533 content sync (OpenLDAP, 389 Directory Server), which AD does not offer.
+
 ## Help someone who cannot log in
 
 Press **Reset link** at their account and send them the link. It sets a new password or a passkey and works for a day.

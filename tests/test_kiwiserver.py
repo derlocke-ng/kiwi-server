@@ -11824,6 +11824,13 @@ class TestManage(Base):
         self.assertEqual(added, [("managed", "lab-pc", {"group": "staff", "traffic": "network", "vpn": True}),
                                  ("desktop", "home-pc", {"group": "", "traffic": None, "vpn": False})])
         self.assertEqual(util.read_text(f.path), before)
+        # where it is written (the control node, a network without one): a managed desktop starts with a browser and an office
+        with mock.patch.object(cli, "to_control_node", lambda d: False), mock.patch.object(controlsync, "remote_of", lambda d: None):
+            self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--managed"]), 0)
+            self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
+        clients = config.Fleet.load(f.path).raw["clients"]
+        self.assertEqual(clients["lab-pc"], {"kind": "managed", "apps": ["org.mozilla.firefox", "org.libreoffice.LibreOffice"]})
+        self.assertEqual(clients["home-pc"] or {}, {})
 
     def test_a_host_is_taken_out_as_text_and_the_comments_of_the_others_stay(self):
         path = os.path.join(self.tmp, "f.yaml")

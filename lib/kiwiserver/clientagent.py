@@ -1028,6 +1028,11 @@ APPS = (("org.mozilla.firefox", "Firefox", "Web browser"), ("org.mozilla.thunder
         ("org.gimp.GIMP", "GIMP", "Photos and images"))
 
 
+# what a new managed desktop starts with: the image brings a file manager and a store that its people may not use, and no browser to
+# open the network's services with (the test drive, 17 Dec 2026). Its settings change it
+FIRST_APPS = ("org.mozilla.firefox", "org.libreoffice.LibreOffice")
+
+
 def app_ids(apps):
     """A managed desktop's Flatpak apps as a list of ids, each checked (a list, or one text with commas, blanks or lines between)."""
     out = []

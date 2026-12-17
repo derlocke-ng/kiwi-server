@@ -4694,6 +4694,16 @@ class TestSetup(Base):
              for q in st["questions"]}
         self.assertRegex(q["mesh"]["default"], r"^10\.\d+\.0\.0/16$")
         self.assertTrue(q["mesh"]["advanced"])
+        self.assertNotIn("help", q["master_where"])
+        # a starter that could not find its own address (reached through a forwarded port; Kiwi's session in an emulator, 16 Dec
+        # 2026): "No master yet" needs that address, which was said only by the refusal at the very end
+        found = {"subnet": "", "gateway": "", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8", "ssh_key": "", "addresses": []}
+        with mock.patch.dict(os.environ, {"KIWI_STARTER": "1"}):
+            where = {q["id"]: q for st in setupmod.questions(found) for q in st["questions"]}["master_where"]
+            self.assertIn("could not find it here", where["help"])
+            self.assertIn("none", [o["value"] for o in where["options"]])                    # still offered
+            where = {q["id"]: q for st in setupmod.questions(dict(found, this="192.168.2.30")) for q in st["questions"]}["master_where"]
+            self.assertNotIn("help", where)
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_a_master_at_home_runs_tor_only_through_a_vpn_exit(self):

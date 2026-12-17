@@ -5173,8 +5173,9 @@ def make_app(control: Control):
             v = {"name": name, "row": d, "report": report, "block": block, "rings": rings_here, "ring_gaps": ring_gaps, "on_vpn": os.path.isfile(conf),
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
-                 "orders": orders if tab == "history" else [], "luks": control.desk_password(name) if tab == "overview" else None,
-                 "media": kw.get("media") or 0}
+                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
+            luks = control.desk_luks(name) if tab == "overview" else None
+            v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])
             place = uimod.desktop_place(v, tab)
             here = "/desktops/" + name
             ctx = PageCtx(request, net, {"said": lambda _p: markupsafe.Markup("".join(str(x) for x in (
@@ -8148,6 +8149,7 @@ def make_app(control: Control):
                 "desk-code": {"post": "/desktops/%s/join" % host} if here.startswith("/desktops/")
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
+                "desk-luks-new": run("rotate-luks"),
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here

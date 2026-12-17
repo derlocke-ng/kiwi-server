@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 26
+VERSION = 27
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -86,6 +86,8 @@ if [ -n "$c" ] && command -v nmcli >/dev/null 2>&1; then
 fi
 echo "wg$k"
 echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)"
+# which LUKS password its disk takes, the network's one or the one before (agent 27): a sum, not the password
+[ -s /var/lib/kiwi-client/disk.sum ] && echo "disk $(cut -c1-16 /var/lib/kiwi-client/disk.sum)"
 echo "agent %(version)s"
 '''
 
@@ -405,15 +407,46 @@ killswitch() {  # POLICY: kiwi-killswitch's network file (the modes, the network
     printf '%%s' "$want" | sha256sum | cut -d' ' -f1 > "$st/killswitch.sum"
     say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"
 }
+disksum() { printf 'kiwi-disk\n%%s' "$(cat "$1")" | sha256sum | cut -c1-16; }     # FILE: what its report says of it
+disksay() {     # WORDS: said once, not with every report while it is tried again
+    [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
+    printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
+}
+newkey() {      # DEVICE NEW: its disk's LUKS password made NEW with the one it has ($st/disk.key), which opens it no longer
+    local dev=$1 new                # (the Clevis binding has a key of its own: it stays)
+    new=$(mktemp /run/kiwi-disk.XXXXXX) || return 1
+    printf '%%s' "$2" > "$new"
+    if cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then :     # it has it (cut off after adding it)
+    elif ! cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then
+        rm -f "$new"; disksay "its disk takes neither its LUKS password of before nor its new one: both left as they are"; return 1
+    elif ! cryptsetup luksAddKey --batch-mode --key-file "$st/disk.key" "$dev" "$new" >/dev/null 2>"$err" \
+            || ! cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then
+        rm -f "$new"; disksay "its disk did not take its new LUKS password: $(tail -n 1 "$err" | cut -c1-120)"; return 1
+    fi
+    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 \
+            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.key" >/dev/null 2>"$err"; then
+        say "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"
+    fi
+    disksum "$new" > "$st/disk.sum"; rm -f "$new" "$st/disk.said"
+    say "its disk has its new LUKS password"
+}
 disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
     local key dev pw="$st/disk.key" boot
+    dev=$(luks)
     if [ -n "${1:-}" ]; then        # (kept inside the encrypted disk itself, for a bind after the next start)
         key=$(sed -n 's/^disk_password //p' "$1" | head -n 1)
-        if [ -z "$key" ]; then rm -f "$pw"; return 0; fi
+        if [ -z "$key" ]; then rm -f "$pw" "$st/disk.sum"; return 0; fi
+        # a new one (New LUKS password, or a desktop of its name was removed before): its disk takes it first, with the
+        # one it has; until it did, that one stays here, and the profile counts as not applied: tried with every report
+        if [ -s "$pw" ] && [ "$(cat "$pw")" != "$key" ]; then
+            if [ -z "$dev" ] || ! newkey "$dev" "$key"; then DISK_WAITS=1; return 0; fi
+        fi
         ( umask 077; printf '%%s' "$key" > "$pw" )
     fi
     [ -s "$pw" ] || return 0
-    dev=$(luks); [ -n "$dev" ] || return 0
+    [ -n "$dev" ] || return 0
+    # which one its disk takes, asked once (its report says it)
+    [ -s "$st/disk.sum" ] || { cryptsetup open --test-passphrase --key-file "$pw" "$dev" >/dev/null 2>&1 && disksum "$pw" > "$st/disk.sum"; }
     # a system that needs clevis layered first (Bluefin) binds after its next start; until then it is not asked again
     boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
     if [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] && [ "$(cat "$st/bind.boot" 2>/dev/null)" != "$boot" ]; then
@@ -595,7 +628,7 @@ profile() {     # the profile from the control node, signed with this computer's
     elif [ -z "$got" ] || [ "$got" != "$(printf 'profile\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its profile is not signed by the control node: left"
     else
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
-        if apply "$p"; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
+        if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
         # the newer agent its profile names: asked for now, and with every report until it runs (a fetch that
         # failed once, the control node restarting, was not asked again while the profile stayed the same)
@@ -955,6 +988,8 @@ def parse(text):
             out[k] = v
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
+        elif k == "disk" and re.fullmatch(r"[0-9a-f]{16}", v):     # which LUKS password its disk takes (agent 27)
+            out[k] = v
         elif k in ("ca", "wg", "next"):         # what a rotation waits for (agent 20): fingerprints, WireGuard keys
             out[k] = v.split()[:20]
     return out
@@ -1193,13 +1228,69 @@ def dconf_files(block):
 LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # the same key on every keyboard layout: no y, z, l, o, 0, 1
 
 
-def disk_password(fleet, name):
+DISK_AGENT = 27     # the agent that gives its disk a new LUKS password itself (disk_network); older ones keep theirs
+
+
+def disk_step(fleet, name):
+    """How often this desktop got a new LUKS password (New LUKS password): 0 at first."""
+    try:
+        return max(0, int(fleet.pins().get(".luks/desktop/%s" % name) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def disk_password(fleet, name, step=None, first=False):
     """A desktop's LUKS password when the network keeps it (install: disk_key: network, the default): 16
     lowercase letters and digits that are the same on every keyboard layout. The install media set it,
-    the agent binds the rings with it, and it opens the disk at its screen when no ring answers."""
-    import hashlib
-    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks").encode()).digest()
+    the agent binds the rings with it, and it opens the disk at its screen when no ring answers.
+    Made from the seed, its name, what tells it from an earlier desktop of that name (config.Fleet.name_mark)
+    and how often it got a new one (disk_step): by its name alone, a desktop added under the name of a removed
+    one had that one's password (17 Dec 2026). `first`: by its name alone, as agents before 27 have it."""
+    parts = ()
+    if not first:
+        n = disk_step(fleet, name) if step is None else step
+        parts = tuple(fleet.name_mark("desktop", name)) + (("n%d" % n,) if n else ())
+    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks", *parts).encode()).digest()
     return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
+
+
+def disk_sum(password):
+    """What its agent reports of the LUKS password its disk takes (agent 27): which one it is, not the password."""
+    return hashlib.sha256(("kiwi-disk\n%s" % password).encode()).hexdigest()[:16]
+
+
+def disk_password_for(fleet, name, agent=None):
+    """The LUKS password its profile carries: the network's one, but by its name alone for an agent before 27, which
+    would keep a new one without giving it to its disk."""
+    return disk_password(fleet, name, first=bool(agent) and agent < DISK_AGENT)
+
+
+def disk_password_now(fleet, name, facts=None):
+    """(the LUKS password that opens its disk as far as the network knows, whether that is the one the network wants on
+    it). By its last report: the sum of the one its disk takes (agent 27), else an older agent's by its name alone; no
+    report yet: the one its install media set. A sum the network does not know (an earlier desktop of that name had the
+    disk): (the network's one, False), which its agent gives the disk at its next report."""
+    want, facts = disk_password(fleet, name), facts or {}
+    if facts.get("disk"):
+        n = disk_step(fleet, name)
+        for pw in [want] + ([disk_password(fleet, name, n - 1)] if n else []) + [disk_password(fleet, name, first=True)]:
+            if disk_sum(pw) == facts["disk"]:
+                return pw, pw == want
+        return want, False
+    agent = str(facts.get("agent") or "")
+    if agent.isdigit() and int(agent) < DISK_AGENT:
+        first = disk_password(fleet, name, first=True)
+        return first, first == want
+    return want, True
+
+
+def disk_renew(fleet, name):
+    """New LUKS password: the next one (disk_step + 1); its agent gives its disk that one, with the one it has."""
+    import json
+    path, pins = fleet.resolve_path("secrets/pins.json"), fleet.pins()
+    pins[".luks/desktop/%s" % name] = str(disk_step(fleet, name) + 1)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
 
 
 def disk_by_network(block):
@@ -1223,7 +1314,7 @@ def with_range(data, mesh):
     return ("\n".join(out) + "\n").encode()
 
 
-def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
+def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
@@ -1292,7 +1383,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=()):
         lines.append("unlock " + base64.b64encode(json.dumps(unlock, sort_keys=True, separators=(",", ":")).encode()).decode())
     if disk_by_network(names(fleet).get(name) or {}):
         # its LUKS password, which the network keeps: the agent binds the rings with it, so nobody types anything
-        lines.append("disk_password " + disk_password(fleet, name))
+        lines.append("disk_password " + disk_password_for(fleet, name, agent))
     return ("\n".join(lines) + "\n").encode()
 
 

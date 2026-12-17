@@ -3979,13 +3979,28 @@ class Control:
         return luks.shown_key(h) or None
 
     def desk_password(self, name):
-        """A desktop's LUKS password, when the network keeps it; None when its person does."""
+        """A desktop's LUKS password, when the network keeps it: the one that opens its disk as far as the network knows
+        (desk_luks); None when its person keeps it."""
+        got = self.desk_luks(name)
+        return got[0] if got else None
+
+    def desk_luks(self, name):
+        """(the LUKS password that opens a desktop's disk as far as the network knows, whether its disk has the network's
+        one: False while a new one waits for its agent), or None when its person keeps it."""
         from . import clientagent, config
         fleet = config.Fleet.load(self.fleet_path)
         block = clientagent.names(fleet).get(name)
         if block is None or not clientagent.disk_by_network(block):
             return None
-        return clientagent.disk_password(fleet, name)
+        return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+
+    def _desk_facts(self, name):
+        """The facts of a desktop's last report ({} without one)."""
+        from . import clientagent
+        try:
+            return clientagent.parse(util.read_text(clientagent.report_path(self.reports_dir, name)))
+        except OSError:
+            return {}
 
     def drop_media(self, name, user="admin"):
         if self.media(name):
@@ -5116,9 +5131,12 @@ class Control:
                 hosts.append((h.name, node.get("modules") or [], str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
                               str((node.get("vip") or {}).get("address") or "").split("/")[0]))
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways)
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
-        got = self._read_once("client-profile:" + name, make)
+        # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
+        agent = str(self._desk_facts(name).get("agent") or "")
+        agent = int(agent) if agent.isdigit() else None
+        got = self._read_once("client-profile:" + name, make, also=(agent,))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):

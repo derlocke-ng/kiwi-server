@@ -420,7 +420,7 @@ class TestCloud(ExportBase):
         files = dict(got["files"])
         cal = files["calendar-1.ics"].decode()
         self.assertTrue(cal.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Kiwi Network//"))
-        self.assertIn("X-WR-CALNAME:Work\\, home\; more\r\n", cal)
+        self.assertIn("X-WR-CALNAME:Work\\, home\\; more\r\n", cal)
         self.assertEqual((cal.count("BEGIN:VCALENDAR"), cal.count("BEGIN:VTIMEZONE"), cal.count("BEGIN:VEVENT")), (1, 1, 2))
         self.assertEqual(cal.count("BEGIN:VALARM"), 2)                      # what is inside an event stays with it
         self.assertTrue(cal.endswith("END:VCALENDAR\r\n"))

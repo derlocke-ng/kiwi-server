@@ -11051,6 +11051,7 @@ class Window(Adw.ApplicationWindow):
             "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
             "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
+            "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
             "lock": lambda: not self.locked() and self.toggle_store(),
             "doctor": lambda: self.get_application().activate_action("doctor", None),
             "about": lambda: self.get_application().activate_action("about", None),

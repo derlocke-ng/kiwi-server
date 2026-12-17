@@ -7664,12 +7664,24 @@ def cmd_rotate(args):
         if left:
             raise SystemExit(1)
         return
-    if args.action == "luks":       # a machine's LUKS password: somebody was told it
+    if args.action == "luks":       # a machine's or a desktop's LUKS password: somebody was told it
         if not args.hosts:
             raise util.Worded("which machine? kiwi-server rotate %s luks <machine>" % args.fleet,
                               "which machine? New LUKS password is in a machine's menu")
-        hosts = fleet.select(args.hosts)
-        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts], ""):
+        from . import clientagent
+        desks = clientagent.names(fleet)
+        names = [n for n in args.hosts if n not in fleet.hosts and n in desks]
+        hosts = fleet.select([n for n in args.hosts if n not in names]) if len(names) < len(args.hosts) else []
+        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
+            return
+        for n in names:         # a desktop: the next one is made here, its agent gives it to its disk (agent 27)
+            if not clientagent.disk_by_network(desks[n]):
+                raise KiwiError("%s: its person keeps its LUKS password (install: disk_key: own)" % n)
+            clientagent.disk_renew(fleet, n)
+            util.say("%s: a new LUKS password; its disk takes it at its next report" % n)
+        if names:
+            share(args.fleet, "push")
+        if not hosts:
             return
         remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
         st, left = store.Store.for_fleet(fleet.path), []

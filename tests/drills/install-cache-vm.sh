@@ -100,7 +100,9 @@ import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 h = d["hosts"]["kumquat"]
 h["install"] = {"on_done": "poweroff"}
-h["encryption"] = False                     # the cache is what is tried here
+h["encryption"] = False                     # the cache is what is tried here: no LUKS prompt at its first start
+h.setdefault("debian", {})["encrypt"] = False
+h.pop("unlock", None)
 h["disk"] = "auto"
 h.setdefault("network", {})["dns"] = ["10.0.2.3"]      # QEMU's own network answers names there
 s = d["hosts"]["store"]

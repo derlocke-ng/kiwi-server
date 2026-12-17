@@ -747,6 +747,22 @@ while nobody is logged in), Kanidm's authselect profile, and the sudo rule. A lo
 when the desktop is away from the network. Install media for a managed desktop create no local
 user. For Fedora-based systems.
 
+**Roles on a managed desktop** (with *lock software*, the default):
+
+| | People (`computers`) | Tech (`tech`) | Admin (`admins`, `wheel`) |
+|---|---|---|---|
+| sudo | no | no | yes |
+| Install software | no | no | yes |
+| Terminal | no | yes | yes |
+| Own programs and scripts | no | scripts | yes |
+| KVM (`qemu:///system`) | no | yes | yes |
+
+The machine agent (29) writes fapolicyd's rules by group (`/etc/fapolicyd/rules.d/05-kiwi-roles.rules`), lets fapolicyd
+watch the read-only image (an overlay), and gives KVM by polkit. Trusted by place: `/usr`, `/usr/local`, `/opt` and the
+system's Flatpaks, which only root writes; a program or script in a home folder, `/tmp` or `/var/tmp`, or a Flatpak
+installed with `--user`, does not run for people. Without fapolicyd on the desktop (the phoenix images bring it) only the
+KVM rule holds. Tech is a switch on each account (Accounts).
+
 Its software: `apps` in its block lists the Flatpaks it has for everyone (from Flathub, like
 `[org.mozilla.firefox, org.libreoffice.LibreOffice]`), and only the network's admins install or
 remove software for the whole desktop (`lock_software`, on unless set to `false`; a polkit

@@ -6943,6 +6943,9 @@ def make_app(control: Control):
         if what == "computers":                     # who logs in to the network's managed computers
             control.accounts("desktop", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}
+        if what == "tech":                          # a terminal and KVM on the managed computers (desktop roles)
+            control.accounts("member", "tech", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
+            return {}
         if what == "games" and PLAY_HOST:          # who may use the game page: its group
             control.accounts("member", PLAY_GROUP, name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}

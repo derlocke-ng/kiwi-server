@@ -2554,7 +2554,8 @@ def account_people(raw, play_group=""):
         groups = [str(g) for g in p.get("memberof") or []]
         out.append({"name": name, "display": (p.get("displayname") or [name])[0], "jabber": any(g.startswith("jabber@") for g in groups),
                     "games": bool(play_group) and any(g.startswith(play_group + "@") for g in groups),
-                    "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups)})
+                    "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups),
+                    "tech": any(g.startswith("tech@") for g in groups)})
     return sorted(out, key=lambda p: p["name"])
 
 
@@ -2678,12 +2679,15 @@ def accounts(v, now=None):
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
     rows = []
     for p in people:
-        rights = [x for x, on in (("admin", p["admin"]), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
+        rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
         inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
                       info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops.",
                       switch={"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])}),
                   row("Desktop login", "Logs in to the managed desktops with this account",
-                      switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])})]
+                      switch={"on": p["computers"], "do": "account-group:computers:%s:%s" % ("off" if p["computers"] else "on", p["name"])}),
+                  row("Tech", "Terminal and KVM on managed desktops",
+                      info="No sudo. Without Tech or Admin: no terminal, no programs or scripts of their own (fapolicyd).",
+                      switch={"on": bool(p.get("tech")), "do": "account-group:tech:%s:%s" % ("off" if p.get("tech") else "on", p["name"])})]
         if v.get("play"):
             inside.append(row("Game page", "Starts and stops the game servers at the game page",
                               switch={"on": bool(p.get("games")), "do": "account-group:games:%s:%s" % ("off" if p.get("games") else "on", p["name"])}))

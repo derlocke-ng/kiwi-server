@@ -4,7 +4,7 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   summary: "One login for all your apps"
-  version: 1.3.1
+  version: 1.4.0
   description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect); XMPP can check its passwords too (LDAP). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>"
   category: security
   node_types: [master, node]

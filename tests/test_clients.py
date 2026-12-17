@@ -88,6 +88,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/authselect", self.t + "/sys/authselect")
                        .replace("/etc/sudoers.d", self.t + "/sys/sudoers.d")
                        .replace("/etc/polkit-1", self.t + "/sys/polkit-1")
+                       .replace("/etc/fapolicyd", self.t + "/sys/fapolicyd")
                        .replace("/etc/dconf", self.t + "/sys/dconf")
                        .replace("/etc/kiwi-killswitch", self.t + "/sys/kiwi-killswitch")
                        .replace("/app/etc/firefox", "/app-firefox")
@@ -718,6 +719,60 @@ class TestClientProfileAndOrders(unittest.TestCase):
         if r is not None:
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_managed_computer_has_roles(self):
+        """Backlog 186 (the owner, 17 Dec 2026): its people no terminal and no programs or scripts of their own, tech a
+        terminal, their scripts and KVM, admins everything. fapolicyd's rules by group (supplementary groups count: tried
+        on office-1), the read-only image (an overlay) watched, KVM by polkit; all of it gone with the profile's lock."""
+        self.managed_stubs()
+        os.makedirs(os.path.join(self.t, "sys", "fapolicyd"), exist_ok=True)
+        self.w("sys/fapolicyd/fapolicyd.conf", "permissive = 0\nwatch_fs = ext4,xfs,tmpfs\n")
+        self.w("bin/fapolicyd", "exit 0\n", 0o755)
+        self.w("bin/fagenrules", 'echo "fagenrules $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/findmnt", "echo overlay\n", 0o755)
+        self.w("bin/getent", 'case "$2" in computers) echo computers:x:2001: ;; staff) echo staff:x:2002: ;; tech) echo tech:x:2003: ;;'
+               ' admins) echo admins:x:2004: ;; wheel) echo wheel:x:10: ;; *) exec /usr/bin/getent "$@" ;; esac\n', 0o755)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\ncase "$*" in "is-active -q fapolicyd") exit 3 ;; esac\n' % self.t, 0o755)
+        self.run_managed()
+        rules = self.read("sys/fapolicyd/rules.d/05-kiwi-roles.rules").splitlines()
+        self.assertEqual(rules[1], "allow perm=any uid=0 : all")
+        self.assertEqual(rules[2:4], ["allow perm=any gid=10 : all", "allow perm=any gid=2004 : all"])        # wheel, admins
+        self.assertIn("allow perm=any gid=2003 : ftype=text/x-shellscript", rules)                            # tech
+        for gid in (2001, 2002):                                                                             # its people
+            self.assertIn("deny_audit perm=any gid=%d : ftype=text/x-shellscript trust=0" % gid, rules)
+        self.assertLess(rules.index("allow perm=any gid=2003 : ftype=text/x-shellscript"),
+                        rules.index("deny_audit perm=any gid=2001 : ftype=text/x-shellscript trust=0"))        # tech are people too
+        self.assertLess(rules.index("allow perm=any all : dir=/var/usrlocal/"), len(rules))                    # (the agent lives there)
+        self.assertIn("allow perm=any all : dir=%s/sys/flatpak/" % self.t, rules)          # (/var/lib/flatpak, as the test has it)
+        self.assertEqual(self.read("sys/fapolicyd/fapolicyd.conf").splitlines()[1], "watch_fs = ext4,xfs,tmpfs,overlay")
+        said = self.read("said")
+        self.assertIn("fagenrules", said)
+        self.assertIn("systemctl enable -q fapolicyd", said)
+        self.assertTrue(os.path.exists(os.path.join(self.t, "state", "fapolicyd.on")))
+        # a group the accounts make later (tech, with 2.391.0): its rules from the next report on, the profile unchanged
+        self.w("bin/getent", 'case "$2" in computers) echo computers:x:2001: ;; staff) echo staff:x:2002: ;; tech) echo tech:x:2003: ;;'
+               ' admins) echo admins:x:2004: ;; wheel) echo wheel:x:10: ;; ops) echo ops:x:2009: ;; *) exec /usr/bin/getent "$@" ;; esac\n', 0o755)
+        self.w("state/roles.in", self.read("state/roles.in").replace("admin_groups admins", "admin_groups admins,ops"))
+        self.run_agent()
+        self.assertIn("allow perm=any gid=2009 : all", self.read("sys/fapolicyd/rules.d/05-kiwi-roles.rules").splitlines())
+        n = self.read("said").count("fagenrules")
+        self.run_agent()                                            # nothing new: not written again
+        self.assertEqual(self.read("said").count("fagenrules"), n)
+        kvm = self.read("sys/polkit-1/rules.d/49-kiwi-kvm.rules")
+        self.assertIn('subject.isInGroup("tech")', kvm)
+        self.assertIn('"org.libvirt.unix.manage"', kvm)
+        self.assertIn("its roles hold", self.read("logged"))
+        # the profile's lock off: the rules go, fapolicyd as before
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        body = self.read("profile").replace("lock_software yes", "lock_software no")
+        import hashlib
+        self.w("profile", body)
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body.encode()))
+        self.answer("profile " + hashlib.sha256(body.encode()).hexdigest())
+        self.run_agent()
+        self.assertFalse(os.path.exists(os.path.join(self.t, "sys", "fapolicyd", "rules.d", "05-kiwi-roles.rules")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "sys", "polkit-1", "rules.d", "49-kiwi-kvm.rules")))
+        self.assertIn("systemctl disable --now -q fapolicyd", self.read("said"))
+
     def test_a_managed_computers_desktop_is_set_and_locked(self):
         import base64
         self.managed_stubs()
@@ -803,8 +858,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def test_managed_of_reads_the_block(self):
         self.assertIsNone(clientagent.managed_of({}, "https://id.x"))
         self.assertEqual(clientagent.managed_of({"kind": "managed"}, "https://id.x"),
-                         {"accounts": "https://id.x", "login": ["computers"], "admins": ["admins"], "apps": [], "lock": True,
-                          "dconf": None})
+                         {"accounts": "https://id.x", "login": ["computers"], "admins": ["admins"], "tech": ["tech"], "apps": [],
+                          "lock": True, "dconf": None})
         with self.assertRaisesRegex(KiwiError, "not a Flatpak app id"):
             clientagent.managed_of({"kind": "managed", "apps": ["firefox; rm -rf /"]}, "https://id.x")
         self.assertEqual(clientagent.managed_of({"kind": "managed", "login_groups": "staff"}, "https://id.x")["login"], ["staff"])

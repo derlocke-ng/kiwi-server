@@ -6404,12 +6404,12 @@ class TestLocalCache(Base):
         self.assertEqual({n: f.hosts[n].install_cache for n in got},
                          {"gate": None, "store": None, "near": "http://192.168.7.30:3142", "far": None, "friend": None})
         seed = debian_t.preseed(f.hosts["near"], "test")
-        early = next(x for x in seed.splitlines() if x.startswith("d-i preseed/early_command"))
-        self.assertIn("http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
-        self.assertIn("&& debconf-set mirror/http/proxy $P/ || true", early)
+        early = next(x for x in seed.splitlines() if x.startswith("d-i partman/early_command"))     # (the network is up then)
+        self.assertIn("guard.sh; P=http://192.168.7.30:3142; if http_proxy=$P wget -q -T 5 -O /dev/null http://deb.debian.org/debian/dists/", early)
+        self.assertIn("/Release; then debconf-set mirror/http/proxy $P/; fi", early)       # (a cache that is off: 0, the install goes on)
         self.assertIn("d-i mirror/http/proxy string\n", seed + "\n")               # nothing fixed: the probe decides
         self.assertIn("sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf", debian_t.late_script(f.hosts["near"]))
-        self.assertNotIn("early_command", debian_t.preseed(f.hosts["far"], "test").replace("partman/early_command", ""))
+        self.assertNotIn("http_proxy", debian_t.preseed(f.hosts["far"], "test"))
         self.assertNotIn("Acquire::http::Proxy", debian_t.late_script(f.hosts["far"]))
 
 

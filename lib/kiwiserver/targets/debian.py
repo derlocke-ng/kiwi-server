@@ -30,6 +30,11 @@ def preseed(host, version, poweroff=None):
     (netboot: never, nobody has a stick to take out)."""
     c = host.cfg
     d = c["debian"]
+    # the site's package cache, when it answers for this mirror at partitioning (the network is up then, the base
+    # system not fetched yet); else straight to the mirror (local-first.md, backlog 43)
+    cache = getattr(host, "install_cache", None)
+    probe = ("P=%s; if http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release; then debconf-set mirror/http/proxy $P/; fi; "
+             % (cache, d["mirror"], d["directory"], d["release"])) if cache and not d.get("proxy") else ""
     a = host.admin
     u = host.updates()
     net = host.static_network()
@@ -69,13 +74,6 @@ def preseed(host, version, poweroff=None):
         "d-i mirror/http/hostname string %s" % d["mirror"],
         "d-i mirror/http/directory string %s" % d["directory"],
         ("d-i mirror/http/proxy string %s" % (d.get("proxy") or "")).rstrip(),
-    ]
-    cache = getattr(host, "install_cache", None)
-    if cache and not d.get("proxy"):
-        # the site's package cache, when it answers for this mirror now; else straight to the mirror (local-first.md)
-        L += ["d-i preseed/early_command string P=%s; http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release "
-              "&& debconf-set mirror/http/proxy $P/ || true" % (cache, d["mirror"], d["directory"], d["release"])]
-    L += [
         "d-i mirror/suite string %s" % d["release"],
         "",
         "### accounts — root is disabled; the admin user has passwordless sudo,",
@@ -98,11 +96,12 @@ def preseed(host, version, poweroff=None):
         # disk: auto. The one disk that holds no mounted file system (the install media does) and is not
         # on USB (a backup disk left plugged in): with none or several the installer asks at the console
         # first of all the guard: this install media installed the machine already? Then nothing is erased
-        ("d-i partman/early_command string sh %s/guard.sh; D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
+        ("d-i partman/early_command string sh %s/guard.sh; " + probe + "D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
          "readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
          "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\"" % CDROM_DIR
          if c.get("disk") == "auto" else
-         "d-i partman/early_command string sh %s/guard.sh\nd-i partman-auto/disk string %s" % (CDROM_DIR, c.get("disk") or "/dev/sda")),
+         "d-i partman/early_command string sh %s/guard.sh%s\nd-i partman-auto/disk string %s" % (
+             CDROM_DIR, ("; " + probe.rstrip("; ")) if probe else "", c.get("disk") or "/dev/sda")),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
         "d-i partman-lvm/device_remove_lvm boolean true",

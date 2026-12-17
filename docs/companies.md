@@ -3,7 +3,7 @@
 You run a small company, a practice or a club, and somebody asks how safe your IT is: a customer, an insurer, a data protection officer. This
 page says what the network already does, what you switch on, and what no software can do for you.
 
-**There is no certificate here.** No software is compliant by itself, and the standards below do not certify software. The network gives you
+**There is no certificate here.** Software alone is not compliant, and the standards below do not certify software. The network gives you
 working technology and the papers about it. A person checks and signs them.
 
 ## See where you stand
@@ -27,8 +27,8 @@ twelve technical ones:
 | 12 | nobody else can read the backups | yes: encrypted before they leave the machine |
 | 13 | it is written down how backups are made | yes: the network writes the document |
 | 14 | backups are kept elsewhere and tested | tested every week; elsewhere with an [offsite copy](backups.md#a-copy-at-another-place) |
-| 15 | updates are installed at once | yes: by themselves, every day |
-| 21, 22 | a firewall that lets through only what is needed | yes: only the rented server is open to the Internet, and [access rules](network.md#who-may-open-what) decide what each group reaches |
+| 15 | updates are installed at once | yes: automatically, every day |
+| 21, 22 | a firewall that lets through only what is needed | yes: only the rented server is open to the Internet, and [access rules](network.md#access-control) decide what each group reaches |
 | 24 | the way in from outside is encrypted | yes: only over the VPN |
 | 26 | remote maintenance is encrypted | yes |
 

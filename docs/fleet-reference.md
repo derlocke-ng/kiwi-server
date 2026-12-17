@@ -78,7 +78,7 @@ kiwi-server secrets keep ~/kiwi/fleet.yaml
 It lands in `secrets/pins.json` under `hostname/module/key` and leaves the fleet file. Every
 machine keeps the same password: an apply afterwards changes nothing on them.
 `kiwi-server secrets show` and `logins` still show each one. A password typed on the
-control page or in Kiwi Server goes there by itself when the settings are saved. A password
+control page or in Kiwi Server goes there automatically when the settings are saved. A password
 written in the defaults, for every machine of a role, is not moved: give each machine its
 own, or leave it out to have one generated, which changes it.
 

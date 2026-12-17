@@ -25,7 +25,7 @@ With kiwi-server installed, `kiwi-server build --starter` makes the same file
 yourself.
 
 Written to a USB stick (balenaEtcher, Rufus, or `dd`) and started on a machine
-with a network cable, it does this by itself:
+with a network cable, it does this unattended:
 
 - A blank disk, and only one in the machine: it installs there.
 - A disk that holds something (Windows, another Linux): it asks first, on the
@@ -44,7 +44,7 @@ with a network cable, it does this by itself:
 - A machine alone at home is unlocked with its LUKS password typed at its
   screen after a reboot (*LUKS password* among the machine's logins: *Logins…*
   in Kiwi Server, the *Services* tab on the control page; write it down). So it
-  never reboots by itself for updates; they start when you reboot it. With *SSH in
+  never reboots automatically for updates; they start when you reboot it. With *SSH in
   the initramfs* on, in the machine's settings, Kiwi on a phone in the same network
   sends the password, and nobody has to stand at its screen. It holds from the
   machine's next reboot on.
@@ -77,7 +77,7 @@ kiwi-server init                # a few questions; the network goes into ~/kiwi/
 kiwi-server next                # does the next step and says what it did; run it again
 ```
 
-`init` first says what you need: a master (the one machine reachable from
+`init` first lists the requirements: a master (the one machine reachable from
 the Internet, usually a small rented server), a machine at home for your
 files, a USB stick. Then it asks five things: where the master runs, its
 public IP address, how your devices reach the Internet, what the
@@ -122,8 +122,8 @@ installs anything (with `--yes` alone, a rented server that does not
 answer is installed anew at its hosting provider). A machine installed
 encrypted waits at its first start for the one-time LUKS password of its
 install media; `next` gives it that password first, and its next run sets the
-machine up. Kiwi Server's *Setup steps* do the same steps, and follow up by
-themselves a minute after the LUKS password. By hand, the steps are:
+machine up. Kiwi Server's *Setup steps* do the same steps, and follow up
+automatically a minute after the LUKS password. By hand, the steps are:
 
 ```bash
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next

@@ -6,7 +6,7 @@ to give a phone number.
 ## Set it up
 
 1. On the [control page](control.md), open a machine, then **Settings**, and tick **XMPP (ejabberd)**.
-2. Decide who can reach it:
+2. Choose its exposure:
    - **Only your network**: leave *Public domain* empty. People need your VPN.
    - **The whole Internet**: enter a domain of yours, such as `chat.example.org`, under *Public domain*. Let that name point at your rented
      server, and [open the machine to the Internet](public-services.md). People can then also write with other XMPP servers.

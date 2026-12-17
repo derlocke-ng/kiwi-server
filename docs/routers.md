@@ -13,8 +13,8 @@ without WireGuard on each of its computers and phones, in one of two ways:
   VPN subnet to a node on the LAN that runs the `gateway` app, which
   forwards it through its VPN client.
 
-Either way, one DNS rule replaces the per-machine overrides you would otherwise
-keep by hand: the network's domain (`*.home`) is forwarded to the master's
+Either way, one DNS rule replaces the manual per-machine
+overrides: the network's domain (`*.home`) is forwarded to the master's
 Pi-hole, which knows every machine and service name. Nothing else about the
 router's DNS changes.
 

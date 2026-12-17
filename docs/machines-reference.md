@@ -185,7 +185,7 @@ What keeps a reboot from taking a machine away:
   node says with every report of
   the master that it is there for it, and the master reboots only while the last
   word is at most five minutes old. In a network without a control node, or with
-  `recovery: {unlock: false}`, such a machine does not reboot by itself.
+  `recovery: {unlock: false}`, such a machine does not reboot automatically.
 - **Not in the same hour as its Tang servers.** A machine whose disk is unlocked
   by Tang servers starts its maintenance window 30 minutes after the windows of
   the machines that run them end, where the windows overlap. With the usual
@@ -221,7 +221,7 @@ What keeps a reboot from taking a machine away:
   to type a LUKS password. `tests/drills/power-cut.py` does this to a site: every
   machine off at once and on again. Tried on 15 November 2026 together with the
   master's server powered off at its hosting provider (`master-gone.py`): the site
-  was back by itself after 7 minutes, and the control node, once it was up, started
+  recovered automatically after 7 minutes, and the control node, once it was up, started
   the master again and unlocked its disk: 12 minutes.
 - **A hang is reset.** Where the machine has a hardware watchdog (most boards,
   mini PCs and virtual machines do), systemd feeds it. A machine that hangs is
@@ -259,8 +259,8 @@ question says what will happen on that machine:
 - Debian, Armbian and uCore reboot in their maintenance window. A machine whose
   disk is unlocked by its Tang servers reboots only when they answer, else in a
   later maintenance window.
-- A machine whose disk unlocks only with its LUKS password does not reboot by
-  itself, because its disk would then wait for the LUKS password. The update is
+- A machine whose disk unlocks only with its LUKS password does not reboot
+  automatically, because its disk would then wait for the LUKS password. The update is
   finished at its next reboot.
 - Fedora CoreOS (`target: coreos`) reboots in its maintenance window for a new OS
   image only, so the firmware is finished at its next reboot.
@@ -332,7 +332,7 @@ proxy. The containers take the name while they run. Only the reverse proxy resta
 configuration changed. The preview (`kiwi-server plan`) says how many containers take new names
 (on Podman; with Docker a container whose names changed is still created anew).
 
-**Nor in DNS.** The network's names reach Pi-hole as a file it reads again by itself, within a
+**Nor in DNS.** The network's names reach Pi-hole as a file it reloads automatically within a
 second of the apply. A new or removed service restarts no Pi-hole, on no machine of the network.
 The preview (`kiwi-server plan`) marks such a file "read again while running". The first apply
 with 2.328.0 restarts Pi-hole once, because its settings change. Pi-hole's admin page no longer
@@ -447,7 +447,7 @@ kiwi-server service ~/kiwi/fleet.yaml papaya kiwi-stack-update start
 The control page lists them under **kiwi-server units**, Kiwi Server under **Containers**,
 folded away unless one has failed.
 
-### A new version that is not well
+### Failing new version
 
 When a machine updates its apps, it watches each container that got a new
 version (a new container image) until the container is well. A container that
@@ -457,11 +457,11 @@ page and in Kiwi Server then names the part, for example "vault", and offers
 what helps: the main way on as the row's button, the others under the row's ⋮:
 
 - **Went back a version.** The container runs the version it had
-  before the update. It goes back by itself when it never started on the new
+  before the update. It rolls back automatically when it never started on the new
   version, or when its app allows it. The machine's next update takes a newer
   version when one comes out. **Try again…** lets the next update take the
   newest version anyway, after the fault is fixed.
-- **Not well on its new version; its earlier version is kept.** Every other
+- **Failing on its new version; its earlier version is kept.** Every other
   container stays on the new version: an app that keeps data may still be
   converting it, and going back could break that data. The earlier version
   stays on the machine. **Go back…** restarts the container on it. **Keep the
@@ -739,7 +739,7 @@ page, its menu).
 **A managed desktop** (one whose settings the network locks, such as a company's):
 `client add NAME --managed` (or `kind: managed` in its block). Its people log in with their
 accounts of the network (the accounts app, Kanidm), and have no admin rights there; the network's admins get sudo. In the Accounts area, the *Desktop
-login* column says who may log in there (the Kanidm group `computers`; `login_groups` in
+login* column lists the groups allowed to log in there (the Kanidm group `computers`; `login_groups` in
 the block names others), and *Admin* gives sudo (`admin_groups`). The machine agent sets the
 desktop up from its profile: Kanidm's own client (`kanidm-unixd`, layered on Bluefin and
 Silverblue, which counts from the next boot: the machine agent reboots the desktop then, only
@@ -835,7 +835,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   machine of the network whose hardware a desktop runs on.
 - It applies its profile when the network changes it: the network's CA certificate in the
   system's trust store, and its VPN as a NetworkManager VPN connection named after the network
-  (`kiwi-home` for `home`) that comes up by itself. Only the network goes through it (split
+  (`kiwi-home` for `home`) that comes up automatically. Only the network goes through it (split
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.3.0
@@ -872,7 +872,7 @@ desktop.
 kiwi-server remove fleet.yaml lime
 ```
 
-The machine leaves the network for good. It is taken off the VPN, so its WireGuard key stops
+The machine leaves the network permanently. It is taken off the VPN, so its WireGuard key stops
 working; its keys and rendered files on this controller are removed; its block is taken out of
 the fleet file, and the comments of the other machines stay. Kiwi Server's "Remove" and the
 control page's "Remove this machine" do the same.

@@ -4,7 +4,7 @@ module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
   summary: "Torrents and downloads, through the VPN only"
-  version: 1.3.0
+  version: 1.3.1
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]
@@ -159,7 +159,7 @@ settings:
   - key: transmission_image
     group: Advanced
     help: "The container image of Transmission, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
-    default: lscr.io/linuxserver/transmission:4.1.5-r0-ls374
+    default: lscr.io/linuxserver/transmission:4.1.5-r0-ls376
   - key: jdownloader_image
     group: Advanced
     help: "The container image of JDownloader, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."

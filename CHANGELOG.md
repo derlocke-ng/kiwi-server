@@ -4,6 +4,7 @@
 
 - **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no
   browser to open your services with. Its settings change the list.
+- **Kanidm 1.12.4** (kiwi-modules 0.190.0). It closes a hole rated high that no machine or desktop set up by kiwi-server was open to.
 - **Restart for several desktops at once**: tick them under *Machines*. Managed desktops restart; whoever is logged in has five minutes to save.
 
 ## 2.380.0 — Install over VPN for desktops, and one-time VPN keys that reach nothing

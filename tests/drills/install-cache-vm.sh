@@ -3,8 +3,8 @@
 # the mirror while it is off (debian.py's probe in partman/early_command; backlog 43). Tried in a VM.
 #
 # A throwaway network of two on QEMU's own network (10.0.2.0/24): `store` with the cache app at
-# 10.0.2.2 (QEMU's way to VMHOST's 127.0.0.1, where a small logging proxy stands in for the cache;
-# it is never installed) and `kumquat`, Debian, installed from its media:
+# 10.0.2.4 (QEMU forwards it to VMHOST's 127.0.0.1:3142, where a small logging proxy stands in for the
+# cache; it is never installed) and `kumquat`, Debian, installed from its media:
 #   1. with the proxy answering: the install goes through it (the proxy saw Debian's packages), and
 #      the installed system keeps no fixed proxy in /etc/apt/apt.conf
 #   2. with the proxy off: media made again still install, straight from the mirror
@@ -36,7 +36,7 @@ start() {   # LOG media|disk
     vh "rm -f '$log' serial.sock; qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=${OVMF_PAIR%%:*} -drive if=pflash,format=raw,file=vars.fd $cd \
         -drive if=none,id=disk,format=qcow2,file=disk.qcow2 -device virtio-blk-pci,drive=disk,bootindex=1 \
-        -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$PSSH-:22 \
+        -nic 'user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$PSSH-:22,guestfwd=tcp:10.0.2.4:3142-cmd:nc 127.0.0.1 3142' \
         -display none -chardev socket,id=s0,path=serial.sock,server=on,wait=off,logfile='$log' -serial chardev:s0 \
         -monitor unix:monitor.sock,server=on,wait=off -daemonize -pidfile qemu.pid"
 }
@@ -91,9 +91,10 @@ cat > answers.json <<EOF
 {"domain": "home", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8", "master_where": "none",
  "lan_subnet": "10.0.2.0/24", "lan_gateway": "10.0.2.2",
  "nodes": [{"name": "kumquat", "preset": "minimal", "address": "10.0.2.15", "target": "debian"},
-           {"name": "store", "preset": "minimal", "address": "10.0.2.2", "target": "debian"}]}
+           {"name": "store", "preset": "minimal", "address": "10.0.2.4", "target": "debian"}]}
 EOF
-"${ks[@]}" init fleet/fleet.yaml --answers answers.json --no-store >init.log 2>&1; check $? "a network of two made (init)"
+"${ks[@]}" init fleet/fleet.yaml --answers answers.json --no-store >init.log 2>&1; rc=$?
+check "$rc" "a network of two made (init)"; [ "$rc" = 0 ] || { tail -3 init.log; exit 1; }
 python3 - fleet/fleet.yaml <<'EOF'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
@@ -115,9 +116,10 @@ vh_put proxy.py proxy.py
 proxy_stop
 vh "rm -f proxy.log; nohup python3 proxy.py 127.0.0.1 3142 proxy.log >/dev/null 2>&1 & echo \$! > proxy.pid"
 t0=$(date +%s)
-install with.log; check $? "installed with the cache answering ($(( $(date +%s) - t0 )) s)"
+install with.log; rc=$?
+check "$rc" "installed with the cache answering ($(( $(date +%s) - t0 )) s)"; [ "$rc" = 0 ] || { tail -5 build.log; exit 1; }
 seed=$(find fleet -name "kumquat*preseed*" -o -name "preseed.cfg" | head -1)
-grep -q 'P=http://10.0.2.2:3142; if http_proxy=$P wget' "${seed:-/dev/null}"; check $? "its preseed tries the cache (${seed:-no preseed found})"
+grep -q 'P=http://10.0.2.4:3142; if http_proxy=$P wget' "${seed:-/dev/null}"; check $? "its preseed tries the cache (${seed:-no preseed found})"
 debs=$(vh "grep -c '^GET .*\.deb$' proxy.log 2>/dev/null || echo 0")
 [ "${debs:-0}" -gt 20 ]; check $? "the install took its packages through the cache (${debs:-0} packages)"
 vh "grep -c '^DENY' proxy.log 2>/dev/null" | sed 's/^/    refused (not Debian): /'

@@ -16,7 +16,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
 
-from kiwiserver import cli, config, control as controlmod, machineagent as agent, pieces, zone  # noqa: E402
+from kiwiserver import cli, config, control as controlmod, machineagent as agent, pieces, util, zone  # noqa: E402
 
 PARTNER = {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9", "mesh": "10.10.0.0/16",
            "domain": "internal", "dns": "10.10.0.1", "share": ["cloud.sh3"], "from": []}
@@ -183,6 +183,37 @@ class TestZone(Base):
         d = os.path.join(self.tmp, "agent")
         write(os.path.join(d, "key"), key)
         return subprocess.run(["bash", "-c", 'd=%s\n%s\nsig' % (d, line)], input=text, capture_output=True, check=True).stdout.decode().strip()
+
+    def test_the_control_nodes_container_knows_a_machine_added_after_it_started(self):
+        """Its hosts file is a copy of the machine's from its start (16 Dec 2026: the Accounts page did not reach the
+        server added that evening until the node restarted)."""
+        rows = ["kiwi-zone\t1\tinternal\tgate", "A\tcloud.kumquat.internal\t-\t-\t-\t10.8.0.7", "A\tctl.internal\t192.168.2.71\thome\t-\t10.8.0.5",
+                "A\tlime.internal\t192.168.2.9\thome\t-\t10.8.0.9", "A\tnashi.internal\t-\t-\t-\t10.8.0.8",
+                "TXT\t_kiwi-master.internal\t-\t-\t-\t\"gate\""]
+        was = "172.18.0.5\tctl.internal\n127.0.0.1\tlocalhost\n192.168.2.9\tlime.internal lime\n10.8.0.3\tnashi.internal nas\n"
+        got = zone.for_hosts("\n".join(rows) + "\n", was, {"172.18.0.5"})
+        self.assertEqual(got, "172.18.0.5\tctl.internal\n127.0.0.1\tlocalhost\n192.168.2.9\tlime.internal lime\n10.8.0.3\tnas\n"
+                         + zone.HOSTS_MARK + "\n10.8.0.7\tcloud.kumquat.internal\n10.8.0.8\tnashi.internal\n")
+        self.assertEqual(zone.for_hosts("\n".join(rows) + "\n", got, {"172.18.0.5"}), got)        # the same again
+        gone = zone.for_hosts("\n".join(r for r in rows if "nashi" not in r) + "\n", got, {"172.18.0.5"})
+        self.assertNotIn("nashi", gone)                                                  # removed: its name goes
+        self.assertIn("10.8.0.7\tcloud.kumquat.internal\n", gone)
+        self.assertEqual(zone.for_hosts(rows[0] + "\n", "127.0.0.1\tlocalhost\n"), "127.0.0.1\tlocalhost\n")
+        # the control node does it once its pieces are made, in its container only
+        f = self.network()
+        c = self.control(f)
+        zone.keep(f, self.roles, self.ms, c.pieces_dir)
+        hosts = os.path.join(self.tmp, "hosts")
+        write(hosts, "127.0.0.1\tlocalhost\n")
+        self.assertIsNone(controlmod.Control.hosts_file)            # a computer's own file is never touched
+        c._know_names()
+        c.hosts_file = hosts
+        inode = os.stat(hosts).st_ino
+        c._know_names()
+        text = util.read_text(hosts)
+        self.assertTrue(text.startswith("127.0.0.1\tlocalhost\n" + zone.HOSTS_MARK + "\n"), text)
+        self.assertRegex(text, r"(?m)^10\.\S+\tgate\.")
+        self.assertEqual(os.stat(hosts).st_ino, inode)              # written in place: it is mounted there
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_it_is_offered_signed_to_its_takers_only(self):

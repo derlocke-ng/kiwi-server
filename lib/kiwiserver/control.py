@@ -4742,12 +4742,31 @@ class Control:
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
                 self._pieces_stamp = stamp
+                self._know_names()
             finally:
                 self._pieces_making.release()
         if wait:
             run(True)
         else:
             threading.Thread(target=run, args=(False,), daemon=True).start()
+
+    # the container's own hosts file; None where this is no control node's container (a computer's file is its owner's)
+    hosts_file = "/etc/hosts" if os.environ.get("KIWI_CONTROL_HOST") and os.environ.get("KIWI_PROXY") else None
+
+    def _know_names(self):
+        """This container learns the names of machines added since it started (zone.for_hosts)."""
+        from . import pieces, zone
+        data = pieces.read_zone(self.pieces_dir) if self.hosts_file else None
+        if not data:
+            return
+        try:
+            was = util.read_text(self.hosts_file)
+            text = zone.for_hosts(data.decode(), was, util.proxies())
+            if text != was:
+                with open(self.hosts_file, "w") as fh:       # in place: the file is mounted into the container
+                    fh.write(text)
+        except (OSError, ValueError, IndexError) as e:
+            util.warn("control: this container's hosts file was not brought up to date: %s" % e)
 
     def engine(self):
         """{machine: how it stands to its pieces} for the machines that keep themselves current

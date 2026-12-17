@@ -401,6 +401,7 @@ class Control:
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
         self.failures = {}                    # address -> [times] of failed logins
+        self.login_why = ""                   # why a right password did not log in (the network password for emergencies only)
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self._identity = None                 # the key the password made, while the store is open
@@ -2103,6 +2104,7 @@ class Control:
             return None
         self.store.recover_move()           # a move cut off: finished or undone before the salt is read
         identity = self._password_key(password)
+        was_locked = self.locked()
         try:
             if self.locked():
                 with self.lock:
@@ -2113,6 +2115,11 @@ class Control:
         except KiwiError:
             recent.append(now)
             self.audit(who, "login failed", address=address)
+            return None
+        if not was_locked and who == "admin" and self.password_emergency() and self.accounts_answer():
+            # (backlog 184: admins log in with their account; the password while the store is closed or the accounts are down)
+            self.audit(who, "login refused: network password is for emergencies", address=address)
+            self.login_why = "Emergency only: log in with your account."
             return None
         self._identity = identity
         self._held_closed = False
@@ -3717,6 +3724,61 @@ class Control:
         me = os.environ.get("KIWI_CONTROL_HOST") or ""
         hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
         return "https://control.%s/login/back" % hn if hn else ""
+
+    def admins(self):
+        """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
+        whether account login is on, and whether the network password is for emergencies only."""
+        if self.locked():
+            return {"state": "locked"}
+        if not self.has_accounts():
+            return {"state": "none", "emergency_only": self.password_emergency()}
+        from . import ui as uimod
+        try:
+            people = uimod.account_people(self.accounts_read("list"))
+        except KiwiError as e:
+            return {"state": "down", "why": str(e).splitlines()[-1][:80], "emergency_only": self.password_emergency()}
+        last = self.last_logins()
+        admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
+        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
+                "emergency_only": self.password_emergency(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or ""}
+
+    def last_logins(self, lines=5000):
+        """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
+        out = {}
+        for e in self.audit_tail(lines)[::-1]:
+            who = str(e.get("user") or "")
+            if e.get("what") == "login" and who.startswith("account:"):
+                t = str(e.get("time") or "")
+                try:
+                    out[who[8:]] = time.strftime("%d %b %H:%M", time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))
+                except ValueError:
+                    out[who[8:]] = t[:16]
+        return out
+
+    def accounts_answer(self):
+        """Whether an admin could log in with their account now: account login on and the accounts answering."""
+        c = self.admin_client()
+        if not c or not self.admin_back():
+            return False
+        from . import play as playmod
+        try:
+            playmod.discover(c["issuer"], self.play_ca())
+            return True
+        except Exception:           # noqa: BLE001 -- down, unreachable, refusing: the password is the way in
+            return False
+
+    def set_password_emergency(self, on, user="admin"):
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        util.write_text(os.path.join(self.dir, "password.json"), json.dumps({"emergency_only": bool(on)}) + "\n", 0o600)
+        self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
+
+    def password_emergency(self):
+        """Whether the network password logs in only while the store is closed or the accounts are down."""
+        try:
+            return bool(json.loads(util.read_text(os.path.join(self.dir, "password.json"))).get("emergency_only"))
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def login_person(self, person, address="?"):
         """A session for an admin who signed in with their account (its group checked by the accounts): the audit log

@@ -10610,8 +10610,13 @@ class Window(Adw.ApplicationWindow):
                 said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
                 if told(err, said, "not-joined", "join it first"):
                     said = ""               # no control node: the names this copy's secret store opens with
-                invites = []
+                invites, admins = [], None
                 if rows is not None:
+                    rc, out, _err = run_cli(self.cli, ["control", "admins", path, "--porcelain"], timeout=120)
+                    try:
+                        admins = json.loads(out).get("admins") if rc == 0 else None
+                    except (ValueError, AttributeError):
+                        admins = None
                     rc, out, _err = run_cli(self.cli, ["control", "invites", path, "--porcelain"], timeout=120)
                     try:
                         invites = (json.loads(out).get("invites") or []) if rc == 0 else []
@@ -10620,6 +10625,7 @@ class Window(Adw.ApplicationWindow):
 
                 def done():
                     was = getattr(self, "_controllers", None)
+                    self._admins = (path, admins)
                     self._controllers = (path, rows, said, invites)
                     if was != self._controllers and self.doc.path == path and self.area_of(self.current_scope) == "controllers":
                         self.render_area("controllers")
@@ -10929,6 +10935,8 @@ class Window(Adw.ApplicationWindow):
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
+                **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
+                   and self._admins[1] else {}),
                 "rotation_waits": sorted({n for v in self.rotation_pending().values() for n in v}) if self.doc.path else [],
                 "rotation_under_way": rotatemod.under_way_words(self.doc.dir) if self.doc.path else []}
 
@@ -11048,6 +11056,13 @@ class Window(Adw.ApplicationWindow):
             "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
             "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
+            "add-admin": lambda: self.select_scope(":accounts"),
+            "account-group": lambda: self.area_do("accounts", lambda a: a.right(rest)),
+            "password-emergency": lambda: (self.spawn(["control", "admins", path, "--emergency", rest],
+                                                      "Network password: %s…" % ("emergency only" if rest == "on" else "daily login")),
+                                           setattr(self, "_controllers_asked", False)),
+            "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
+                                                "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
             "lock": lambda: not self.locked() and self.toggle_store(),
             "doctor": lambda: self.get_application().activate_action("doctor", None),

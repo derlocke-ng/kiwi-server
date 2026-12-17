@@ -505,22 +505,27 @@ TEMPLATES = {
     "menus.html": MENUS,
     "step.html": STEP,
     "login.html": """{% extends "base.html" %}{% block main %}
-<h1>Kiwi</h1><p class="muted">The control page of your network.</p>
+<h1>Kiwi</h1><p class="muted">Control page</p>
 {% if damaged %}<div class="banner bad">This machine's network data is damaged: {{ damaged | join(", ") }}
 {{ "is" if damaged|length == 1 else "are" }} empty{{ info("Left by a power cut during a change, on older versions. No password opens it.") }}</div>
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
-<form method="post" action="/login" class="card">
-{% if locked %}<p class="warn"><strong>The secret store is closed.</strong>{{ info("Normal after a restart. Until it is open, this machine does nothing by itself.") }}</p>
-{% if auto and auto.disk %}<p class="muted">Locked by hand, or its key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}
-<label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
-{% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button>
-{% if account_login %}<a class="btn" href="/login/account">Log in with your account</a>{% endif %}</div></form>
-<details><summary>Forgot the password?</summary><p><a href="/recover">Set a new one with your recovery key</a>,
-the one you wrote down when the network was made.</p><p class="muted">Or in the Kiwi Server app on the controller the
-network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
+{% set folded = account_login and not locked %}
+{% if folded %}<div class="card"><div class="actions"><a class="btn primary" href="/login/account">Log in with account</a></div>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}</div>
+<details class="card"><summary>Network password</summary>{% endif %}
+<form method="post" action="/login"{% if not folded %} class="card"{% endif %}>
+{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
+{% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}
+{% if account_login %}<p class="muted">Account login once the store is open.</p>{% endif %}{% endif %}
+{% if folded and emergency %}<p class="muted">Emergency only: while the accounts are down.</p>{% endif %}
+<label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password"{% if not folded %} autofocus{% endif %}>
+{% if error and not folded %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
+{% if folded %}</details>{% endif %}
+<details><summary>Forgot the password?</summary><p><a href="/recover">Reset with the recovery key</a>.</p>
+<p class="muted">Or Kiwi Server on the first controller: <em>The control node</em>, new password.</p></details>{% endblock %}""",
 
     "setup.html": """{% extends "base.html" %}{% set bar = {"title": "Start a new network"} %}{% block main %}
 {% macro field(q, name, value, err, preset="") %}{% if q.type == "choice" and q.options | length == 1 %}
@@ -4116,16 +4121,18 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
-                    account_login=bool(control.admin_client() and control.admin_back()))
+                    account_login=bool(control.admin_client() and control.admin_back()), emergency=control.password_emergency())
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
         was_locked = control.locked()
+        control.login_why = ""
         token = control.login(password, address(request))    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
-            return page("login.html", locked=control.locked(), auto=control.auto_state(),
-                        error="That password did not work. After five wrong tries, wait ten minutes.")
+            return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
+                        account_login=bool(control.admin_client() and control.admin_back()),
+                        error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         if was_locked:                          # just unlocked: look at the machines right away
             control.look()
         r = RedirectResponse("/", status_code=303)
@@ -7203,7 +7210,11 @@ def make_app(control: Control):
         if not who and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         rot = control.rotation()        # the page's `rot`: names, dates and what waits, no keys
-        return {"controllers": controller_rows(who),
+        try:
+            admins = control.admins()
+        except (KiwiError, OSError) as e:
+            admins = {"state": "down", "why": str(e)[:80]}
+        return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
@@ -8017,6 +8028,7 @@ def make_app(control: Control):
             net["rotation_waits"] = sorted(set(rot["pending"]) | set(rot["seed_pending"])
                                            | {n for r in rot["rings"] for n in r["pending"]})
             net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
+            net["admins"] = control.admins()
         return net, ms, st, info
 
     def page_act(net, here="/"):
@@ -8150,6 +8162,9 @@ def make_app(control: Control):
                 else {"post": "/devices/computer-join", "fields": {"name": host}},
                 "desk-remove": {"post": "/desktops/%s/remove" % host}, "move-gone": {"href": "/hosts/%s?tab=backups#move" % host},
                 "desk-luks-new": run("rotate-luks"),
+                "add-admin": {"href": "/controllers/admins"},
+                "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
+                "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
@@ -8324,6 +8339,7 @@ def make_app(control: Control):
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
+        net["session"] = control.session(request.cookies.get(COOKIE)) or ""
         if me:
             net["viewer"] = me
             for c in net["controllers"]:
@@ -8346,6 +8362,39 @@ def make_app(control: Control):
         place = uimod.machine_place(net, m["name"])
         x = next(y for y in net["machines"] if y["name"] == m["name"])
         return place, x
+
+    @app.post("/api/controllers/password")
+    async def api_password_mode(request: Request):
+        """{emergency_only: bool}: the network password for emergencies only, or the daily login (Kiwi Server's Admins)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+            control.set_password_emergency(bool((body or {}).get("emergency_only")), who)
+        except (ValueError, KiwiError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"emergency_only": control.password_emergency()}
+
+    @app.post("/controllers/password-mode")
+    def password_mode(request: Request, emergency_only: str = Form(""), csrf: str = Form("")):
+        """The network password for emergencies only, or the daily login (Controllers, Admins)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.set_password_emergency(emergency_only == "on", u)
+        except KiwiError as e:
+            return controllers_page(request, error=str(e))
+        return RedirectResponse("/controllers", status_code=303)
+
+    @app.get("/controllers/admins")
+    def admins_add(request: Request):
+        """Add admin: the accounts that are no admin yet (ui.admins_add_place)."""
+        if not user(request):
+            return login_page()
+        a = control.admins()
+        return shared_place(request, "/controllers", uimod.admins_add_place(a.get("all") or []))
 
     @app.get("/controllers/recovery")
     def recovery_get(request: Request):

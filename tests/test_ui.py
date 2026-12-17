@@ -1337,7 +1337,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
-        self.assertIn("Add controller…</button>", body.split('<div class="boxed-list">')[0])     # in the heading
+        self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
         for title in ("SSH keys", "Service secrets", "Control page password"):
@@ -1400,6 +1400,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertIn("Saved.", case.ask(where)[1])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
+        case.c._accounts_kept = {}                              # (Controllers asked the stand-in before, which is no accounts app)
         case.c.has_jabber_join = lambda: True
         status, body = case.ask("/accounts")
         self.assertEqual(status, 200)

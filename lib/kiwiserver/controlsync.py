@@ -538,6 +538,20 @@ def controllers_api(fleet_dir, remove=None, key=None):
     return out.get("controllers") or []
 
 
+def admins_api(fleet_dir, emergency=None, key=None):
+    """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
+    the network password is set to emergencies only, or back to the daily login, first."""
+    api, _key = api_for(fleet_dir, key)
+    if emergency in ("on", "off"):
+        status, out = api.call("POST", "/api/controllers/password", {"emergency_only": emergency == "on"})
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    status, out = api.call("GET", "/api/controllers")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out.get("admins") or {"state": "none"}
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""

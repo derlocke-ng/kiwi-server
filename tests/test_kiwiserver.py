@@ -18140,8 +18140,8 @@ class TestWeb(WebBase):
         self.assertEqual(self.ask("/")[0], 303)                                   # nobody yet
         code, body = self.ask("/login", {"password": "not the password!"})
         self.assertEqual(code, 200)
-        self.assertIn("did not work", body)
-        self.assertIn("secret store is closed", body)                                    # said in plain words
+        self.assertIn("Wrong password", body)
+        self.assertIn("Secret store closed", body)
         self.assertTrue(self.c.locked())
         self.assertEqual(self.ask("/login", {"password": self.PW + " "})[0], 303)   # Origin: null, a trailing space
         self.assertFalse(self.c.locked())
@@ -18450,7 +18450,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "play_conf", lambda issuer: {"authorization_endpoint": "https://id.a.kiwi/ui/oauth2"}), \
                 mock.patch.object(playmod, "verifier_of", lambda *a: "v"), mock.patch.object(playmod, "finish", finish):
             mine, self.cookie = self.cookie, None
-            self.assertIn('href="/login/account">Log in with your account', self.ask("/login")[1])
+            self.assertIn('href="/login/account">Log in with account', self.ask("/login")[1])
             code, where = self.ask("/login/account")[:2]
             self.assertEqual(code, 303)
             self.assertTrue(where.startswith("https://id.a.kiwi/ui/oauth2?"))
@@ -19015,7 +19015,7 @@ class TestWeb(WebBase):
         key = store.keygen(self.c.store.pq())[1]                                  # of the store's kind
         self.assertEqual(self.c.join(controlsync.parse_invite(link)[1], "laptop", key, "10.9.3.2", "kiwi-server"), "laptop")
         self.assertEqual(self.c.controller_kinds(), {"laptop": "computer"})      # Kiwi Server said what it is
-        self.assertIn("<b>laptop</b><small>Kiwi Server on a computer</small>", self.ask("/controllers")[1])
+        self.assertIn("<b>laptop</b><small>Kiwi Server</small>", self.ask("/controllers")[1])
         self.ask("/controllers/remove", {"name": "laptop"})                       # forged: nothing
         self.assertIn("laptop", [n for n, _k in self.c.controllers()])
         self.assertEqual(self.ask("/controllers/remove", {"name": "laptop", "csrf": tok}), (303, "/controllers?removed=laptop"))
@@ -25535,8 +25535,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Add controller…</button>", head)
         self.assertNotIn("<h2 id=\"add\"", body)
         rows = body[body.index('<div class="card list">'):body.index("<b>Controller keys</b>")]
-        self.assertIn("<b>recovery</b><small>your recovery key, on paper</small>", rows)
-        self.assertIn("<b>control</b><small>the control node: your password</small>", rows)
+        self.assertIn("<b>recovery</b><small>Recovery key (paper)</small>", rows)
+        self.assertIn("<b>control</b><small>Control node password</small>", rows)
         self.assertNotIn('value="recovery"', rows)                         # never removed here
         rekey = '<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>'      # a row's button, not a link
         if self.c.store.pq():           # (a new store is hybrid where age makes it: the owner, 12 Dec 2026)

@@ -212,7 +212,7 @@ class TestFirstRunApi(StoreBase):
         self.assertNotIn('"logout"', said)
         self.assertEqual(st, 200, ctl)
         self.assertEqual([r["name"] for r in ctl["controllers"] if r["me"]], ["phone"])
-        self.assertEqual([(r["kind"], r["words"]) for r in ctl["controllers"] if r["me"]], [("phone", "the Kiwi app on a phone")])
+        self.assertEqual([(r["kind"], r["words"]) for r in ctl["controllers"] if r["me"]], [("phone", "Kiwi app")])
         net = out["network"]
         self.assertEqual(net["domain"], "home")
         if have("openssl"):                                                       # the CA, made with the network

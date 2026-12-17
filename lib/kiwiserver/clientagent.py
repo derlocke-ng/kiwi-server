@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 25
+VERSION = 26
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -165,6 +165,29 @@ if [ "${1:-}" = update ]; then          # the system's update now, as the order 
         --setenv=DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update -q && apt-get upgrade -y -q'
     fi
     echo "no rpm-ostree, no apt-get here" >&2; exit 2
+fi
+if [ "${1:-}" = apps ]; then            # a managed computer's apps as its profile lists them (apps.want): run by apps_job
+    exec 8>/run/kiwi-client-apps.lock; flock -n 8 || exit 0
+    [ -f "$st/apps.want" ] && err=$(mktemp) || exit 0; trap 'rm -f "$err"' EXIT
+    say() { logger -t kiwi-client-agent "$*"; }
+    apps=$(cat "$st/apps.want"); left=
+    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
+    for a in $(cat "$st/apps" 2>/dev/null); do
+        case ",$apps," in *",$a,"*) continue ;; esac
+        if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
+            grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
+        else left=yes; say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
+    done
+    [ -z "$apps" ] || flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
+    for a in $(printf '%%s' "$apps" | tr ',' ' '); do
+        flatpak info --system "$a" >/dev/null 2>&1 && continue
+        if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
+        else left=yes; say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
+    done
+    # done, unless something is left or the list changed meanwhile: then it runs again
+    [ "$(cat "$st/apps.want")" = "$apps" ] || { rm -f "$st/apps.tried"; left=yes; }
+    [ -n "$left" ] || rm -f "$st/apps.want"
+    exit 0
 fi
 if [ "${1:-}" = now ]; then             # report now, not with the next minute (the app's Refresh)
     exec systemctl start kiwi-client-agent.service
@@ -325,25 +348,12 @@ $sudo_rules"
     [ -n "$changed" ] && say "logins with the network's accounts ($idm; groups: ${login:-computers}; sudo: ${admins:-admins})"
     return 0
 }
-software() {    # PROFILE: a managed computer's software: the Flatpaks it has, and who may install
-    local p=$1 apps lock admins rules want a g
+software() {    # PROFILE: a managed computer's software: the Flatpaks it should have (apps.want), and who may install
+    local p=$1 apps lock admins rules want g
     apps=$(sed -n 's/^apps //p' "$p"); lock=$(sed -n 's/^lock_software //p' "$p"); admins=$(sed -n 's/^admin_groups //p' "$p")
-    # an app taken off the list goes, when it was this that put it here; what its people saved in it stays in their home
-    if [ -s "$st/apps" ] && command -v flatpak >/dev/null 2>&1; then
-        for a in $(cat "$st/apps"); do
-            case ",$apps," in *",$a,"*) continue ;; esac
-            if ! flatpak info --system "$a" >/dev/null 2>&1 || flatpak uninstall --system -y --noninteractive "$a" >/dev/null 2>"$err"; then
-                grep -vx "$a" "$st/apps" > "$st/apps.new"; mv -f "$st/apps.new" "$st/apps"; say "$a is off this computer (it left the list)"
-            else say "$a did not go: $(tail -n 1 "$err" | cut -c1-120)"; fi
-        done
-    fi
-    if [ -n "$apps" ] && command -v flatpak >/dev/null 2>&1; then
-        flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1
-        for a in $(printf '%%s' "$apps" | tr ',' ' '); do
-            flatpak info --system "$a" >/dev/null 2>&1 && continue
-            if flatpak install --system -y --noninteractive flathub "$a" >/dev/null 2>"$err"; then echo "$a" >> "$st/apps"; say "$a is on it now (Flathub, for everyone)"
-            else say "$a did not install: $(tail -n 1 "$err" | cut -c1-120)"; fi
-        done
+    # the apps themselves: a job of their own, after everything else (apps_job)
+    if command -v flatpak >/dev/null 2>&1; then
+        printf '%%s\n' "$apps" > "$st/apps.want.new" && mv -f "$st/apps.want.new" "$st/apps.want"; rm -f "$st/apps.tried"
     fi
     rules=/etc/polkit-1/rules.d/49-kiwi-managed.rules
     if [ "$lock" = yes ]; then
@@ -761,6 +771,12 @@ joined_over_vpn() {      # its install media's one-time way onto the VPN (kiwi-j
         nmcli connection delete kiwi-join >/dev/null 2>&1 && echo "$came" > "$st/joined" && say "its one-time way onto the VPN is gone: its own connection $con works"
     else nmcli connection up kiwi-join >/dev/null 2>&1; fi
 }
+apps_job() {    # its apps, last and apart: a download keeps neither its VPN nor its people nor a report waiting (a desktop on a
+    # slow line had no logins for as long as LibreOffice took, 17 Dec 2026). What failed is tried again after ten minutes
+    [ -f "$st/apps.want" ] && [ -z "$(find "$st/apps.tried" -mmin -10 2>/dev/null)" ] || return 0
+    : > "$st/apps.tried"
+    systemd-run --quiet --collect --unit=kiwi-client-apps "$0" apps >/dev/null 2>&1
+}
 wg_next
 exit_watch
 joined_over_vpn
@@ -786,6 +802,7 @@ if [ "$out" = 200 ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
+apps_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)

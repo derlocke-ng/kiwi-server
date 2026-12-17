@@ -13,6 +13,8 @@
 - **A VPN group's Internet is the Internet alone** (kiwi-modules 0.191.0). A group that may reach nothing here still got to the master's own
   containers at their addresses, Portainer's page among them, and without an exit to the LAN of a master at home or a hosting
   provider's internal services. Groups that reach everything, with the admin services, keep both. No restart: the rules load by themselves.
+- **A managed desktop's apps no longer hold up its first start.** It downloaded Firefox and LibreOffice before it had its VPN connection, so on
+  a slow line nobody could log in for that long. Apps now install last, in a job of their own, and one that failed is tried again by itself.
 - **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
   Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
   The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.

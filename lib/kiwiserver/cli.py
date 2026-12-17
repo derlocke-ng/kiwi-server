@@ -3903,11 +3903,23 @@ def literal_module_secrets(fleet, ms):
     return out
 
 
-def secrets_keep(path, st):
+def secrets_keep(path, st, here=False):
     """Every module password written in the fleet file, into the secret store (its pins,
     hostname/module/key, which the renderer reads before it generates one) and out of the file:
-    the same value on every machine, and no password left in the file. Only with the store open."""
+    the same value on every machine, and no password left in the file. Only with the store open.
+    With a control node it is done there (POST /api/secrets/keep), the copy here follows; `here`: on the node itself.
+    Returns what moved: ["MACHINE: module.key" | "every machine: notify.channel.key"]."""
     from . import form as formmod
+    fleet_dir = os.path.dirname(os.path.abspath(path))
+    if not here and to_control_node(fleet_dir):
+        from . import controlsync
+
+        def said(moved):
+            for m in moved:
+                util.say("%s is in the secret store on the control node now, out of its fleet data" % m, "kept-in-store")
+            if not moved:
+                util.say("no module password is written for a machine there: nothing to move")
+        return controlsync.on_node(fleet_dir, os.path.basename(path), lambda: controlsync.secrets_keep_api(fleet_dir), said)
     if not st.is_open():
         raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
             "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
@@ -3922,7 +3934,7 @@ def secrets_keep(path, st):
     notes = literal_notify_secrets(fleet)
     if not mine and not notes:
         util.say("no module password is written for a machine in %s: nothing to move" % os.path.basename(path))
-        return
+        return []
     pins_path = fleet.resolve_path("secrets/pins.json")
     pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
     text = util.read_text(os.path.realpath(path))
@@ -3944,6 +3956,8 @@ def secrets_keep(path, st):
                  % (channel, key), "kept-in-store")
     util.say("the same passwords as before: kiwi-server secrets show %s MACHINE SETTING prints one; an apply changes "
              "nothing on the machines" % os.path.basename(path))
+    return ["%s: %s.%s" % (h.name, m, key) for h, m, key, _v, _w in mine] + \
+        ["every machine: notify.%s.%s" % (channel, key) for channel, key, _v in notes]
 
 
 def secrets_forget(path, st, host, setting):

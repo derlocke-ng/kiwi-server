@@ -5866,6 +5866,19 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
         return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"])}, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/secrets/keep")
+    async def api_secrets_keep(request: Request):
+        """{} -> {moved: ["MACHINE: module.key", …]}: the module passwords written in the network's data into its secret
+        store and out of the data (`secrets keep` with a control node), audited under the controller."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            moved = await run_in_threadpool(control.secrets_keep, who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return {"moved": moved}
+
     @app.post("/api/settings")
     async def api_settings_do(request: Request):
         """{host, values: {field: value}, clear: [secret fields], apply} -> {saved, job}, or 400 with

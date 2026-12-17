@@ -272,6 +272,38 @@ class TestSecretsForgetOnTheNode(NodeBase):
         self.assertEqual(self.steps, [])
 
 
+class TestSecretsKeepOnTheNode(NodeBase):
+    """`secrets keep NETWORK` with a control node: done there (POST /api/secrets/keep), the copy here follows."""
+
+    def test_done_there(self):
+        copy = self.network("copy")
+        before = util.read_text(copy)
+
+        def keep(d, key=None):
+            self.steps.append("keep")
+            return ["gate: vpn-server.wg_password"]
+        with mock.patch.object(controlsync, "secrets_keep_api", keep):
+            rc, out, err = self.run_cli("secrets", "keep", copy)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.steps, ["push", "keep", "pull"])
+        self.assertIn("gate: vpn-server.wg_password is in the secret store on the control node now", out + err)
+        self.assertEqual(util.read_text(copy), before)
+
+    def test_the_api_call(self):
+        calls = []
+
+        class Api:
+            def call(self, method, path, body=None, timeout=None):
+                calls.append((method, path, body))
+                return (200, {"moved": ["papaya: cloud.admin_password"]}) if len(calls) == 1 else (404, {"detail": "Not Found"})
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Api(), "k")):
+            self.assertEqual(controlsync.secrets_keep_api(self.tmp), ["papaya: cloud.admin_password"])
+            with self.assertRaises(KiwiError) as e:
+                controlsync.secrets_keep_api(self.tmp)
+        self.assertIn("older than this kiwi-server", str(e.exception))
+        self.assertEqual(calls[0], ("POST", "/api/secrets/keep", {}))
+
+
 class TestDesktopSet(NodeBase):
     """`desktop set NETWORK NAME KEY=VALUE…`: a desktop's settings and how it is installed, as its Settings on the control
     page; with a control node saved there (PUT /api/desktops/NAME/settings and /install, through the bodies Kiwi Server

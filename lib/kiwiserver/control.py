@@ -3637,6 +3637,19 @@ class Control:
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
                 "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False]}
 
+    def secrets_keep(self, user="admin"):
+        """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data
+        (POST /api/secrets/keep; a computer's `secrets keep` with a control node). What moved."""
+        from . import cli
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        with self.lock:
+            moved = cli.secrets_keep(self.fleet_path, self.store, here=True)
+            self.save_fleet()
+        if moved:
+            self.audit(user, "secrets kept in the store", name=", ".join(moved)[:300])
+        return moved
+
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
         it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed."""

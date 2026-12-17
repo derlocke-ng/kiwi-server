@@ -20048,6 +20048,10 @@ if args[0] == "enroll":
             self.assertFalse(os.path.exists(kept[0][0]))
             self.assertIn('"name": "1 made, 1 there already"', open(os.path.join(self.c.dir, "audit.jsonl")).read().replace('":"', '": "'))
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "import", "csv": "x" * 200001})[0], 400)
+            # `secrets keep` from a computer: done here, under the controller (engine step 4)
+            with mock.patch.object(self.c, "secrets_keep", lambda who: ["gate: vpn-server.wg_password (%s)" % who]):
+                self.assertEqual(api("POST", "/api/secrets/keep", "tok", {}), (200, {"moved": ["gate: vpn-server.wg_password (phone)"]}))
+            self.assertEqual(api("POST", "/api/secrets/keep", None, {})[0], 401)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "rm"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "invite", "uses": "many"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", ["invite"])[0], 400)

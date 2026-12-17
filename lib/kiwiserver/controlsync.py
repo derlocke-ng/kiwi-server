@@ -663,6 +663,18 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
     return {"saved": saved, "done": len(bodies), "error": "", "wrong": {}, "host": ""}
 
 
+def secrets_keep_api(fleet_dir, key=None):
+    """`secrets keep` on the control node (POST /api/secrets/keep): the module passwords written in its fleet data into
+    its secret store. What moved there: ["MACHINE: module.key", …]."""
+    api, _key = api_for(fleet_dir, key, timeout=120)
+    status, out = api.call("POST", "/api/secrets/keep", {})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return [str(x) for x in (out or {}).get("moved") or []]
+
+
 def parse_invite(link):
     """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
     link = (link or "").strip()

@@ -45,8 +45,9 @@ class ExportBase(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write(text.replace("@PY@", sys.executable))
             os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-        # (Nextcloud and Immich run on lychee and do not know dora: their own data is TestCloud's and TestImmich's)
-        self.parts = {"running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-immich-db"], "cloud": {}, "paperless": {}, "immich": {}, "git": {},
+        # (Nextcloud and Immich on lychee and Paperless on quince run and do not know dora: their own data is TestCloud's,
+        # TestImmich's and TestPaperless's)
+        self.parts = {"running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-immich-db", "kn-paperless"], "cloud": {}, "paperless": {}, "immich": {}, "git": {},
                       "xmpp": {}}
         self.people = [{"name": ["dora"], "displayname": ["Dora"], "mail": ["dora@id.lychee.kiwi"],
                         "memberof": ["admins@id.lychee.kiwi", "idm_all_persons@id.lychee.kiwi", "admins@id.lychee.kiwi"]},
@@ -139,8 +140,9 @@ class TestCollect(ExportBase):
         said = []
         got = self.collect(said=said)
         rows = {p["key"]: p for p in got["parts"]}
-        self.assertEqual(list(rows), ["accounts@lychee", "signup@lychee", "cloud@lychee", "immich@lychee", "audit@kiwi2"])
-        for k in ("cloud@lychee", "immich@lychee"):
+        self.assertEqual(list(rows), ["accounts@lychee", "signup@lychee", "cloud@lychee", "immich@lychee", "paperless@quince",
+                                      "audit@kiwi2"])
+        for k in ("cloud@lychee", "immich@lychee", "paperless@quince"):
             self.assertEqual((rows[k]["found"], rows[k]["error"]), (False, ""), k)          # asked: not there
             rows.pop(k)
         self.assertTrue(all(p["found"] and not p["error"] and not p["left"] for p in rows.values()))
@@ -159,9 +161,8 @@ class TestCollect(ExportBase):
                          [("admin", "accounts: create", "dora"), ("admin", "accounts: member", "admins dora on"),
                           ("account:dora", "login", None)])
         self.assertFalse([x for x in lines if "prev" in x or "mac" in x])          # the chain is the log's, not theirs
-        self.assertEqual(got["later"], [{"part": "xmpp", "label": "XMPP (ejabberd)", "machine": "lychee"},
-                                        {"part": "paperless", "label": "Documents (Paperless)", "machine": "quince"}])
-        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 4)                  # one look per part
+        self.assertEqual(got["later"], [{"part": "xmpp", "label": "XMPP (ejabberd)", "machine": "lychee"}])
+        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 4 + ["core@quince"])   # one look per part
         self.assertIn("Accounts (Kanidm) on lychee: their account, 2 groups", said)
         self.assertIn("Sign-up page on lychee: 1 request", said)
         self.assertIn("Audit log of the control node on kiwi2: 3 lines", said)
@@ -177,7 +178,7 @@ class TestCollect(ExportBase):
         got = self.collect(name="zora")
         self.assertEqual([(p["key"], p["found"], p["files"], p["error"]) for p in got["parts"]],
                          [("accounts@lychee", False, [], ""), ("signup@lychee", False, [], ""), ("cloud@lychee", False, [], ""),
-                          ("immich@lychee", False, [], ""), ("audit@kiwi2", False, [], "")])
+                          ("immich@lychee", False, [], ""), ("paperless@quince", False, [], ""), ("audit@kiwi2", False, [], "")])
         with mock.patch.object(exportmod, "pyzipper_module", lambda: None):
             out = os.path.join(self.tmp, "zora.zip")
             ms, acc = self.machines()
@@ -234,8 +235,9 @@ class TestCollect(ExportBase):
         for _t, script in self.scripts:
             script = script.replace(self.rt, "podman")
             self.assertNotIn("mktemp", script)
-            # no output into a file (SQL's "<>" is a comparison, not a redirect)
-            self.assertNotIn(">", re.sub(r"[12]?>(/dev/null|&[12])", "", script.replace("<>", "")))
+            # no output into a file (SQL's "<>" is a comparison, and so is a ">" in quoted code handed to an app)
+            shell = re.sub(r"'[^']*'", "", script.replace("<>", ""))
+            self.assertNotIn(">", re.sub(r"[12]?>(/dev/null|&[12])", "", shell))
             self.assertNotIn("/tmp", script)
 
     def test_the_readme_says_what_is_in_it_what_is_not_and_how_to_open_it(self):
@@ -249,7 +251,7 @@ class TestCollect(ExportBase):
         self.assertIn("- Sign-up page on lychee: not taken: Sign-up page does not run there.\n", text)
         self.assertIn("- Passwords and passkeys: the accounts app keeps them so that nobody can read them", text)
         self.assertIn("- XMPP (ejabberd) on lychee: this export does not take them yet.\n", text)
-        self.assertIn("- Documents (Paperless) on quince: this export does not take them yet.\n", text)
+        self.assertIn("- Documents (Paperless) on quince: not taken: Paperless does not run there.\n", text)
         self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
         self.assertIn("The tools built into Windows and macOS cannot.", text)
         self.assertLess(len(text.splitlines()), 20)
@@ -301,7 +303,8 @@ class TestArchive(ExportBase):
         with mock.patch.dict(os.environ, {"TMPDIR": scratch}), mock.patch.object(tempfile, "tempdir", None):
             done = self.export(out, pw)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee", "audit@kiwi2"],
-                                "empty": ["cloud@lychee", "immich@lychee"], "failed": [], "left": [], "file": out})     # not there
+                                "empty": ["cloud@lychee", "immich@lychee", "paperless@quince"], "failed": [], "left": [],
+                                "file": out})     # not there
         self.assertEqual(os.listdir(outdir), ["dora.zip"])                     # the zip alone: no half-written one beside it
         self.assertEqual(os.listdir(scratch), [])                              # nothing in the temporary folder
         self.assertEqual(self.machine_files(), machine)                        # nothing on the machine
@@ -355,7 +358,7 @@ class TestArchive(ExportBase):
         out, pw = os.path.join(self.tmp, "dora.zip"), exportmod.password()
         done = self.export(out, pw, only=["accounts@lychee", "signup@lychee"])
         self.assertEqual((done["exported"], done["failed"], done["left"]),
-                         (["accounts@lychee"], ["signup@lychee"], ["cloud@lychee", "immich@lychee", "audit@kiwi2"]))
+                         (["accounts@lychee"], ["signup@lychee"], ["cloud@lychee", "immich@lychee", "paperless@quince", "audit@kiwi2"]))
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertEqual(z.namelist(), ["kiwi-export-2026-12-14/README.txt", "kiwi-export-2026-12-14/accounts/account.json",
@@ -563,3 +566,64 @@ class TestImmich(ExportBase):
         for uid in ("dora", "'; drop table asset; --", ""):
             with self.assertRaises(KiwiError):
                 exportmod.immich_files_script(ms[0], uid)
+
+
+class TestPaperless(ExportBase):
+    """Paperless's part: the user without their password, each document's record, and the documents as one tar written
+    straight into its entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.found, self.said, self.down, self.asked = {"id": 3, "theirs": True, "documents": 2}, "KIWI-USER %s\nKIWI-SIZE 2 4096\n", False, []
+
+    def run_paperless(self, tgt, script, data=None, timeout=None):
+        self.asked.append(script)
+        if self.down:
+            return b"KIWI-DOWN\n"
+        if "KIWI_NAME" in script:
+            return ("KIWI %s\n" % json.dumps(self.found)).encode()
+        return (self.said % json.dumps({"username": "dora", "email": "dora@id.lychee.kiwi", "first_name": WORDS})).encode()
+
+    def part(self, room=10 << 30):
+        ms, _acc = self.machines()
+        return exportmod.paperless_part(ms[1], "dora", self.run_paperless, lambda h, o=None: "core@" + h.name, None, room)
+
+    def test_its_records_and_its_documents(self):
+        got = self.part()
+        self.assertEqual([f for f, _d in got["files"]], ["user.json", "documents.jsonl", "documents.tar"])
+        self.assertEqual(got["what"], "their details, 2 documents (4.0 KB)")
+        files = dict(got["files"])
+        self.assertEqual(json.loads(files["user.json"])["first_name"], WORDS)
+        self.assertNotIn("password", exportmod.PAPERLESS_USER)                  # never their password's hash
+        self.assertIn("-e KIWI_UID=3", self.asked[1])                          # the id as a variable, never in the code
+        streamed = []
+        with mock.patch.object(exportmod.remote, "run_into", lambda tgt, script, fh: streamed.append(script) or fh.write(b"x")):
+            files["documents.jsonl"](io.BytesIO())
+            files["documents.tar"](io.BytesIO())
+        self.assertIn("django.setup()", streamed[0])                           # no manage.py shell: its banner would land in it
+        self.assertIn('exit 1; }', streamed[0].splitlines()[4])                 # not running: the stream fails
+        self.assertIn("paths=$(", streamed[1])
+        self.assertIn(") || exit 1\n", streamed[1])
+        self.assertIn("tar -cf - --ignore-failed-read --verbatim-files-from -T -", streamed[1])
+
+    def test_none_several_no_room_not_running_and_strange_ids(self):
+        self.found = {}
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
+        self.found = {"several": 2}
+        with self.assertRaisesRegex(KiwiError, "2 Paperless users fit dora"):
+            self.part()
+        self.found = {"id": 3}
+        with self.assertRaisesRegex(KiwiError, "not enough room for their documents where the export goes"):
+            self.part(room=1 << 20)
+        self.said = "KIWI-USER %s\nKIWI-SIZE 0 0\n"
+        self.assertEqual([f for f, _d in self.part(room=1 << 20)["files"]], ["user.json"])       # none: only their details
+        self.said = "something else %s\n"
+        with self.assertRaisesRegex(KiwiError, "Paperless did not say what it keeps"):
+            self.part()
+        self.down = True
+        with self.assertRaisesRegex(KiwiError, "Paperless does not run there"):
+            self.part()
+        ms, _acc = self.machines()
+        for uid in ("3; rm -rf /", "", "x"):
+            with self.assertRaises(KiwiError):
+                exportmod.paperless_files_script(ms[1], uid)

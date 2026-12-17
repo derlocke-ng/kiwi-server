@@ -220,7 +220,7 @@ settings:
     group: Advanced
     label: Link DNS image
     help: "Python for the small DNS of a linked network seen under another domain or VPN subnet (fed-dns.py): only with such a linked network."
-    default: docker.io/library/python:3.13-alpine
+    default: docker.io/library/python:3.15-alpine
   - key: image
     group: Advanced
     help: "weejewel/wg-easy is the last line that takes WG_POST_UP and PASSWORD; ghcr.io/wg-easy/wg-easy:15 needs the INIT_* setup instead."

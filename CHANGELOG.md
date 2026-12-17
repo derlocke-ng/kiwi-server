@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
+  its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
+  Fedora's public image while you download. What you get is the same file, byte for byte.
+- A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
+
+## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
+
 - **A machine at another site: its setup step says what to do there.** At its first start the disk asks for a password, and the step shows it;
   the page said there was none. It no longer asks for an IP address that nobody at the other site has.
 - **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
@@ -24,10 +31,6 @@
   next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
 - A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.
 - **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
-- **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
-  its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from
-  Fedora's public image while you download. What you get is the same file, byte for byte.
-- A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

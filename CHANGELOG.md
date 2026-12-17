@@ -8,6 +8,8 @@
 - A desktop's enrolment code made by hand no longer ends the one on its install media. Whichever is used first ends both.
 - **Open ports, in a machine's settings**: for a service of your own on it, such as Home Assistant on a board you adopted. Its firewall keeps
   everything closed that is not one of its apps, and until now only switching the firewall off and on opened more. uCore's firewalld too.
+- **The network map's lines are whole again**: the one along the top of each site was missing on wide screens, so a machine's line ended in the
+  air. Captions stay inside their boxes, and no line runs through a site's name any more. Kiwi Server's map says the same words.
 
 ## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
 

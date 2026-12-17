@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A machine at another site: its setup step says what to do there.** At its first start the disk asks for a password, and the step shows it;
+  the page said there was none. It no longer asks for an IP address that nobody at the other site has.
+- **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
+  to log in. A removed machine's keys go with it now.
+
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 
 - **A new managed desktop starts with Firefox and LibreOffice.** The image brings a file manager and a store that its people may not use, but no

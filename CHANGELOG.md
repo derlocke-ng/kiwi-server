@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.392.0 — CSV import, installs through the cache
+
+- **Import CSV** under Accounts ⋮, on the control page and in Kiwi Server, and as `kiwi-server accounts NETWORK import FILE`: columns name, display name, groups; each new person's reset link shown once; one wrong line imports nothing. A CSV from Active Directory: PowerShell recipe in the docs.
+- **Debian installs** at a site with the package cache take their packages through it while it answers, else straight from the mirror.
+- **Machine agent 30:** new role rules load into the running fapolicyd, without a restart.
+- Shorter texts in the CLI help and the docs, kept so by CI.
+
 ## 2.391.0 — desktop roles
 
 - **Desktop roles** on a managed desktop: people (the login groups) have no terminal and run no programs or scripts of their own, **Tech** (a new switch on each account) gets a terminal, their scripts and KVM, admins everything. The machine agent (29) sets it with fapolicyd by group and polkit; the phoenix image brings fapolicyd. No sudo for anyone but admins, as before.

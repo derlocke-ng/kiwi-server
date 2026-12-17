@@ -127,8 +127,19 @@ class TestLinkApi(StoreBase):
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         self.c.save_fleet()
+        was, kept = self.c._client_keys()["annas-laptop"], self.c._client_keys()["desk2"]
+        from kiwiserver import clientagent
+        clientagent.keep(self.c.reports_dir, "annas-laptop", b"agent 26\n")
         st, out, _h = self.call("DELETE", "/api/desktops/Annas-Laptop")
         self.assertEqual(st, 200, out)
+        self.assertFalse(os.path.exists(clientagent.report_path(self.c.reports_dir, "annas-laptop")))
+        # her next one, under the same name: the lost one's key reads nothing of it (17 Dec 2026)
+        before = util.read_text(path)
+        util.write_text(path, fleettext.put(before, ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
+        now = self.c._client_keys()
+        self.assertNotEqual(now["annas-laptop"], was)
+        self.assertEqual(now["desk2"], kept)
+        util.write_text(path, before, 0o600)
         self.assertEqual(out["removed"], "annas-laptop")
         self.assertEqual([d["name"] for d in out["desktops"]], ["desk2"])               # as GET /api/desktops lists them
         self.assertEqual(out["desktops"], self.call("GET", "/api/desktops")[1]["clients"])

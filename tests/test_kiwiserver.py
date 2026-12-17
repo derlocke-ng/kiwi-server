@@ -24287,6 +24287,13 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("NAME=pentest-1\n", script)
         self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)               # once
         self.assertEqual(self.ask("/api/client/join/" + "x" * 32)[0], 410)
+        # a code made by hand leaves the one on its stick good, and the first one used ends both (17 Dec 2026)
+        codes = lambda **kw: re.search(r"/api/client/join/([A-Za-z0-9_-]+)", self.c.client_invite("pentest-1", **kw)).group(1)    # noqa: E731
+        held = lambda c: self.ask("/api/client/code/" + clientagent.code_id(c))[0]      # noqa: E731
+        stick, first, second = codes(media=True), codes(), codes()
+        self.assertEqual([held(c) for c in (stick, first, second)], [200, 404, 200])
+        self.assertEqual(self.ask("/api/client/join/" + second)[0], 200)
+        self.assertEqual((held(stick), self.ask("/api/client/join/" + stick)[0]), (404, 410))
         # a newer agent, asked with the client's key: the installer without the key, signed
         req = urllib.request.Request(self.url + "/api/client/agent", headers={
             "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),

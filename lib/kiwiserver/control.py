@@ -30,7 +30,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, iso as isomod, selfupdate, store as storemod, util
+from . import VERSION, iso as isomod, selfupdate, store as storemod, thin, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -2779,7 +2779,9 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
-            isomod.room_for(self.media_dir(), hosts[0])
+            row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == hosts[0]), {})
+            small = row.get("target") in ("coreos", "ucore", "coreos-ram")          # (thin.py)
+            isomod.room_for(self.media_dir(), hosts[0], isomod.THIN_ROOM if small else isomod.MEDIA_ROOM)
         cmd, takes_hosts = ACTIONS[action]
         argv = list(self.kiwi) + [cmd, self.fleet_path]
         if takes_hosts:
@@ -2998,7 +3000,7 @@ class Control:
         if meta["action"] == "setup" and rc == 0:       # set up: its install media have done their work
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h["name"] in meta["hosts"]), None)
             if row and row.get("phase") == "applied" and self.media(row["name"]):
-                os.remove(self.media(row["name"])[0])
+                self._drop_media(row["name"])
         if meta["action"] in ("build", "desk-build") and rc == 0:       # made: its SHA-256 now, so no download waits for it
             made = self.media(meta["hosts"][0]) if meta["hosts"] else None
             if made:
@@ -3746,14 +3748,20 @@ class Control:
         return self.start("service", [machine], user="play:" + person, at=action, module=container)
 
     def media(self, name):
-        """The install media of a machine, when they are made: (path, size); an ISO, or a board's image."""
+        """The install media of a machine, when they are made: (path, size); an ISO, or a board's image. The path may be
+        a thin one (thin.py): read it through thin.open_media, name it thin.name_of."""
         if not HOST.match(name or ""):
             return None
         for ext in (".iso", ".img", ".img.xz"):
-            path = os.path.join(self.media_dir(), name, name + ext)
-            if os.path.isfile(path):
-                return path, os.path.getsize(path)
+            path = thin.find(os.path.join(self.media_dir(), name, name + ext))
+            if path:
+                return path, thin.size(path)
         return None
+
+    def _drop_media(self, name):
+        """Its install media away, if there are any, however they lie here."""
+        for ext in (".iso", ".img", ".img.xz"):
+            thin.drop(os.path.join(self.media_dir(), name, name + ext))
 
     # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
     MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
@@ -3773,6 +3781,9 @@ class Control:
     def media_sum(self, path):
         """The file's SHA-256 (hex): taken once and kept in memory for as long as its size and time stay the same
         (install media are made anew, never changed in place)."""
+        kept = thin.sha256(path)
+        if kept:
+            return kept
         st = os.stat(path)
         have = self._sums.get(path)
         if have and have[:2] == (st.st_size, st.st_mtime_ns):
@@ -3794,10 +3805,11 @@ class Control:
         if m is None or busy:
             return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
         path, size = m
-        kind = next(k for end, k in self.MEDIA_KINDS if path.endswith(end))
+        file = thin.name_of(path)
+        kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
         have = self._sums.get(path)
         try:
-            if sha:
+            if sha or thin.sha256(path):
                 digest = self.media_sum(path)
             elif have:
                 st = os.stat(path)
@@ -3806,7 +3818,7 @@ class Control:
                 digest = None
         except OSError:                 # dropped this moment
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
-        return {"state": "ready", "size": size, "kind": kind, "file": os.path.basename(path), "sha256": digest}
+        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest}
 
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
@@ -3814,10 +3826,8 @@ class Control:
         code that works once within 14 days."""
         if name not in self._client_keys():
             raise KiwiError("no desktop called %s" % name)
-        old = self.media(name)
-        if old:
-            os.remove(old[0])
-        command = self.client_invite(name, user, hours=14 * 24)
+        self._drop_media(name)
+        command = self.client_invite(name, user, hours=14 * 24, media=True)
         return self.start("desk-build", [name], user=user, secret=command)
 
     def set_desk_install(self, name, user="admin", **changes):
@@ -3971,9 +3981,8 @@ class Control:
         return clientagent.disk_password(fleet, name)
 
     def drop_media(self, name, user="admin"):
-        m = self.media(name)
-        if m:
-            os.remove(m[0])
+        if self.media(name):
+            self._drop_media(name)
             self.audit(user, "install media removed", hosts=[name])
             self.fleet_info(fresh=True)
 
@@ -5243,10 +5252,11 @@ class Control:
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")
 
-    def client_invite(self, name, user="admin", hours=None, both=False):
+    def client_invite(self, name, user="admin", hours=None, both=False, media=False):
         """The command a person runs on the computer, once, within a day (`hours`: up to two weeks,
         for install media that lies around a while): it fetches the agent with its key from this
-        page, checked against the network's CA, which the command carries."""
+        page, checked against the network's CA, which the command carries. `media`: the code goes onto install media. A
+        desktop has one code of each kind: one made by hand leaves the one on its stick good, until either is used."""
         import base64
         from . import clientagent, config, machineagent
         if name not in self._client_keys():
@@ -5265,10 +5275,10 @@ class Control:
             except (OSError, ValueError):
                 held = {}
             now = int(self.clock())
-            held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("name") != name}
+            held = {k: v for k, v in held.items() if v.get("until", 0) > now and (v.get("name"), bool(v.get("media"))) != (name, media)}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
             held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
-                "name": name, "until": now + hours * 3600, "id": clientagent.code_id(code),
+                "name": name, "until": now + hours * 3600, **({"media": True} if media else {}), "id": clientagent.code_id(code),
                 "mac": clientagent.code_mac(code, util.read_bytes(ca))}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         self.audit(user, "made the enrolment code of the desktop %s (one use, %d hours)" % (name, hours))
@@ -5314,6 +5324,8 @@ class Control:
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
+            if got:         # it is in now: a second code of it, on a stick say, would only let somebody else in
+                held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         if not got or got.get("until", 0) < self.clock():
             return None
@@ -5322,12 +5334,11 @@ class Control:
         if name not in clientagent.names(fleet):
             return None
         self.audit("control", "the desktop %s fetched Kiwi Agent" % name)
-        # whatever install media it has here carry this code or an older one: nobody can use them again, and they fill the
+        # whatever install media it has here carry a code that is used up with this: nobody can use them again, and they fill the
         # control node's memory (1.2 GB of a machine's 2, 17 Dec 2026)
-        spent = self.media(name)
-        if spent:
+        if self.media(name):
             try:
-                os.remove(spent[0])
+                self._drop_media(name)
                 self.audit("control", "the install media of the desktop %s removed: their code is used up" % name)
             except OSError:
                 pass

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import util
+from . import thin, util
 from .util import KiwiError
 
 BASE = "https://www.servercontrolpanel.de"
@@ -206,8 +206,8 @@ class Netcup:
 
     def upload_iso(self, key, path):
         d = self.api("POST", "/users/%s/isos/%s" % (self.user_id(), urllib.parse.quote(key)), query={"multipart": "false"})
-        size = os.path.getsize(path)
-        with open(path, "rb") as f:
+        size = thin.size(path)
+        with thin.open_media(path) as f:
             status, payload = self._http("PUT", d["presignedUrl"], f,
                                          {"Content-Length": str(size), "Content-Type": "application/octet-stream"})
         if status >= 300:
@@ -306,7 +306,7 @@ def boot_live(client, server, iso_path, key, say):
     replaces the one attached before, which then leaves netcup's store; the disk is not used."""
     sid = server["id"]
     old = client.attached_iso(sid)
-    say("uploading %s (%d MB)" % (os.path.basename(iso_path), os.path.getsize(iso_path) >> 20))
+    say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
     client.upload_iso(key, iso_path)
     if client.state(sid) != "SHUTOFF":
         say("powering off")
@@ -326,7 +326,7 @@ def install(client, server, iso_path, key, say):
     the disk first in the boot order again, the ISO out of netcup's store, power on."""
     sid = server["id"]
     order = (server.get("serverLiveInfo") or {}).get("bootorder") or ["HDD", "CDROM", "NETWORK"]
-    say("uploading %s (%d MB)" % (os.path.basename(iso_path), os.path.getsize(iso_path) >> 20))
+    say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
     client.upload_iso(key, iso_path)
     if client.state(sid) != "SHUTOFF":
         say("powering off")

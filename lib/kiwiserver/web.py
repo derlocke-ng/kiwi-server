@@ -30,7 +30,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import facts, store as storemod, titles as titlesmod, windows as windowsmod
+from . import facts, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -4581,8 +4581,10 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/hosts/" + name, status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        kind = "application/x-iso9660-image" if m[0].endswith(".iso") else "application/octet-stream"     # or a board's image
+        kind = "application/x-iso9660-image" if thin.name_of(m[0]).endswith(".iso") else "application/octet-stream"     # or a board's image
         # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
+        if m[0].endswith(thin.END):
+            return media_send(request, m[0], thin.sha256(m[0]), kind)[0]
         return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
 
     @app.post("/hosts/{name}/media/{what}")
@@ -4904,29 +4906,34 @@ def make_app(control: Control):
             why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
             return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
                                 headers={"Cache-Control": "no-store"})
-        path = os.path.join(control.media_dir(), name, state["file"])
+        path = thin.find(os.path.join(control.media_dir(), name, state["file"])) or ""
+        answer, part = media_send(request, path, state["sha256"], MEDIA_TYPES[state["kind"]])
+        if answer.status_code in (200, 206) and request.method != "HEAD":
+            control.audit(who, "install media fetched", hosts=[name], address=address(request), **({"range": part} if part else {}))
+        return answer
+
+    def media_send(request, path, sha, kind):
+        """(the answer with install media, whole or the range asked for; the range as it was asked, or ""). Read through
+        thin.open_media: a thin file gives the whole image."""
         try:
-            fh = open(path, "rb")           # held open: removed meanwhile, it is still sent whole
-        except OSError:
-            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404)
-        size = os.fstat(fh.fileno()).st_size
-        span = media_range(request, size, state["sha256"])
-        headers = {"Cache-Control": "no-store", "X-Content-SHA256": state["sha256"], "ETag": '"%s"' % state["sha256"],
-                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % state["file"]}
+            fh = thin.open_media(path)      # held open: removed meanwhile, it is still sent whole
+        except (OSError, KiwiError):
+            return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404), ""
+        size = thin.size(path) if path.endswith(thin.END) else os.fstat(fh.fileno()).st_size
+        span = media_range(request, size, sha)
+        headers = {"Cache-Control": "no-store", "X-Content-SHA256": sha, "ETag": '"%s"' % sha,
+                   "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % thin.name_of(path)}
         if span is None:
             fh.close()
-            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size}))
+            return Response(status_code=416, headers=dict(headers, **{"Content-Range": "bytes */%d" % size})), ""
         start, end = span
         headers["Content-Length"] = str(end - start)
         if (start, end) != (0, size):
             headers["Content-Range"] = "bytes %d-%d/%d" % (start, end - 1, size)
         if request.method == "HEAD":
             fh.close()
-            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers,
-                            media_type=MEDIA_TYPES[state["kind"]])
+            return Response(status_code=200 if (start, end) == (0, size) else 206, headers=headers, media_type=kind), ""
         said = request.headers.get("range")
-        control.audit(who, "install media fetched", hosts=[name], address=address(request),
-                      **({"range": said[:60]} if said and (start, end) != (0, size) else {}))
 
         def chunks():
             with fh:
@@ -4939,8 +4946,8 @@ def make_app(control: Control):
                     left -= len(data)
                     yield data
         from fastapi.responses import StreamingResponse
-        return StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206,
-                                 media_type=MEDIA_TYPES[state["kind"]], headers=headers)
+        return (StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206, media_type=kind, headers=headers),
+                said[:60] if said and (start, end) != (0, size) else "")
 
     def media_range(request, size, sha):
         """(start, end) of the file to send: all of it, or the one byte range asked for (`Range: bytes=A-B`, `A-`,

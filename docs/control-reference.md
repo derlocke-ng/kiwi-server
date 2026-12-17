@@ -320,8 +320,10 @@ home network it is not needed: its own default gateway is taken.
 
 Install media hold the machine's secrets, so they are made in memory and never on the
 control node's disk: they are gone after it restarts and after the machine is set up, and
-"Make the install media again" brings them back. Two fit at a time with the control
-node's default memory (`ram_mb: 2048`).
+"Make the install media again" brings them back. Media of Fedora CoreOS and uCore take
+next to no memory: only what is the machine's own is kept there, about 200 KB, and the rest is read
+from Fedora's public image on the disk while you download. Debian's and a desktop's are whole files of
+about 1 GB each. Two of those fit at a time with the control node's default memory (`ram_mb: 2048`).
 
 ### Logins
 

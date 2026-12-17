@@ -24,6 +24,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -3587,7 +3588,8 @@ class AccountsDialog(Area):
             "account-new": lambda _r, typed: self.create(typed.get("name", "")), "account-link": self.reset_link,
             "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
-            "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub}
+            "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
+            "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
         head = Adw.HeaderBar()
@@ -3609,7 +3611,7 @@ class AccountsDialog(Area):
     def sub(self, rest, *_):
         """One of Accounts' pages of its own (uimod.account_new_place, invite_place, account_erase_place), pushed."""
         make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place(True),
-                "erase": uimod.account_erase_place}.get(rest)
+                "erase": uimod.account_erase_place, "import": uimod.account_import_place}.get(rest)
         if make is None:
             return
         place = make()
@@ -3635,6 +3637,41 @@ class AccountsDialog(Area):
         self.act(["invite"] + extra + ["--uses", str(uses), "--days", str(days), "--note", typed.get("note", "").strip()[:80]],
                  "Invite code made", ("The invite code", "code", "Shown this once. It makes %d %s, for %d days." % (
                      uses, "XMPP addresses" if extra else "accounts", days)))
+
+    def import_csv(self, text):
+        """Import CSV: the file as the control node's API takes it (`accounts import`), its reset links on a page of
+        their own, shown this once. The CSV only as a private file while it runs."""
+        if not text.strip():
+            return
+        path = self.win.doc.path
+
+        def work():
+            d = tempfile.mkdtemp(prefix="kiwi-import-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+            try:
+                f = os.path.join(d, "people.csv")
+                with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+                    fh.write(text)
+                rc, out, err = run_cli(self.win.cli, ["accounts", path, "import", f], timeout=900)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+            GLib.idle_add(lambda: self.imported(rc, out, err) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def imported(self, rc, out, err):
+        if rc != 0:
+            self.win.toast((err.strip().splitlines() or ["not done"])[-1].replace("error: ", ""))
+            return
+        try:
+            people = json.loads(out.strip().splitlines()[-1]).get("people") or []
+        except (ValueError, IndexError, AttributeError):
+            people = []
+        place = uimod.account_imported_place(people)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.nav.push(Adw.NavigationPage(child=tb, title=place["title"]))
+        self.load()
 
     def create(self, name):
         name = name.strip().lower()

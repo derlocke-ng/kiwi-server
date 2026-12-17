@@ -15,14 +15,17 @@ characters that are on the same keys on German and US keyboards, made with `secr
 to whoever asked for the file and kept nowhere.
 
 Step 1 takes the account (Kanidm) with its groups, the sign-up page's request, and the control
-node's audit lines that name them. The apps' own data (Nextcloud, Immich, ...) come in the next
-steps; until then the README names them as not in it."""
+node's audit lines that name them. Step 3 takes Nextcloud: the user's details, each calendar and
+address book as one file, and their files with older versions and the trash as one tar, streamed
+into its encrypted entry (its file names are inside it, so encrypted too). The other apps (Immich,
+...) come in the next steps; until then the README names them as not in it."""
 import contextlib
 import json
 import os
 import re
 import secrets
 import shlex
+import shutil
 import time
 
 from . import VERSION, erase as erasemod, remote, util
@@ -36,8 +39,34 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-LATER = ("cloud", "immich", "paperless", "git", "xmpp", "vault")    # their own data: the next steps
-WHAT = {"accounts": "their account (account.json) and its groups (groups.json)",
+APPS = ("cloud",)                       # asked on each machine that runs the app
+LATER = ("immich", "paperless", "git", "xmpp", "vault")    # their own data: the next steps
+# Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
+# own code, then the size of each folder of theirs that the files tar takes
+CLOUD = "nextcloud-aio-nextcloud"
+CLOUD_UID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}\Z")
+CLOUD_DIRS = ("files", "files_versions", "files_trashbin")
+CLOUD_DAV = r"""require "/var/www/html/lib/base.php";
+$uid = getenv("KIWI_UID"); $p = "principals/users/" . $uid; $out = ["calendars" => [], "addressbooks" => []];
+$cal = \OC::$server->get(\OCA\DAV\CalDAV\CalDavBackend::class);
+foreach ($cal->getCalendarsForUser($p) as $c) {
+    $o = [];
+    foreach ($cal->getCalendarObjects($c["id"]) as $x) { $d = $cal->getCalendarObject($c["id"], $x["uri"]); if ($d) $o[] = $d["calendardata"]; }
+    $out["calendars"][] = ["name" => (string)($c["{DAV:}displayname"] ?? $c["uri"]), "objects" => $o];
+}
+$cards = \OC::$server->get(\OCA\DAV\CardDAV\CardDavBackend::class);
+foreach ($cards->getAddressBooksForUser($p) as $b) {
+    $o = [];
+    foreach ($cards->getCards($b["id"]) as $x) $o[] = $x["carddata"];
+    $out["addressbooks"][] = ["name" => (string)($b["{DAV:}displayname"] ?? $b["uri"]), "cards" => $o];
+}
+echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
+"""
+
+
+WHAT = {"cloud": "their details (user.json), each calendar (calendar-1.ics, ...) and address book (contacts-1.vcf, ...), "
+                  "and their files with older versions and the trash (files.tar)",
+        "accounts": "their account (account.json) and its groups (groups.json)",
         "signup": "their request for an account, with the words they gave (requests.json)",
         "audit": "each line that names them (audit.jsonl)"}
 
@@ -76,7 +105,117 @@ def export_script(part, m, name):
             'if up "$c"; then $rt exec -e KIWI_NAME="$name" "$c" python3 -c %s show || exit 1\n'
             'elif $rt container inspect "$c" >/dev/null 2>&1; then echo KIWI-DOWN\n'
             'else echo KIWI-NONE; fi\n' % (erasemod.SIGNUP_OF[part], shlex.quote(erasemod.SIGNUP_PY)))
+    if part == "cloud":
+        # occ's own words for a name it does not know; any other failure is a failure (erase.find_script's)
+        return erasemod.find_script("cloud", m, name)
     raise KiwiError("%s is not exported here" % part)
+
+
+def cloud_script(m, uid):
+    """Their calendars and address books (KIWI-DAV), and the size of each folder of theirs (KIWI-DIR)."""
+    if not CLOUD_UID.match(uid or ""):
+        raise KiwiError("not a Nextcloud user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'c=%s\nuid=%s\n'
+        'up "$c" || { echo KIWI-DOWN; exit 0; }\n'
+        '$rt exec --user 33 -e KIWI_UID="$uid" "$c" php -r %s || exit 1\n'
+        'd=$($rt exec --user 33 "$c" php /var/www/html/occ config:system:get datadirectory) || exit 1\n'
+        '$rt exec --user 33 "$c" sh -c \'cd "$1/$2" 2>/dev/null || exit 0; for x in %s; do '
+        '[ -d "$x" ] && echo "KIWI-DIR $x $(du -sk "$x" | cut -f1)"; done\' sh "$d" "$uid"\n'
+        'echo KIWI-END\n' % (shlex.quote(CLOUD), shlex.quote(uid), shlex.quote(CLOUD_DAV), " ".join(CLOUD_DIRS)))
+
+
+def cloud_files_script(m, uid, dirs):
+    """Their folders as one tar on stdout, from inside the container (its own user, as Nextcloud keeps them)."""
+    if not CLOUD_UID.match(uid or "") or not dirs or any(d not in CLOUD_DIRS for d in dirs):
+        raise KiwiError("not a Nextcloud user's folders: %r %r" % (uid, dirs))
+    return erasemod._head(m, "-") + (
+        'c=%s\nd=$($rt exec --user 33 "$c" php /var/www/html/occ config:system:get datadirectory) || exit 1\n'
+        '$rt exec --user 33 "$c" tar -C "$d/"%s -cf - %s\n' % (shlex.quote(CLOUD), shlex.quote(uid), " ".join(dirs)))
+
+
+def ics(name, objects):
+    """One calendar as one .ics: every event, task and note of it, each time zone once (Nextcloud keeps each object as a
+    calendar of its own)."""
+    zones, items = {}, []
+    for text in objects or []:
+        lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        depth, cur, kind = 0, [], ""
+        for ln in lines:
+            if not ln:
+                continue
+            up = ln.upper()
+            if up.startswith("BEGIN:"):
+                depth += 1
+                if depth == 2:
+                    cur, kind = [], up[6:].strip()
+            if depth >= 2:
+                cur.append(ln)
+            if up.startswith("END:"):
+                if depth == 2:
+                    if kind == "VTIMEZONE":
+                        tzid = next((x.split(":", 1)[1] for x in cur if x.upper().startswith("TZID")), "")
+                        zones.setdefault(tzid, cur)
+                    else:
+                        items.append(cur)
+                depth -= 1
+    title = re.sub(r"[\r\n]+", " ", str(name or "")).replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;")
+    out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Kiwi Network//kiwi-server %s//EN" % VERSION, "X-WR-CALNAME:" + title]
+    for block in list(zones.values()) + items:
+        out += block
+    return ("\r\n".join(out + ["END:VCALENDAR"]) + "\r\n").encode()
+
+
+def vcf(cards):
+    """One address book as one .vcf: its cards one after the other, as vCard files hold several."""
+    return "".join(str(c).replace("\r\n", "\n").strip("\n").replace("\n", "\r\n") + "\r\n" for c in cards or []).encode()
+
+
+def cloud_part(m, name, run, reach, ssh, room):
+    """What Nextcloud keeps of the person: {found, files, what}; its files as one tar written later, straight into the zip
+    (a file that is a function: write() calls it with the entry to write into). `room`: bytes free where the file goes."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, export_script("cloud", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Nextcloud does not run there")
+    info = erasemod._payload(first)
+    if info is None:
+        raise KiwiError("Nextcloud did not answer")
+    if not info:
+        return {"found": False, "files": [], "what": ""}
+    uid = str(info.get("user_id") or name)
+    out = run(tgt, cloud_script(m, uid), timeout=600).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Nextcloud does not run there")
+    dav = next((x[len("KIWI-DAV "):] for x in lines if x.startswith("KIWI-DAV ")), None)
+    if dav is None or "KIWI-END" not in lines:
+        raise KiwiError("Nextcloud did not say what it keeps")
+    try:
+        dav = json.loads(dav)
+    except ValueError:
+        raise KiwiError("Nextcloud's answer could not be read")
+    sizes = {}
+    for x in lines:
+        parts = x.split()
+        if len(parts) == 3 and parts[0] == "KIWI-DIR" and parts[1] in CLOUD_DIRS and parts[2].isdigit():
+            sizes[parts[1]] = int(parts[2]) * 1024        # (du -sk: BusyBox's du has no -b)
+    files = [("user.json", _json(info))]
+    cals = [c for c in dav.get("calendars") or [] if c.get("objects")]
+    books = [b for b in dav.get("addressbooks") or [] if b.get("cards")]
+    files += [("calendar-%d.ics" % (i + 1), ics(c.get("name"), c["objects"])) for i, c in enumerate(cals)]
+    files += [("contacts-%d.vcf" % (i + 1), vcf(b["cards"])) for i, b in enumerate(books)]
+    total = sum(sizes.values())
+    if total and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their files where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    if total:
+        dirs = [d for d in CLOUD_DIRS if d in sizes]
+        script = cloud_files_script(m, uid, dirs)
+        files.append(("files.tar", lambda fh: remote.run_into(tgt, script, fh)))
+    what = [erasemod._plural(len(cals), "calendar"), erasemod._plural(len(books), "address book")]
+    return {"found": True, "files": files, "what": "their details, %s, %s%s" % (
+        what[0], what[1], ", their files (%s)" % erasemod._size(total) if total else ", no files")}
 
 
 def _json(data):
@@ -158,7 +297,7 @@ def audit_lines(path, name):
 
 
 # ---- the network -------------------------------------------------------------------------------------
-def collect(machines, accounts, name, only=None, audit=None, run=None, reach=None, ssh=None, say=util.say):
+def collect(machines, accounts, name, only=None, audit=None, run=None, reach=None, ssh=None, say=util.say, room=None):
     """What the parts keep of the person with this account name, in memory. `machines`, `accounts`: erase.machine() of
     each, and the one with the accounts app (None: none). `audit`: (the control node's name, the path of its audit log,
     or None where this is not the control node), None in a network without one. `only`: the keys to take
@@ -168,6 +307,7 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
         raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
     run, reach = run or remote.run, reach or remote.reach
     todo = [(p, accounts) for p in ASKED] if accounts is not None else []
+    todo += [(p, m) for m in machines for p in APPS if p in (m["host"].modules or [])]
     if audit is not None:
         todo.append((AUDIT, {"name": audit[0]}))
     keys = ["%s@%s" % (p, m["name"]) for p, m in todo]
@@ -195,8 +335,11 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                        files=[("audit.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode())] if lines else [])
         else:
             try:
-                out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
-                row.update(read_part(part, out, name))
+                if part == "cloud":
+                    row.update(cloud_part(m, name, run, reach, ssh, room))
+                else:
+                    out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
+                    row.update(read_part(part, out, name))
             except KiwiError as e:
                 row["error"] = str(e)[:300]
                 say("%s: not taken: %s" % (where, row["error"]))
@@ -270,7 +413,11 @@ def write(path, got, password_, when=None):
                 for arc, data in files:
                     info = z.zipinfo_cls("%s/%s" % (top, arc), date_time=stamp)
                     info.compress_type, info.external_attr = pyzipper.ZIP_DEFLATED, 0o600 << 16
-                    z.writestr(info, data)
+                    if callable(data):          # a part's large file (cloud_part): written into its entry as it comes
+                        with z.open(info, "w", force_zip64=True) as entry:
+                            data(entry)
+                    else:
+                        z.writestr(info, data)
         if os.path.lexists(path):
             raise KiwiError("%s is there already" % path)
         util.settle(tmp, path)
@@ -287,7 +434,9 @@ def export(machines, accounts, name, path, password_, only=None, audit=None, run
     pyzipper_module()
     if not PASSWORD.match(password_ or ""):
         raise KiwiError("not a password that kiwi-server makes")
-    got = collect(machines, accounts, name, only=only, audit=audit, run=run, reach=reach, ssh=ssh, say=say)
+    folder_ = os.path.dirname(os.path.abspath(path))
+    room = shutil.disk_usage(folder_).free if os.path.isdir(folder_) else None
+    got = collect(machines, accounts, name, only=only, audit=audit, run=run, reach=reach, ssh=ssh, say=say, room=room)
     done = {"export": name, "exported": [p["key"] for p in got["parts"] if p["files"]],
             "empty": [p["key"] for p in got["parts"] if not p["files"] and not p["error"] and not p["left"]],
             "failed": [p["key"] for p in got["parts"] if p["error"]],

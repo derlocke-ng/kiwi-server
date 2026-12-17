@@ -438,6 +438,37 @@ def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None)
 _PRINT = threading.Lock()
 
 
+def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
+    """Like run(), but its output goes into `out` (a binary file) as it comes: a large one (a person's files, for their
+    export) never sits in memory here. The bytes written; a KiwiError with its last line of stderr when it fails."""
+    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    try:
+        p = popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise KiwiError("ssh is not installed")
+    said = []
+    told = threading.Thread(target=lambda: said.append(p.stderr.read()), daemon=True)      # (a full stderr pipe would stall it)
+    told.start()
+    n = 0
+    try:
+        while True:
+            got = p.stdout.read(chunk)
+            if not got:
+                break
+            out.write(got)
+            n += len(got)
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
+    rc = p.wait()
+    told.join(10)
+    if rc != 0:
+        lines = (said[0] if said else b"").decode(errors="replace").strip().splitlines()
+        raise KiwiError("%s: %s" % (tgt, lines[-1] if lines else "it ended with %d" % rc))
+    return n
+
+
 def run_stream(tgt, script, runner=subprocess.run, prefix=""):
     """Like run(), but the output goes straight to the terminal (a role
     script takes minutes and talks). `prefix`: each line under the machine's name, for

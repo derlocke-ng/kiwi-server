@@ -96,9 +96,10 @@ def preseed(host, version, poweroff=None):
         # disk: auto. The one disk that holds no mounted file system (the install media does) and is not
         # on USB (a backup disk left plugged in): with none or several the installer asks at the console
         # first of all the guard: this install media installed the machine already? Then nothing is erased
-        ("d-i partman/early_command string sh %s/guard.sh; " + probe + "D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
+        ("d-i partman/early_command string sh %s/guard.sh; " % CDROM_DIR + probe +
+         "D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
          "readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
-         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\"" % CDROM_DIR
+         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\""
          if c.get("disk") == "auto" else
          "d-i partman/early_command string sh %s/guard.sh%s\nd-i partman-auto/disk string %s" % (
              CDROM_DIR, ("; " + probe.rstrip("; ")) if probe else "", c.get("disk") or "/dev/sda")),

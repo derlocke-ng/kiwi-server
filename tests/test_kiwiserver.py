@@ -24132,13 +24132,13 @@ class TestFirstRunPage(StoreBase):
         # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
         started, sec = [], os.path.join(self.c.fleet_dir, "secrets")
         write(os.path.join(sec, "join", "pentest-1.desktop.conf"), "Address = 10.9.1.9/32\n")
-        write(os.path.join(sec, "devices", "pentest-1.conf"), "[Interface]\nAddress = 10.9.1.3/24\n")
         with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw))):
             self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\n")                                 # only the one-time one
-            self.c._desk_joined("pentest-1", b"vpn kiwi-join 10.9.1.9/32\nvpn kiwi-home 10.9.1.3/24\n")      # both: its agent is at it
+            self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")              # the system before, while the new media are made
+            self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\njoined 10.9.1.5\n")        # it came in with another one, once
             self.assertEqual(started, [])
             for _ in range(2):
-                self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\n")
+                self.c._desk_joined("pentest-1", b"vpn kiwi-home 10.9.1.3/24\njoined 10.9.1.9\n")
         self.assertEqual(started, [("desk-joined", ["pentest-1"], {"user": "control"})])
         # media nobody used: the key ends with the enrolment code
         now, started[:] = int(self.c.clock()), []
@@ -24151,8 +24151,7 @@ class TestFirstRunPage(StoreBase):
             self.c.join_tick(), self.c.join_tick()
         self.assertEqual(started, [("desk-joined", ["pentest-1"])])
         self.assertEqual(self.c.argv("desk-joined", ["pentest-1"])[-4:], ["client", "joined", self.c.fleet_path, "pentest-1"])
-        for d in ("join", "devices"):
-            shutil.rmtree(os.path.join(sec, d))
+        shutil.rmtree(os.path.join(sec, "join"))
         page = self.ask("/devices", cookie=cookie)[1]                        # and on the Devices page
         self.assertIn("<h2 id=\"computers\">Desktops</h2>", page)
         self.assertIn("Kali GNU/Linux Rolling", page)

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 24
+VERSION = 25
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -58,6 +58,7 @@ elif command -v apt-get >/dev/null 2>&1; then
     echo "updates $(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c '^Inst ')"
 fi
 [ -s /var/lib/kiwi-client/profile.sum ] && echo "profile $(cut -c1-12 /var/lib/kiwi-client/profile.sum)"
+[ -s /var/lib/kiwi-client/joined ] && echo "joined $(cat /var/lib/kiwi-client/joined)"     # the one-time VPN address it came in with (agent 25)
 [ -e /var/lib/kiwi-client/ca.none ] && echo "trust none"       # its system has no place for the network's CA (agent 24)
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
@@ -747,13 +748,14 @@ ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] &
   grep -v '^kiwi-done ' "$body"; } > /run/kiwi-client/status.new 2>/dev/null && chmod 0644 /run/kiwi-client/status.new \
   && mv -f /run/kiwi-client/status.new /run/kiwi-client/status
 joined_over_vpn() {      # its install media's one-time way onto the VPN (kiwi-join) goes, once its own connection leads to the control node
-    local con
-    [ -e /etc/NetworkManager/system-connections/kiwi-join.nmconnection ] || return 0
+    local con kf=/etc/NetworkManager/system-connections/kiwi-join.nmconnection came
+    [ -e "$kf" ] || return 0
+    came=$(sed -n 's/^address1=\([0-9.]*\).*/\1/p' "$kf" | head -n 1)
     con=$(cat "$st/vpn.name" 2>/dev/null)
     [ -n "$con" ] && nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$con" || return 0
     nmcli connection down kiwi-join >/dev/null 2>&1
     if curl -sS "${lan_opt[@]}" --connect-timeout 5 --max-time 10 --cacert "$d/ca.pem" -o /dev/null "$URL/api/client/ca" 2>/dev/null; then
-        nmcli connection delete kiwi-join >/dev/null 2>&1 && say "its one-time way onto the VPN is gone: its own connection $con works"
+        nmcli connection delete kiwi-join >/dev/null 2>&1 && echo "$came" > "$st/joined" && say "its one-time way onto the VPN is gone: its own connection $con works"
     else nmcli connection up kiwi-join >/dev/null 2>&1; fi
 }
 wg_next
@@ -926,7 +928,7 @@ def parse(text):
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
-        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust"):
+        elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = v[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v

@@ -5042,16 +5042,15 @@ class Control:
         return None
 
     def _desk_joined(self, name, body):
-        """A desktop installed over the VPN that reports over its own connection needs its one-time key no more: a job takes
-        it off the master. Asked again every ten minutes while it is there."""
+        """A desktop installed over the VPN that came in with its one-time key needs it no more: a job takes it off the master.
+        It says the address it came in with, once its own connection works. That it reports over its own connection is no sign:
+        a desktop that is to be installed anew does so until the last minute, and the key on its new media was gone before they
+        were used (the home-office trial, 17 Dec 2026). Asked again every ten minutes while it is there."""
         from . import clientagent, join as joinmod
         conf = os.path.join(self.fleet_dir, "secrets", "join", joinmod.desk(name).hostname + ".conf")
-        own = os.path.join(self.fleet_dir, "secrets", "devices", name + ".conf")
-        if not os.path.isfile(conf) or not os.path.isfile(own) or self.clock() - self._reported_at.get("joined:" + name, 0) < 600:
+        if not os.path.isfile(conf) or self.clock() - self._reported_at.get("joined:" + name, 0) < 600:
             return
-        mine = joinmod.address(util.read_text(own))
-        links = clientagent.parse(body.decode("utf-8", "replace"))["vpn"]
-        if any(x["link"] == joinmod.DESK for x in links) or not any(x["address"].split("/")[0] == mine for x in links):
+        if clientagent.parse(body.decode("utf-8", "replace")).get("joined") != (joinmod.address(util.read_text(conf)) or None):
             return
         self._reported_at["joined:" + name] = self.clock()
         try:

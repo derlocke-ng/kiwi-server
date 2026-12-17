@@ -236,7 +236,8 @@ def up():
     if a.over_vpn:
         check(bool(until(lambda: "kiwi-join" not in desk("nmcli -t -f NAME connection show; echo asked") and "asked" in desk("echo asked"), 240)),
               "the one-time way is gone from it: its own connection works")
-        job = until(lambda: next((j for j in api("GET", "/api/jobs")[1].get("jobs") or [] if j["action"] == "desk-joined" and j["state"] != "running"), None), 240)
+        job = until(lambda: next((j for j in api("GET", "/api/jobs")[1].get("jobs") or [] if j["action"] == "desk-joined" and j["state"] != "running"
+                                 and (j.get("started") or 0) > t0), None), 900)
         check(bool(job) and job["state"] == "ok", "the control node took the one-time key off the master")
     check("graphical.target" in desk("systemctl get-default") and desk("systemctl is-active gdm").strip() == "active", "it starts with its login screen")
     shot("1-login-screen")

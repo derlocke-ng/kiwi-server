@@ -384,6 +384,9 @@ roles() {       # [PROFILE]: a managed computer's roles (backlog 186): its peopl
     local p=${1:-} lock admins tech login kvm rules conf want x t terms
     kvm=/etc/polkit-1/rules.d/49-kiwi-kvm.rules; rules=/etc/fapolicyd/rules.d/05-kiwi-roles.rules; conf=/etc/fapolicyd/fapolicyd.conf
     [ -n "$p" ] && lock=$(sed -n 's/^lock_software //p' "$p") || lock=
+    # (its groups kept: a group the accounts make later, tech, counts from the next report on: roles_again)
+    if [ "$lock" = yes ] && [ "$p" != "$st/roles.in" ]; then grep -E '^(lock_software|admin_groups|tech_groups|login_groups) ' "$p" > "$st/roles.in"
+    elif [ "$lock" != yes ]; then rm -f "$st/roles.in" "$st/roles.gids"; fi
     if [ "$lock" != yes ]; then
         [ -f "$kvm" ] && rm -f "$kvm"
         if [ -f "$rules" ]; then
@@ -408,6 +411,7 @@ polkit.addRule(function(action, subject) {
     fi
     rm -f "$st/fapolicyd.none"
     gids() { for x in $(printf '%%s' "$1" | tr ',' ' '); do getent group "$x" 2>/dev/null | cut -d: -f3; done; }
+    role_gids > "$st/roles.gids"
     terms=; for t in ptyxis gnome-terminal kgx konsole xterm foot alacritty kitty xfce4-terminal tilix terminator; do
         [ -x "/usr/bin/$t" ] && terms="$terms /usr/bin/$t"
     done
@@ -450,6 +454,14 @@ deny_audit perm=any gid=$x : ftype=text/x-shellscript trust=0"; done
             say "fapolicyd did not start: its roles' rules wait ($(systemctl is-failed fapolicyd 2>/dev/null))"
         fi
     fi
+}
+role_gids() {   # the ids of the role groups as this computer knows them now (kanidm-unixd), one line
+    local g; g=$(sed -n 's/^\(admin_groups\|tech_groups\|login_groups\) //p' "$st/roles.in" 2>/dev/null | tr ',\n' '  ')
+    for g in wheel $g; do getent group "$g" 2>/dev/null | cut -d: -f3; done | tr '\n' ' '
+}
+roles_again() { # a role group the computer did not know at the last apply, or another id: the rules anew
+    [ -s "$st/roles.in" ] || return 0
+    [ "$(role_gids)" = "$(cat "$st/roles.gids" 2>/dev/null)" ] || roles "$st/roles.in"
 }
 desktop() {     # PROFILE: a managed computer's GNOME settings, and the ones its people may not change
     local p=$1 keys locks changed=
@@ -911,6 +923,7 @@ if [ "$out" = 200 ]; then
         disk_network                            # the bind that waited for this start (clevis layered before it)
     fi
     orders "$resp"
+    roles_again
     # an order ran: what came of it goes at once, not with the next minute's report (once)
     if [ -s "$st/told" ] && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac

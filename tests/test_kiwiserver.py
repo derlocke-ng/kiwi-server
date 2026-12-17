@@ -24742,6 +24742,34 @@ class TestFirstRunPage(StoreBase):
             self.c.lock.release()
         eventually(lambda: self.c.job(waits)["state"] in ("ok", "failed"))
 
+    def test_a_disk_the_node_opens_is_opened_beside_the_update_that_restarted_it(self):
+        """kiwi2, 17 Dec 2026: Update network rebooted crumble-b, whose disk the control node opens with its LUKS password,
+        and waited for it to come back; the watch that opens it waited for the update's lock. 11 minutes at its prompt."""
+        self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": 1, "hosts": []}))
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        for n in (a, b):
+            util.write_text(os.path.join(self.c.reports_dir, n + ".last"),
+                            json.dumps({"at": int(time.time()), "reason": "reboot", "why": "", "boot": "x"}) + "\n", 0o600)
+        started = []
+        opens = {a: True, b: False}                     # b opens by its own Tang servers: nothing to do for it
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw.get("user"))) or "j"), \
+                mock.patch("kiwiserver.unlock.opened_unasked", lambda h: opens[h.name]), \
+                mock.patch("kiwiserver.unlock.ssh_only", lambda h: True), \
+                mock.patch.object(controlmod.subprocess, "run", side_effect=AssertionError("gone must not run while a job holds machines")):
+            with self.c.lock.machines([a, b]):          # the update, waiting for a
+                t0 = time.monotonic()
+                self.c.recover()
+                self.assertLess(time.monotonic() - t0, 5)       # the watch goes on
+                self.assertEqual(started, [("unlock", [a], "control")])
+                self.c.recover()                                # the same restart: once
+                self.assertEqual(len(started), 1)
+                later = time.time() + 5                          # its next restart: again
+                os.utime(os.path.join(self.c.reports_dir, a + ".last"), (later, later))
+                self.c.recover()
+                self.assertEqual(len(started), 2)
+
     def test_a_job_cut_by_the_nodes_restart_says_so(self):
         """The research of 13 Dec 2026: a job the control node's restart cut kept the summary from its start, read
         "Updated" in the audit log and, in green, "its own update. It is back." on its page."""

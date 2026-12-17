@@ -392,6 +392,7 @@ class Control:
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
+        self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
@@ -6005,10 +6006,18 @@ class Control:
         seen = os.path.join(self.run, "status.json")
         if self.locked() or not os.path.isfile(seen):
             return self.gone()
-        with self.lock:
+        if not self.lock.acquire(blocking=False):
+            # a job holds machines: this waited for it, and kept the watch waiting with it. An update that restarted a
+            # machine waits for its disk, which this would open: kiwi2, 17 Dec 2026, crumble-b at its LUKS prompt for 11
+            # minutes. Those machines get Unlock disk, which runs beside jobs; the rest waits for the next round
+            self._open_beside_jobs()
+            return self.gone()
+        try:
             r = subprocess.run(list(self.kiwi) + ["gone", self.fleet_path, "--porcelain", "--status", seen,
                                                    "--reports", self.reports_dir],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+        finally:
+            self.lock.release()
         try:
             events = json.loads((r.stdout.strip().splitlines() or [""])[-1])["events"]
         except (ValueError, KeyError, TypeError):
@@ -6022,6 +6031,33 @@ class Control:
             elif e.get("kind") == "unlocked" and e["text"].endswith("it starts now"):
                 self.audit("control", "forwarded a Tang server to %s: its disk was waiting for unlock at boot" % e["host"], host=e["host"])
         return events
+
+    def _open_beside_jobs(self):
+        """Unlock disk for each machine that said it restarts (coming_back) and whose disk this node opens unasked (its
+        LUKS password over SSH, or the Tang server forwarded to it: unlock.opened_unasked, as careful.kept_from_restart
+        lets an update restart it): once per restart. The job waits up to five minutes for its boot system."""
+        from . import config, unlock
+        coming = self.coming_back()
+        if not coming:
+            return []
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError):
+            return []
+        started = []
+        for name in coming:
+            h = fleet.hosts.get(name)
+            try:
+                opens = h is not None and unlock.opened_unasked(h) and (
+                    unlock.ssh_only(h) or (unlock.wanted(h) and bool(unlock.forwarded(h))))
+                said = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+            except (KiwiError, OSError, KeyError, TypeError, AttributeError):
+                continue
+            if not opens or self._opened_beside.get(name) == said:
+                continue
+            self._opened_beside[name] = said
+            started.append(self.start("unlock", [name], user="control"))
+        return started
 
     def tell(self):
         """After a look: every service asked for a page, what is wrong kept with its time, and a

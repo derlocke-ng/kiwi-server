@@ -10209,6 +10209,21 @@ class TestUnlock(Base):
             self.assertEqual(cli.main(["unlock", f.path, "lychee", "--ring", "infra"]), 1)      # a Tang server asked for: said
         self.assertEqual(typed, [])
 
+    def test_a_boot_key_on_record_under_its_name_is_checked_at_an_address_given(self):
+        """unlock --address (a machine behind another site's NAT, reached through KIWI_SSH_JUMP): its boot key is on record
+        under its name, and ssh said "not on record" for the address (nashi, 17 Dec 2026)."""
+        f = self.unlock_fleet()
+        h = f.hosts["lychee"]
+        port = unlock.ssh_port(h)
+        name = remote.addresses(h)[0]
+        write(f.resolve_path("secrets/known_hosts.initramfs"), "[%s]:%d ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey\n" % (name, port))
+        argv = unlock._initramfs_ssh_argv(h, "192.168.122.247", ["-p", str(port)], ["unlock"])
+        self.assertIn("HostKeyAlias=[%s]:%d" % (name, port), argv)
+        self.assertEqual(argv[-2:], ["root@192.168.122.247", "unlock"])
+        self.assertNotIn("HostKeyAlias=[%s]:%d" % (name, port), unlock._initramfs_ssh_argv(h, name, ["-p", str(port)]))   # its own: as before
+        write(f.resolve_path("secrets/known_hosts.initramfs"), "")
+        self.assertFalse([x for x in unlock._initramfs_ssh_argv(h, "192.168.122.247") if x.startswith("HostKeyAlias")])   # none on record
+
     def test_a_machine_whose_tang_servers_are_not_forwarded_gets_its_password_without_a_warning(self):
         """The NBDE switch drill on Debian (17 Dec 2026): damson, switched off and restarted, was opened from a computer
         with a warning cut off in mid-word ("crumble (away). Power"). Its Tang servers being elsewhere is no fault."""

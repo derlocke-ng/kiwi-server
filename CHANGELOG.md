@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.390.0 — admins by name
+
+- **Admins:** each admin logs in to the control page with their own account and its second factor; Controllers lists them with their last login (Add admin, Remove), and the audit log names them. **Network password · Emergency only**: then it logs in only while the secret store is closed or the accounts are down. Kiwi Server shows the same (`kiwi-server control admins`).
+- **Shorter words everywhere:** headlines and buttons in three words at most, sublines and ⓘ texts as facts; tests keep it so, in the page, Kiwi Server and the page templates.
+- Unlock disk for a machine at another site says after 30 s that its boot system is unreachable from the control node, and what unlocks it; `unlock --address` takes a boot key on record under the machine's name.
+
 ## 2.389.1 — the right LUKS password at once
 
 - **The page shows the right LUKS password right after New LUKS password**: a desktop's machine agent (28) works out which password its disk takes before its first report. With 2.389.0 a freshly updated agent said nothing of it in that report, and the page showed the new password while the disk still took the old one (found on a managed desktop on the test network).

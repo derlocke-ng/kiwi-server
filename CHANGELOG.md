@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.382.0 — A firewall on every machine, and a VPN group's Internet is the Internet alone
 
 - **A machine at another site: its setup step says what to do there.** At its first start the disk asks for a password, and the step shows it;
   the page said there was none. It no longer asks for an IP address that nobody at the other site has.

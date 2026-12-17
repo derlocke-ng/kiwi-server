@@ -201,3 +201,33 @@ class TemplateWordsTest(unittest.TestCase):
             out += ["%s: %s" % (name, b) for b in BANNED if re.search(b, plain, re.I)]
         self.assertEqual(out, [])
 
+
+
+class CliWordsTest(unittest.TestCase):
+    """kiwi-server's help texts (17 Dec, backlog 185): the same tone rules; an option's help 140 characters at most
+    (an action's list of what it does may be longer)."""
+
+    def test_help_texts(self):
+        import argparse
+        import re
+        from kiwiserver import cli
+
+        def helps(p, path):
+            for act in p._actions:
+                if isinstance(act, argparse._SubParsersAction):
+                    for ch in act._choices_actions:
+                        yield path + [ch.dest], ch.help
+                    for name, sub in act.choices.items():
+                        yield from helps(sub, path + [name])
+                elif act.help and act.help != argparse.SUPPRESS:
+                    yield path + ["/".join(act.option_strings) or act.dest], act.help
+        bad = []
+        for where, h in helps(cli.build_parser(), []):
+            if not isinstance(h, str):
+                continue
+            why = [b for b in BANNED if re.search(b, h, re.I)]
+            if len(h) > TONE_LIMITS["help"] and where[-1].startswith("-"):
+                why.append("%d > %d" % (len(h), TONE_LIMITS["help"]))
+            if why:
+                bad.append("%s: %s %s" % (" ".join(where), why, h))
+        self.assertEqual(bad, [])

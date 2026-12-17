@@ -904,7 +904,7 @@ def script(win):
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
         more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
-        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"] \
+        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "New LUKS password…", "Remove…"] \
                 or entries[-2] is not None:         # (Remove… last, after a line)
             raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
         entries[2][3]()

@@ -39,8 +39,8 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-APPS = ("cloud", "immich", "paperless", "git")    # asked on each machine that runs the app
-LATER = ("xmpp", "vault")               # their own data: the next steps
+APPS = ("cloud", "immich", "paperless", "git", "xmpp")    # asked on each machine that runs the app
+LATER = ("vault",)                      # their own data: the next steps
 # Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
 # own code, then the size of each folder of theirs that the files tar takes
 CLOUD = "nextcloud-aio-nextcloud"
@@ -64,7 +64,10 @@ echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_S
 """
 
 
-WHAT = {"git": "their details (user.json) and their repositories with their wikis, and those of the organisations they own "
+WHAT = {"xmpp": "for each of their XMPP addresses (account-1, ...): the address (account.json), their contacts (roster.json), "
+                 "their vCard (vcard.json), their rooms (rooms.json), when they were last seen and how many messages wait for "
+                 "them (status.json). Their chat history is not in it: ejabberd has no way to hand out one person's",
+        "git": "their details (user.json) and their repositories with their wikis, and those of the organisations they own "
                 "alone, as Forgejo keeps them (repositories.tar). Their issues and comments in other people's repositories are "
                 "not in it: Forgejo keeps them in its database",
         "paperless": "their details (user.json), each document's record with its tags, notes, custom fields and text "
@@ -473,6 +476,80 @@ def forgejo_part(m, name, run, reach, ssh, room):
         erasemod._size(total), ", with those of %s" % ", ".join(orgs) if orgs else "")}
 
 
+# XMPP (ejabberd): each service that knows them (erase finds them: the one in the VPN, the public one); its commands run as
+# ejabberd with the account and the host as arguments. A vCard field without a value answers with an error's words: none
+XMPP_INNER = r"""u=$0; vh=$1
+echo KIWI-ROSTER; ejabberdctl get_roster "$u" "$vh" || exit 1; echo KIWI-END-ROSTER
+for f in FN NICKNAME BDAY URL DESC TITLE ROLE; do printf 'KIWI-VCARD %s\t%s\n' "$f" "$(ejabberdctl get_vcard "$u" "$vh" "$f" 2>/dev/null | tr '\n' ' ')"; done
+for f in "N FAMILY" "N GIVEN" "EMAIL USERID" "TEL NUMBER" "ORG ORGNAME" "ADR LOCALITY" "ADR CTRY"; do
+    printf 'KIWI-VCARD %s\t%s\n' "$f" "$(ejabberdctl get_vcard2_multi "$u" "$vh" $f 2>/dev/null | tr '\n' ' ')"; done
+echo KIWI-ROOMS; ejabberdctl get_user_rooms "$u" "$vh" 2>/dev/null; echo KIWI-END-ROOMS
+printf 'KIWI-LAST %s\n' "$(ejabberdctl get_last "$u" "$vh" 2>/dev/null | head -1)"
+printf 'KIWI-OFFLINE %s\n' "$(ejabberdctl get_offline_count "$u" "$vh" 2>/dev/null | head -1)"
+echo KIWI-END
+"""
+XMPP_HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}\Z")
+
+
+def _xmpp_rows(lines, begin, end):
+    got, on = [], False
+    for x in lines:
+        if x == begin:
+            on = True
+        elif x == end:
+            on = False
+        elif on and x.strip():
+            got.append(x)
+    return got
+
+
+def xmpp_part(m, name, run, reach, ssh, room):
+    """What the XMPP services keep of the person: {found, files, what}; all of it small, in memory."""
+    tgt = reach(m["host"], ssh)
+    lines = run(tgt, erasemod.find_script("xmpp", m, name), timeout=240).decode(errors="replace").splitlines()
+    if "KIWI-END" not in lines:
+        raise KiwiError("XMPP did not answer")
+    stopped = [x.split()[1] for x in lines if x.startswith("KIWI-STOPPED ") and len(x.split()) == 2]
+    if stopped:
+        raise KiwiError("%s %s stopped: whether it knows them is not known" % (", ".join(stopped), "is" if len(stopped) == 1 else "are"))
+    found = [x.split()[1:] for x in lines if x.startswith("KIWI-AT ") and len(x.split()) == 3]
+    if not found:
+        return {"found": False, "files": [], "what": ""}
+    files, contacts = [], 0
+    for n, (c, vh) in enumerate(found, 1):
+        if c not in ("%s-xmpp" % m["prefix"], "%s-xmpp-public" % m["prefix"]) or not XMPP_HOST.match(vh):
+            raise KiwiError("not an XMPP service of this network: %r %r" % (c, vh))
+        script = erasemod._head(m, name) + ('$rt exec %s su ejabberd -s /bin/sh -c %s "$name" %s\n'
+                                            % (shlex.quote(c), shlex.quote(XMPP_INNER), shlex.quote(vh)))
+        out = run(tgt, script, timeout=240).decode(errors="replace").splitlines()
+        if "KIWI-END" not in out:
+            raise KiwiError("%s did not say what it keeps" % c)
+        roster = []
+        for x in _xmpp_rows(out, "KIWI-ROSTER", "KIWI-END-ROSTER"):
+            f = (x.split("\t") + [""] * 5)[:5]
+            roster.append({"address": f[0], "name": f[1], "subscription": f[2], "ask": f[3] if f[3] != "undefined" else "",
+                           "groups": [g for g in f[4].split(";") if g]})
+        vcard = {}
+        for x in out:
+            if x.startswith("KIWI-VCARD ") and "\t" in x:
+                field, value = x[len("KIWI-VCARD "):].split("\t", 1)
+                value = value.strip()
+                if value and not value.startswith("error_") and "exception" not in value:
+                    vcard[field] = value
+        last = next((x[len("KIWI-LAST "):] for x in out if x.startswith("KIWI-LAST ")), "").split("\t")
+        waiting = next((x[len("KIWI-OFFLINE "):].strip() for x in out if x.startswith("KIWI-OFFLINE ")), "")
+        where = "account-%d/" % n
+        files += [(where + "account.json", _json({"address": "%s@%s" % (name, vh),
+                                                   "service": "public" if c.endswith("-public") else "in the VPN"})),
+                  (where + "roster.json", _json(roster)), (where + "vcard.json", _json(vcard)),
+                  (where + "rooms.json", _json(_xmpp_rows(out, "KIWI-ROOMS", "KIWI-END-ROOMS"))),
+                  (where + "status.json", _json({"last_seen": last[0] if last else "", "last_status": last[1] if len(last) > 1 else "",
+                                                 "waiting_messages": int(waiting) if waiting.isdigit() else None}))]
+        contacts += len(roster)
+    return {"found": True, "files": files, "what": "%d address%s, %s" % (len(found), "" if len(found) == 1 else "es",
+                                                                    erasemod._plural(contacts, "contact"))}
+
+
 def _json(data):
     return (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode()
 
@@ -598,6 +675,8 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                     row.update(paperless_part(m, name, run, reach, ssh, room))
                 elif part == "git":
                     row.update(forgejo_part(m, name, run, reach, ssh, room))
+                elif part == "xmpp":
+                    row.update(xmpp_part(m, name, run, reach, ssh, room))
                 else:
                     out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
                     row.update(read_part(part, out, name))

@@ -5764,6 +5764,14 @@ def cmd_accounts(args):
         return accounts_erase(args, fleet, roles, h, what, rest)
     if what == "export" and not args.jabber:
         return accounts_export(args, fleet, roles, h, rest)
+    if what == "import" and not args.jabber:
+        if len(rest) != 1:
+            raise KiwiError("accounts import NETWORK FILE.csv: one file")
+        with open(rest[0], encoding="utf-8-sig") as f:
+            people = import_rows(f.read())
+        out = remote.run(remote.reach(h, args.ssh), import_script(people), timeout=60 + 5 * len(people)).decode(errors="replace")
+        print(json.dumps({"people": import_answer(people, out)}))
+        return
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -5832,6 +5840,92 @@ def cmd_accounts(args):
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
+
+
+IMPORT_MOST = 150             # (one run of about 5 s each: within the control node's 15 minutes)
+IMPORT_COLUMNS = {"name": ("name", "username", "user", "login", "account"),
+                  "display": ("display name", "display_name", "displayname", "full name", "fullname"),
+                  "groups": ("groups", "group")}
+IMPORT_OWN = re.compile(r"(idm|system|domain)_")          # Kanidm's own groups: never through a file
+
+
+def import_rows(text):
+    """The people of a CSV file (`accounts NETWORK import FILE`): a first line naming the columns, `name`, and
+    `display name` and `groups` where wanted (groups split by , ; or spaces; a file Excel saved with ; works too).
+    Every line is checked before anything is made: one wrong line, nothing made."""
+    import csv
+    import io
+    lines = text.lstrip("\ufeff").splitlines()
+    head = lines[0] if lines else ""
+    sep = ";" if head.count(";") > head.count(",") else "\t" if "\t" in head else ","
+    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=sep))
+    names = [c.strip().lower() for c in (rows[0] if rows else [])]
+    col = {k: next((names.index(n) for n in v if n in names), None) for k, v in IMPORT_COLUMNS.items()}
+    if col["name"] is None:
+        raise KiwiError("accounts import: the first line names the columns (name, display name, groups)")
+    people, bad, seen = [], [], set()
+    for n, r in enumerate(rows[1:], 2):
+        def cell(k):
+            return r[col[k]].strip() if col[k] is not None and col[k] < len(r) else ""
+        if not any(c.strip() for c in r):
+            continue
+        name, display = cell("name").lower(), cell("display") or cell("name").lower()
+        groups = [g for g in re.split(r"[;,\s]+", cell("groups").lower()) if g]
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", name):
+            bad.append("line %d: name %r (2-32 lowercase letters, digits, - and _)" % (n, name))
+        elif name in seen:
+            bad.append("line %d: %s twice" % (n, name))
+        elif len(display) > 100 or any(ord(c) < 32 for c in display):
+            bad.append("line %d: display name" % n)
+        else:
+            wrong = [g for g in groups if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", g) or IMPORT_OWN.match(g)]
+            if wrong:
+                bad.append("line %d: group %s" % (n, ", ".join(wrong)))
+        seen.add(name)
+        people.append({"name": name, "display": display, "groups": list(dict.fromkeys(groups))})
+    if bad:
+        raise KiwiError("accounts import: nothing made; %s%s" % ("; ".join(bad[:8]), " and %d more" % (len(bad) - 8) if len(bad) > 8 else ""))
+    if not people:
+        raise KiwiError("accounts import: no people in the file")
+    if len(people) > IMPORT_MOST:
+        raise KiwiError("accounts import: %d people; at most %d per file" % (len(people), IMPORT_MOST))
+    return people
+
+
+def import_script(people):
+    """One run on the accounts machine for the whole file: each person made (or there already), then their groups."""
+    q = shlex.quote
+    out = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
+    for p in people:
+        n = p["name"]
+        out.append('o=$(sh "$S" create %s %s 2>/dev/null); case $? in 0) echo "$o" ;; 3) echo %s ;; *) echo %s ;; esac' % (
+            q(n), q(p["display"]), q(json.dumps({"name": n, "exists": True})), q(json.dumps({"name": n, "error": "not made"}))))
+        for g in p["groups"]:
+            out.append('sh "$S" member %s %s on >/dev/null 2>&1 || echo %s' % (q(g), q(n), q(json.dumps({"name": n, "group": g, "error": "not set"}))))
+    return "\n".join(out) + "\n"
+
+
+def import_answer(people, out):
+    """Per person: made (its link, once) or there already, its groups, what failed."""
+    got = {p["name"]: {"name": p["name"], "groups": p["groups"]} for p in people}
+    for line in out.splitlines():
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        who = got.get(x.get("name")) if isinstance(x, dict) else None
+        if who is None:
+            continue
+        if x.get("group"):
+            who.setdefault("failed", []).append(x["group"])
+            who["groups"] = [g for g in who["groups"] if g != x["group"]]
+        elif x.get("link"):
+            who["link"] = x["link"]
+        elif x.get("exists"):
+            who["exists"] = True
+        elif x.get("error"):
+            who["error"] = x["error"]
+    return list(got.values())
 
 
 def accounts_erase(args, fleet, roles, acc, what, rest):

@@ -22,6 +22,18 @@ which unlocks their passwords and never leaves their device.
 
 The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only, unless you give the app a public name.
 
+### From a CSV file
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml import people.csv
+```
+
+- **Columns:** `name`, optional `display name` and `groups` (split by spaces, commas or semicolons, for example `computers tech`). A CSV that Excel saved with semicolons works.
+- **New people:** made, with a reset link each, printed once, valid for a day.
+- **Existing people:** keep their account and get the groups.
+- **Checks:** one wrong line and nothing is made. At most 150 people per file. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are refused.
+- **API:** `POST /api/accounts` with `{"op": "import", "csv": "…"}` on the control node.
+
 ## Help someone who cannot log in
 
 Press **Reset link** at their account and send them the link. It sets a new password or a passkey and works for a day.

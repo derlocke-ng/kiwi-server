@@ -1,0 +1,55 @@
+"""People from a CSV file (backlog 186, B1): `kiwi-server accounts NETWORK import FILE`, POST /api/accounts {op: import}."""
+import json
+import subprocess
+import unittest
+
+from kiwiserver import cli
+from kiwiserver.util import KiwiError
+
+
+class ImportRowsTest(unittest.TestCase):
+    def test_columns_by_their_usual_names(self):
+        got = cli.import_rows("Username,Full Name,Groups\nanna,Anna Berg,computers tech\nBen,,\n")
+        self.assertEqual(got, [{"name": "anna", "display": "Anna Berg", "groups": ["computers", "tech"]},
+                               {"name": "ben", "display": "ben", "groups": []}])
+
+    def test_a_file_excel_saved_with_semicolons(self):
+        got = cli.import_rows("\ufeffname;display name;groups\r\ncarl;Carl Öz;computers,admins\r\n;;\r\n")
+        self.assertEqual(got, [{"name": "carl", "display": "Carl Öz", "groups": ["computers", "admins"]}])
+
+    def test_one_wrong_line_and_nothing_is_made(self):
+        for text, said in (("name\nanna\nanna\n", "anna twice"), ("name\nA b\n", "line 2: name"),
+                           ("name,groups\nanna,idm_admins\n", "group idm_admins"), ("name,groups\nanna,system_admins\n", "system_admins"),
+                           ("login,groups\nx\n", "line 2: name"), ("mail\nanna@x\n", "names the columns"), ("name\n\n", "no people")):
+            with self.assertRaises(KiwiError) as e:
+                cli.import_rows(text)
+            self.assertIn(said, str(e.exception))
+        with self.assertRaises(KiwiError) as e:
+            cli.import_rows("name\n" + "".join("p%d\n" % i for i in range(cli.IMPORT_MOST + 1)))
+        self.assertIn("at most %d" % cli.IMPORT_MOST, str(e.exception))
+
+
+class ImportScriptTest(unittest.TestCase):
+    def test_runs_as_written_and_quotes_what_people_typed(self):
+        people = cli.import_rows('name,display name,groups\nanna,"Anna \'$(touch /tmp/x)\' Berg",computers tech\nben,,admins\n')
+        fake = ('#!/bin/sh\ncase "$1" in\n'
+                ' create) [ "$2" = ben ] && exit 3; printf \'%s\\n\' "$3" >> "$D/display"; echo "{\\"name\\": \\"$2\\", \\"link\\": \\"https://id/reset?t=$2\\"}" ;;\n'
+                ' member) [ "$2" = tech ] && exit 1; echo "$2 $3 $4" >> "$D/members" ;;\nesac\n')
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + "/home/kiwi/docker/kiwi")
+            with open(d + "/home/kiwi/docker/kiwi/accounts.sh", "w") as f:
+                f.write(fake)
+            script = cli.import_script(people).replace("/home/*/docker", d + "/home/*/docker").replace("/var/home/*/docker", d + "/none/*/docker")
+            out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env={"D": d, "PATH": "/usr/bin:/bin"}).stdout
+            self.assertEqual(open(d + "/display").read(), "Anna '$(touch /tmp/x)' Berg\n")
+            self.assertEqual(open(d + "/members").read().split("\n"), ["computers anna on", "admins ben on", ""])
+        got = cli.import_answer(people, out)
+        self.assertEqual(got, [{"name": "anna", "groups": ["computers"], "link": "https://id/reset?t=anna", "failed": ["tech"]},
+                               {"name": "ben", "groups": ["admins"], "exists": True}])
+        json.dumps(got)
+
+
+if __name__ == "__main__":
+    unittest.main()

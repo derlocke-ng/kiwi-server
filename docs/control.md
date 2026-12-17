@@ -27,7 +27,7 @@ words.
 | see one machine, its apps and its settings | **Machines**, then its name |
 | take a lost phone off the network | **Devices** |
 | invite someone, or reset a login | **Accounts** |
-| decide who may open what | **Access rules** |
+| set access per group | **Access rules** |
 | back up now, or bring something back | **Backups** |
 | know what to do when something is lost | **Recovery** |
 | see who changed what | **Audit log** |
@@ -49,19 +49,19 @@ Change a setting on the machine's page under **Settings** and save it. The page 
 
 ## Update everything
 
-Machines install their updates by themselves and restart only in the hours you allow. When a new release of kiwi-server changes
+Machines install their updates automatically and restart only in the hours you allow. When a new release of kiwi-server changes
 something on your machines, Home offers **Update network**. It updates the control page too, so the page is away for a moment.
 
 ## After a power cut
 
 The control page keeps your network's passwords and keys encrypted, and unlocks them when you log in. When the control node restarts:
 
-- **Its disk is encrypted**: it unlocks them by itself, and you have nothing to do.
+- **Its disk is encrypted**: it unlocks them automatically.
 - **Its disk is not encrypted**: log in once. Until then the machines keep running, but nobody looks after them.
 
 ## You have no control node yet
 
-A new network gets one by itself. For an older one, open Kiwi Server on your controller, go to **Controllers**, and choose **Set up
+A new network gets one automatically. For an older one, open Kiwi Server on your controller, go to **Controllers**, and choose **Set up
 control node**. Pick a machine at your own site, never the rented server: whoever breaks into the control node has every password of the network.
 
 ## More

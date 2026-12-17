@@ -77,7 +77,7 @@ age -d -i recovery.key fleet.yaml.age
 ```
 
 **A network backup is signed.** `MANIFEST.json` finds a damaged one, and its
-signature a forged one: someone who can replace the file on a machine could
+signature a forged one: write access to the file on a machine would be enough to
 put another network in its place, encrypted for the same public keys, and your
 recovery key would open it. The signature's key comes from the recovery key, so
 `restore` checks it with the recovery key you give, and refuses a network
@@ -163,7 +163,7 @@ from a backup passphrase. The backup passphrase comes from `backup.passphrase_fi
 variable `KIWI_BACKUP_PASS`, from `--passphrase-file` or from a prompt.
 Without one of the first two, a render or build warns and sends nothing.
 
-`kiwi-server restore` opens both kinds and tells them apart by itself. So does
+`kiwi-server restore` opens both kinds and tells them apart automatically. So does
 the first page of a new control node: it makes a secret store from the network
 backup's `secrets/` and shows the new recovery key once
 ([Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup)).
@@ -195,7 +195,7 @@ gives each backup server a full repository of its own, and a restore takes the
 freshest.
 
 A rebuilt machine finds itself in the backups at its first apply and restores
-every app by itself before it backs up again (restore after rebuild).
+every app automatically before it backs up again (restore after rebuild).
 `backup.restore: hold` makes it wait for `kiwi-stack restore` instead.
 
 ### How some apps are backed up
@@ -228,7 +228,7 @@ another place. `offsite_url` says where:
 | A Nextcloud (WebDAV) | `https://HOST/remote.php/dav/files/USER/kiwi` | the Nextcloud user (with a second login factor: an app password as the password) |
 | Any other WebDAV folder | `https://HOST/PATH` | the account there |
 | A Hetzner Storage Box (SFTP) | `sftp://uNNNNN.your-storagebox.de:23/kiwi` | `uNNNNN` |
-| Any SFTP account (a friend's server) | `sftp://HOST:PORT/FOLDER` | the account there |
+| Any SFTP account (an external server) | `sftp://HOST:PORT/FOLDER` | the account there |
 
 An SFTP folder is in the account's home. The offsite server's SSH host key is
 taken at the first offsite copy and kept in `offsite-known_hosts` beside the
@@ -274,7 +274,7 @@ A repository the backup server has already is left as it is. Each one comes
 back into a hidden folder and takes its name only when it is whole. Then each
 machine restores from the backup server as before.
 
-The offsite copy never loses a repository by itself. While it holds one the
+The nightly copy never removes a repository from the offsite copy. While the offsite copy holds one the
 backup server has not (a server installed anew, its repositories not back
 yet), the nightly copy adds what is new and deletes nothing there, and its log
 names them. A repository on the server that is another one than the copy's of
@@ -316,7 +316,7 @@ it names them.
 
 ### Restore tests
 
-A backup helps only if it can be restored. A machine can test this by itself
+A backup helps only if it can be restored. A machine can run an automated restore test
 once a week. A network made by the first-run setup has it on (`weekly`); in an
 older one, turn it on in the machine's backup settings. On the control page and in
 Kiwi Server the setting is **Restore test**; where nobody set it, it is `off`:
@@ -514,9 +514,9 @@ switchover writes `keep_ready: { vault: quince }` on medlar), so the two stay a 
 app can go back the same way. A machine that answers for names and was not applied since the
 warm standby was set up learns the new address with its apply.
 
-No switchover happens by itself. When quince is Unreachable, the replica on medlar is a minute
+No switchover is automatic. When quince is Unreachable, the replica on medlar is a minute
 behind, and quince, back, would hold a second version of the same data: so the app waits for
-quince. A quince that is lost for good is installed anew under its name and restores its data
+quince. A permanently lost quince is installed anew under its name and restores its data
 from its backups ([Recovery](recovery.md), "A machine is lost or was replaced").
 
 What to know:
@@ -542,7 +542,7 @@ What to know:
 A machine can add to its backups but not delete them, so an attacker who
 controls one cannot destroy them.
 
-- The control node prunes each backup server once a week by itself. It keeps
+- The control node prunes each backup server automatically once a week. It keeps
   what the server's retention policy (`keep_daily`, `keep_weekly`,
   `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
   unless set. The backup server's setting `prune_every` makes that `day`, or

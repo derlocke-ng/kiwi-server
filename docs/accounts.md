@@ -18,7 +18,7 @@ which unlocks their passwords and never leaves their device.
 |---|---|
 | **Invite code…** | Give the code to a person. They open the sign-up page and have their account at once |
 | **New account…** | You make the account and pass on a link. The person sets their password with it, within a day |
-| **They ask** | Anyone who reaches the sign-up page can ask for an account. The request waits under *Waiting for you* until you press **Accept** or **Deny** |
+| **They ask** | Any visitor of the sign-up page can request an account. The request waits under *Waiting for you* until you press **Accept** or **Deny** |
 
 The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only, unless you give the app a public name.
 

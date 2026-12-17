@@ -18,7 +18,7 @@ Components, automation and access control.
 | linked network | another Kiwi network that shares chosen services with yours | a WireGuard tunnel between the masters on UDP 51822, DNS forwarded between the Pi-holes | its shared services cannot be reached; a network that uses it as its exit has no Internet |
 | onion service | one service with a `.onion` address for people outside the VPN | Tor (the `onion` app) in the VPN client's network namespace | the onion address does not answer; a machine installed anew keeps the same address |
 
-## What runs by itself
+## Automation
 
 | What | How | When |
 |---|---|---|

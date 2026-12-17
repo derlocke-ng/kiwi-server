@@ -34,7 +34,7 @@ On the control page, open **Backups** and press **Download network backup**. Put
 |---|---|
 | one file | open the app first: Nextcloud, Immich and others have a trash and older versions |
 | an app's data | **Backups**, **Restore…** at the machine, then choose the app and the day. What the app has now is replaced |
-| a whole machine | install it again under the same name. It brings its data back by itself: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
+| a whole machine | install it again under the same name. It restores its data automatically: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |
 
 ## Know that it works

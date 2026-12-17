@@ -24,7 +24,7 @@ To change it, open the master's *Settings*, then the VPN client. If a device sho
 Every service has a name such as `cloud.papaya.home`: the app, the machine, and your network's ending. Your network answers these names
 itself and blocks advertising and tracking on the way. The connection is encrypted, with a certificate from your network's own authority.
 
-## Who may open what
+## Access control
 
 Every device belongs to a *group*. A new network has five:
 
@@ -36,7 +36,7 @@ Every device belongs to a *group*. A new network has five:
 | `routers` | a router that brings a whole site | everything except the controls |
 | `pentest` | someone who tests the network | nothing |
 
-**Access rules** on the [control page](control.md) shows for each group what it reaches now. Open a group, tick machines or single services,
+**Access rules** on the [control page](control.md) shows each group's current access. Open a group, tick machines or single services,
 and press *Save*. The machines that need the change then offer **Apply**.
 
 The *controls* are the control page, Pi-hole, the VPN server's page, Portainer and the backup server. A group opens them only with its own
@@ -44,7 +44,7 @@ switch, *Admin services*.
 
 ## A machine at another site
 
-A machine can stand at a branch office, in a data centre or at someone's home. Add it like any other: it connects to the master by itself,
+A machine can stand at a branch office, in a data centre or in a home office. Add it like any other: it connects to the master automatically,
 whatever router it is behind. Machines at two sites can keep each other's backups, so each has an offsite copy.
 
 ## Link another network

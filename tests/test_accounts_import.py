@@ -1,10 +1,14 @@
 """People from a CSV file (backlog 186, B1): `kiwi-server accounts NETWORK import FILE`, POST /api/accounts {op: import}."""
 import json
+import os
 import subprocess
+import sys
 import unittest
 
-from kiwiserver import cli
-from kiwiserver.util import KiwiError
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from kiwiserver import cli  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class ImportRowsTest(unittest.TestCase):
@@ -35,7 +39,6 @@ class ImportScriptTest(unittest.TestCase):
         fake = ('#!/bin/sh\ncase "$1" in\n'
                 ' create) [ "$2" = ben ] && exit 3; printf \'%s\\n\' "$3" >> "$D/display"; echo "{\\"name\\": \\"$2\\", \\"link\\": \\"https://id/reset?t=$2\\"}" ;;\n'
                 ' member) [ "$2" = tech ] && exit 1; echo "$2 $3 $4" >> "$D/members" ;;\nesac\n')
-        import os
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(d + "/home/kiwi/docker/kiwi")

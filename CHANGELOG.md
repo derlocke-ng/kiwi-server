@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.383.0 — Install media that take no room, open ports, a new LUKS password
 
 - **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
   its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from

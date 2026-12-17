@@ -103,7 +103,7 @@ settings:
   - key: image
     group: Advanced
     help: "The container image of the registry mirrors, pinned by tag. Change it to try another version or to pin a newer one."
-    default: docker.io/library/registry:2.8.3
+    default: docker.io/library/registry:3.1.4
   - key: apt_image
     group: Advanced
     help: "The container image of the package proxy (nginx), pinned by tag. Change it to try another version or to pin a newer one."

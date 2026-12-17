@@ -9765,15 +9765,14 @@ class TestUnlock(Base):
         self.assertEqual(rows["lychee"]["power_cut"], "you")
         state, words = unlock.summary(list(rows.values()))
         self.assertEqual(state, "warn")
-        self.assertEqual(words, "After a restart, lychee waits for you to unlock it (Unlock disk, or the LUKS password at "
-                                "the console).")
+        self.assertEqual(words, "After a restart, lychee waits for a manual unlock (Unlock disk or LUKS password).")
         lychee.cfg["unlock"]["rings"] = []                                     # encrypted, no Tang server at all
         self.assertEqual({r["name"]: r for r in unlock.picture(f, roles, ms)}["lychee"]["power_cut"], "you")
         # kiwi2 as it is: a master in RAM that the control node applies again, two machines he unlocks
         said = unlock.summary([{"name": "crumble", "power_cut": "empty", "refill": "damson"},
                                {"name": "crumble-b", "power_cut": "you"}, {"name": "damson", "power_cut": "you"}])
-        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for you to unlock them (Unlock disk, or "
-                                        "the LUKS password at the console); crumble runs in memory and starts empty: the "
+        self.assertEqual(said, ("warn", "After a restart, crumble-b and damson wait for a manual unlock (Unlock disk "
+                                        "or LUKS password); crumble runs in memory and starts empty: the "
                                         "control node damson applies its role again."))
         self.assertIn("nothing applies its role again", unlock.summary([{"name": "x", "power_cut": "empty", "refill": ""}])[1])
         self.assertEqual(unlock.summary([{"name": "a", "power_cut": "waits"}, {"name": "b", "power_cut": "you"}])[0], "bad")
@@ -26252,7 +26251,7 @@ class TestRecovery(Base):
                          "Unlocked by 2 of x and y together")
         self.assertEqual(unlock.line({"way": "by a person (auto-unlock off)", "auto": False,
                                       "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}),
-                         "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot")
+                         "Manual: Unlock disk or LUKS password")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 
@@ -26570,7 +26569,7 @@ class TestRecovery(Base):
         f = home(papaya={"rings": ["house"]}, lychee={"rings": ["infra"]}, quince={"rings": ["infra", "house"], "threshold": 1})
         _r, checks = self.report(f)
         self.assertIsNone(checks["power-cut"]["ok"])
-        self.assertIn("lychee waits for its LUKS password; papaya and quince unlock by themselves then.", checks["power-cut"]["text"])
+        self.assertIn("lychee waits for its LUKS password; then papaya and quince auto-unlock.", checks["power-cut"]["text"])
         # an anchor: lime needs no ring and opens papaya, papaya opens lychee, either opens quince
         f = home(papaya={"rings": ["house", "home"], "threshold": 1}, lychee={"rings": ["infra"]},
                  quince={"rings": ["infra", "house"], "threshold": 1})

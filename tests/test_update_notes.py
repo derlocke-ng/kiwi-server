@@ -147,8 +147,8 @@ class TestAssess(unittest.TestCase):
         _f, (state, problems, _notes) = assessed(NOTES[0])
         p = next(p for p in problems if p["key"] == "went-back")
         self.assertEqual((state, p["level"], p["target"], p["who"]), ("warn", "warn", "kn-nginx", "nginx"))
-        self.assertEqual(p["text"], "nginx rolled back: new version failed (unhealthy)")
-        self.assertIn("next update", p["hint"])
+        self.assertEqual(p["text"], "nginx rolled back: update failed (unhealthy)")
+        self.assertIn("next update", p["hint"].lower())
         self.assertTrue(p["hint"].endswith("Its new image: bbbbbbbbbbbb."))             # (the ID in the hint only)
         self.assertEqual([(a["label"], a["do"]) for a in p["actions"]], [("Try again…", "container:forget:{target}:{host}")])
 
@@ -247,7 +247,7 @@ class TestOneRowPerContainer(unittest.TestCase):
         _st, problems, _notes = reported({"kn-nginx": DOWN, "kn-db": UNHEALTHY}, NOTES[0], NOTES[2])
         back, = self.rows_of(problems, "kn-nginx")
         self.assertEqual((back["key"], back["level"]), ("went-back", "bad"))     # down is worse than its warning
-        self.assertTrue(back["text"].endswith("new version failed (unhealthy); now it is stopped (failed)"), back["text"])
+        self.assertTrue(back["text"].endswith("update failed (unhealthy); now it is stopped (failed)"), back["text"])
         self.assertEqual(labels(back), (["Try again…"], ["Restart", "Log"]))
         moved, = self.rows_of(problems, "kn-db")
         self.assertEqual((moved["key"], moved["level"]), ("image-moved", "warn"))
@@ -266,7 +266,7 @@ class TestOneRowPerContainer(unittest.TestCase):
     def test_kiwi_stacks_word_for_a_container_that_is_down_is_said_as_the_places_say_it(self):
         _st, problems, _notes = reported({}, NOTES[0].replace(" back unhealthy", " back not running"))
         p, = [p for p in problems if p["key"] == "went-back"]
-        self.assertTrue(p["text"].endswith("new version failed (stopped)"))
+        self.assertTrue(p["text"].endswith("update failed (stopped)"))
         self.assertNotIn("not running", p["text"])           # (ui.in_plain_words would say a stopped container instead)
 
 

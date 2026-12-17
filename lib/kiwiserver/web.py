@@ -824,7 +824,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <h2>Shortcuts</h2><div class="list">
 <a class="row" href="/machines"><span class="rt">Machines<small>The state of each, add one, update the network</small></span></a>
 <a class="row" href="/services"><span class="rt">Services<small>Open what runs on them, with its logins</small></span></a>
-<a class="row" href="/add"><span class="rt">Add device<small>{% if alone %}Without a master: your services at home{% else %}A smartphone or a PC: its VPN, a desktop, or a controller{% endif %}</small></span></a>
+<a class="row" href="/add"><span class="rt">Add device<small>{% if alone %}Without a master: your services at home{% else %}Phone or PC: VPN, desktop, controller{% endif %}</small></span></a>
 {% if not alone %}<a class="row" href="/access"><span class="rt">Access rules<small>Which groups and linked networks reach which machine or service</small></span></a>{% endif %}</div>
 {% endblock %}""",
     "machines.html": """{% extends "base.html" %}{% set bar = {"title": "Machines", "sub": checked_line(looked, looking),
@@ -1052,9 +1052,9 @@ and is enrolled at its first start, once, within 14 days.</p>
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
-<form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="The network's CA and its VPN connection, set up again">Apply profile</button></form></div>{% endif %}
+<form class="inline" method="post" action="/desktops/{{ d.name }}/profile">{{ tok }}<button title="Reapply CA and VPN">Apply profile</button></form></div>{% endif %}
 {% from "tabs.html" import desktop_tabs %}{{ desktop_tabs(d.name, tab) }}
-{% if tab == "overview" %}{% if luks_password %}<details class="card"><summary><b>LUKS password</b>{{ info("NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password.") }}</summary>
+{% if tab == "overview" %}{% if luks_password %}<details class="card"><summary><b>LUKS password</b>{{ info("Fallback when no Tang server answers at boot.") }}</summary>
 <p><code class="jc">{{ luks_password }}</code></p></details>{% endif %}
 <div class="card"><dl>
 <dt>State</dt><dd>{{ deskword(d.state) }}{% if seen %} <span class="muted">(last report {{ age(seen) }} ago)</span>{% endif %}</dd>
@@ -1499,7 +1499,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 {% if (f.agent or "0") | int >= 2 %}<form method="post" action="/devices/computer-update">{{ tok }}
 <input type="hidden" name="name" value="{{ c.name }}"><button class="mi" role="menuitem">{{ item("Update OS", "Its OS update, now: rpm-ostree or apt") }}</button></form>
 <form method="post" action="/devices/computer-profile">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
-<button class="mi" role="menuitem">{{ item("Apply profile", "The network's CA and its VPN connection, set up again") }}</button></form>{% endif %}
+<button class="mi" role="menuitem">{{ item("Apply profile", "Reapply CA and VPN") }}</button></form>{% endif %}
 <form method="post" action="/devices/computer-join">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
 <button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
 <form method="post" action="/desktops/{{ c.name }}/remove" onsubmit="return confirm('Remove {{ c.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
@@ -1744,11 +1744,11 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret st
 <span class="ra">{% if not keys_pq %}<a class="btn sb" href="/controllers/move">Rekey to hybrid…</a>{% endif %}<span class="pmgap"></span></span></div>
 {% if old_store %}<div class="li"><span><b>Secret store before the rekey</b><small>Kept beside it; the old keys open it</small></span>
 <span class="ra"><form class="inline" method="post" action="/controllers/delete-old" onsubmit="return confirm('Delete the secret store as it was before the rekey? The old keys open it.')">{{ tok }}<button class="sb">Delete…</button></form><span class="pmgap"></span></span></div>{% endif %}</div>
-{% if invites %}<div class="gh" id="invites"><h2>Controller invites</h2><span>{{ info("Controller invites not used yet. Each works once, for fifteen minutes. Revoked, it no longer works; a phone's one-time VPN goes with it.") }}</span></div>
+{% if invites %}<div class="gh" id="invites"><h2>Controller invites</h2><span>{{ info("Single use, valid 15 min. Revoke also drops a phone's one-time VPN.") }}</span></div>
 <div class="card list">{% for i in invites %}<div class="li"><span><b>{{ i.for or "a controller" }}</b>
 <small>until {{ hhmm(i.expires) }} · made by {{ i.by or "?" }}{% if i.phone %} · a phone's QR code{% endif %}</small></span>
 {% call dots("More for this controller invite", "invite") %}<form method="post" action="/controllers/withdraw" onsubmit="return confirm('Revoke the controller invite for {{ i.for or "a controller" }}? It no longer works.')">{{ tok }}<input type="hidden" name="name" value="{{ i.id }}">
-<button class="mi" role="menuitem">{{ item("Revoke…", "It no longer works" ~ ("; the one-time VPN it brings goes with it" if i.phone else "")) }}</button></form>{% endcall %}</div>{% endfor %}</div>{% endif %}
+<button class="mi" role="menuitem">{{ item("Revoke…", "Invalidated" ~ (", with its one-time VPN" if i.phone else "")) }}</button></form>{% endcall %}</div>{% endfor %}</div>{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
 <div class="card list">
@@ -1906,7 +1906,7 @@ it: for one that is lost, or seen by someone.</p>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
-onsubmit="return confirm('Close the secret store? Nothing is checked or done by itself until the next login.')">{{ tok }}<button>Close the secret store now</button></form></div>
+onsubmit="return confirm('Close the secret store? Automation stops until the next login.')">{{ tok }}<button>Close the secret store now</button></form></div>
 {% endblock %}""",
 
     "joined.html": """{% extends "base.html" %}{% set bar = {"title": "Adopted by " ~ network} %}{% block main %}
@@ -2148,12 +2148,12 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <h2 id="glossary">Glossary</h2><div class="card"><dl>
 <dt>Network</dt><dd>Everything the control node manages: masters, nodes, desktops, devices, controllers.</dd>
 <dt>Machine</dt><dd>A server of your network: a master or a node.</dd>
-<dt>Master</dt><dd>The machine in the middle, reachable from the Internet, usually a rented server. Every machine and device connects to its VPN server; services may run on it too.</dd>
+<dt>Master</dt><dd>Public hub, VPN server, usually a rented server. Every machine and device connects to its VPN server; services may run on it too.</dd>
 <dt>Standby master</dt><dd>A second master that takes over when the master is gone (failover).</dd>
 <dt>Node</dt><dd>A machine behind a master, at any site: at home, at a friend's, at an office. Your files, photos and passwords live on nodes.</dd>
 <dt>Control node</dt><dd>The node that holds the network data and serves this control page.</dd>
 <dt>Site</dt><dd>Where machines stand: the LAN behind one router. Worked out from where each machine reports from.</dd>
-<dt>App</dt><dd>What runs on a machine: Nextcloud, Immich, Pi-hole… Each comes from a module.</dd>
+<dt>App</dt><dd>Nextcloud, Immich, Pi-hole… Each comes from a module.</dd>
 <dt>Desktop</dt><dd>A person's computer with Kiwi Agent, which the network looks after: its VPN, the network's CA, its OS updates. A managed desktop has its settings locked by the network.</dd>
 <dt>Device</dt><dd>A phone, tablet, laptop or router on the VPN by its WireGuard config only (a WireGuard peer). A laptop with Kiwi Agent is a desktop.</dd>
 <dt>Controller</dt><dd>A computer with the Kiwi Server app, or a phone with the Kiwi app, with its own controller key: it may manage the network.</dd>
@@ -8139,7 +8139,7 @@ def make_app(control: Control):
                 "show": {"href": "%s%sshow=%s" % (here, "&" if "?" in here else "?", rest)},
                 "doctor": {"post": "/run", "fields": {"action": "doctor"}},
                 "about": {"href": "/help#about"},
-                "lock": {"post": "/lock", "confirm": "Close the secret store? Nothing is checked or done by itself until the next login."},
+                "lock": {"post": "/lock", "confirm": "Close the secret store? Automation stops until the next login."},
                 "source-update": {"post": "/modules/update", "fields": {"name": host}},
                 "source-remove": {"post": "/modules/remove", "fields": {"name": host}},
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
@@ -8635,7 +8635,7 @@ def make_app(control: Control):
     @app.post("/api/store/close")          # the word list's verb (the secret store: open, close)
     def api_store_lock(request: Request):
         """-> {closed: true}: *Close the secret store now*, as the page's button (POST /lock): after the running job,
-        audited under the controller asking. Nothing is checked or done by itself until the next login."""
+        audited under the controller asking. Automation stops until the next login."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)

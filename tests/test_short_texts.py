@@ -65,7 +65,50 @@ def wordy(x, where, out, seen, known):
             wordy(v, where, out, seen, known)
 
 
+# sublines and ⓘ texts: facts in standard terms, not explanations (the owner, 17 Dec 2026: "everything you write sounds
+# like ELI5"). What a person typed (a sign-up request) and addresses are data, not ours
+TONE_LIMITS = {"sub": 50, "line": 50, "desc": 70, "text": 80, "info": 140, "help": 140, "hint": 50}
+BANNED = (r"\bwho (may|can|sees|reaches|opens|connects|is allowed)\b", r"\bwhat (it|they|each|you|its \w+) (may|can|need|reach)",
+          r"\bby (itself|themselves)\b", r"\bhouse key\b", r"\blike a\b", r"\bat a friend'?s\b", r"\bpeople you do not know\b",
+          r"\byou would\b", r"\bplease\b", r"\bsimply\b", r"\bjust\b", r"\beasily\b", r"\bopens? whom\b", r"\bnot well\b",
+          r"\bfor good\b", r"\bin a moment\b", r"\bthe people of the house\b")
+NORMS = r"(?:\s*(?:DSGVO|GDPR|NIS2|BSI|GoBD|DIN SPEC|TR-\d+)[^·]*(?:·|$))+$"       # a compliance row's references: not words
+
+
+def data(place):
+    import madeup
+    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber")}
+    return lambda v: ".onion" in v or any(w and w[:30] in v for w in said)
+
+
+def tone(x, where, out, seen, is_data):
+    import re
+    if isinstance(x, dict):
+        for key, most in TONE_LIMITS.items():
+            v = x.get(key)
+            if not isinstance(v, str) or not v.strip() or (key, v) in seen or is_data(v):
+                continue
+            seen.add((key, v))
+            text = re.sub(NORMS, "", v).strip()
+            why = [b for b in BANNED if re.search(b, text, re.I)]
+            if len(text) > most:
+                why.append("%d > %d" % (len(text), most))
+            if why:
+                out.append((where, key, v, why))
+        for v in x.values():
+            tone(v, where, out, seen, is_data)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            tone(v, where, out, seen, is_data)
+
+
 class ShortTextsTest(unittest.TestCase):
+    def test_sublines_and_info_are_facts_in_standard_terms(self):
+        out, seen = [], set()
+        for place, _sides in test_ui.places():
+            tone(place, place.get("key") or place.get("title") or "?", out, seen, data(place))
+        self.assertEqual(["%s %s: %s %s" % x for x in out], [])
+
     def test_headlines_and_buttons_are_three_words_at_most(self):
         out, seen, known = [], set(), names()
         for place, _sides in test_ui.places():

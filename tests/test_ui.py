@@ -134,7 +134,7 @@ def made_up_devices(net):
 
 SOURCES = [{"name": "community", "url": "https://example.org/kiwi-modules-community", "tag": "v0.1.0", "commit": "a" * 40,
             "modules": ["matrix", "mumble"], "newest": {"tag": "v0.2.0", "commit": "b" * 40}},
-           {"name": "mine", "url": "", "tag": "", "commit": "", "modules": [], "error": "a folder on the controller that added it"}]
+           {"name": "mine", "url": "", "tag": "", "commit": "", "modules": [], "error": "local folder"}]
 
 
 def made_up_log():
@@ -1111,7 +1111,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("deb2", rows["Finish"]["sub"])
         self.assertIn("deb2 (accounts restarts", rows["CA certificate"]["info"])       # (why: behind the ⓘ beside it)
         self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
-        self.assertEqual(rows["crumble"]["sub"], "Switches in its maintenance window, 2026-12-13 03:30")
+        self.assertEqual(rows["crumble"]["sub"], "Switch: window, 2026-12-13 03:30")
         self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
         self.assertIn("annas-pixel", rows["crumble: devices to update"]["sub"])
         # each do as each side runs it

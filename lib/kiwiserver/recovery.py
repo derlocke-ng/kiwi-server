@@ -546,7 +546,7 @@ def power_cut_checks(fleet, hosts, fleet_arg):
         rest, one = [n for n in stuck if n not in first], len(first) == 1
         return [_check("power-cut", None, "After a power cut that stops every machine, %s wait%s for %s%s." % (
             names(first), "s" if one else "", "its LUKS password" if one else "their LUKS passwords",
-            "; %s unlock%s by %s then" % (names(rest), "s" if len(rest) == 1 else "", "itself" if len(rest) == 1 else "themselves") if rest else ""),
+            "; then %s auto-unlock%s" % (names(rest), "s" if len(rest) == 1 else "") if rest else ""),
             fix, tuple(("Unlock disk" if one else "Unlock %s" % n, "run:unlock:" + n) for n in first if unlockmod.takes_password(fleet.hosts[n]))
             or (("NBDE settings", _settings(first[0], "base:NBDE")),))]
     # the machines that hold it together: with one of them off, others stay locked

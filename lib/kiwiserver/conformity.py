@@ -98,7 +98,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     # own comes on top: uCore has firewalld, every other system the network's rules (baseline.py)
     rules = facts.get("groups") or []
     add("firewall", "Network firewall", "ok" if master and rules else "partly",
-        "%d groups, each with what it may reach" % len(rules) if master and rules else
+        "%d VPN groups with rules" % len(rules) if master and rules else
         "No groups: every device reaches everything" if master else "No master: the home's router only",
         [("BSI", "NET.3.2"), ("NIS2", "§30 (9)"), (CRC, "Nr. 21, 22")],
         "Only the master is open to the Internet. It and the machines drop what Access rules do not allow.", "/access")
@@ -162,7 +162,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
     add("updates", "Update windows", "partly" if manual else "ok",
-        "Off: %s" % _names(manual) if manual else "Every machine, by itself",
+        "Off: %s" % _names(manual) if manual else "All machines, automatic",
         [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings")
     add("incident", "Incident report", "ok", "From the audit log, any period",
         [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "

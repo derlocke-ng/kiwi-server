@@ -680,11 +680,9 @@ HINTS = {
     "failed-units": "Their log and a restart are with the machine's systemd units.",
     "update-missed": "Its containers keep running on the images they have. The machine tries again by itself; "
                      "Update network does it now.",
-    "went-back": "The machine's next update takes a newer version when one comes out. Try again once what was wrong "
-                 "is fixed.",
-    "image-kept": "Its log says why. Go back restarts it on the version it had; keep the new version when it only needs "
-                  "time or a fix of its own.",
-    "image-moved": "A restart starts it on the earlier version now; else the machine's next restart does.",
+    "went-back": "Next update tries newer versions. Try again after a fix.",
+    "image-kept": "See its log. Go back: previous version. Keep: if it needs time or a fix.",
+    "image-moved": "Restart now to roll back, else at the next reboot.",
     "crash-loop": "Its log says why it stops: a setting, a full disk or its data.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old snapshots; or give the backup server more space.",
@@ -834,7 +832,7 @@ def assess(f, quiet=(), now=None):
         who, short = n["name"], part_word(n["name"])
         why = " (%s)" % why_words(n["why"]) if n.get("why") else ""
         if n["kind"] == "back":
-            p = warn("%s rolled back: new version failed%s" % (short, why), "went-back")
+            p = warn("%s rolled back: update failed%s" % (short, why), "went-back")
             p["hint"] += " Its new image: %s." % n["new"][:12]
         elif n["kind"] == "kept":
             p = bad("%s failing after update; previous version kept%s" % (short, why), "image-kept")

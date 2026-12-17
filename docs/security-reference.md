@@ -529,7 +529,7 @@ work. kiwi-server writes drafts of them from the fleet file, in German or in Eng
 
 | Document | What it holds |
 |---|---|
-| Technical and organisational measures | The encryption of each machine's disk and of what travels between machines; who reaches what (VPN groups, accounts, the control page, SSH); backups, offsite copies, warm standbys; restore; updates and their maintenance windows; the logs. Blanks for the organisational part. |
+| Technical and organisational measures | The encryption of each machine's disk and of what travels between machines; access control (VPN groups, accounts, the control page, SSH); backups, offsite copies, warm standbys; restore; updates and their maintenance windows; the logs. Blanks for the organisational part. |
 | Record of processing activities | One activity per app with personal data (Nextcloud, Paperless, Immich, the accounts, XMPP, the VPN, the control page and others): the data, the people concerned, the machine and site, how long it is kept where a setting says so. The hosting provider from `vps.provider`, the exit provider, the DNS resolver and the place of the offsite copy. |
 | Crypto concept | The algorithms in use, each with a note on BSI TR-02102. |
 | Backup concept | What each machine backs up, when, to which machines, for how long (`keep_daily`, `keep_weekly`, `keep_monthly`), the offsite copy, and how each kind of loss is restored with the control page's buttons. |

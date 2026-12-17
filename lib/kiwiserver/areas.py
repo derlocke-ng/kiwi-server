@@ -46,14 +46,14 @@ ADD_APP = "To which machine?"           # the App entry's own list: the machines
 # a machine's rarer actions, under its ⋮; in sight stay Check now, Preview, Settings, and Apply when something waits:
 # (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its
 # own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
-MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by itself", 1),
+MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
                 # a rented server that hangs: off and on at its hosting provider (the research of 13 Dec 2026: Help said
                 # "reboot it in its hosting provider's panel"). Only for a machine with a provider (vps.provider)
                 ("vps-restart", "Restart at provider…", "Off and on at its hosting provider", 1),
                 ("apply", "Apply again…", "Sets it up again the way the settings say", 2),
                 # this one machine as Update network does it (the owner, 13 Dec 2026: "all, but not one single one")
-                ("update", "Update…", "Its OS and apps to the newest; a reboot where one waits", 2),
+                ("update", "Update…", "OS and apps; reboot if needed", 2),
                 ("mtu", "Measure the MTU", "Packet size through its tunnel. Changes nothing", 2),
                 # a copy of a rented server's disk at its provider, while it runs (the research of 13 Dec 2026, D5)
                 # its server snapshots (take one, go back to one) and its provider's rescue system: a page of their own
@@ -64,7 +64,7 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
                 ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
-                ("remove", "Remove…", "It leaves the network for good", 4))
+                ("remove", "Remove…", "Permanent", 4))
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download
@@ -75,7 +75,7 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "the control node: your password", "recovery": "your recovery key, on paper",
-                    "desktop": "Kiwi Server on a computer: the network was set up with it"}
+                    "desktop": "Kiwi Server, first controller"}
 CONTROLLER_KINDS = {"computer": "Kiwi Server on a computer", "phone": "the Kiwi app on a phone"}
 
 

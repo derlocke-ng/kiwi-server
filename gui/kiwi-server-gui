@@ -2177,7 +2177,7 @@ class RecoveryDialog(Area):
             row.add_prefix(img)
             g.add(row)
         self.page.add(g)
-        g = Adw.PreferencesGroup(title="Scenarios", description="What happens by itself, and what you do.")
+        g = Adw.PreferencesGroup(title="Scenarios", description="Automatic and manual steps")
         for k in data["cases"]:
             exp = Adw.ExpanderRow(use_markup=False)
             exp.set_title(k["title"])
@@ -3093,8 +3093,7 @@ class SourcesDialog(Area):
                                           icon_name="dialog-information-symbolic"))
             self.set_child(tb)
             return False
-        g = Adw.PreferencesGroup(title="Module sources", description="Modules besides the built-in ones, from a git repository "
-                                 "of your own or a community one. Each is held at one version: nothing of it changes until you update it.")
+        g = Adw.PreferencesGroup(title="Module sources", description="Extra modules from git repositories, pinned until updated.")
         if got:
             look = Gtk.Button(label="Check for updates", css_classes=["flat"], valign=Gtk.Align.CENTER)
             look.connect("clicked", lambda *_: self.load(check=True))
@@ -3731,7 +3730,7 @@ class AccountsDialog(Area):
                               margin_start=4, margin_end=4)
                 pop = Gtk.Popover(child=box)
                 erase = Gtk.Button(label="Erase everywhere…", halign=Gtk.Align.FILL, css_classes=["flat"],
-                                   tooltip_text="Their data in every app that knows them, then the account")
+                                   tooltip_text="All app data, then the account")
                 erase.connect("clicked", lambda _b, n=name, p=pop: (p.popdown(), EraseDialog(self, n).present(self)))
                 box.append(erase)
                 wipe = Gtk.MenuButton(icon_name="view-more-symbolic", popover=pop, valign=Gtk.Align.CENTER,
@@ -6632,7 +6631,7 @@ class DeviceDialog(Area):
             orders = agent.isdigit() and int(agent) >= 2       # (an older agent takes no orders: as on the page)
             more = menu_button(lambda n=name, orders=orders: ([
                 (None, "Update OS", "Its OS update, now: rpm-ostree or apt", lambda: self.order(n, "update")),
-                (None, "Apply profile", "The network's CA and its VPN connection, set up again", lambda: self.order(n, "profile"))]
+                (None, "Apply profile", "Reapply CA and VPN", lambda: self.order(n, "profile"))]
                 if orders else []) + [
                 (None, "Enrolment code…", "A new one-time code for Kiwi Agent on it", lambda: self.join_command(n)),
                 (None, "Remove…", "Its reports are refused, and it goes off the VPN", lambda: self.ask_remove_computer(n))],
@@ -8104,8 +8103,7 @@ class Window(Adw.ApplicationWindow):
 
     def confirm_waive(self, kind, host):
         """A machine left out of a replacement under way: gone for good, or about to be installed anew."""
-        body = {"ssh": "Its old key stops working when the others are done. Only for a machine that is gone or will be "
-                       "installed anew.",
+        body = {"ssh": "Its old key stops working when the others are done. Gone or reinstalled machines only.",
                 "ring": "It opens with the old Tang keys until they go, then only with its LUKS password."}.get(
                     kind, "It takes the new secrets at its next update.")
         dlg = Adw.AlertDialog(heading="Skip %s?" % host, body=body)
@@ -9611,7 +9609,7 @@ class Window(Adw.ApplicationWindow):
         page.append(top)
         acts = Gtk.Box(spacing=8)
         for label, what, tip in (("Update OS", "update", "Its OS update, now: rpm-ostree or apt"),
-                                 ("Apply profile", "profile", "The network's CA and its VPN connection, set up again")):
+                                 ("Apply profile", "profile", "Reapply CA and VPN")):
             b = Gtk.Button(label=label, tooltip_text=tip if takes else "Its machine agent is too old for this: a new enrolment code renews it",
                            sensitive=takes and not self.locked())
             b.connect("clicked", lambda _b, w=what: self.desk_order([name], w))
@@ -9727,7 +9725,7 @@ class Window(Adw.ApplicationWindow):
             e = Adw.EntryRow(title=title, text=str(inst[key]), show_apply_button=True)
             e.connect("apply", lambda r_, key=key: set_install(**{key: r_.get_text()}))
             ins.add(e)
-        disk = Adw.EntryRow(title="Install disk (all: every disk is wiped; or one, like /dev/nvme0n1)", text=str(inst["disk"]),
+        disk = Adw.EntryRow(title="Install disk (all (wipes every disk) or /dev/nvme0n1)", text=str(inst["disk"]),
                             show_apply_button=True)
         disk.connect("apply", lambda r_: set_install(disk=r_.get_text()))
         ins.add(disk)
@@ -10473,7 +10471,7 @@ class Window(Adw.ApplicationWindow):
                                  description="Its settings and its keys: what sets every machine up again.")
         self.go_row(g, "Network backup", "To the backup servers", "Back up now",
                     lambda: self.activate_action("win.backup-now", None))
-        self.go_row(g, "Backup to file", "one encrypted file, for a USB stick or another place", "Back up…",
+        self.go_row(g, "Backup to file", "Encrypted file, store offsite", "Back up…",
                     lambda: CopyDialog(self).present(self))
         self.go_row(g, "Restore network", "on this controller, from such a file", "Restore…",
                     lambda: CopyDialog(self, restore=True).present(self))
@@ -10679,8 +10677,7 @@ class Window(Adw.ApplicationWindow):
         if not invites:
             return None
         ig = Adw.PreferencesGroup(title="Controller invites")
-        ig.set_header_suffix(info_button("Controller invites not used yet. Each works once, for fifteen minutes. Revoked, it "
-                                         "no longer works; a phone's one-time VPN goes with it."))
+        ig.set_header_suffix(info_button("Single use, valid 15 min. Revoke also drops a phone's one-time VPN."))
         for i in invites:
             said_of = "until %s · made by %s%s" % (time.strftime("%H:%M", time.localtime(i["expires"])), i.get("by") or "?",
                                                    " · a phone's QR code" if i.get("phone") else "")
@@ -10779,7 +10776,7 @@ class Window(Adw.ApplicationWindow):
                                         "as long as you said, then no more. Someone who helps you for a week gets a "
                                         "certificate for a week.", DOCS + "docs/security-reference.md#ssh"))
         if self.locked():       # (the section was left out without a word while the store was locked)
-            g.set_description("The certificate authority is kept in the secret store, and it is closed.")
+            g.set_description("In the secret store, which is closed.")
             row = Adw.ButtonRow(title="Open store")
             row.connect("activated", lambda *_: self.toggle_store())
             g.add(row)
@@ -10871,7 +10868,7 @@ class Window(Adw.ApplicationWindow):
                 ("Backups", "what is backed up where, and restoring it", "docs/backups.md"),
                 ("Recovery", "a machine, a disk, the master, this controller", "docs/recovery.md"),
                 ("Security", "the secret store, encrypted disks, SSH", "docs/security.md"),
-                ("Control node", "the network without this controller, and the control page", "docs/control.md"),
+                ("Control node", "Network data and control page", "docs/control.md"),
                 ("Kiwi Server app", "", "docs/gui.md")):
             row = plain_row(title, about, activatable=True)
             row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
@@ -12107,8 +12104,7 @@ class Window(Adw.ApplicationWindow):
         if not b and not store:
             return None
         g = Adw.PreferencesGroup(title="Backups")
-        g.set_header_suffix(help_button("Every night each app is backed up to the backup servers. "
-                                        "Snapshots lists them; Restore brings an app back as it was then.",
+        g.set_header_suffix(help_button("Nightly per-app backups. Restore lists snapshots.",
                                         DOCS + "modules/backup/module.yaml"))
         if b:
             last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
@@ -12907,7 +12903,7 @@ class Window(Adw.ApplicationWindow):
         name = self.current_scope
         saved = bool(self.doc.path) and not self.doc.dirty
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,
-                              body=("It leaves the network for good: it is taken off the VPN, and its keys on this controller and "
+                              body=("Permanent: it is taken off the VPN, and its keys on this controller and "
                                     "its entry in the fleet file go. The machine itself is not touched: wipe it, or "
                                     "power it off.") if saved else
                                    "Only from the fleet file, with your other changes that are not saved yet.")

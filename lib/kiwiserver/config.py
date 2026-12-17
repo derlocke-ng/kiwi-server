@@ -213,6 +213,8 @@ DEFAULTS = {
     # the machine's own firewall (baseline.py, docs/design/debian-baseline.md): only SSH and what its modules open may
     # reach it. false: no firewall from the network. Debian, Armbian and Fedora CoreOS; uCore has firewalld
     "firewall": True,
+    # more ports open on this machine, for a service of a person's own: [8123/tcp, 5000-5010/udp]. On uCore in firewalld
+    "open_ports": [],
     # data disks beside the system disk: "LABEL=data /mnt/data" or {device, at, format}. Mounted
     # before the role and its services start; never erased (mounts_of, roles.render_script)
     "mounts": [],
@@ -643,6 +645,8 @@ class Host:
             errs.append("network.wol must be true or false")
         if not isinstance(c.get("firewall", True), bool):
             errs.append("firewall must be true or false (got %r)" % (c.get("firewall"),))
+        from . import baseline as baselinemod
+        errs += baselinemod.port_problems(c.get("open_ports"))
         if n.get("mac") and not re.match(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$", str(n["mac"])):
             errs.append("network.mac must be like aa:bb:cc:dd:ee:ff")
         if n.get("vlans"):

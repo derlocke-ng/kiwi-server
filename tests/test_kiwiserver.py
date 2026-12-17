@@ -360,8 +360,8 @@ class TestRoles(Base):
         self.assertIn("KS_STACK_RUNTIME='podman'", s)
         self.assertIn("KS_FILES[quadlet/kn-vpn-client.container]=", s)
         self.assertIn("KS_FILES[quadlet/kiwi-stack.target]=", s)
-        # (its maintenance window and its OS updates after it)
-        self.assertTrue(s.rstrip().endswith('ks_main "$@"\nks_update_window\nks_os_updates'))
+        # (its maintenance window, its OS updates and the ports its settings open after it)
+        self.assertTrue(s.rstrip().endswith('ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline'))
         # the embedded file round-trips
         import base64, re
         m = re.search(r"KS_FILES\[stack/kn-vpn-client/wg0.conf\]='?([A-Za-z0-9+/=]+)'?", s)

@@ -414,6 +414,11 @@ def baseline_setting_lines(host, bundle):
     KS_BASELINE_OPEN (the ports its apps open, "tcp:80 udp:51820", for the step's look at what else listens),
     KS_BASELINE_NFT (its firewall, baseline.ruleset) and KS_BASELINE_SYSCTL (empty on Fedora CoreOS). Left out of the role's own fingerprint
     (cli._system_print) as the window's lines are: firewall: false alone runs the small steps, not the whole role."""
+    if host.target == "ucore":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
+        apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
+                if " " in what and not who.startswith("open_ports")]
+        return ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in baselinemod.own_ports(host))),
+                "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
     if not baselinemod.applies(host):
         return []
     opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]
@@ -422,6 +427,34 @@ def baseline_setting_lines(host, bundle):
             "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
             "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle)),
             "KS_BASELINE_SYSCTL=%s" % _ansi_c(baselinemod.sysctl_text(host))]
+
+
+def firewalld_lines():
+    """The step of a uCore machine's role script, at the place of the baseline's: the ports its settings open for services of a
+    person's own (open_ports), in firewalld. What this step opened and the settings no longer name is closed again (kept in
+    firewall.ports); a port one of its apps needs stays, and so does whatever a person opened there by hand."""
+    return ["# ---- the ports its settings open (fleet.yaml open_ports; baseline.py) --------------------",
+            "ks_baseline() {",
+            "    local f=${KS_BASELINE_ROOT:-}/etc/kiwi-server/firewall.ports p was='' ports=\" ${KS_BASELINE_PORTS:-} \"",
+            "    [[ -n ${KS_BASELINE_ROOT:-} ]] || [[ $EUID -eq 0 && -z ${KS_WINDOW_ROOT:-} ]] || return 0",
+            "    [[ -f $f || -n ${KS_BASELINE_PORTS:-} ]] || return 0",
+            "    systemctl is-active -q firewalld 2>/dev/null || return 0",
+            "    [[ ! -f $f ]] || was=\" $(paste -sd' ' \"$f\") \"",
+            "    for p in $was; do",
+            "        [[ $p =~ ^[0-9-]+/(tcp|udp)$ && $ports != *\" $p \"* ]] || continue",
+            "        [[ \" ${KS_BASELINE_OPEN:-} \" != *\" ${p#*/}:${p%/*} \"* ]] || continue",
+            "        firewall-cmd -q --permanent --remove-port=\"$p\" || true; firewall-cmd -q --remove-port=\"$p\" || true",
+            '        ks_say "its firewall closes $p again: its settings no longer open it"',
+            "    done",
+            "    for p in $ports; do",
+            "        [[ $was != *\" $p \"* ]] || continue",
+            "        if firewall-cmd -q --permanent --add-port=\"$p\" && firewall-cmd -q --add-port=\"$p\"; then",
+            '            ks_say "its firewall opens $p, as its settings say"',
+            '        else ks_warn "firewalld did not open $p"; ports=${ports/ $p / }; fi',
+            "    done",
+            "    if [[ -n ${ports// /} ]]; then mkdir -p \"${f%/*}\" && printf '%s\\n' $ports > \"$f\"; else rm -f \"$f\"; fi",
+            "    return 0",
+            "}", ""]
 
 
 def baseline_lines():
@@ -527,7 +560,7 @@ def baseline_lines():
             '        ks_say "its firewall as the network sets it now: SSH on $list, and what its apps need (nftables table kiwi)"',
             '        [[ ! -f $own ]] || ks_say "its firewall leaves open what listened here before it: $(paste -sd, "$own" | sed "s/,/, /g; s/:/ /g")"',
             '        closed=$(ks_baseline_closed "$list")',
-            '        [[ -z $closed ]] || ks_warn "these listen here for the network, and its firewall keeps them closed: $closed (switched off and on again, it leaves open what listens then)"',
+            '        [[ -z $closed ]] || ks_warn "these listen here for the network, and its firewall keeps them closed: $closed (Open ports in its settings opens them)"',
             "    fi",
             "    # at every boot: before the network is up, after Debian's own nftables.service (which empties every table)",
             "    want=$(printf '%s\\n' '[Unit]' 'Description=kiwi-server: what may reach this machine (its firewall)' \\",
@@ -629,9 +662,11 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     data += settings
     # its security baseline (not uCore): what the network says in it is its modules' ports and admin.ssh_port,
     # in the data print already, and `firewall: false`, which only when set (a machine with its firewall keeps its print)
-    base = baselinemod.applies(host)
-    if base and not baselinemod.firewall_on(host):
+    base = baselinemod.applies(host) or host.target == "ucore"
+    if baselinemod.applies(host) and not baselinemod.firewall_on(host):
         data.append("KS_BASELINE_FIREWALL=0")
+    if baselinemod.own_ports(host):
+        data.append("open_ports %s" % " ".join("%s/%s" % p for p in baselinemod.own_ports(host)))
     lines += [
         "#",
         "# Runs as root, once, on the first boot of the installed system "
@@ -697,7 +732,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += window_lines()
     lines += os_updates_lines()
     if base:
-        lines += baseline_lines()
+        lines += firewalld_lines() if host.target == "ucore" else baseline_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}

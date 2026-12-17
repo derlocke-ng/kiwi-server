@@ -514,12 +514,12 @@ TEMPLATES = {
 {% set folded = account_login and not locked %}
 {% if folded %}<div class="card"><div class="actions"><a class="btn primary" href="/login/account">Log in with account</a></div>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}</div>
-<details class="card"><summary>Network password{% if emergency %} · emergency only{% endif %}</summary>{% endif %}
+<details class="card"><summary>Network password</summary>{% endif %}
 <form method="post" action="/login"{% if not folded %} class="card"{% endif %}>
 {% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
 {% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}
 {% if account_login %}<p class="muted">Account login once the store is open.</p>{% endif %}{% endif %}
-{% if folded and emergency %}<p class="muted">Only while the accounts are down.</p>{% endif %}
+{% if folded and emergency %}<p class="muted">Emergency only: while the accounts are down.</p>{% endif %}
 <label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password"{% if not folded %} autofocus{% endif %}>
 {% if error and not folded %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>

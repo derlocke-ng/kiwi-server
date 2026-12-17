@@ -102,7 +102,7 @@ class AdminsPageTest(WebBase):
             body = self.ask("/login")[1]
         self.assertLess(body.index("Log in with account"), body.index("Network password"))
         self.assertIn("<details", body[body.index("Log in with account"):])
-        self.assertIn("emergency only", body)
+        self.assertIn("Emergency only: while the accounts are down", body)
         body = self.ask("/login")[1]                                  # the store is closed (as after a restart)
         self.assertIn("Open and log in", body)
         self.assertIn("Account login once the store is open", body)

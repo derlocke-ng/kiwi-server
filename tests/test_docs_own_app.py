@@ -46,10 +46,12 @@ class FleetPage(unittest.TestCase):
                 f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBgWIKNJ11c5GiqQNDFfmeEqlz0z4L5KtnKkTpjbAguB me\n")
             with open(os.path.join(tmp, "fleet.yaml"), "w", encoding="utf-8") as f:
                 f.write(text)
-            env = dict(os.environ, HOME=tmp, KIWI_SERVER_HOME=ROOT, PYTHONPATH=os.path.join(ROOT, "lib"))
+            # (no way out: the example's exit is Riseup, whose server a test never asks)
+            env = dict(os.environ, HOME=tmp, KIWI_SERVER_HOME=ROOT, PYTHONPATH=os.path.join(ROOT, "lib"), https_proxy="http://127.0.0.1:9", no_proxy="")
             r = subprocess.run([sys.executable, "-m", "kiwiserver", "validate", "fleet.yaml", "--porcelain"], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertTrue(r.stdout.strip(), r.stderr)
             said = json.loads(r.stdout)
-            # Riseup's certificate comes from the Internet, which a test has not; papaya joins the VPN later
+            # papaya joins the VPN later
             self.assertEqual([e for e in said["errors"] if not e.startswith("riseup: ")], [])
             self.assertEqual([s.split(":")[0] for s in said["steps"]], ["papaya"], said)
             os.makedirs(os.path.join(tmp, "secrets"), exist_ok=True)          # it joined: its config is found by its name, and nothing is left to do

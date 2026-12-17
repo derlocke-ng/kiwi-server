@@ -92,10 +92,11 @@ def machine():
 
 def up():
     s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["reverse-proxy", "paste"],
-                                               "name": a.name, "target": a.target, "address": ""})
+                                               "name": a.name, "target": "debian" if a.target == "debian" else "ucore", "address": ""})
     if not check(s == 200 or bool(machine()), "added as a machine: %s" % (got.get("error") or a.name)):
         return
-    s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {"install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda"}})
+    s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {
+        "install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda", "target": a.target}})
     check(s == 200, "installed over the VPN: its settings")
     path = "/api/machines/%s/media" % a.name
     for _ in range(3):                  # (a step each: its place on the VPN, then its media)

@@ -8,6 +8,7 @@ only the last third of its life when that is shorter (due); the machine gets it 
 OpenVPN config. A gateway that does not answer is skipped.
 """
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -117,7 +118,7 @@ def fetch(location="", proto="tcp", get=_get, answers=_answers):
         key_cert = get(API + "/cert", "text/html")
         ca = get(CA, "text/html")
         service = json.loads(get(API + "/config/eip-service.json", "application/json"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         # the reason as a person reads it: the app shows this as a machine's first step when the
         # computer is offline ("<urlopen error [Errno 101] Network is unreachable>" before)
         why = getattr(getattr(e, "reason", None), "strerror", None) or getattr(e, "reason", None) or e

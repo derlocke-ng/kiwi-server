@@ -946,8 +946,9 @@ were last seen and how many messages wait for them; their chat history is not in
 it, as ejabberd cannot hand out one person's. These tars are inside the encrypted
 file, so the names of their files are encrypted too. Before it takes the files,
 it checks that the disk where the file goes has room for them. On the control
-node the file goes into `control/exports/`. The passwords app's data is not in it
-yet. The audit log
+node the file goes into `control/exports/`. The passwords app's data is not in it:
+it is encrypted end to end, so only the person can export it (in the app: *Tools*,
+*Export vault*). The README says so, and that its admin page shows their user. The audit log
 notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,

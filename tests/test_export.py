@@ -252,6 +252,10 @@ class TestCollect(ExportBase):
         self.assertIn("- Sign-up page on lychee: not taken: Sign-up page does not run there.\n", text)
         self.assertIn("- Passwords and passkeys: the accounts app keeps them so that nobody can read them", text)
         self.assertIn("- XMPP (ejabberd) on lychee: it keeps nothing of dora.\n", text)
+        got = self.collect()
+        got["later"] = [{"part": "vault", "label": "Passwords (Vaultwarden)", "machine": "quince"}]
+        self.assertIn("- Passwords (Vaultwarden) on quince: encrypted end to end, so only they can export it (in the app: Tools, "
+                      "Export vault)", exportmod.readme(got, WHEN))
         self.assertIn("- Documents (Paperless) on quince: not taken: Paperless does not run there.\n", text)
         self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
         self.assertIn("The tools built into Windows and macOS cannot.", text)

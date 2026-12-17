@@ -9644,7 +9644,12 @@ def cmd_unlock(args):
         # research of 13 Dec 2026)
         if args.ring or not unlock.password_over_ssh(h):
             raise
-        util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
+        if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
+            util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)
+        else:
+            why = str(e).splitlines()[-1]
+            util.warn("%s: no Tang server could open it (%s): its LUKS password instead"
+                      % (h.name, why if len(why) <= 200 else why[:200].rsplit(" ", 1)[0] + " …"))
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
 
 

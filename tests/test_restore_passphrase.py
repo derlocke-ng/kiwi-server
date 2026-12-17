@@ -478,7 +478,7 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         status, body, headers, cookie = self.send(fields, copy)
         self.assertEqual(status, 200)
         self.assertIn("Your network is restored", body)
-        self.assertIn("Your new recovery key", body)
+        self.assertIn("New recovery key", body)
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
         self.assertEqual(headers.get("cache-control"), "no-store")
         self.assertTrue(cookie.startswith("kiwi_session="))

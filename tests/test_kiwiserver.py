@@ -22343,7 +22343,7 @@ class TestFirstRunPage(StoreBase):
                     return e.code, json.loads(e.read())
         body = self.ask("/setup")[1]
         self.assertIn('class="q lookup" data-when="master_where in netcup"', body)
-        self.assertIn(">Log in and pick it</button>", body)
+        self.assertIn(">Log in, pick</button>", body)
         self.assertEqual(post({"provider": "netcup", "code": self.c.setup_code()}, kind="text/plain")[0], 415)
         st, out = post({"provider": "netcup", "code": "0000-0000"})
         self.assertEqual(st, 403)

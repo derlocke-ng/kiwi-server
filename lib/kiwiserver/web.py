@@ -518,7 +518,7 @@ TEMPLATES = {
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button>
 {% if account_login %}<a class="btn" href="/login/account">Log in with your account</a>{% endif %}</div></form>
-<details><summary>I forgot the password</summary><p><a href="/recover">Set a new one with your recovery key</a>,
+<details><summary>Forgot the password?</summary><p><a href="/recover">Set a new one with your recovery key</a>,
 the one you wrote down when the network was made.</p><p class="muted">Or in the Kiwi Server app on the controller the
 network was set up with: <em>The control node</em>, with a new password. The old password cannot be read anywhere.</p></details>{% endblock %}""",
 
@@ -543,7 +543,7 @@ network was set up with: <em>The control node</em>, with a new password. The old
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="hoster-ask"><label for="h-code">Setup code</label><p class="muted" style="margin:0 0 4px">The same as below: it
 proves that this is your machine.</p><input id="h-code" autocomplete="off">
-<div class="actions"><button type="button" class="hoster-go">Log in and pick it</button></div></div>
+<div class="actions"><button type="button" class="hoster-go">Log in, pick</button></div></div>
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most homes.</p>
@@ -696,7 +696,7 @@ the secret store after every reboot of this machine.</p>
         if (s.url && !opened) {
           opened = true; say.innerHTML = "";
           var a = document.createElement("a"); a.href = s.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Log in to " + name;
-          say.append(a, " in a new tab and confirm it there. This goes on by itself.");
+          say.append(a, " in a new tab and confirm it there; setup continues automatically.");
         }
         if (s.state !== "listed") return setTimeout(function () { poll(handle, name, opened); }, 2000);
         list.innerHTML = "";
@@ -926,7 +926,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 {% if w.key == "netcup" %}{% for p, pname in hosters.items() %}<div class="lookup-m" data-provider="{{ p }}" data-name="{{ pname }}">
 <label>A server at {{ pname }}</label><p class="muted" style="margin:0 0 4px">Pick it after logging in. It is erased.</p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
-<div class="actions"><button type="button" class="hoster-go">Log in at {{ pname }} and pick it</button></div>
+<div class="actions"><button type="button" class="hoster-go">{{ pname }} login</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
 <label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.") }}</label><input id="maddr" name="address">
@@ -988,7 +988,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <label class="check"><input type="radio" name="full" value="yes"><span>Full tunnel</span></label>
 <label class="check"><input type="radio" name="full" value="no" checked><span>Split tunnel</span></label>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Put it on the VPN</button></div></form>
+<div class="actions"><button class="primary">Add to VPN</button></div></form>
 {% elif w.form == "standby" %}<form method="post" action="/machines/standby" class="card">{{ tok }}
 <label for="s_address">Public IP address{{ info("As your hosting provider shows it.") }}</label>
 <input id="s_address" name="address" placeholder="203.0.113.8" required>
@@ -2210,7 +2210,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
 <p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
-<details><summary>The same as a link</summary><pre id="pl">{{ made.link }}</pre>
+<details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
 <div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div></div>
 {#- while its invite is out the phone has not scanned it; when it is gone the phone is a controller, or the code ran out
@@ -2302,7 +2302,7 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
           got = {};
           d.logins.forEach(function (l) { got[l.module + "|" + l.label + "|" + l.address] = l.password; });
           return got; });
-      }, function () { throw new Error("The control page did not answer. Try again in a moment."); });
+      }, function () { throw new Error("Control page not answering. Retry."); });
   }
   document.querySelectorAll(".login").forEach(function (row) {
     var show = row.querySelector(".showpw"), copy = row.querySelector(".copypw"), pw = row.querySelector(".pw");
@@ -2336,7 +2336,7 @@ TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" 
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
 <p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Then it restores its data by itself.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery</a>).{% else %}No backups: it starts empty.{% endif %}</p>
+<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery</a>).{% else %}No backups: it starts empty.{% endif %}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">

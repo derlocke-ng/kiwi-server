@@ -145,7 +145,7 @@ class TestApiForms(WebBase):
             self.assertEqual({k for i in items for k in i},
                              {"what", "detail", "job", "state", "badge", "clock", "who", "hosts", "time"})
             failed = next(i for i in items if i["state"] == "failed")
-            self.assertEqual((failed["what"], failed["badge"], failed["who"]), ("Apply failed", "did not work", "admin"))
+            self.assertEqual((failed["what"], failed["badge"], failed["who"]), ("Apply failed", "did not work", "network password"))
             self.assertRegex(failed["clock"], r"^\d\d:\d\d$")
             saved = next(i for i in items if i["job"] == "20261208-000001-aaaa")
             self.assertEqual((saved["what"], saved["who"], saved["badge"]), ("Backed up", "phone", ""))

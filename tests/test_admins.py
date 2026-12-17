@@ -71,7 +71,7 @@ class AdminsPageTest(WebBase):
         status, body = self.ask("/controllers/admins")
         self.assertIn(">carla<", body)
         self.assertNotIn(">anna<", body)
-        status, where = self.ask("/controllers/password", {"emergency_only": "on", "csrf": self.csrf()})
+        status, where = self.ask("/controllers/password-mode", {"emergency_only": "on", "csrf": self.csrf()})
         self.assertEqual((status, where), (303, "/controllers"))
         self.assertTrue(self.c.password_emergency())
         self.assertIn("network password: emergency only", [e.get("what") for e in self.c.audit_tail(5)])

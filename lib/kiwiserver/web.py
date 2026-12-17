@@ -8164,7 +8164,7 @@ def make_app(control: Control):
                 "desk-luks-new": run("rotate-luks"),
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
-                "password-emergency": {"post": "/controllers/password", "fields": {"emergency_only": rest}},
+                "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
@@ -8376,7 +8376,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"emergency_only": control.password_emergency()}
 
-    @app.post("/controllers/password")
+    @app.post("/controllers/password-mode")
     def password_mode(request: Request, emergency_only: str = Form(""), csrf: str = Form("")):
         """The network password for emergencies only, or the daily login (Controllers, Admins)."""
         u = posted(request, csrf)

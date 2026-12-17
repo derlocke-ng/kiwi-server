@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 28
+VERSION = 29
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -377,6 +377,80 @@ polkit.addRule(function(action, subject) {
         rm -f "$rules"; say "installing software is as the system has it again"
     fi
 }
+roles() {       # [PROFILE]: a managed computer's roles (backlog 186): its people (login groups) no terminal, no programs or
+    # scripts of their own; tech (tech groups) a terminal, their own scripts and KVM; admins (admin groups, wheel) everything.
+    # fapolicyd allows by group (supplementary groups count), polkit gives KVM. Without a profile, or with lock_software
+    # off: what this put here goes again
+    local p=${1:-} lock admins tech login kvm rules conf want x t terms
+    kvm=/etc/polkit-1/rules.d/49-kiwi-kvm.rules; rules=/etc/fapolicyd/rules.d/05-kiwi-roles.rules; conf=/etc/fapolicyd/fapolicyd.conf
+    [ -n "$p" ] && lock=$(sed -n 's/^lock_software //p' "$p") || lock=
+    if [ "$lock" != yes ]; then
+        [ -f "$kvm" ] && rm -f "$kvm"
+        if [ -f "$rules" ]; then
+            rm -f "$rules"; fagenrules --load >/dev/null 2>&1
+            [ -e "$st/fapolicyd.on" ] && systemctl disable --now -q fapolicyd 2>/dev/null; rm -f "$st/fapolicyd.on"
+            say "its people's programs are as the system has them again (no roles)"
+        fi
+        return 0
+    fi
+    admins=$(sed -n 's/^admin_groups //p' "$p"); tech=$(sed -n 's/^tech_groups //p' "$p"); login=$(sed -n 's/^login_groups //p' "$p")
+    x=$(printf '%%s' "wheel,${admins:-admins},${tech:-tech}" | tr ',' '\n' | grep -v '^$' | sed 's/.*/subject.isInGroup("&")/' | paste -sd'|' - | sed 's/|/ || /g')
+    want="// kiwi-server: on this managed computer KVM (libvirt's system connection) is for its tech and admins (its profile)
+polkit.addRule(function(action, subject) {
+    if (action.id == \"org.libvirt.unix.manage\" || action.id == \"org.libvirt.unix.monitor\") {
+        return ($x) ? polkit.Result.YES : polkit.Result.NO;
+    }
+});"
+    if [ "$(cat "$kvm" 2>/dev/null)" != "$want" ]; then printf '%%s\n' "$want" > "$kvm" && chmod 0644 "$kvm" && say "KVM is for its tech and admins now"; fi
+    if ! command -v fapolicyd >/dev/null 2>&1; then
+        [ -e "$st/fapolicyd.none" ] || { : > "$st/fapolicyd.none"; say "no fapolicyd here: its people's own programs and scripts are not blocked (the phoenix image brings it)"; }
+        return 0
+    fi
+    rm -f "$st/fapolicyd.none"
+    gids() { for x in $(printf '%%s' "$1" | tr ',' ' '); do getent group "$x" 2>/dev/null | cut -d: -f3; done; }
+    terms=; for t in ptyxis gnome-terminal kgx konsole xterm foot alacritty kitty xfce4-terminal tilix terminator; do
+        [ -x "/usr/bin/$t" ] && terms="$terms /usr/bin/$t"
+    done
+    # (first match counts: root and admins first, then the terminals, then what the system and its Flatpaks are; /usr is
+    # the read-only image, /var/usrlocal (/usr/local), /var/opt and /var/lib/flatpak only root writes)
+    want="# kiwi-server: this managed computer's roles (its profile; backlog 186)
+allow perm=any uid=0 : all"
+    for x in $(gids "wheel,${admins:-admins}"); do want="$want
+allow perm=any gid=$x : all"; done
+    for x in $(gids "${tech:-tech}"); do
+        for t in $terms; do want="$want
+allow perm=execute gid=$x : path=$t"; done
+        want="$want
+allow perm=any gid=$x : ftype=text/x-shellscript"
+    done
+    for x in $(gids "${login:-computers}"); do
+        for t in $terms; do want="$want
+deny_audit perm=execute gid=$x : path=$t"; done
+    done
+    want="$want
+allow perm=any all : dir=/usr/
+allow perm=any all : dir=/var/usrlocal/
+allow perm=any all : dir=/var/opt/
+allow perm=any all : dir=/var/lib/flatpak/"
+    for x in $(gids "${login:-computers}"); do want="$want
+deny_audit perm=any gid=$x : ftype=text/x-shellscript trust=0"; done
+    changed=
+    if [ "$(cat "$rules" 2>/dev/null)" != "$want" ]; then
+        mkdir -p /etc/fapolicyd/rules.d && printf '%%s\n' "$want" > "$rules" && chmod 0644 "$rules"; changed=1
+    fi
+    # the read-only image is an overlay (composefs): fapolicyd looks at it only when told so
+    if [ "$(findmnt -no FSTYPE / 2>/dev/null)" = overlay ] && ! grep -qE '^watch_fs *=.*\boverlay\b' "$conf" 2>/dev/null; then
+        sed -i 's/^\(watch_fs *=.*\)$/\1,overlay/' "$conf" && changed=1
+    fi
+    if [ -n "$changed" ] || ! systemctl is-active -q fapolicyd; then
+        fagenrules >/dev/null 2>&1
+        if systemctl enable -q fapolicyd 2>/dev/null && systemctl restart fapolicyd; then
+            : > "$st/fapolicyd.on"; say "its roles hold: people without a terminal or programs of their own, tech with a terminal and KVM"
+        else
+            say "fapolicyd did not start: its roles' rules wait ($(systemctl is-failed fapolicyd 2>/dev/null))"
+        fi
+    fi
+}
 desktop() {     # PROFILE: a managed computer's GNOME settings, and the ones its people may not change
     local p=$1 keys locks changed=
     keys=$(sed -n 's/^dconf //p' "$p" | base64 -d 2>/dev/null); locks=$(sed -n 's/^dconf_locks //p' "$p" | base64 -d 2>/dev/null)
@@ -509,8 +583,8 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
-    if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"
-    else rm -f "$st/kind"; fi
+    if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"; roles "$p"
+    else rm -f "$st/kind"; roles; fi
     killswitch "$(sed -n 's/^killswitch //p' "$p" | base64 -d 2>/dev/null)"
     con=$(sed -n 's/^connection //p' "$p"); vpn=$(sed -n 's/^vpn //p' "$p")
     if [ -z "$vpn" ]; then      # none (any more): a connection this agent made goes
@@ -1127,6 +1201,7 @@ def managed_of(block, accounts_url):
         return [str(g) for g in got]
     apps = app_ids(block.get("apps"))
     return {"accounts": accounts_url, "login": groups("login_groups", "computers"), "admins": groups("admin_groups", "admins"),
+            "tech": groups("tech_groups", "tech"),
             "apps": apps, "lock": block.get("lock_software", True) is not False,
             "dconf": dconf_files(block)}
 
@@ -1379,7 +1454,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
     if managed:         # a managed computer: logins with the network's accounts, sudo for its admins
         lines += ["kind managed", "accounts " + managed["accounts"], "login_groups " + ",".join(managed["login"]),
-                  "admin_groups " + ",".join(managed["admins"]), "lock_software " + ("yes" if managed.get("lock", True) else "no")]
+                  "admin_groups " + ",".join(managed["admins"]), "tech_groups " + ",".join(managed.get("tech") or ["tech"]),
+                  "lock_software " + ("yes" if managed.get("lock", True) else "no")]
         if managed.get("apps"):
             lines.append("apps " + ",".join(managed["apps"]))
         if managed.get("dconf"):

@@ -3656,6 +3656,9 @@ class AccountsDialog(Area):
         on = state == "on"
         if what == "computers":
             self.act(["desktop", name, state], "%s %s" % (name, "logs in to the managed desktops" if on else "no longer logs in to the managed desktops"))
+        elif what == "tech":
+            self.act(["member", "tech", name, state], "%s %s" % (name, "gets a terminal and KVM on the managed desktops" if on else
+                                                                 "no longer gets a terminal on the managed desktops"))
         elif what == "games":
             self.act(["member", self.play_group, name, state], "%s %s the game page" % (name, "may use" if on else "no longer uses"))
         else:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A managed desktop from its install media to a person's Nextcloud, its update and the way back, on a VM.
 
-    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|ring|update|back|luks|down|all [--name office-1] [--group guests]
+    tests/drills/managed-desktop.py FLEET up|login|offline|restart|apps|ring|update|back|luks|roles|down|all [--name office-1] [--group guests]
         [--system phoenix] [--install-tag stable-20261209] [--person mira] [--ring RING] [--vmhost sh3]
 
 Needs a test network (never one that people use) with the apps Accounts and Nextcloud, single sign-on connected, a control
@@ -16,6 +16,8 @@ VMHOST's NAT (libvirt's `default` network): another site, whose router knows not
     restart Restart from the control node while the person is logged in: they are told, and it waits five minutes
     apps    an app ticked in its settings is installed, and gone again when it is taken off
     ring    with --ring: the disk is bound to that Tang server, and a restart opens it with nobody at the keyboard
+    roles   the person as people (no terminal, no program or script of their own), then with Tech (a terminal and their
+            scripts), never sudo (machine agent 29, fapolicyd; 2.391.0)
     luks    New LUKS password from the control node: its machine agent gives it to the disk, the old one opens it no
             longer, the new one does, and a restart opens it with nobody at the keyboard (machine agent 28, 2.389.1)
     update  Update OS from the control node, a restart, and the same person with the same files
@@ -30,6 +32,7 @@ to the VM's keyboard and is shown nowhere. Pictures of the screen are left in --
 First run by hand on 16 December 2026: it found a login screen that SELinux kept from the accounts, text starts, a Firefox
 without the network's CA, and a Nextcloud that did not ask the accounts."""
 import argparse
+import io
 import json
 import os
 import re
@@ -44,11 +47,12 @@ from kiwiserver import controlsync, util  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
-ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "ring", "update", "back", "luks", "down", "all"])
+ap.add_argument("step", choices=["up", "login", "offline", "restart", "apps", "ring", "update", "back", "luks", "roles", "down", "all"])
 for o, d in (("--name", "office-1"), ("--group", "guests"), ("--system", "phoenix"), ("--install-tag", ""), ("--person", "mira"),
              ("--ring", ""), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--shots", "")):
     ap.add_argument(o, default=d)
 ap.add_argument("--over-vpn", action="store_true")
+ap.add_argument("--new-password", action="store_true", help="login: a reset link and a new password for the person known already")
 a = ap.parse_args()
 fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
 if not os.path.isfile(os.path.join(fleet_dir, "drills.yaml")):
@@ -141,6 +145,23 @@ def shot(name):
                          capture_output=True).stdout
     with open(os.path.join(shots, name + (".png" if raw[:4] == b"\x89PNG" else ".ppm")), "wb") as f:
         f.write(raw)
+
+
+def password_step():
+    """GDM waits for a password: the user's name under the picture, where the user name step shows nothing. Read off the
+    screen, because GDM logs the user only after the password (backlog 188: a password once went into the user name
+    field and so into the journal)."""
+    raw = subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, "f=$(mktemp); virsh -c qemu:///system screenshot %s $f >/dev/null 2>&1; cat $f; rm -f $f" % vm],
+                         capture_output=True).stdout
+    try:
+        from PIL import Image          # (virsh gives PNG or PPM; without PIL nothing is typed)
+        im = Image.open(io.BytesIO(raw)).convert("L")
+    except Exception as e:             # noqa: BLE001
+        print("         the screen is not readable (%s)" % e)
+        return False
+    w, h = im.size
+    y = int(h * 0.469)                  # the name's line, below the picture (1280x800: 363-387)
+    return max(im.getpixel((x, r)) for r in range(y - 12, y + 12, 2) for x in range(int(w * 0.42), int(w * 0.58), 2)) > 180
 
 
 def until(what, seconds, every=10):
@@ -262,10 +283,18 @@ def up():
 def login():
     pwfile = os.path.join(box, "pw")
     _s, got = api("GET", "/api/accounts")
-    if a.person not in [p["name"] for p in got.get("people") or []]:
-        s, got = api("POST", "/api/accounts", {"op": "create", "name": a.person})
-        check(s == 200, "the person %s is made" % a.person)
-        api("POST", "/api/accounts", {"op": "computers", "name": a.person, "note": "on"})
+    new = a.person not in [p["name"] for p in got.get("people") or []]
+    if new or a.new_password:
+        if new:
+            s, got = api("POST", "/api/accounts", {"op": "create", "name": a.person})
+            check(s == 200, "the person %s is made" % a.person)
+            api("POST", "/api/accounts", {"op": "computers", "name": a.person, "note": "on"})
+        else:
+            s, got = api("POST", "/api/accounts", {"op": "link", "name": a.person})
+            check(s == 200, "a reset link for %s" % a.person)
+        for f in ("password-set",):
+            if os.path.exists(os.path.join(box, f)):
+                os.remove(os.path.join(box, f))
         letters = "abcdefghjkmnpqrstuvwx23456789"           # (the same keys on a US and a German keyboard)
         util.write_text(pwfile, "-".join("".join(secrets.choice(letters) for _ in range(5)) for _ in range(4)), 0o600)
         util.write_text(os.path.join(box, "link"), got["shown"]["value"], 0o600)
@@ -274,16 +303,22 @@ def login():
     known = until(lambda: "uid=" in desk("id %s" % a.person), 300)
     if not check(bool(known), "the desktop knows %s" % a.person):
         return
-    desk("sudo systemctl restart gdm")
-    time.sleep(15)
-    if a.person in desk("ls /home 2>/dev/null"):      # logged in here before: offered by name
-        press("KEY_ENTER")
-    else:
+    # always by name: GDM's list varies (who logged in before, its order); for the drill the user name field instead
+    gdm = "/etc/dconf/db/gdm.d/90-kiwi-drill"
+    desk("printf '[org/gnome/login-screen]\\ndisable-user-list=true\\n' | sudo tee %s >/dev/null && sudo dconf update" % gdm)
+    try:
+        desk("sudo systemctl restart gdm")
+        time.sleep(15)
         typed(a.person)
-    time.sleep(7)
-    shot("2-password")
-    typed(util.read_text(pwfile))
-    on = until(lambda: re.search(r"\b%s\b.*seat0" % a.person, desk("loginctl list-sessions --no-legend")), 90, 5)
+        asks = until(password_step, 30, 3)
+        shot("2-password")
+        if not check(bool(asks), "the login screen asks for %s's password" % a.person):
+            press("KEY_ESC")
+            return                      # (nothing typed: never a password into another field)
+        typed(util.read_text(pwfile))
+        on = until(lambda: re.search(r"\b%s\b.*seat0" % a.person, desk("loginctl list-sessions --no-legend")), 90, 5)
+    finally:
+        desk("sudo rm -f %s && sudo dconf update" % gdm)
     shot("3-desktop")
     if not check(bool(on), "%s is logged in at the login screen" % a.person):
         print("         " + "\n         ".join(desk("sudo journalctl -b -p warning --since -3min --no-pager -o cat | grep -iE 'gdm|kanidm|avc' | tail -6").splitlines()))
@@ -440,6 +475,40 @@ def luks():
     time.sleep(40)
     check(bool(until(lambda: desk("cat /proc/sys/kernel/random/boot_id") not in ("", was), 240, 5)),
           "it starts again with nobody at the keyboard: its Tang servers open it as before")
+
+
+def roles():
+    """Desktop roles (backlog 186, 2.391.0): the person as people (no terminal, no program or script of their own, no sudo),
+    then with Tech (a terminal and their scripts, still no program of their own, no sudo), then back. As the person, by
+    systemd (their supplementary groups as a login has them), so nothing is typed at the login screen."""
+    on = until(lambda: desk("systemctl is-active fapolicyd").strip() == "active", 300)
+    if not check(bool(on), "fapolicyd holds the roles (machine agent 29, lock software on)"):
+        return
+    who = desk("id %s" % a.person)
+    groups = ",".join(g for g in re.findall(r"\d+\(([^)]+)\)", who.split("groups=")[-1]) if g != a.person)
+    home = desk("getent passwd %s | cut -d: -f6" % a.person).strip()
+
+    def run(cmd):
+        return "allowed" if "ran" in desk("sudo systemd-run --quiet --wait --pipe --uid=%s --gid=%s -p SupplementaryGroups=%s %s >/dev/null 2>&1 "
+                                          "&& echo ran" % (a.person, a.person, groups.replace(",", " "), cmd), 60) else "denied"
+    desk("sudo cp /usr/bin/true %s/kiwi-drill-bin && printf '#!/bin/sh\\necho hi\\n' | sudo tee %s/kiwi-drill.sh >/dev/null && "
+         "sudo chown %s %s/kiwi-drill-bin %s/kiwi-drill.sh && sudo chmod 755 %s/kiwi-drill.sh" % ((home,) * 2 + (a.person,) + (home,) * 3))
+    terminal = "/usr/bin/ptyxis --version"
+    for role, want in (("people", {"terminal": "denied", "program": "denied", "script": "denied", "flatpak": "allowed"}),
+                       ("tech", {"terminal": "allowed", "program": "denied", "script": "allowed", "flatpak": "allowed"})):
+        if role == "tech":
+            api("POST", "/api/accounts", {"op": "tech", "name": a.person, "note": "on"})
+            if not check(bool(until(lambda: "(tech)" in desk("id %s" % a.person), 600, 20)), "%s is in tech on the desktop" % a.person):
+                break
+            who = desk("id %s" % a.person)
+            groups = ",".join(g for g in re.findall(r"\d+\(([^)]+)\)", who.split("groups=")[-1]) if g != a.person)
+            until(lambda: "gid=%s " % desk("getent group tech | cut -d: -f3").strip() in desk("sudo cat /etc/fapolicyd/rules.d/05-kiwi-roles.rules"), 300)
+        got = {"terminal": run(terminal), "program": run("%s/kiwi-drill-bin" % home), "script": run("/usr/bin/bash %s/kiwi-drill.sh" % home),
+               "flatpak": run("/usr/bin/flatpak --version")}
+        check(got == want, "%s: %s" % (role, ", ".join("%s %s" % (k, v) for k, v in got.items())))
+        check("not allowed" in desk("sudo -l -U %s" % a.person), "%s: no sudo" % role)
+    api("POST", "/api/accounts", {"op": "tech", "name": a.person, "note": "off"})
+    desk("sudo rm -f %s/kiwi-drill-bin %s/kiwi-drill.sh" % (home, home))
 
 
 def down():

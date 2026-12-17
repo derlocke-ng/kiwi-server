@@ -300,7 +300,7 @@ class TestArchive(ExportBase):
         with mock.patch.dict(os.environ, {"TMPDIR": scratch}), mock.patch.object(tempfile, "tempdir", None):
             done = self.export(out, pw)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee", "audit@kiwi2"],
-                                "empty": [], "failed": [], "left": [], "file": out})
+                                "empty": ["cloud@lychee"], "failed": [], "left": [], "file": out})     # Nextcloud: not there
         self.assertEqual(os.listdir(outdir), ["dora.zip"])                     # the zip alone: no half-written one beside it
         self.assertEqual(os.listdir(scratch), [])                              # nothing in the temporary folder
         self.assertEqual(self.machine_files(), machine)                        # nothing on the machine
@@ -353,7 +353,8 @@ class TestArchive(ExportBase):
         self.save()
         out, pw = os.path.join(self.tmp, "dora.zip"), exportmod.password()
         done = self.export(out, pw, only=["accounts@lychee", "signup@lychee"])
-        self.assertEqual((done["exported"], done["failed"], done["left"]), (["accounts@lychee"], ["signup@lychee"], ["audit@kiwi2"]))
+        self.assertEqual((done["exported"], done["failed"], done["left"]),
+                         (["accounts@lychee"], ["signup@lychee"], ["cloud@lychee", "audit@kiwi2"]))
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertEqual(z.namelist(), ["kiwi-export-2026-12-14/README.txt", "kiwi-export-2026-12-14/accounts/account.json",

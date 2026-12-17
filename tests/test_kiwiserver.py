@@ -13195,6 +13195,8 @@ class TestExportCommand(Base):
         self.sent.append(script)
         if "KIWI-LIST" in script:
             return b'KIWI-LIST [{"name": ["dora"], "memberof": ["admins@id.lychee.kiwi"]}]\nKIWI-END\n'
+        if "occ user:info" in script:           # Nextcloud runs and does not know dora
+            return b"KIWI {}\n"
         return b'KIWI-REQUESTS [{"name": "dora", "why": "made-up words", "state": "accepted"}]\n'
 
     def run_cli(self, *args, stdin=""):
@@ -13231,9 +13233,9 @@ class TestExportCommand(Base):
         pw = done.pop("password")
         self.assertRegex(pw, r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
         self.assertEqual(said.count(pw), 1)
-        self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": [], "failed": [],
-                                "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": ["cloud@lychee"],
+                                "failed": [], "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
+        self.assertEqual(len(self.sent), 3)
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertRegex(" ".join(z.namelist()), r"^kiwi-export-\d{4}-\d\d-\d\d/README.txt kiwi-export-\d{4}-\d\d-\d\d/accounts/"

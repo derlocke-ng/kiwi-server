@@ -49,14 +49,18 @@ rules_del() {
     iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -j DROP 2>/dev/null || true   # the rule of earlier versions
     iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null || true
     iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
-    iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN 2>/dev/null || true
-{% if mesh %}
-    [[ -z ${RANGE[b]} ]] || iptables -D FORWARD -i "$PUB_IFACE" -d "${RANGE[b]}" -j KIWI_GW_LAN 2>/dev/null || true
+    # the groups' chain from every place that leads into it: to the second master's range too, which only a gateway with `mesh` knows
+    local r
+    while read -r r; do
+        # shellcheck disable=SC2086   # a rule as iptables -S prints it, word by word
+        iptables -D $r 2>/dev/null || true
+    done < <(iptables -S FORWARD 2>/dev/null | sed -n 's/^-A \(.* -j KIWI_GW_LAN\)$/\1/p')
+    # the machine's own WireGuard (`mesh`), also where it goes through the VPN client now: switched back, it kept these until its next
+    # restart (found on paper, 13 Dec 2026)
     iptables -D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE 2>/dev/null || true
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
-{% endif %}
     iptables -F KIWI_GW_LAN 2>/dev/null || true
     iptables -X KIWI_GW_LAN 2>/dev/null || true
     iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT 2>/dev/null || true

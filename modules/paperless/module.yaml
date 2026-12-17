@@ -172,7 +172,7 @@ settings:
   - key: tika_image
     group: Advanced
     help: "The container image of Tika, which reads the text of office documents and email, pinned by tag. Change it to try another version or to pin a newer one. Only with office_documents."
-    default: docker.io/apache/tika:3.3.1.0
+    default: docker.io/apache/tika:3.4.0.0
   - key: accounts_client
     group: Generated
     help: "Set by kiwi-server when the network's accounts log people in here (kiwi-server accounts <network> connect <machine> paperless): the client's name in Kanidm."

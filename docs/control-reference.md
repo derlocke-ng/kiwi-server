@@ -906,8 +906,8 @@ run on a real machine yet. Known gaps:
 - What the person shared with others in Nextcloud is gone with them; what others
   shared with them stays with the others.
 - *Download their data* (GDPR Art. 15 and 20) takes only part of it so far, from
-  a terminal (see below). For XMPP and the passwords app, and for their issues
-  and comments in Forgejo, each app's own download is the way for now.
+  a terminal (see below). For the passwords app, their chat history and their
+  issues and comments in Forgejo, each app's own download is the way for now.
 
 ## Download a person's data
 
@@ -921,7 +921,7 @@ This writes one zip file, encrypted with AES-256, and prints its password once.
 The password is not kept anywhere, so hand it to the person apart from the file.
 It opens in 7-Zip, WinRAR, Keka and The Unarchiver, but not in the tools built
 into Windows and macOS. Inside is one folder, `kiwi-export-<date>`, with a folder
-for each app (`accounts`, `signup`, `cloud`, `immich`, `paperless`, `git`, `audit`) and a `README.txt`. The README says
+for each app (`accounts`, `signup`, `cloud`, `immich`, `paperless`, `git`, `xmpp`, `audit`) and a `README.txt`. The README says
 whose data it is, which machine each folder came from, and what is not in the file
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
@@ -940,17 +940,20 @@ record of each document with its tags, notes, custom fields and text
 (`documents.jsonl`), and the documents as they came and as archived as one
 `documents.tar`. From Forgejo come their details and their repositories with their
 wikis, and those of the organisations they own alone, as `repositories.tar`; their
-issues and comments in other people's repositories are not in it. These tars are
-inside the encrypted
+issues and comments in other people's repositories are not in it. From XMPP come,
+for each of their addresses, their contacts, their vCard, their rooms, when they
+were last seen and how many messages wait for them; their chat history is not in
+it, as ejabberd cannot hand out one person's. These tars are inside the encrypted
 file, so the names of their files are encrypted too. Before it takes the files,
 it checks that the disk where the file goes has room for them. On the control
-node the file goes into `control/exports/`. The data of XMPP and the passwords
-app is not in it yet. The audit log
+node the file goes into `control/exports/`. The passwords app's data is not in it
+yet. The audit log
 notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,
-Immich, Paperless and Forgejo parts ran once each against a real Nextcloud (AIO),
-Immich (v3), Paperless (3.6) and Forgejo (17) on a test network.
+Immich, Paperless, Forgejo and XMPP parts ran once each against a real Nextcloud
+(AIO), Immich (v3), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
+network.
 
 ## What the control node did
 

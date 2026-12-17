@@ -140,9 +140,9 @@ class TestCollect(ExportBase):
         said = []
         got = self.collect(said=said)
         rows = {p["key"]: p for p in got["parts"]}
-        self.assertEqual(list(rows), ["accounts@lychee", "signup@lychee", "cloud@lychee", "immich@lychee", "paperless@quince",
-                                      "audit@kiwi2"])
-        for k in ("cloud@lychee", "immich@lychee", "paperless@quince"):
+        self.assertEqual(list(rows), ["accounts@lychee", "signup@lychee", "cloud@lychee", "immich@lychee", "xmpp@lychee",
+                                      "paperless@quince", "audit@kiwi2"])
+        for k in ("cloud@lychee", "immich@lychee", "xmpp@lychee", "paperless@quince"):
             self.assertEqual((rows[k]["found"], rows[k]["error"]), (False, ""), k)          # asked: not there
             rows.pop(k)
         self.assertTrue(all(p["found"] and not p["error"] and not p["left"] for p in rows.values()))
@@ -161,8 +161,8 @@ class TestCollect(ExportBase):
                          [("admin", "accounts: create", "dora"), ("admin", "accounts: member", "admins dora on"),
                           ("account:dora", "login", None)])
         self.assertFalse([x for x in lines if "prev" in x or "mac" in x])          # the chain is the log's, not theirs
-        self.assertEqual(got["later"], [{"part": "xmpp", "label": "XMPP (ejabberd)", "machine": "lychee"}])
-        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 4 + ["core@quince"])   # one look per part
+        self.assertEqual(got["later"], [])                                         # (no passwords app here)
+        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 5 + ["core@quince"])   # one look per part
         self.assertIn("Accounts (Kanidm) on lychee: their account, 2 groups", said)
         self.assertIn("Sign-up page on lychee: 1 request", said)
         self.assertIn("Audit log of the control node on kiwi2: 3 lines", said)
@@ -178,7 +178,8 @@ class TestCollect(ExportBase):
         got = self.collect(name="zora")
         self.assertEqual([(p["key"], p["found"], p["files"], p["error"]) for p in got["parts"]],
                          [("accounts@lychee", False, [], ""), ("signup@lychee", False, [], ""), ("cloud@lychee", False, [], ""),
-                          ("immich@lychee", False, [], ""), ("paperless@quince", False, [], ""), ("audit@kiwi2", False, [], "")])
+                          ("immich@lychee", False, [], ""), ("xmpp@lychee", False, [], ""), ("paperless@quince", False, [], ""),
+                          ("audit@kiwi2", False, [], "")])
         with mock.patch.object(exportmod, "pyzipper_module", lambda: None):
             out = os.path.join(self.tmp, "zora.zip")
             ms, acc = self.machines()
@@ -250,7 +251,7 @@ class TestCollect(ExportBase):
         self.assertIn("- audit/: Audit log of the control node on kiwi2: each line that names them (audit.jsonl)\n", text)
         self.assertIn("- Sign-up page on lychee: not taken: Sign-up page does not run there.\n", text)
         self.assertIn("- Passwords and passkeys: the accounts app keeps them so that nobody can read them", text)
-        self.assertIn("- XMPP (ejabberd) on lychee: this export does not take them yet.\n", text)
+        self.assertIn("- XMPP (ejabberd) on lychee: it keeps nothing of dora.\n", text)
         self.assertIn("- Documents (Paperless) on quince: not taken: Paperless does not run there.\n", text)
         self.assertIn("7-Zip, WinRAR, Keka and The Unarchiver", text)
         self.assertIn("The tools built into Windows and macOS cannot.", text)
@@ -303,7 +304,7 @@ class TestArchive(ExportBase):
         with mock.patch.dict(os.environ, {"TMPDIR": scratch}), mock.patch.object(tempfile, "tempdir", None):
             done = self.export(out, pw)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee", "audit@kiwi2"],
-                                "empty": ["cloud@lychee", "immich@lychee", "paperless@quince"], "failed": [], "left": [],
+                                "empty": ["cloud@lychee", "immich@lychee", "xmpp@lychee", "paperless@quince"], "failed": [], "left": [],
                                 "file": out})     # not there
         self.assertEqual(os.listdir(outdir), ["dora.zip"])                     # the zip alone: no half-written one beside it
         self.assertEqual(os.listdir(scratch), [])                              # nothing in the temporary folder
@@ -358,7 +359,8 @@ class TestArchive(ExportBase):
         out, pw = os.path.join(self.tmp, "dora.zip"), exportmod.password()
         done = self.export(out, pw, only=["accounts@lychee", "signup@lychee"])
         self.assertEqual((done["exported"], done["failed"], done["left"]),
-                         (["accounts@lychee"], ["signup@lychee"], ["cloud@lychee", "immich@lychee", "paperless@quince", "audit@kiwi2"]))
+                         (["accounts@lychee"], ["signup@lychee"], ["cloud@lychee", "immich@lychee", "xmpp@lychee", "paperless@quince",
+                                                                   "audit@kiwi2"]))
         with pyzipper.AESZipFile(out) as z:
             z.setpassword(pw.encode())
             self.assertEqual(z.namelist(), ["kiwi-export-2026-12-14/README.txt", "kiwi-export-2026-12-14/accounts/account.json",
@@ -676,3 +678,54 @@ class TestForgejo(ExportBase):
         for bad in (("dora; rm -rf /", []), ("dora", ["../x"]), ("", [])):
             with self.assertRaises(KiwiError):
                 exportmod.forgejo_files_script(ms[0], *bad)
+
+
+class TestXmpp(ExportBase):
+    """XMPP's part: for each service that knows them, the address, contacts, vCard, rooms and status, small and in memory."""
+
+    def setUp(self):
+        super().setUp()
+        self.find = "KIWI-AT kn-xmpp jabber.lychee.kiwi\nKIWI-AT kn-xmpp-public chat.example.org\nKIWI-END\n"
+        self.asked = []
+
+    def run_xmpp(self, tgt, script, data=None, timeout=None):
+        self.asked.append(script)
+        if "registered_vhosts" in script:
+            return self.find.encode()
+        return ("KIWI-ROSTER\nanna@jabber.lychee.kiwi\tAnna\tboth\tundefined\tFriends;Work\nKIWI-END-ROSTER\n"
+                "KIWI-VCARD FN\t%s \nKIWI-VCARD BDAY\terror_no_value_found_in_vcard \n"
+                "KIWI-VCARD TEL NUMBER\tUnhandled exception occurred executing the command: ** exception error \n"
+                "KIWI-ROOMS\nteam@conference.jabber.lychee.kiwi\nKIWI-END-ROOMS\n"
+                "KIWI-LAST 2026-12-17T09:51:47Z\tOnline\nKIWI-OFFLINE 3\nKIWI-END\n" % WORDS).encode()
+
+    def part(self):
+        ms, _acc = self.machines()
+        return exportmod.xmpp_part(ms[0], "dora", self.run_xmpp, lambda h, o=None: "core@" + h.name, None, None)
+
+    def test_each_address_with_its_contacts_vcard_rooms_and_status(self):
+        got = self.part()
+        self.assertEqual(got["what"], "2 addresses, 2 contacts")
+        files = dict(got["files"])
+        self.assertEqual(sorted(files), sorted("account-%d/%s.json" % (n, f) for n in (1, 2)
+                                               for f in ("account", "roster", "vcard", "rooms", "status")))
+        self.assertEqual(json.loads(files["account-1/account.json"]), {"address": "dora@jabber.lychee.kiwi", "service": "in the VPN"})
+        self.assertEqual(json.loads(files["account-2/account.json"])["service"], "public")
+        self.assertEqual(json.loads(files["account-1/roster.json"]),
+                         [{"address": "anna@jabber.lychee.kiwi", "name": "Anna", "subscription": "both", "ask": "", "groups": ["Friends", "Work"]}])
+        self.assertEqual(json.loads(files["account-1/vcard.json"]), {"FN": WORDS})       # no error's words for empty fields
+        self.assertEqual(json.loads(files["account-1/rooms.json"]), ["team@conference.jabber.lychee.kiwi"])
+        self.assertEqual(json.loads(files["account-1/status.json"]),
+                         {"last_seen": "2026-12-17T09:51:47Z", "last_status": "Online", "waiting_messages": 3})
+        self.assertIn("su ejabberd -s /bin/sh -c", self.asked[1])
+        self.assertTrue(self.asked[1].rstrip().endswith('"$name" jabber.lychee.kiwi'))   # account and host as arguments
+
+    def test_none_stopped_and_strange_services(self):
+        self.find = "KIWI-END\n"
+        self.assertEqual(self.part(), {"found": False, "files": [], "what": ""})
+        self.find = "KIWI-STOPPED kn-xmpp-public\nKIWI-END\n"
+        with self.assertRaisesRegex(KiwiError, "kn-xmpp-public is stopped: whether it knows them is not known"):
+            self.part()
+        for line in ("KIWI-AT other-xmpp jabber.lychee.kiwi", "KIWI-AT kn-xmpp 'jabber;rm'"):
+            self.find = line + "\nKIWI-END\n"
+            with self.assertRaisesRegex(KiwiError, "not an XMPP service of this network"):
+                self.part()

@@ -40,7 +40,9 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
 APPS = ("cloud", "immich", "paperless", "git", "xmpp")    # asked on each machine that runs the app
-LATER = ("vault",)                      # their own data: the next steps
+LATER = ("vault",)                      # not taken here, and the README says what instead
+BY_HAND = {"vault": "encrypted end to end, so only they can export it (in the app: Tools, Export vault); its admin page "
+                    "shows their user and the devices they logged in with"}
 # Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
 # own code, then the size of each folder of theirs that the files tar takes
 CLOUD = "nextcloud-aio-nextcloud"
@@ -723,6 +725,9 @@ def readme(got, when):
         text.append("- %s on %s: %s." % (p["label"], p["machine"], why))
     later = {}
     for x in got["later"]:
+        if x["part"] in BY_HAND:
+            text.append("- %s on %s: %s." % (x["label"], x["machine"], BY_HAND[x["part"]]))
+            continue
         later.setdefault(x["machine"], []).append(x["label"])
     for machine, labels in sorted(later.items()):
         text.append("- %s on %s: this export does not take them yet." % (", ".join(labels), machine))

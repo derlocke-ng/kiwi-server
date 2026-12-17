@@ -60,6 +60,8 @@ MACHINE_MENU = (("reboot", "Reboot…", "Gone for a few minutes, then back by it
                 ("vps-server", "Server snapshots…", "At its hosting provider; its rescue system", 2),
                 # its LUKS password, for its screen: rare, so under ⋮, not in its Overview (the owner, 13 Dec 2026)
                 ("luks", "LUKS password…", "For its screen; each time in the audit log", 3),
+                # somebody was told it, or typed it on site (17 Dec 2026)
+                ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
                 ("netboot", "Reinstall over the network…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "It leaves the network for good", 4))

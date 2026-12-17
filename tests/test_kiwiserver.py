@@ -12138,6 +12138,40 @@ class TestManage(Base):
             r = subprocess.run(["shellcheck", "-S", "warning", path], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_a_new_luks_password_for_a_machine(self):
+        """Somebody on site was told it (17 Dec 2026): the new one is in the store before the disk changes, and on record only
+        once the disk took it; a run that was cut off goes on with the same new one."""
+        f = self.luks_host()
+        h = next(iter(f.hosts.values()))
+        with self.assertRaisesRegex(KiwiError, "one-time|no LUKS password on record"):
+            luks.renew(h, "core@a")                                 # not set up yet
+        write(luks.key_file(h), "old-one\n")
+        renew, seen, kept = luks.key_file(h)[:-len(".key")] + ".renew", [], []
+
+        def machine(says):
+            def run(tgt, script, data=None, **kw):
+                seen.append(data.decode().split("\n"))
+                self.assertEqual(kept[-1:], [seen[-1][1]])          # written down here before the machine hears of it
+                if isinstance(says, Exception):
+                    raise says
+                return says
+            return run
+        keep = lambda: kept.append(open(renew).read().strip() if os.path.exists(renew) else "settled")       # noqa: E731
+        with mock.patch.object(remote, "run", machine(KiwiError("a: the connection broke"))), self.assertRaises(KiwiError):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual(luks.current_key(h), "old-one")            # nobody knows which one counts: both are kept
+        with mock.patch.object(remote, "run", machine(b"already /dev/vda3\n")):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual((seen[0][0], seen[0][1], seen[1][1], seen[1][2]), ("old-one", seen[1][1], luks.current_key(h), ""))
+        self.assertNotEqual(luks.current_key(h), "old-one")
+        self.assertFalse(os.path.exists(renew))
+        self.assertEqual(kept[-1], "settled")
+        # a disk that does not open with the one on record: nothing changes
+        was = luks.current_key(h)
+        with mock.patch.object(remote, "run", machine(b"none\n")), self.assertRaisesRegex(KiwiError, "stays as it is"):
+            luks.renew(h, "core@a", keep=keep)
+        self.assertEqual((luks.current_key(h), os.path.exists(renew)), (was, False))
+
     def test_reencrypt_setting_beats_the_default(self):
         _rc, _out, _err, calls = self.luks_apply(self.luks_host(role="master", reencrypt=False))
         self.assertFalse(any("cryptsetup reencrypt" in c[0] for c in calls))
@@ -16551,6 +16585,9 @@ class TestControl(StoreBase):
         self.assertEqual(c.argv("update", ["new", "nobody"])[-1:], ["new"])
         self.assertEqual(c.argv("vps-restart", ["a"])[-4:], ["vps", "restart", c.fleet_path, "a"])     # at its provider
         self.assertEqual(c.argv("vps-snapshot", ["a"])[-4:], ["vps", "snapshot", c.fleet_path, "a"])
+        self.assertEqual(c.argv("rotate-luks", ["a"])[-4:], ["rotate", c.fleet_path, "luks", "a"])
+        with self.assertRaises(KiwiError):
+            c.argv("rotate-luks", [])                   # never every machine by leaving the name out
         self.assertEqual(c.argv("boot-key-accept", ["a"], at="SHA256:" + "x" * 43)[-4:],
                          [c.fleet_path, "a", "--accept-boot-key", "SHA256:" + "x" * 43])
         with self.assertRaises(KiwiError):

@@ -40,6 +40,9 @@ After a power cut at a site all its machines are off at once. The page says whic
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,
 **Lost or stolen…**. [Recovery](recovery.md) has every case.
 
+If you told somebody a machine's LUKS password, so that they could type it at the machine, give it a new one afterwards: the machine's
+⋮ menu, **New LUKS password…**. It goes on running.
+
 ## If you run it for a company
 
 [For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network answers by itself, and which papers it

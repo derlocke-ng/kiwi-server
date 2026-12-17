@@ -20,7 +20,7 @@ class ImportRowsTest(unittest.TestCase):
     def test_one_wrong_line_and_nothing_is_made(self):
         for text, said in (("name\nanna\nanna\n", "anna twice"), ("name\nA b\n", "line 2: name"),
                            ("name,groups\nanna,idm_admins\n", "group idm_admins"), ("name,groups\nanna,system_admins\n", "system_admins"),
-                           ("login,groups\nx\n", "line 2: name"), ("mail\nanna@x\n", "names the columns"), ("name\n\n", "no people")):
+                           ("login,groups\nx\n", "line 2: name"), ("mail\nanna@x\n", "names the columns"), ("name\n\n", "no rows")):
             with self.assertRaises(KiwiError) as e:
                 cli.import_rows(text)
             self.assertIn(said, str(e.exception))

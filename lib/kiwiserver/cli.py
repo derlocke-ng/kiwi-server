@@ -5862,7 +5862,7 @@ def import_rows(text):
     names = [c.strip().lower() for c in (rows[0] if rows else [])]
     col = {k: next((names.index(n) for n in v if n in names), None) for k, v in IMPORT_COLUMNS.items()}
     if col["name"] is None:
-        raise KiwiError("accounts import: the first line names the columns (name, display name, groups)")
+        raise KiwiError("Nothing imported: the first line names the columns (name, display name, groups)")
     people, bad, seen = [], [], set()
     for n, r in enumerate(rows[1:], 2):
         def cell(k):
@@ -5878,17 +5878,18 @@ def import_rows(text):
         elif len(display) > 100 or any(ord(c) < 32 for c in display):
             bad.append("line %d: display name" % n)
         else:
-            wrong = [g for g in groups if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", g) or IMPORT_OWN.match(g)]
+            wrong = [g + (" (Kanidm's own)" if IMPORT_OWN.match(g) else "") for g in groups
+                     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", g) or IMPORT_OWN.match(g)]
             if wrong:
                 bad.append("line %d: group %s" % (n, ", ".join(wrong)))
         seen.add(name)
         people.append({"name": name, "display": display, "groups": list(dict.fromkeys(groups))})
     if bad:
-        raise KiwiError("accounts import: nothing made; %s%s" % ("; ".join(bad[:8]), " and %d more" % (len(bad) - 8) if len(bad) > 8 else ""))
+        raise KiwiError("Nothing imported. %s%s" % ("; ".join(bad[:8]), " and %d more" % (len(bad) - 8) if len(bad) > 8 else ""))
     if not people:
-        raise KiwiError("accounts import: no people in the file")
+        raise KiwiError("Nothing imported: no rows under the column names")
     if len(people) > IMPORT_MOST:
-        raise KiwiError("accounts import: %d people; at most %d per file" % (len(people), IMPORT_MOST))
+        raise KiwiError("Nothing imported: %d rows, at most %d per file" % (len(people), IMPORT_MOST))
     return people
 
 

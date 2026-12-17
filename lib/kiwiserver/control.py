@@ -3965,7 +3965,7 @@ class Control:
         h = fleet.hosts.get(name)
         if h is None or unlock._way(h) in ("not encrypted", "in RAM"):
             return None
-        return luks.current_key(h) or None
+        return luks.shown_key(h) or None
 
     def desk_password(self, name):
         """A desktop's LUKS password, when the network keeps it; None when its person does."""

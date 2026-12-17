@@ -10315,6 +10315,7 @@ class TestUnlock(Base):
         f, h = self.media_host()
         write(luks.once_file(h), "onetimekey\n")
         self.assertTrue(luks.at_first_boot(h))
+        self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
         seen = []
 
         def runner(argv, input=None, capture_output=True):

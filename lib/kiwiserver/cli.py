@@ -1816,7 +1816,8 @@ def cmd_list(args):
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": unlock._way(h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
-                     "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.current_key(h)),
+                     "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
+                     "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up
                      "vpn_ip": mesh_ip,
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),

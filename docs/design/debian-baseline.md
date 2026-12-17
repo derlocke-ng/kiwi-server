@@ -107,8 +107,8 @@ step asks the machine what listens for the network and belongs to no module (a
 Home Assistant on an adopted board, say), writes it to
 `/etc/kiwi-server/firewall.own` and opens it. No apply shuts out a service that
 worked before it. Left out are addresses of the machine itself (127.0.0.1), the
-container runtimes' placeholders, WireGuard in the kernel, NFS's `rpcbind` and
-UDP ports from 32768 on, which programs use for their own questions.
+container runtimes' placeholders, WireGuard in the kernel, NFS's `rpcbind`,
+systemd-resolved's port for names asked around the LAN, and UDP ports from 32768 on, which programs use for their own questions.
 
 ## When it runs, and how to switch it off
 
@@ -129,6 +129,9 @@ another firewall manages the machine.
   services only through published ports.
 
 ## What to prove on a Debian machine
+
+On Fedora CoreOS the firewall held on 17 December 2026, on a machine installed over the VPN: only 22, 80 and 443 answered from
+its LAN, its app answered over the VPN, SELinux had nothing to say, and after a restart the table was there before the stack.
 
 Points 1, 2 and 7 held on 15 December 2026 on two Debian machines of the test network, a master at a hosting provider
 and the control node at home; the apps answered from the LAN and over the VPN. A gateway, a reboot, a moved SSH port and

@@ -396,6 +396,8 @@ class TestTheStep(unittest.TestCase):
         'tcp LISTEN 0 128 [::1]:631 [::]:* users:(("cupsd",pid=4,fd=4))',
         'tcp LISTEN 0 128 [::ffff:127.0.0.1]:9000 *:* users:(("java",pid=9,fd=4))',
         'tcp LISTEN 0 128 0.0.0.0:111 0.0.0.0:* users:(("rpcbind",pid=7,fd=3),("systemd",pid=1,fd=40))',
+        'tcp LISTEN 0 4096 0.0.0.0:5355 0.0.0.0:* users:(("systemd-resolve",pid=8,fd=13))',
+        'udp UNCONN 0 0 [::]:5355 [::]:* users:(("systemd-resolve",pid=8,fd=14))',
         'udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("conmon",pid=3,fd=3))',
         'udp UNCONN 0 0 0.0.0.0:51821 0.0.0.0:*',
         'udp UNCONN 0 0 0.0.0.0:40123 0.0.0.0:* users:(("avahi-daemon",pid=6,fd=4))',

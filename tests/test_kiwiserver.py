@@ -2061,6 +2061,21 @@ class TestIso(Base):
         self.assertNotIn("222", out)
         self.assertIn("b1946ac92492d2347c6235b4d2611184  ./install.amd/initrd.gz", out)
 
+    def test_media_without_room_name_what_is_in_the_way(self):
+        media = os.path.join(self.tmp, "media")
+        for name, file, size in (("office-1", "office-1.iso", 1205), ("lime", "lime.img", 300), ("pear", "pear.iso", 900)):
+            os.makedirs(os.path.join(media, name))
+            with open(os.path.join(media, name, file), "wb") as f:
+                f.truncate(size << 20)
+        with mock.patch.object(shutil, "disk_usage", lambda p: types.SimpleNamespace(free=844 << 20)):
+            with self.assertRaises(KiwiError) as e:
+                iso.room_for(media, "nashi")
+            self.assertEqual(str(e.exception), "there is no room for more install media here: 844 MB are free, 1000 are needed. "
+                                               "Remove those of office-1 first (on its page)")
+            iso.room_for(media, "pear")                                    # its own old ones are replaced
+            with self.assertRaisesRegex(KiwiError, "more memory for them"):
+                iso.room_for(os.path.join(self.tmp, "none-yet"), "nashi")
+
     def test_a_coreos_download_that_breaks_off_is_tried_again(self):
         """Fedora's server closed the connection in the middle of the file, and the install media failed (17 Dec 2026)."""
         waits, said = [], ["coreos-installer failed (exit 1)\n  1: error reading a body from connection\n  2: end of file before message length reached"] * 2

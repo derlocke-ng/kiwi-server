@@ -1199,6 +1199,7 @@ class Renderer:
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
         os.makedirs(o.media, exist_ok=True)
+        isomod.room_for(os.path.dirname(o.media), host.name)
         if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)

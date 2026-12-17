@@ -84,6 +84,27 @@ def _fcos_from_cache(tc, stream, cache_dir):
         os.unlink(path + ".sig")
 
 
+MEDIA_ROOM = 1000 * 1024 * 1024     # what one machine's install media may take
+DESK_ROOM = 1400 * 1024 * 1024      # ...and a person's computer's: Fedora's installer with its kickstart
+MEDIA_ENDS = (".iso", ".img", ".img.xz")
+
+
+def room_for(media_dir, name, need=MEDIA_ROOM):
+    """KiwiError when the media of `name` have no room in `media_dir` (a folder a machine each), with whose media are in the
+    way. Its own old ones do not count: they are replaced. A control node keeps media in its memory, and the job that set a
+    machine up ended in "No space left on device" (17 Dec 2026)."""
+    here = {}
+    for n in os.listdir(media_dir) if os.path.isdir(media_dir) else ():
+        size = sum(os.path.getsize(p) for p in (os.path.join(media_dir, n, n + e) for e in MEDIA_ENDS) if os.path.isfile(p))
+        if size:
+            here[n] = size
+    free = shutil.disk_usage(media_dir if os.path.isdir(media_dir) else util.parent(media_dir)).free + here.pop(name, 0)
+    if free < need:
+        raise KiwiError("there is no room for more install media here: %d MB are free, %d are needed. %s" % (
+            free >> 20, need >> 20, "Remove those of %s first (on its page)" % max(here, key=here.get) if here else
+            "Give this machine more memory for them (the control app's ram_mb), or free some disk"))
+
+
 def fcos_download(tc, stream, form, cache_dir, sleep=time.sleep, tries=4):
     """`coreos-installer download` of a stream's ISO or PXE files, its output. --fetch-retries covers a request that fails;
     a connection that breaks in the middle of the file ended the whole build (Fedora's server, 17 Dec 2026): tried again

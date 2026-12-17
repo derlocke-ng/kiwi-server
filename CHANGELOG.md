@@ -18,6 +18,8 @@
 - **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
   Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
   The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.
+- **A desktop's install media go by themselves once it has joined.** Their code works once, and they filled the control node's memory: the
+  next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
 - A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.
 - **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
 

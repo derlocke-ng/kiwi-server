@@ -27,6 +27,9 @@ class FakeFleet:
     def name_mark(self, kind, name):
         return ()
 
+    def pins(self):
+        return {}
+
     def derive_secret(self, *parts, length=32):
         return ("".join(parts).replace("-", "") + "x" * length)[:length]
 
@@ -92,6 +95,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
+                       .replace("/run/kiwi-disk", self.t + "/run/kiwi-disk")
                        .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
         w("boot_id", "boot-1\n")
@@ -408,6 +412,66 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
         self.assertIn("opens by the network's rings", self.read("logged"))
         self.assertNotIn("sudo kiwi-client-agent bind", self.read("logged"))  # nobody is asked to
+
+    def cryptsetup_stub(self, *keys):
+        """cryptsetup on /dev/vda3: the passphrases its disk takes, one a line in the file `keys`; `cryptsetup` says what ran."""
+        self.w("keys", "".join(k + "\n" for k in keys))
+        self.w("bin/cryptsetup", 'echo "$1" >> %(t)s/cryptsetup\n'
+               'case "$1" in open) grep -qxF "$(cat "$4")" %(t)s/keys ;;\n'
+               '  luksAddKey) [ -e %(t)s/add-fails ] && { echo "No space left" >&2; exit 1; }; grep -qxF "$(cat "$4")" %(t)s/keys || exit 2;'
+               ' { cat "$6"; echo; } >> %(t)s/keys ;;\n'
+               '  luksRemoveKey) grep -vxF "$(cat "$4")" %(t)s/keys > %(t)s/keys.new; mv %(t)s/keys.new %(t)s/keys ;; esac\n'
+               % {"t": self.t}, 0o755)
+
+    def with_disk_password(self, key):
+        import hashlib
+        body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+
+    def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
+        """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
+        its disk has, checks it, and takes the old one off; its Clevis key stays. Its report says which one it has."""
+        self.clevis_stub()
+        self.cryptsetup_stub("old-password-23", "clevis-key")
+        self.w("state/disk.key", "old-password-23")
+        self.with_disk_password("new-password-45")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        self.assertEqual(self.read("state/disk.sum").strip(), clientagent.disk_sum("new-password-45"))
+        self.assertIn("its disk has its new LUKS password", self.read("logged"))
+        self.assertFalse([f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("kiwi-disk.")])    # no copy left
+        ran = self.read("cryptsetup")
+        self.run_agent()                                                    # the same again: nothing more is done
+        self.assertEqual(self.read("cryptsetup"), ran)
+
+    def test_a_disk_that_does_not_take_the_new_password_keeps_the_old_one(self):
+        self.clevis_stub()
+        self.cryptsetup_stub("old-password-23", "clevis-key")
+        self.w("state/disk.key", "old-password-23")
+        self.w("add-fails", "")
+        self.with_disk_password("new-password-45")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "old-password-23"])
+        self.assertEqual(self.read("state/disk.key"), "old-password-23")            # tried again with the next report
+        self.assertIn("did not take its new LUKS password: No space left", self.read("logged"))
+        self.assertEqual(self.read("state/profile.sum"), "")                    # its profile is fetched again with the next report
+        self.run_agent()
+        self.assertEqual(self.read("logged").count("did not take"), 1)           # and said once
+        self.assertEqual(self.read("cryptsetup").count("luksAddKey"), 2)
+        os.remove(os.path.join(self.t, "add-fails"))                        # cut off after adding it: it has both
+        self.w("keys", "old-password-23\nnew-password-45\nclevis-key\n")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        # a disk that takes neither: both left, said
+        self.cryptsetup_stub("someone-elses", "clevis-key")
+        self.with_disk_password("third-password-67")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        self.assertIn("takes neither", self.read("logged"))
 
     def test_a_disk_waits_for_its_next_start_when_clevis_comes_with_it(self):
         """Bluefin: clevis is layered first and counts from the next start; the bind is not tried again

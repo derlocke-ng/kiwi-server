@@ -709,6 +709,15 @@ reads the Wi-Fi's password from standard input, or asks for it in a terminal, so
 stands on a command line. With a control node, the change is saved there and your computer's
 copy takes it from there.
 
+**A desktop's LUKS password** (`disk_key: network`, the default) comes from the network's seed,
+the desktop's name and a mark for each desktop of that name, so a desktop added under the name of
+a removed one gets a password of its own. Somebody was told it, or typed it at the desktop:
+*New LUKS password…* in its ⋮ menu (`kiwi-server rotate <fleet> luks <desktop>`). Its machine
+agent (27 or newer) adds the new one with the one its disk has, checks it, and takes the old one
+off; the Clevis binding keeps its own key. Until its report says so, the desktop's page shows the
+password that still opens it. An older machine agent keeps the password it has until it renews
+itself.
+
 **Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
 put there: its VPN connection, the network's CA certificate, its disk's Clevis binding to the
 Tang servers, and the machine agent itself.

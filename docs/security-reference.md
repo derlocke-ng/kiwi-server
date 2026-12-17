@@ -269,6 +269,8 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - Somebody was told a machine's LUKS password, or typed it on site: *New LUKS password* in the
   machine's ⋮ menu (`kiwi-server rotate <fleet> luks <host>`) replaces it while the machine runs. The new
   one is in the secret store before the disk changes, and a run that was cut off goes on with it.
+  A desktop's is the same in its ⋮ menu (`rotate <fleet> luks <desktop>`); its machine agent changes
+  its disk with its next report.
 - A machine that cannot reach the Tang server at boot, such as a master on the
   internet, is bound through `via: { infra: "http://127.0.0.1:7500" }` and
   unlocked with `kiwi-server unlock <fleet> <host>`. That forwards the Tang

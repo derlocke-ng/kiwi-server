@@ -27285,3 +27285,71 @@ class TestTimeline(unittest.TestCase):
         items = timeline.merge(own=[{"time": "2026-11-23T04:51:01+01:00", "what": "applied: kiwi-server 2.306.1, from desk",
                                      "kind": "apply"}])
         self.assertEqual((items[0]["what"], items[0]["who"]), ("Applied (kiwi-server 2.306.1)", "desk"))
+
+
+class TestDesktopLuksPassword(Base):
+    """A desktop's LUKS password (17 Dec 2026, backlog 176): by its name alone, a desktop added under a removed one's name
+    had that one's password. Now another one, New LUKS password for desktops, and its page shows the one its disk takes."""
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(list(args))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def desk_fleet(self):
+        return self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {}},
+                           "clients": {"desk": {"kind": "personal"}, "own": {"kind": "personal", "install": {"disk_key": "own"}}}})
+
+    def test_a_desktop_under_a_removed_ones_name_gets_another_password(self):
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        first = clientagent.disk_password(f, "desk")
+        self.assertEqual(first, clientagent.disk_password(f, "desk", first=True))       # the first of its name: as before
+        f.name_is_free("desktop", "desk")
+        again = config.Fleet.load(f.path)
+        self.assertNotEqual(clientagent.disk_password(again, "desk"), first)
+        self.assertEqual(clientagent.disk_password(again, "desk", first=True), first)
+        self.assertEqual(len(set(clientagent.disk_password(again, "desk")) - set(clientagent.LUKS_LETTERS)), 0)
+
+    def test_new_luks_password_for_a_desktop(self):
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        first = clientagent.disk_password(f, "desk")
+        rc, out, err = self.run_cli("rotate", f.path, "luks", "desk")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("its disk takes it at its next report", out + err)
+        f = config.Fleet.load(f.path)
+        new = clientagent.disk_password(f, "desk")
+        self.assertNotEqual(new, first)
+        self.assertEqual(clientagent.disk_password(f, "desk", 0), first)
+        # what its page shows: the one that opens its disk, by the sum its agent reports
+        now = clientagent.disk_password_now
+        self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(first), "agent": "27"}), (first, False))
+        self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(new), "agent": "27"}), (new, True))
+        self.assertEqual(now(f, "desk", {"agent": "26"}), (first, False))           # an older agent keeps the one it has
+        self.assertEqual(now(f, "desk", {}), (new, True))                            # no report yet: its install media's
+        self.assertEqual(now(f, "desk", {"disk": "0" * 16, "agent": "27"}), (new, False))     # one the network never knew
+        # its profile: the new one to an agent that gives it to its disk, the one it has to an older one
+        self.assertEqual((clientagent.disk_password_for(f, "desk", 27), clientagent.disk_password_for(f, "desk", 26),
+                          clientagent.disk_password_for(f, "desk", None)), (new, first, new))
+        # a second time: the one before is still known while its disk has it
+        self.assertEqual(self.run_cli("rotate", f.path, "luks", "desk")[0], 0)
+        f = config.Fleet.load(f.path)
+        self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(new), "agent": "27"}), (new, False))
+        # its person keeps it: nothing to make new
+        rc, out, err = self.run_cli("rotate", f.path, "luks", "own")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("its person keeps its LUKS password", err)
+        self.assertEqual(clientagent.disk_step(config.Fleet.load(f.path), "own"), 0)
+        rc, out, err = self.run_cli("rotate", f.path, "luks", "nobody")
+        self.assertNotEqual(rc, 0)
+
+    def test_the_report_says_which_password_its_disk_takes(self):
+        from kiwiserver import clientagent
+        self.assertEqual(clientagent.parse("disk 0123456789abcdef\nagent 27\n")["disk"], "0123456789abcdef")
+        self.assertNotIn("disk", clientagent.parse("disk not-a-sum\n"))
+        self.assertIn('echo "disk $(cut -c1-16 /var/lib/kiwi-client/disk.sum)"', clientagent.FACTS)

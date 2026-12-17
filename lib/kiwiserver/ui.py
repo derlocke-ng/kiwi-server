@@ -1850,6 +1850,13 @@ def luks_new_ask(name):
 MACHINE_LUKS_INFO = ("What opens its disk when nothing else can: typed at its screen, or sent by Unlock disk. "
                      "Keep it where you would keep a house key.")
 DESK_LUKS_INFO = "NBDE: its Tang servers unlock the disk at every boot by themselves. Where none answers, the disk asks for this password."
+DESK_LUKS_WAITS = "A new one waits: its disk takes it at its next report. Until then this one opens it."
+
+
+def desk_luks_new_ask(name):
+    """What New LUKS password asks first for a desktop, on the page and in Kiwi Server."""
+    return ("Give %s a new LUKS password? Its disk takes it at its next report; the old one opens it no longer then. "
+            "Its Tang servers go on unlocking it." % name)
 
 
 def desk_line(f, report):
@@ -1875,6 +1882,7 @@ def desktop_place(v, tab="overview", now=None):
     install (machtable.install_of), exit (the master it exits through now), locked, orders ([{what, at, state, said}] or
     None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's), media (its install
     media, made on the control node: bytes; the page's)}."""
+    from . import clientagent
     now = now or time.time()
     name, row_, rep, block = v["name"], v.get("row") or {}, v.get("report"), v.get("block") or {}
     f = (rep or {}).get("facts") or {}
@@ -1890,8 +1898,11 @@ def desktop_place(v, tab="overview", now=None):
              "hero": hero, "tab": tab,
              "menu": [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
                       {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
-                      {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name},
-                      {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:" + name, "apart": True,
+                      {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name}]
+             + ([{"label": "New LUKS password…", "line": "The old one opens its disk no longer", "do": "desk-luks-new:" + name,
+                  "ask": ["New LUKS password", desk_luks_new_ask(name), "New LUKS password"]}]
+                if clientagent.disk_by_network(block) else [])
+             + [{"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:" + name, "apart": True,
                        "ask": ["Remove %s?" % name, "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}],
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
     # (the page's own line on top of each tab: what was just done, an enrolment code made)
@@ -1943,6 +1954,7 @@ def desktop_overview(v, said, now):
     if v.get("luks"):
         # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
         parts.append(group("LUKS password", [row("Show", expand=[row(v["luks"], copy=True, lines=0)], mark=("luks", name))],
+                           desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
 

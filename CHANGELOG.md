@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.385.0 — Debian time servers with NTS, newer Forgejo and registry
+
+- **Debian time servers with NTS** (kiwi-stack 0.9.73): a Debian or Armbian master, or a machine that serves the time itself, gets chrony in place of systemd-timesyncd, so it asks PTB and Netnod with NTS as Fedora CoreOS and uCore do. Machines that ask the network's time servers keep what they have.
+- **The right update window in a machine's settings:** where a Tang server's machine is a Fedora CoreOS or uCore whose disk only its LUKS password opens, the settings form named the wrong maintenance window; it now looks at the password on record.
+- **First run on a starter that cannot find its own address:** the master question says up front that *No master yet* needs this machine's static IP address.
+- kiwi-modules 0.194.0: **Forgejo 17** for the git module (tried on 15's data), **registry 3.1.4** for the LAN cache (serves what 2.8.3 cached), **Python 3.15** for the link DNS.
+- A drill for a machine removed while it runs and a new one of its name (tests/drills/same-name.py).
+
 ## 2.384.0 — a removed machine's key opens nothing of the next one, time that proves itself
 
 - **A removed machine or desktop holds nothing of the next one of its name.** The key with which a machine reports and fetches its settings and secrets came from its name alone: a machine removed, and still running, could read its successor's. Each removal now leaves a fresh mark for the name, from which the next one's key is made. A last report of the removed machine also no longer counts the new one as set up.

@@ -410,10 +410,9 @@ def os_updates_lines():
 
 
 def baseline_setting_lines(host, bundle):
-    """Its security baseline's texts as the baseline step reads them (baseline.py; Debian and Armbian only, else
-    none): KS_BASELINE_FIREWALL (firewall: false in its settings: 0), KS_BASELINE_SSH (admin.ssh_port),
+    """Its security baseline's texts as the baseline step reads them (baseline.py; none on uCore): KS_BASELINE_FIREWALL (firewall: false in its settings: 0), KS_BASELINE_SSH (admin.ssh_port),
     KS_BASELINE_OPEN (the ports its apps open, "tcp:80 udp:51820", for the step's look at what else listens),
-    KS_BASELINE_NFT (its firewall, baseline.ruleset) and KS_BASELINE_SYSCTL. Left out of the role's own fingerprint
+    KS_BASELINE_NFT (its firewall, baseline.ruleset) and KS_BASELINE_SYSCTL (empty on Fedora CoreOS). Left out of the role's own fingerprint
     (cli._system_print) as the window's lines are: firewall: false alone runs the small steps, not the whole role."""
     if not baselinemod.applies(host):
         return []
@@ -422,7 +421,7 @@ def baseline_setting_lines(host, bundle):
             "KS_BASELINE_SSH=%s" % _q(baselinemod.ssh_port(host)),
             "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
             "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle)),
-            "KS_BASELINE_SYSCTL=%s" % _ansi_c(baselinemod.sysctl_text())]
+            "KS_BASELINE_SYSCTL=%s" % _ansi_c(baselinemod.sysctl_text(host))]
 
 
 def baseline_lines():
@@ -544,10 +543,11 @@ def baseline_lines():
             '    local open=" ${KS_BASELINE_OPEN:-} " p',
             "    for p in ${1//,/ }; do open+=\"tcp:$p \"; done",
             "    # (published container ports are DNAT'd past this firewall; their placeholders are conmon's or docker-proxy's.",
-            "    # Without a process: WireGuard in the kernel, which is answered. rpcbind: NFS's, no service of a person's.",
+            "    # Without a process: WireGuard in the kernel, which is answered. rpcbind: NFS's, systemd-resolve: names asked",
+            "    # around the LAN (LLMNR, mDNS), which the network's DNS answers: no services of a person's.",
             "    # High UDP ports: a program's own questions)",
             "    ss -Hlntup 2>/dev/null | awk -v open=\"$open\" '",
-            "        /\"(conmon|docker-proxy|rootlessport|aardvark-dns|rpcbind|rpc.statd)\"/ || !/users:/ { next }",
+            "        /\"(conmon|docker-proxy|rootlessport|aardvark-dns|rpcbind|rpc.statd|systemd-resolve)\"/ || !/users:/ { next }",
             "        {",
             "            n = split($5, a, \":\"); port = a[n]; addr = substr($5, 1, length($5) - length(port) - 1)",
             "            if (addr ~ /^(127\\.|\\[::1\\]|\\[::ffff:127\\.)/) next",
@@ -627,7 +627,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if motd:        # (only when set: a machine without one keeps its data print)
         settings.append(_bash_var("KS_MOTD", motd))
     data += settings
-    # its security baseline (Debian, Armbian): what the network says in it is its modules' ports and admin.ssh_port,
+    # its security baseline (not uCore): what the network says in it is its modules' ports and admin.ssh_port,
     # in the data print already, and `firewall: false`, which only when set (a machine with its firewall keeps its print)
     base = baselinemod.applies(host)
     if base and not baselinemod.firewall_on(host):
@@ -711,7 +711,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     post = (host.cfg.get("post_script") or "").rstrip("\n")
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
-    # its maintenance window, its OS updates and (Debian, Armbian) its security baseline: alone (the machine agent, after a
+    # its maintenance window, its OS updates and (not uCore) its security baseline: alone (the machine agent, after a
     # stack of its pieces), and after every apply
     after = ["ks_update_window", "ks_os_updates"] + (["ks_baseline"] if base else [])
     lines += ["}", "", "if [[ ${1:-} == --window ]]; then %s; exit 0; fi" % "; ".join(after),

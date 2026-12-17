@@ -4,10 +4,10 @@ A Debian or Armbian machine had no firewall at all: every port that something
 listened on was open to its LAN, and a master's to the Internet. This baseline
 gives Debian and Armbian machines three things by default, from the
 [Roadmap](../ROADMAP.md)'s "security baseline per target": a firewall, a guard
-against SSH logins in bulk, and a set of kernel settings (sysctl). uCore runs
-firewalld, and uCore and CoreOS keep Fedora's own settings; they are not
-changed. Status: built, not yet released, not yet
-tested on real hardware. The code is `lib/kiwiserver/baseline.py` and the role's
+against SSH logins in bulk, and a set of kernel settings (sysctl). Fedora CoreOS,
+also in RAM, gets the firewall and the guard since 17 December 2026: it ships no
+firewall. Its kernel settings stay Fedora's. uCore runs firewalld and is not
+changed. Status: released for Debian and Armbian in December 2026. The code is `lib/kiwiserver/baseline.py` and the role's
 step `ks_baseline` (`roles.baseline_lines`).
 
 ## The firewall
@@ -107,8 +107,8 @@ step asks the machine what listens for the network and belongs to no module (a
 Home Assistant on an adopted board, say), writes it to
 `/etc/kiwi-server/firewall.own` and opens it. No apply shuts out a service that
 worked before it. Left out are addresses of the machine itself (127.0.0.1), the
-container runtimes' placeholders, WireGuard in the kernel, NFS's `rpcbind` and
-UDP ports from 32768 on, which programs use for their own questions.
+container runtimes' placeholders, WireGuard in the kernel, NFS's `rpcbind`,
+systemd-resolved's port for names asked around the LAN, and UDP ports from 32768 on, which programs use for their own questions.
 
 ## When it runs, and how to switch it off
 
@@ -129,6 +129,9 @@ another firewall manages the machine.
   services only through published ports.
 
 ## What to prove on a Debian machine
+
+On Fedora CoreOS the firewall held on 17 December 2026, on a machine installed over the VPN: only 22, 80 and 443 answered from
+its LAN, its app answered over the VPN, SELinux had nothing to say, and after a restart the table was there before the stack.
 
 Points 1, 2 and 7 held on 15 December 2026 on two Debian machines of the test network, a master at a hosting provider
 and the control node at home; the apps answered from the LAN and over the VPN. A gateway, a reboot, a moved SSH port and

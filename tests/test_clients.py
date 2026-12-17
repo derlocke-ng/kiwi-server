@@ -98,12 +98,12 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def answer(self, *lines):
         self.w("answer", "".join(line + "\n" for line in lines))
 
-    def run_agent(self):
+    def run_agent(self, *args):
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
-        r = subprocess.run([path], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+        r = subprocess.run([path, *args], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -580,19 +580,47 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_managed()
         self.assertIn("systemctl reboot", self.read("said"))                  # nobody but the login screen
 
+    def test_an_app_that_did_not_install_is_tried_again(self):
+        self.managed_stubs()
+        self.w("bin/flatpak", 'echo "flatpak $*" >> %s/said\n[ "$1" = remote-add ]\n' % self.t, 0o755)      # Flathub does not answer
+        self.run_managed()
+        self.run_agent("apps")
+        self.assertIn("org.mozilla.firefox did not install", self.read("logged"))
+        self.assertTrue(self.read("state/apps.want"))
+        self.assertEqual(self.read("said").count("--unit=kiwi-client-apps"), 1)
+        self.run_agent()
+        self.assertEqual(self.read("said").count("--unit=kiwi-client-apps"), 1)             # not every minute
+        tried = os.path.join(self.t, "state", "apps.tried")
+        long_ago = os.stat(tried).st_mtime - 660
+        os.utime(tried, (long_ago, long_ago))
+        self.run_agent()
+        self.assertEqual(self.read("said").count("--unit=kiwi-client-apps"), 2)
+
     def test_a_managed_computer_gets_its_apps_and_only_admins_install(self):
         self.managed_stubs()
         self.w("bin/flatpak", 'echo "flatpak $*" >> %s/said\ncase "$1" in info) [ "$3" = org.mozilla.firefox ] ;; esac\n' % self.t, 0o755)
         self.run_managed()
+        # in a job of their own, after everything else: a download kept the VPN and the logins waiting (17 Dec 2026)
+        said, logged = self.read("said"), self.read("logged")
+        self.assertNotIn("flatpak install", said)
+        self.assertIn("its VPN connection kiwi-home is made", logged)
+        self.assertEqual(said.strip().splitlines()[-1], "systemd-run --quiet --collect --unit=kiwi-client-apps %s/bin/kiwi-client-agent apps" % self.t)
+        self.assertEqual(self.read("state/apps.want"), "org.mozilla.firefox,org.libreoffice.LibreOffice\n")
+        self.run_agent("apps")
         said = self.read("said")
         self.assertIn("flatpak remote-add --system --if-not-exists flathub", said)
         self.assertIn("flatpak install --system -y --noninteractive flathub org.libreoffice.LibreOffice", said)
         self.assertNotIn("install --system -y --noninteractive flathub org.mozilla.firefox", said)     # there already
         self.assertEqual(self.read("state/apps"), "org.libreoffice.LibreOffice\n")                      # what this put here
+        self.assertFalse(os.path.exists(os.path.join(self.t, "state", "apps.want")))                    # done: no more jobs
+        n = said.count("kiwi-client-apps")
+        self.run_agent()
+        self.assertEqual(self.read("said").count("kiwi-client-apps"), n)
         # taken off the list: what this put here goes, what was there before (Firefox) stays
         self.w("bin/flatpak", 'echo "flatpak $*" >> %s/said\nexit 0\n' % self.t, 0o755)
         os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.run_managed(apps="")
+        self.run_agent("apps")
         said = self.read("said")
         self.assertIn("flatpak uninstall --system -y --noninteractive org.libreoffice.LibreOffice", said)
         self.assertNotIn("uninstall --system -y --noninteractive org.mozilla.firefox", said)

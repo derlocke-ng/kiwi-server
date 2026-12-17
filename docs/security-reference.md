@@ -416,9 +416,9 @@ change them on the machine that runs them.
   until you drop the old line (`ssh-keygen -R <host> -f secrets/known_hosts`).
 - **SSH off port 22**: `admin: { ssh_port: 41022 }` moves sshd at the next
   apply without a lockout (both ports until the new one is proven).
-- **A firewall on Debian and Armbian machines**: only SSH and the ports of the
-  machine's apps are open, and new SSH connections from one address are limited
-  to 20 a minute ([Machines](machines-reference.md#firewall)).
+- **A firewall on every machine** (uCore: firewalld; the others: nftables): only SSH and the ports of the
+  machine's apps are open. Where it is ours, new SSH connections from one address are
+  limited to 20 a minute ([Machines](machines-reference.md#firewall)).
 - **fail2ban**: the `fail2ban` app (on every master, and by itself on a
   node whose services strangers reach) bans an address after five failed logins
   in ten minutes, and drops an address opening more than 20 SSH connections a

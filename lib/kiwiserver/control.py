@@ -30,7 +30,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, selfupdate, store as storemod, util
+from . import VERSION, iso as isomod, selfupdate, store as storemod, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -38,8 +38,6 @@ FLEET_FILES = ("fleet.yaml", "federation.yaml")     # at rest on the node: <name
 SESSION_HOURS = 12             # a login lasts this long at most
 SESSION_IDLE_MINUTES = 30      # and ends this long after its last use (the page's own looks do not count)
 MIN_PASSWORD = 12
-MEDIA_ROOM = 1000 * 1024 * 1024     # what one machine's install media may take
-DESK_ROOM = 1400 * 1024 * 1024      # ...and a person's computer's: Fedora's installer with its kickstart
 # what a page may start: the command and whether it takes hosts
 ACTIONS = {
     "status": ("status", True), "plan": ("plan", True), "apply": ("apply", True),
@@ -2772,9 +2770,7 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which desktop?")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
-            if shutil.disk_usage(self.media_dir()).free < DESK_ROOM:
-                raise KiwiError("there is no room for more install media here: remove another's first (on its page), "
-                                "or give this machine more memory for them (the control app's ram_mb)")
+            isomod.room_for(self.media_dir(), hosts[0], isomod.DESK_ROOM)
             out = os.path.join(self.media_dir(), hosts[0], hosts[0] + ".iso")
             # how it is installed comes from its settings (its page, Settings); its join command on the input
             # (desk_media): made here, on no command line
@@ -2783,9 +2779,7 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
-            if shutil.disk_usage(self.media_dir()).free < MEDIA_ROOM:
-                raise KiwiError("there is no room for more install media here: remove another machine's first "
-                                "(on its page), or give this machine more memory for them (the control app's ram_mb)")
+            isomod.room_for(self.media_dir(), hosts[0])
         cmd, takes_hosts = ACTIONS[action]
         argv = list(self.kiwi) + [cmd, self.fleet_path]
         if takes_hosts:
@@ -5328,6 +5322,15 @@ class Control:
         if name not in clientagent.names(fleet):
             return None
         self.audit("control", "the desktop %s fetched Kiwi Agent" % name)
+        # whatever install media it has here carry this code or an older one: nobody can use them again, and they fill the
+        # control node's memory (1.2 GB of a machine's 2, 17 Dec 2026)
+        spent = self.media(name)
+        if spent:
+            try:
+                os.remove(spent[0])
+                self.audit("control", "the install media of the desktop %s removed: their code is used up" % name)
+            except OSError:
+                pass
         return clientagent.join_script(fleet, name, machineagent.url(fleet, self._modules()),
                                        util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")))
 

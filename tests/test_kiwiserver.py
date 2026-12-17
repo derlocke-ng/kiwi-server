@@ -2061,6 +2061,41 @@ class TestIso(Base):
         self.assertNotIn("222", out)
         self.assertIn("b1946ac92492d2347c6235b4d2611184  ./install.amd/initrd.gz", out)
 
+    def test_media_without_room_name_what_is_in_the_way(self):
+        media = os.path.join(self.tmp, "media")
+        for name, file, size in (("office-1", "office-1.iso", 1205), ("lime", "lime.img", 300), ("pear", "pear.iso", 900)):
+            os.makedirs(os.path.join(media, name))
+            with open(os.path.join(media, name, file), "wb") as f:
+                f.truncate(size << 20)
+        with mock.patch.object(shutil, "disk_usage", lambda p: types.SimpleNamespace(free=844 << 20)):
+            with self.assertRaises(KiwiError) as e:
+                iso.room_for(media, "nashi")
+            self.assertEqual(str(e.exception), "there is no room for more install media here: 844 MB are free, 1000 are needed. "
+                                               "Remove those of office-1 first (on its page)")
+            iso.room_for(media, "pear")                                    # its own old ones are replaced
+            with self.assertRaisesRegex(KiwiError, "more memory for them"):
+                iso.room_for(os.path.join(self.tmp, "none-yet"), "nashi")
+
+    def test_a_coreos_download_that_breaks_off_is_tried_again(self):
+        """Fedora's server closed the connection in the middle of the file, and the install media failed (17 Dec 2026)."""
+        waits, said = [], ["coreos-installer failed (exit 1)\n  1: error reading a body from connection\n  2: end of file before message length reached"] * 2
+
+        class FakeTC:
+            def run(self, argv, **kw):
+                if said:
+                    raise KiwiError(said.pop())
+                return argv
+        self.assertEqual(iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)[:4], ["coreos-installer", "download", "-s", "stable"])
+        self.assertEqual(waits, [5, 10])
+        for words in ("coreos-installer failed (exit 1)\n  the signature is not valid: connection data", "coreos-installer is not installed"):
+            said[:] = [words]
+            with self.assertRaises(KiwiError):              # no hiccup: said at once
+                iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)
+        said[:] = ["request or response body error"] * 9
+        with self.assertRaises(KiwiError):
+            iso.fcos_download(FakeTC(), "stable", "iso", "/c", sleep=waits.append)
+        self.assertEqual((waits, len(said)), ([5, 10, 5, 10, 15], 5))
+
     def test_coreos_customize_argv(self):
         f = self.fleet({"defaults": self.base_defaults(coreos={"console": "ttyS0,115200n8",
                                                                "kernel_arguments": ["mitigations=auto"]}),
@@ -11682,11 +11717,13 @@ class TestManage(Base):
         api = FakeWgEasy("w")
         self.addCleanup(api.stop)
         f = self.manage_fleet()
-        # the node has no config yet: it does not even validate (no vpn_ip to derive)
+        # the node has no config yet: a step still to take, as when the fleet file names the config that is not there
         rc, out, err = self.run_cli("validate", f.path)
-        self.assertEqual(rc, cli.EXIT_INVALID)
-        self.assertIn("needs wireguard_config", err)
-        self.assertIn("kiwi-server enroll", err)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("still to do: sh3: not enrolled yet: kiwi-server device add", out + err)
+        self.assertNotIn("needs wireguard_config", err)
+        rc, out, err = self.run_cli("script", f.path, "sh3", "--offline")
+        self.assertNotEqual(rc, 0)                                  # and nothing is made for it before that
         rc, out, err = self.run_cli("enroll", f.path, "sh3", "--api", api.url)
         self.assertEqual(rc, 0, err)
         dest = os.path.join(self.tmp, "secrets", "sh3.kiwi.conf")
@@ -15369,8 +15406,8 @@ class TestCli(Base):
         # the example validates once its secrets exist (throw-away ones here)
         home = os.path.join(self.tmp, "home")
         write(os.path.join(home, ".ssh", "id_ed25519.pub"), KEY + "\n")
-        write(os.path.join(self.tmp, "secrets", "m1.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n")
-        write(os.path.join(self.tmp, "secrets", "sh3.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n")
+        write(os.path.join(self.tmp, "secrets", "lime.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n")
+        write(os.path.join(self.tmp, "secrets", "papaya.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n")
         old_home = os.environ.get("HOME")
         os.environ["HOME"] = home
         try:
@@ -19990,6 +20027,8 @@ if args[0] == "enroll":
             self.assertIsNone(out["job"])
             self.assertEqual(saved[-1][0::2], ("a", "phone"))                      # in the controller's name
             self.assertIn("enabled: false", util.read_text(self.c.fleet_path))
+            code, out = api("POST", "/api/settings", "tok", {"host": "a", "set": {"updates.enabled": False}})
+            self.assertEqual((code, out["error"]), (400, "not a key of this call: set (host, values, clear, apply)"))
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"no.such": "x"}})
             self.assertEqual((code, out["wrong"]), (400, {"no.such": "no such setting"}))
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.length_minutes": "ninety"}})

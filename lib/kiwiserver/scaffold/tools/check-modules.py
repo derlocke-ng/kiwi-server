@@ -42,8 +42,8 @@ def machine(tmp, name, mod):
         block = {"modules": ["vpn-server", "reverse-proxy"] + extra.get("with", []) + [name], "reverse-proxy": dict(tls),
                  "vpn-server": {"wg_host": "vpn.example.org"}}
     block[name] = extra.get("settings") or {}
-    return {"name": "sh3", "domain": "home", "target": "ucore", "timezone": "Europe/Berlin", "role": role, role: block,
-            "dns_records": [["10.8.0.1", "gate.home"], ["10.8.0.25", "sh3.home"]], "master_ip": "10.8.0.1",
+    return {"name": "papaya", "domain": "home", "target": "ucore", "timezone": "Europe/Berlin", "role": role, role: block,
+            "dns_records": [["10.8.0.1", "gate.home"], ["10.8.0.25", "papaya.home"]], "master_ip": "10.8.0.1",
             "ca_cert": "ca.pem", "seed": "secrets/seed"}
 
 
@@ -54,10 +54,10 @@ def main(names):
         with open(os.path.join(tmp, "secrets", "seed"), "wb") as f:
             f.write(b"check-seed-0123456789abcdef-0123")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-                        "-subj", "/CN=sh3.home", "-days", "2", "-keyout", os.path.join(tmp, "secrets", "privkey.pem"),
+                        "-subj", "/CN=papaya.home", "-days", "2", "-keyout", os.path.join(tmp, "secrets", "privkey.pem"),
                         "-out", os.path.join(tmp, "secrets", "fullchain.pem")], check=True, capture_output=True)
         shutil.copy(os.path.join(tmp, "secrets", "fullchain.pem"), os.path.join(tmp, "ca.pem"))
-        with open(os.path.join(tmp, "secrets", "sh3.home.conf"), "w") as f:
+        with open(os.path.join(tmp, "secrets", "papaya.home.conf"), "w") as f:
             f.write(WG)
         names = names or sorted(n for n in os.listdir(MODULES) if os.path.isfile(os.path.join(MODULES, n, "module.yaml")))
         bad = 0

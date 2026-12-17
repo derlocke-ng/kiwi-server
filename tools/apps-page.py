@@ -55,8 +55,7 @@ def page():
 - Guides: [accounts](accounts.md), [messenger](messenger.md), [game servers](game-servers.md), [AI](local-ai.md), and
   [opening a service to the Internet](public-services.md).
 - An app's settings, with their defaults: `kiwi-server modules -v`, or the app's page in Kiwi Server and on the control page.
-- Apps that are not in this list: [from another source](modules.md#modules-from-elsewhere), or
-  [written by you](modules.md#adding-a-module).
+- Apps that are not in this list: [from somebody else, or written by you](own-apps.md).
 """)
     return "\n".join(out)
 

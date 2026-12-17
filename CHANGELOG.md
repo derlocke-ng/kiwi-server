@@ -6,6 +6,22 @@
   the page said there was none. It no longer asks for an IP address that nobody at the other site has.
 - **A new machine that gets a removed machine's VPN address is within reach.** The control node kept the old one's SSH host key and refused
   to log in. A removed machine's keys go with it now.
+- **Docs: [An app of your own](docs/own-apps.md)**, from an empty folder to a running app. A test builds its example as it is written there.
+  The [fleet file](docs/fleet.md) has a short page too; the long one is [in detail](docs/fleet-reference.md).
+- **A machine that has not joined the VPN yet is a step, not a mistake**, also where the fleet file says nothing of its VPN config.
+  `validate` named two settings nobody has to set.
+- **A VPN group's Internet is the Internet alone** (kiwi-modules 0.191.0). A group that may reach nothing here still got to the master's own
+  containers at their addresses, Portainer's page among them, and without an exit to the LAN of a master at home or a hosting
+  provider's internal services. Groups that reach everything, with the admin services, keep both. No restart: the rules load by themselves.
+- **A managed desktop's apps no longer hold up its first start.** It downloaded Firefox and LibreOffice before it had its VPN connection, so on
+  a slow line nobody could log in for that long. Apps now install last, in a job of their own, and one that failed is tried again by itself.
+- **Fedora CoreOS machines get a firewall too**, a master in RAM included: only SSH and the ports of their apps are open, as on
+  Debian. CoreOS ships none, so everything that listened was open to the network it stands in. What listened there before stays open.
+  The switch *Firewall* is in the settings of CoreOS and Armbian machines as well.
+- **A desktop's install media go by themselves once it has joined.** Their code works once, and they filled the control node's memory: the
+  next machine's media ended in "No space left on device". Where there is no room, the message names whose media are in the way.
+- A download of Fedora CoreOS that breaks off in the middle is tried again. It ended the making of install media.
+- **`POST /api/settings` refuses a key it does not know.** A misspelt one was answered with 200 and saved nothing.
 
 ## 2.381.0 — A browser and an office on new managed desktops, Restart for several, Kanidm 1.12.4
 

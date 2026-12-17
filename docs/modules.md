@@ -1,20 +1,14 @@
-# Modules
+# Module reference
 
-A module is the package of one app of a Kiwi Network machine: the VPN client,
-the VPN server, Pi-hole, the reverse proxy, Nextcloud … An app is what runs on
-a machine; its module is the folder that describes it. A **role** picks a set
-of modules (`master`, `node-gw`, `node-cloud`), kiwi-server renders
-them for one machine into a *stack* — a `docker-compose.yml`, the module config
-files, the machine's systemd units — and the machine's role script unpacks and
-starts it on first boot. The machine needs a container runtime and nothing
-else: its containers run as podman quadlets by default, and `runtime: docker`
-keeps docker compose. All templating happens on the machine that runs
-`kiwi-server`.
+This page is for people who write modules: every key and what it does. New to it? Start with
+[An app of your own](own-apps.md), which builds one from start to finish.
 
-The module format is kiwi-v2's (`kiwi-network-docker/kiwi-v2/modules`), with
-the gaps its to-do list named filled in and a few keys added so a module can say
-everything the generator needs. The modules shipped here are the live v1
-stacks (kiwi-master, kiwi-node-gw, kiwi-cloud) taken apart.
+A module is the folder that describes one app: Nextcloud, Pi-hole, the VPN client. A machine's **role** and the apps you
+choose decide which modules it gets. kiwi-server fills them in for that machine and makes one *stack* of them: a compose
+file, the apps' configuration files and the machine's systemd units. The machine's role script unpacks the stack and
+starts it. Its containers run as podman quadlets, or with docker compose where the setting `runtime` is `docker`.
+
+The templates are filled in where kiwi-server runs, never on the machine.
 
 ## A module directory
 
@@ -468,19 +462,16 @@ be labelled: under podman the quadlet converter emits
 
 ## Adding a module
 
-Create `modules/<name>/module.yaml` and `docker-compose.yml.j2`, add the
-module to a role's `modules:` (or to a machine's `modules:` override), render
-a machine and read `output/<host>/<host>.stack/`. The unit tests render every
-preset; add yours to `tests/test_kiwiserver.py` the same way.
-`KIWI_SERVER_MODULES=/path/to/modules` points kiwi-server at another module
-tree — a checkout of kiwi-v2, for instance.
+[An app of your own](own-apps.md) shows the whole way. A module that should come with kiwi-server goes into the
+[kiwi-modules](https://github.com/derlocke-ng/kiwi-modules) repository: a folder in `modules/`, and a test that renders it.
+`kiwi-server render` writes what a machine gets to `output/<host>/<host>.stack/`, to read it before anything is applied.
+`KIWI_SERVER_MODULES=/path/to/modules` points kiwi-server at another folder of modules.
 
 ## Modules from elsewhere
 
 A module that is not built in comes from a **module source**: a git repository with a folder per
 module in `modules/`, or, while you write one, a folder on your controller (the computer that
-manages the network). Sources are listed by hand in the fleet file; kiwi-server never finds one
-by itself.
+manages the network). [An app of your own](own-apps.md) has the steps; this is what happens behind them.
 
 ```bash
 kiwi-server sources ~/kiwi/fleet.yaml add https://github.com/derlocke-ng/kiwi-modules-community
@@ -491,9 +482,7 @@ kiwi-server sources ~/kiwi/fleet.yaml add --path ~/src/my-modules --name mine
 kiwi-server sources ~/kiwi/fleet.yaml --check             # and each one's newest version
 ```
 
-The same without a terminal: *Module sources* on the control page and in Kiwi Server (under
-More) lists them with their modules, adds one by its link, checks for updates, updates and
-removes. A folder on your controller is for the terminal only.
+A folder on your controller is for the terminal only.
 
 `add` pins the repository to its newest version tag (`v0.2.0`), or to the commit its default
 branch is at when it has none; `--ref` takes a branch or tag instead. A source made with

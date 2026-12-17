@@ -2246,7 +2246,7 @@ def module_sources(sources, checked=False, said="", bad=False, error=""):
                              {"name": "ref", "label": "Version", "hint": "empty: its newest version tag",
                               "pattern": "[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"}]})
     parts.append({"kind": "note", "text": "How a source of your own is made:",
-                  "links": [("Modules", "https://kiwi-network.eu/docs/server/kiwi-server/modules/#modules-from-elsewhere")]})
+                  "links": [("An app of your own", "https://kiwi-network.eu/docs/server/kiwi-server/own-apps/")]})
     return {"key": "modules", "title": "Module sources", "sub": "", "parts": parts}
 
 

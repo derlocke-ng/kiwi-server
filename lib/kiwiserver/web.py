@@ -479,7 +479,7 @@ from your computer afterwards.</span></p>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
 {{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
-<p>{% if m.over_vpn and m.luks_kept %}<strong>3.</strong> {{ over_vpn_words[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
+<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
 only). When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show its LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
@@ -1718,7 +1718,7 @@ machine does not have it.{% endif %}</small></span>
 <p class="muted small">Its modules' templates and scripts run as root on the machines that use them: add only sources you trust.
 Then a machine takes its modules in its settings, like the built-in ones.</p>
 <button class="primary">Add it</button></form>
-<p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/kiwi-server/modules/#modules-from-elsewhere" rel="noopener" target="_blank">Modules</a>.</p>
+<p class="muted small">How a source of your own is made: <a href="https://kiwi-network.eu/docs/server/kiwi-server/own-apps/" rel="noopener" target="_blank">An app of your own</a>.</p>
 {% endblock %}""",
 
     "controllers.html": """{% extends "base.html" %}{% block main %}{% from "menus.html" import item %}
@@ -5861,6 +5861,9 @@ def make_app(control: Control):
             body = None
         if not isinstance(body, dict) or not isinstance(body.get("values") or {}, dict):
             return JSONResponse({"error": "a JSON object: {host, values, clear, apply}"}, status_code=400)
+        odd = sorted(str(k) for k in set(body) - {"host", "values", "clear", "apply"})
+        if odd:         # a misspelt key was a 200 that had saved nothing (17 Dec 2026)
+            return JSONResponse({"error": "not a key of this call: %s (host, values, clear, apply)" % ", ".join(odd)}, status_code=400)
         host = str(body.get("host") or "") or None
         try:
             groups = control.settings(host)["groups"]
@@ -6483,8 +6486,10 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
-    OVER_VPN = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
-                "itself. A few minutes later:")
+    OVER_VPN = "3. At its first start it comes onto the VPN by itself. A few minutes later:"
+    # (Debian: installed with a one-time password. Fedora CoreOS and uCore get theirs with the first apply)
+    OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
+                    "itself. A few minutes later:")
     NOT_TAKEN_IN, AGAIN_WORDS = "It is not adopted yet: the last try failed.", "Leave it running as it is. Activity says what went wrong."
     REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
                  "network any more. Set it up anyway?")
@@ -6509,7 +6514,7 @@ def make_app(control: Control):
                                                           "name": m["name"]})
 
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
-                       over_vpn_words=OVER_VPN, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -6589,7 +6594,7 @@ def make_app(control: Control):
                     "them" if master else "the USB stick",
                     "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
                     if m["on_done"] != "reboot" else "reboots"),
-                OVER_VPN if m.get("over_vpn") and m.get("luks_kept") else "3. When it is on again:"])
+                (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
             # Remove them from here: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch the install media", "href": "/hosts/%s/media" % name},
                     {"label": "Remove them from here", "href": "/hosts/%s" % name}] + (

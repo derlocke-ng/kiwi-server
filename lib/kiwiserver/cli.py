@@ -296,6 +296,20 @@ def fill_ai(host):
     a["allow"] = allow
 
 
+def to_enroll(host):
+    return "%s: %s: kiwi-server device add %s %s, once its master runs" % (host.name, NOT_ENROLLED, os.path.basename(host.fleet.path), host.name)
+
+
+def waits_for_master(role, host):
+    """A node of which the fleet file says nothing of its WireGuard config, and none is there: its master issues it, as for
+    one whose file is named and missing. It was two mistakes "mesh address" and "provider custom needs …" (17 Dec 2026)."""
+    vc = host.module_settings.get("vpn-client") if "vpn-client" in (host.modules or []) else None
+    return (role.node_type != "master" and vc is not None and (vc.get("vpn_provider") or "custom") == "custom"
+            and (vc.get("vpn_type") or "wireguard") == "wireguard" and "vpn-client/wireguard_config" not in host.module_files
+            and not any(vc.get(k) for k in ("wireguard_config", "wireguard_private_key", "wireguard_addresses", "wireguard_public_key"))
+            and any(h.role == "master" for h in host.fleet.hosts.values()))
+
+
 def settings_errors(roles, ms, host):
     """Resolve the host's role and module settings; the errors, as strings."""
     if host.role not in roles or host.target not in TARGETS:
@@ -305,9 +319,10 @@ def settings_errors(roles, ms, host):
         rolesmod.resolve_settings(role, host, ms)
     except KiwiError as e:
         if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):
-            return ["%s: %s: kiwi-server device add %s %s, once its master runs"
-                    % (host.name, NOT_ENROLLED, os.path.basename(host.fleet.path), host.name)]
+            return [to_enroll(host)]
         return [str(e)]
+    if waits_for_master(role, host):
+        return [to_enroll(host)]
     p = tls_problem(host)
     if p:
         return [p]
@@ -1184,6 +1199,7 @@ class Renderer:
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
         os.makedirs(o.media, exist_ok=True)
+        isomod.room_for(os.path.dirname(o.media), host.name)
         if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)
@@ -1428,7 +1444,7 @@ def cmd_init(args):
         if adv:
             util.warn(adv[1])
         text = (text.replace("domain: home ", "domain: %s " % d).replace("name_constraints: [home]", "name_constraints: [%s]" % d)
-                .replace(".home.conf", ".%s.conf" % d).replace("sh3.home", "sh3.%s" % d))
+                .replace(".home.conf", ".%s.conf" % d).replace("papaya.home", "papaya.%s" % d))
     util.write_text(dest, text, 0o600)
     util.say("wrote %s — edit it, then: kiwi-server validate %s" % (dest, dest))
 

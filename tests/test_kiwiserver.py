@@ -786,7 +786,7 @@ class TestStarter(Base):
         mango, quince = data["hosts"]["mango"], data["hosts"]["quince"]
         self.assertEqual(mango["target"], "coreos")                           # the starter's system, as it is
         self.assertNotIn("disk", mango)
-        self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "control", "tang"])
+        self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "control", "tang"])
         # encrypted, as every machine: the first one serves the ring at home, the others open with it
         self.assertEqual(mango["node"]["tang"], {"rings": {"home": "7500"}})
         # that first one opens with the key for its screen: a master holds no key to the home unless its
@@ -5770,7 +5770,7 @@ class TestSetup(Base):
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
         a, said = self.ask(["", "", "", "internal", "", "", "", "",      # the basics, the name ending changed
                             "3", "home.example.org", "", "parfait", "/dev/sda",
-                            "n"], everything=True)
+                            "n", ""], everything=True)                     # (and Enter: the admin account as suggested)
         self.assertEqual((a["domain"], a["master_name"], a["master_disk"], a["nodes"]), ("internal", "parfait", "/dev/sda", []))
         self.assertIn("no place for your files yet", said)
 
@@ -22711,7 +22711,7 @@ class TestFirstRunPage(StoreBase):
         node, page = self.node(), "/hosts/%s/settings" % self.node()
         body = self.ask(page, cookie=cookie)[1]
         on = [v for n, v in self.shown(body) if n == "f:node.modules"]
-        self.assertEqual(sorted(on), ["cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])    # the preset's, and the ring
+        self.assertEqual(sorted(on), ["accounts", "cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])    # the preset's, the ring, Accounts (187)
 
         self.assertRegex(body, r'name="f:node\.modules" value="immich" onchange="[^"]*">')    # offered, not ticked
         self.assertIn('data-module="immich" hidden', body)                                  # its settings wait, hidden
@@ -22721,7 +22721,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn("immich", self.data()["hosts"][node]["node"])      # not ticked: its settings are not written
         self.assertEqual(self.change(page, cookie, {"f:node.modules": on + ["immich"], "f:node.immich.library_dir": "/mnt/photos"})[:2],
                          (303, page + "?saved=1"))                            # ticked and set in one go
-        self.assertEqual(self.data()["hosts"][node]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "tang", "immich"])
+        self.assertEqual(self.data()["hosts"][node]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang", "immich"])
         body = self.ask(page, cookie=cookie)[1]
         self.assertRegex(body, r'name="f:node\.modules" value="immich" onchange="[^"]*" checked>')
         self.assertIn("<summary>Photos (Immich)</summary>", body)
@@ -22734,7 +22734,7 @@ class TestFirstRunPage(StoreBase):
         # the preset's parts again, and the ring at home it serves
         self.assertEqual(self.change(page, cookie, {"f:node.modules": on})[0], 303)
         self.assertEqual(sorted(self.data()["hosts"][node]["node"]["modules"]),
-                         ["cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])
+                         ["accounts", "cloud", "portainer", "reverse-proxy", "tang", "vault", "vpn-client"])
         self.at_rest()
 
     def test_a_value_that_cannot_be_is_refused_and_nothing_is_written(self):

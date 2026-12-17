@@ -6948,10 +6948,12 @@ def make_app(control: Control):
             return {}
         if what == "connect":
             labels = {"git": "Forgejo", "cloud": "Nextcloud", "paperless": "Paperless", "vault": "Vaultwarden", "immich": "Immich",
-                      "control": "the game page"}
+                      "control": "the game page", "control-page": "the control page"}
             module = note.strip() if note.strip() in labels else "git"
             label = labels[module]
             control.accounts("connect", name.strip(), module, user=u)
+            if module == "control-page":        # read by the control node itself: no apply (Controllers → Admins)
+                return {"title": "Account login on", "value": "", "text": "Admins log in with their account and second factor."}
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
                     "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with these accounts." % (name.strip(), label),
                     "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}

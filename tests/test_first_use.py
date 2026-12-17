@@ -124,7 +124,7 @@ class FirstUse(unittest.TestCase):
         self.valid()
         a["nodes"][0]["apps"] = next(s["apps"] for s in starts if s["preset"] == "cloud")
         data, _made = setup.make(a, self.tmp)
-        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "tang"])
+        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang"])
         # photos on a gateway are files too: they are what is backed up
         a = answers(("papaya", "gateway"), ("lychee", "minimal"), backup="machine")
         a["nodes"][0]["apps"] = ["reverse-proxy", "gateway", "dns", "immich"]
@@ -153,8 +153,8 @@ class FirstUse(unittest.TestCase):
                  "addresses": ["192.168.1.31"], "ssh_key": "", "this": ""}
         said = []
         a = setup.ask(found, read=lambda prompt: next(typed), show=said.append)
-        self.assertEqual(a["nodes"][0]["apps"], ["reverse-proxy", "cloud", "vault", "immich", "git"])
-        self.assertIn("Now: reverse-proxy, cloud, vault, portainer.", " ".join("\n".join(said).split()))
+        self.assertEqual(a["nodes"][0]["apps"], ["reverse-proxy", "cloud", "vault", "accounts", "immich", "git"])    # (Accounts: 187)
+        self.assertIn("Now: reverse-proxy, cloud, vault, portainer, accounts.", " ".join("\n".join(said).split()))
         self.assertIn("immich: ", "\n".join(said))
 
     def test_the_phone_is_asked_what_the_first_machine_does(self):

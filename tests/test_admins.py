@@ -107,6 +107,16 @@ class AdminsPageTest(WebBase):
         self.assertIn("Open and log in", body)
         self.assertIn("Account login once the store is open", body)
 
+    def test_turn_on_connects_the_control_page_not_forgejo(self):
+        """Controllers → Admins, Turn on… (and Accounts' own Control page row) connected Forgejo: the control page's sign-in
+        was not in the list (kiwi2, 17 Dec 2026: "damson does not run git")."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        ran = []
+        self.c.accounts = lambda *argv, user="admin": ran.append(argv) or {}
+        tok = re.search(r'name="csrf" value="([^"]+)"', self.ask("/controllers")[1]).group(1)
+        status, body = self.ask("/accounts/connect", {"name": "papaya", "note": "control-page", "csrf": tok})
+        self.assertEqual(ran, [("connect", "papaya", "control-page")])
+
     def test_the_api_gives_kiwi_server_the_admins(self):
         import json
         import urllib.request

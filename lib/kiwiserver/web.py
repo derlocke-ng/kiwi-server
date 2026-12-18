@@ -1138,9 +1138,6 @@ no admins on it. The next Apply profile brings it.</p></form>
 <dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
-<form method="post" action="/hosts/{{ m.name }}/script" target="_blank" class="muted small">{{ tok }}<button
-style="padding:2px 8px;font-size:.85rem">The role script</button>: what <em>Apply</em> sends to {{ m.name }} and runs
-there, to read. It holds the machine's passwords.</form>
 
 {% include "rebuild.html" %}
 <details id="remove" class="later" style="margin-top:28px;scroll-margin-top:64px"><summary>Remove this machine</summary><div class="card"><p>{{ m.name }} leaves the network
@@ -5620,22 +5617,6 @@ def make_app(control: Control):
             return {"job": control.netboot_cancel(name, who)}
         except KiwiError as e:
             return netboot_refused(e)
-
-    @app.post("/hosts/{name}/script")
-    async def host_script(request: Request, name: str):
-        """The role script, as plain text: like "Show password", in the audit by name only. A POST:
-        making it may make the machine's missing secrets (certificates and the like)."""
-        form = await request.form()
-        u = posted(request, str(form.get("csrf") or ""))
-        if not u:
-            return login_page()
-        try:
-            text = await run_in_threadpool(control.role_script, name)
-        except KiwiError as e:
-            return Response("The role script could not be made: %s\n" % e, media_type="text/plain; charset=utf-8",
-                            status_code=400, headers={"Cache-Control": "no-store"})
-        control.audit(u, "role script shown", hosts=[name])
-        return Response(text, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     # ---- settings: a machine's, and the defaults every machine inherits (form.py) -----------
     def settings_page(request, host, typed=None, wrong=None, error=None, touched=(), documents_error=None):

@@ -6413,23 +6413,6 @@ class Control:
         except (ValueError, KeyError, TypeError, StopIteration):
             raise util.failed(r.stderr, "no answer")
 
-    def role_script(self, host):
-        """The role script Apply would send to a machine (`script --offline`), for reading.
-        Rendered anew each time into the open store's memory; it holds the machine's passwords,
-        so it is handed on and kept nowhere here."""
-        if self.locked():
-            raise KiwiError("the secret store is closed: log in")
-        if not HOST.match(host or ""):
-            raise util.NamedError("no-such-machine", "not a machine's name: %r" % host)
-        try:
-            r = subprocess.run(list(self.kiwi) + ["script", self.fleet_path, host, "--offline"], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
-        except subprocess.TimeoutExpired:
-            raise KiwiError("the role script of %s took too long to make" % host)
-        if r.returncode != 0 or not r.stdout.strip():
-            raise util.failed(r.stderr, "no script came out")
-        return r.stdout
-
     # ---- devices: phones and laptops on the VPN ---------------------------------------
     def devices(self):
         d = os.path.join(self.fleet_dir, "secrets", "devices")

@@ -104,8 +104,8 @@ after_restore() { # MODULE
 # Nextcloud takes in the files of a copy that its database does not know yet (uploaded while the copy was made: the
 # database's dump came first): once it answers again, a files scan of every user's files (backlog 210, 18 Dec 2026).
 nc_scan() { # CONTAINER
-    local i
-    for i in $(seq 1 60); do
+    local _
+    for _ in $(seq 1 60); do
         {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep -q 'installed: true' && break
         sleep 5
     done

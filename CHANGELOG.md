@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.399.0 — No VPN client beside the mesh app
+
+- **Two masters:** a node with the mesh app runs no VPN client beside it (only for an app that sends its traffic out through one: downloader, BTCPay); the two had the same WireGuard key.
+
 ## 2.398.0 — Everything onto a second master
 
 - **A second master in use:** `kiwi-server masters FLEET NAME --places` (and the control node) gives every machine, desktop and device its place there, with the key it has.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.393.0 — unlock watch, keep on the node, site words
+
+- **Unlock notifications:** a controller gets a read-only watch token (POST/GET/DELETE `/api/watch`) that lists the machines waiting for their unlock; Kiwi notifies with it even while locked.
+- **secrets keep / forget** go to the control node when the network has one.
+- **First run:** controllers reach the control node from the home network while the VPN is down.
+- **Wording for organisations:** site, office, branch.
+- The control page no longer shows the unmasked role script (Inspect shows it masked); Kiwi Server drops the extra ⚙.
+
 ## 2.392.0 — CSV import, installs through the cache
 
 - **Import CSV** under Accounts ⋮, on the control page and in Kiwi Server, and as `kiwi-server accounts NETWORK import FILE`: columns name, display name, groups; each new person's reset link shown once; one wrong line imports nothing. A CSV from Active Directory: PowerShell recipe in the docs.

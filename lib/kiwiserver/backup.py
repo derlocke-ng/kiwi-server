@@ -709,16 +709,40 @@ def _wireguard_file(host):
     return "%s/km-vpn-server/wg0.json" % ((host.role_settings or {}).get("docker_dir") or "/home/user/docker")
 
 
+def other_masters_keys(host):
+    """The public keys of the other masters' VPN servers in use, from the network's copies. A state on this master that
+    holds one is another master's (backlog 60, 18 Dec 2026: a standby master made a second master in use still had its
+    first master's state, and its wg-easy would have gone on with the first master's keys and peers). [] for a standby."""
+    fleet = getattr(host, "fleet", None)
+    if getattr(host, "standby_of", None) or not hasattr(fleet, "masters"):
+        return []
+    out = []
+    for m in fleet.masters():
+        if m.name == host.name:
+            continue
+        try:
+            key = json.loads(util.read_text(fleet.resolve_path("secrets/wg-easy/%s.json" % m.name)))["server"]["publicKey"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(key, str) and _WG_KEY.fullmatch(key):
+            out.append(key)
+    return out
+
+
 def put_back_wireguard(host, tgt, runner=subprocess.run):
     """Only where the machine has none: what is there is newer than any copy. A master with plain WireGuard
-    (wgplain) gets its wg0.conf with its pieces: nothing to put back."""
+    (wgplain) gets its wg0.conf with its pieces: nothing to put back. A state there that is another master's
+    (other_masters_keys) goes first: the network's data keeps that master's copy, and this one gets its own back
+    from its copy, or its wg-easy makes new keys at its next start."""
     from . import wgplain
     if wgplain.plain(host):
         return False
     path = _wireguard_copy(host)
-    if not os.path.isfile(path):
+    others = other_masters_keys(host)
+    if not os.path.isfile(path) and not others:
         return False
     f = shlex.quote(_wireguard_file(host))
+    foreign = "".join("grep -qF -- %s %s 2>/dev/null && { rm -f %s; echo foreign; }\n" % (shlex.quote(k), f, f) for k in others)
     # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
     was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
     script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
@@ -728,8 +752,14 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
         script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
                   'echo restored' % (f, f, f, f, f, f, f))
-    with open(path, "rb") as stored:
-        out = remote.run(tgt, script, stored.read(), runner=runner)
+    if os.path.isfile(path):
+        with open(path, "rb") as stored:
+            out = remote.run(tgt, foreign + script, stored.read(), runner=runner)
+    else:
+        out = remote.run(tgt, foreign + "true", runner=runner)
+    if b"foreign" in out:
+        util.say("%s: the VPN server keys of another master are off it: it %s" % (
+            host.name, "has its own again" if b"restored" in out else "makes its own at its next start"))
     return b"restored" in out
 
 
@@ -963,10 +993,14 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     f = shlex.quote(_wireguard_file(host))
     out = remote.run(tgt, "[ -s %s ] && cat %s || true" % (f, f), runner=runner)
     try:
-        if not json.loads(out)["server"]["privateKey"]:
+        server = json.loads(out)["server"]
+        if not server["privateKey"]:
             return False
     except (ValueError, KeyError, TypeError):
         return False                        # not started yet, or not wg-easy's
+    if server.get("publicKey") in other_masters_keys(host):     # never another master's keys as its own (backlog 60)
+        util.warn("%s: its VPN server runs with the keys of another master: not kept as its own" % host.name)
+        return False
     path = _wireguard_copy(host)
     if os.path.isfile(path) and util.read_bytes(path) == out:
         return False

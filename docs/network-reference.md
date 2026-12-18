@@ -480,6 +480,45 @@ To see that the rules hold, with one real device per group:
 python3 tests/drills/access.py ~/kiwi/fleet.yaml sorbet
 ```
 
+### A standby master as a second master in use
+
+A standby master is the same master on a second machine: the same name on the
+VPN, the same VPN server keys and the same VPN subnet. A second master in use is
+a master of its own beside the first, with its own name, its own VPN server keys
+and its own VPN subnet ([design](design/two-masters.md)). This lists the masters
+in use and the standby masters, and then makes the standby master `crumble-b` a
+second master in use:
+
+```bash
+kiwi-server masters ~/kiwi/fleet.yaml
+kiwi-server masters ~/kiwi/fleet.yaml crumble-b --in-use
+```
+
+The second command moves `crumble-b` out of the `standby:` block of its master
+into a machine of its own in the fleet file. It keeps the settings it ran with
+as a standby master. It gets a VPN subnet of its own (`master.mesh_subnet`): the
+next free /16 after the first master's, or the one you give with
+`--vpn-subnet 10.11.0.0/16`. Its VPN server listens at its standby address
+(`vpn-server.wg_host`). The VPN groups keep their places in each VPN subnet: a
+group at 10.10.5.0/24 on the first master is at 10.11.5.0/24 on the second. VPN
+groups in the first master's own block move to the defaults, so both masters
+have them.
+
+It refuses a machine that is no standby master, a standby master without an
+address of its own, and a third master in use. The command then says what comes
+next:
+
+1. Apply the second master. Its VPN server makes keys of its own at the first
+   start; the first master's keys are taken off it.
+2. Give every machine, desktop and device a place on its VPN:
+   `kiwi-server device add ~/kiwi/fleet.yaml papaya --reuse-peer`.
+3. Give the nodes the `mesh` app instead of `vpn-client`, and apply them.
+4. Scan each phone's QR code again: its config names both masters.
+
+The control node does the same with `POST /api/masters`. Going back from a second
+master in use to a standby master is not built. This is to try out: it has not
+run on real machines yet.
+
 ### Exit through one of two masters
 
 A network can have two masters in use, each with its own VPN subnet

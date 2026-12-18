@@ -2224,6 +2224,71 @@ class Control:
     def controllers(self):
         return self.store.ways() if self.store.exists() else []
 
+    # ---- a controller's watch (backlog 74): which machines wait for their unlock, read with a token of its own --------
+    # Kiwi keeps its controller key behind its lock; the watch token, which reads this one list only, it keeps where no
+    # lock guards it, so that it can notify while it is locked or not running. One per controller, bound to the
+    # controller's key: gone when the controller is removed or its key changes, or when the controller withdraws it.
+    def _watch_file(self):
+        return os.path.join(self.dir, "watch.json")
+
+    def _watch_load(self):
+        try:
+            got = json.loads(util.read_text(self._watch_file()))
+            return got if isinstance(got, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def watch_token(self, controller):
+        """A new watch token for this controller (the one before it is replaced): only its sum is kept here."""
+        key = dict(self.controllers()).get(controller)
+        if key is None:
+            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
+        tok = pysecrets.token_urlsafe(32)
+        with self.lock:
+            got = self._watch_load()
+            got[controller] = {"sum": hashlib.sha256(tok.encode()).hexdigest(),
+                               "key": hashlib.sha256(str(key).encode()).hexdigest(), "made": int(time.time())}
+            util.write_text(self._watch_file(), json.dumps(got, sort_keys=True), 0o600)
+        self.audit(controller, "watch token made")
+        return tok
+
+    def watch_drop(self, controller):
+        with self.lock:
+            got = self._watch_load()
+            if got.pop(controller, None) is None:
+                return False
+            util.write_text(self._watch_file(), json.dumps(got, sort_keys=True), 0o600)
+        self.audit(controller, "watch token withdrawn")
+        return True
+
+    def watch_of(self, tok):
+        """The controller whose watch token this is, while it is a controller with the same key; else None."""
+        if not tok:
+            return None
+        want = hashlib.sha256(str(tok).encode()).hexdigest()
+        keys = dict(self.controllers())
+        for name, w in self._watch_load().items():
+            if isinstance(w, dict) and pysecrets.compare_digest(str(w.get("sum") or ""), want):
+                k = keys.get(name)
+                if k is not None and pysecrets.compare_digest(hashlib.sha256(str(k).encode()).hexdigest(), str(w.get("key") or "")):
+                    return name
+                return None
+        return None
+
+    def waiting_since(self, names, now=None):
+        """{name: since} of the machines that wait for their unlock now: since when this node has seen each wait
+        (kept while the wait lasts; a machine that stops waiting is forgotten, its next wait is a new one)."""
+        now = int(now or time.time())
+        seen = getattr(self, "_wait_seen", None)
+        if seen is None:
+            seen = self._wait_seen = {}
+        for n in list(seen):
+            if n not in names:
+                del seen[n]
+        for n in names:
+            seen.setdefault(n, now)
+        return {n: seen[n] for n in names}
+
     def ca_pem(self):
         """The fleet CA's certificate (public): from the open store, remembered on disk so a
         joining computer can be given it while the store is locked."""

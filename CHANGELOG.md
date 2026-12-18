@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.394.0 — notifications, sites, VPN groups, old data
+
+- **Unlock notifications** on the control page (the browser's, asked once) and in Kiwi Server (the desktop's), once per wait.
+- **Sites follow where a machine reports from:** Wake-on-LAN, LAN unlock, runbook site rules and backup checks use it; a quiet "Reports from office" row with **Take office**.
+- **VPN group change** for a device or a desktop (its ⋮ → VPN group…; a desktop's Settings).
+- **Old data of a moved app** goes after 30 days (Defaults: Moved app data), announced 3 days before.
+- **New networks:** stack networks in 198.18.0.0/15 instead of public ranges.
+
 ## 2.393.0 — unlock watch, keep on the node, site words
 
 - **Unlock notifications:** a controller gets a read-only watch token (POST/GET/DELETE `/api/watch`) that lists the machines waiting for their unlock; Kiwi notifies with it even while locked.

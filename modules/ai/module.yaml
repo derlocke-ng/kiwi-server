@@ -4,7 +4,7 @@ module:
   name: ai
   title: Local AI (llama.cpp)
   summary: "Your own AI chat, running at home"
-  version: 1.2.1
+  version: 1.3.0
   description: "A language model at home, at ai.<hostname>, on the LAN and/or the VPN only, with an API key. As Unsloth Studio, its web page and its OpenAI-compatible API (/v1/...), for a machine with a big graphics card (AMD or NVIDIA); or as llama.cpp's server alone, the same API and a small chat page, for a machine with a small graphics chip or none. Front-ends such as opencode talk to its API"
   category: productivity
   node_types: [node]
@@ -24,9 +24,17 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   models: models.ini.j2
+  model_script: ai-model.sh.j2
+  model_env: ai-model.env.j2
+  model_service: kn-ai-model.service.j2
 
 outputs:
   models: { path: "{{ container_prefix }}-ai/models.ini", mode: 0644, when: lean }
+  # Studio starts with no model: the machine loads ai.model after each of its starts, and says which models it
+  # has for its report (the Model row on its page), with Studio's API key (backlog 41, 18 Dec 2026)
+  model_script: { path: "kiwi/ai-model.sh", mode: 0700, when: studio_watch }
+  model_env: { path: "kiwi/ai-model.env", mode: 0600, when: studio_watch }
+  model_service: { kind: host_unit, name: kn-ai-model.service, when: studio_watch }
 
 derived:
   ai_host: "ai.{{ hostname }}"
@@ -40,6 +48,10 @@ derived:
   studio_image: "{{ 'docker.io/unsloth/unsloth-rocm:studio@sha256:05492821adf8cd447a07eafb5066d631aa9833812d4f6e93aa398c4b837349d0' if gpu == 'amd' else 'docker.io/unsloth/unsloth:latest@sha256:b621d7f2ca049f4f2eb199bcd86896d0c992ebe1460b02998b518fd6bd3dc5ab' }}"
   ai_image: "{{ image or (llama_image if lean else studio_image) }}"
   models_path: "{{ models_dir or docker_dir ~ '/' ~ container_prefix ~ '-ai/models' }}"
+  # the model loaded after a start, as Studio lists it: user/model and its quant (user/model:QUANT)
+  model_id: "{{ model.split(':')[0] }}"
+  model_quant: "{{ model.split(':')[1] if ':' in model else '' }}"
+  studio_watch: "{{ 'yes' if engine == 'studio' and studio_key else '' }}"
   # who reaches the page and the API: the addresses kiwi-server fills in from ai.listen (lan, vpn)
   ai_allow: "{% for c in allow %}allow {{ c }}; {% endfor %}deny all;"
 
@@ -60,6 +72,12 @@ validate:
     error: "ai.listen: lan, vpn or both"
   - when: "top_k < 0 or top_k > 100"
     error: "ai.top_k: 0 (not fixed) to 100"
+  - when: "model and [model] | reject('match', '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$') | list"
+    error: "ai.model: named as the machine lists it, user/model or user/model:QUANT (like unsloth/Qwen3-8B-GGUF:UD-Q4_K_XL)"
+  - when: "engine == 'llama' and model and model not in models"
+    error: "ai.model: with llama, one of ai.models"
+  - when: "studio_context < 512 or studio_context > 1048576"
+    error: "ai.studio_context: 512 to 1048576 tokens"
 
 # Studio's volume (unsloth_studio) is declared in the compose template: llama.cpp has none
 storage:
@@ -125,11 +143,20 @@ settings:
     label: Studio's Top-K for every request
     help: "How many of the likeliest next words a model chooses from, fixed for every request, whatever the page or a program asks. 0: not fixed. Studio runs a model it has no preset for without a limit, and that cost a third of the speed on an RX 9070 XT (91 instead of 125 tokens per second). 20 to 40 suits today's models."
     default: 0
+  - key: model
+    label: Model
+    help: "The model loaded after every start, as the machine lists it (user/model:QUANT). studio: the machine loads it as soon as Studio answers, with Studio's context below; empty: none, as before. llama: one of Models; empty: the first. Load on the machine's page sets it."
+    default: ""
+  - key: studio_context
+    type: int
+    label: Studio's context
+    help: "For studio: how many tokens the model loaded after a start keeps in view. More takes more memory of the card; Studio gives less when more does not fit. Load on the machine's page keeps the context it loaded with."
+    default: 131072
   - key: models
     type: list
     group: llama.cpp
     label: Models
-    help: "For llama: the models, by their names on Hugging Face (user/model:quant, GGUF files). The first is loaded when it starts, another with the request that names it; one is in memory at a time. They download at their first use. On a Ryzen 5750G's graphics chip a 4B model writes 17 tokens per second, an 8B one 9."
+    help: "For llama: the models, by their names on Hugging Face (user/model:quant, GGUF files). Model, else the first, is loaded when it starts, another with the request that names it; one is in memory at a time. They download at their first use. On a Ryzen 5750G's graphics chip a 4B model writes 17 tokens per second, an 8B one 9."
     default: ["ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"]
   - key: context
     type: int
@@ -176,6 +203,12 @@ settings:
     label: Studio's password
     help: "For the user unsloth on its page, set when its data is new. Empty: generated from the network's seed."
     generate: true
+  - key: studio_key
+    type: secret
+    group: Advanced
+    label: Studio's API key
+    help: "For studio: the key made on its page (Settings, API). The machine loads its model with it after a start and lists the models it has. Empty: the one in the network's secret store, when one was put there."
+    default: ""
   - key: api_key
     type: secret
     group: Generated

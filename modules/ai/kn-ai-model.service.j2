@@ -1,0 +1,19 @@
+[Unit]
+Description=Local AI on {{ hostname }}: its model loaded after every start of Unsloth Studio
+Documentation=https://github.com/derlocke-ng/kiwi-server
+{% if runtime == 'docker' %}
+After=docker.service kiwi-stack.service
+Requires=docker.service
+{% else %}
+After=kiwi-stack.service
+{% endif %}
+Wants=kiwi-stack.service
+
+[Service]
+# asks Studio every 30 seconds: what it has, and after a start of its container, the model of ai.model loaded
+ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/ai-model.sh watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

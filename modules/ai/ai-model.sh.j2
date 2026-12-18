@@ -1,0 +1,88 @@
+#!/usr/bin/bash
+# {{ hostname }}'s local AI, Unsloth Studio (the ai module). Studio starts with no model and answers no chat until one
+# is loaded: this loads ai.model after every start of its container, and keeps the list of the models it has for the
+# machine's report (the Model row on its page). It asks Studio's API on the stack network every 30 seconds, with the
+# key made on Studio's page (ai.studio_key) (backlog 41, 18 Dec 2026).
+#   ai-model.sh watch     kn-ai-model.service, as long as the stack runs
+#   ai-model.sh once      one round, then it ends
+# A model is loaded once per start of the container, and again only when ai.model changes: one chosen on Studio's
+# own page in between stays.
+set -uo pipefail
+
+# the key, from a file only root reads (the script reads it, not systemd: SELinux); it reaches curl on its input as a
+# line of its configuration, never on a command line (where every process could read it)
+set -a; . {{ docker_dir }}/kiwi/ai-model.env; set +a
+key=$KIWI_AI_KEY; unset KIWI_AI_KEY
+state=${KIWI_AI_STATE:-/run/kiwi-server/ai}
+mkdir -p "$state" || exit 1
+
+ask() { # PATH [BODY] [SECONDS]: Studio's answer, and its HTTP status on a last line of its own
+    local how=(-sS -m "${3:-30}" -K - -w '\n%{http_code}')
+    [[ -n ${2:-} ]] && how+=(-H 'Content-Type: application/json' --data-binary "$2")
+    printf 'header = "Authorization: Bearer %s"\n' "$(printf '%s' "$key" | sed 's/[\\"]/\\&/g')" |
+        curl "${how[@]}" "$KIWI_AI_API$1" 2>/dev/null
+}
+flat() { tr -d '\n' | sed 's/" *: */":/g; s/, *"/,"/g; s/} *, *{/},{/g'; }     # JSON without its spaces, for grep
+said() { # WORD TEXT: what the last load did, for the machine's report; and its log
+    printf '%s %s %s\n' "$(date +%s)" "$1" "$2" | tr -cd '[:print:]\n' | cut -c1-240 > "$state/said.new" && mv -f "$state/said.new" "$state/said"
+    echo "kiwi: $2"
+}
+loaded() { # BODY: is ai.model the loaded one (Studio lists a model as its id, and once more as id:QUANT for each quant)
+    local hits
+    hits=$(printf '%s' "$1" | flat | sed 's/},{/}\n{/g' | grep '"loaded":true' |
+           grep -F -e "\"id\":\"$KIWI_AI_MODEL_ID\"" -e "\"id\":\"$KIWI_AI_MODEL_ID:")
+    [[ -n $hits ]] || return 1
+    [[ -z $KIWI_AI_QUANT ]] || grep -qF "\"quant\":\"$KIWI_AI_QUANT\"" <<< "$hits"
+}
+
+listed() { # BODY: Studio's list of its models, for the machine's report (names, no key)
+    printf '%s' "$1" | tr -d '\n' | head -c 30000 > "$state/models.json.new" && mv -f "$state/models.json.new" "$state/models.json"
+}
+
+round() {
+    local started r code body done_for got why
+    started=$({{ runtime }} inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ container_prefix }}-ai 2>/dev/null || true)
+    if [[ -z $started || $started != "$(cat "$state/listed-for" 2>/dev/null)" ]]; then
+        rm -f "$state/models.json"          # not running, or started anew: what it had loaded before is gone
+        [[ -n $started ]] && printf '%s\n' "$started" > "$state/listed-for"
+    fi
+    [[ -n $started ]] || return 0
+    r=$(ask /v1/models)
+    code=${r##*$'\n'} body=${r%$'\n'*}
+    if [[ $code == 401 || $code == 403 ]]; then
+        [[ $(cut -d' ' -f2 "$state/said" 2>/dev/null) == refused ]] || said refused "Studio refused its API key (ai.studio_key): make a new one on its page"
+        return 0
+    fi
+    [[ $code == 200 ]] || return 0          # starting (its first start fetches a lot), or not answering yet
+    [[ $(cut -d' ' -f2 "$state/said" 2>/dev/null) == refused ]] && rm -f "$state/said"     # a new key took
+    listed "$body"
+    [[ -n $KIWI_AI_MODEL ]] || return 0
+    done_for=$(cat "$state/done" 2>/dev/null || true)
+    [[ $done_for == "$started $KIWI_AI_MODEL" ]] && return 0
+    printf '%s %s\n' "$started" "$KIWI_AI_MODEL" > "$state/done"      # once per start: a load that fails is not tried again
+    if loaded "$body"; then
+        said loaded "$KIWI_AI_MODEL is loaded"
+        return 0
+    fi
+    echo "kiwi: loading $KIWI_AI_MODEL with $KIWI_AI_CONTEXT tokens of context"
+    # what kiwi-server's `ai load` asks for (ai.load_body): the context cache at 8 bits, no image reader, 16 GB for chats
+    r=$(ask /v1/load "$(printf '{"model_path": "%s", "max_seq_length": %d, "disable_vision": true%s, "cache_type_kv": "q8_0", "cache_ram": 16384}' \
+        "$KIWI_AI_MODEL_ID" "$KIWI_AI_CONTEXT" "${KIWI_AI_QUANT:+, \"gguf_variant\": \"$KIWI_AI_QUANT\"}")" 1800)
+    code=${r##*$'\n'} body=$(printf '%s' "${r%$'\n'*}" | flat)
+    if [[ $code == 200 && $body == *'"status":"loaded"'* ]]; then
+        got=$(printf '%s' "$body" | grep -o '"context_length":[0-9]*' | cut -d: -f2)
+        said loaded "$KIWI_AI_MODEL is loaded, ${got:-$KIWI_AI_CONTEXT} tokens of context"
+    else
+        why=$(printf '%s' "$body" | grep -o '"\(detail\|message\|error\)":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+        said failed "$KIWI_AI_MODEL did not load (${code:-no answer}${why:+: $why})"
+    fi
+    r=$(ask /v1/models)                     # what is loaded now, for the report
+    [[ ${r##*$'\n'} == 200 ]] && listed "${r%$'\n'*}"
+    return 0
+}
+
+case ${1:-watch} in
+    once) round ;;
+    watch) while :; do round; sleep 30; done ;;
+    *) echo "ai-model.sh watch|once" >&2; exit 2 ;;
+esac

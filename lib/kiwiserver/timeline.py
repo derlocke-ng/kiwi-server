@@ -30,7 +30,8 @@ VERBS = {"login": "Login", "login failed": "Login failed", "opened the secret st
          "nbde-off": "Turned automated unlocking off:", "nbde-on": "Turned automated unlocking on:",
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
-         "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data"}
+         "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
+         "ai-load": "Loaded a model on"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
@@ -59,14 +60,15 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
-        "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for"}
+        "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for",
+        "ai-load": "Loading a model on"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
            "old-data": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
-           "netboot": "change", "netboot-cancel": "change"}
+           "netboot": "change", "netboot-cancel": "change", "ai-load": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 

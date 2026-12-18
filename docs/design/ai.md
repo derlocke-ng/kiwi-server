@@ -166,11 +166,37 @@ Measured on sh3 (Ryzen 7 PRO 5750G, Vega 8 through Vulkan, 27 November 2026), to
 The processor-only run took all eight cores (load 8). Switching between the two models took 2
 seconds.
 
+## The model kept loaded
+
+Asked for by the owner (backlog 41, 18 December 2026); built, tested against a stand-in for
+Studio, not yet on lemonaide.
+
+- **The setting** `ai.model`: the model loaded after every start, as the machine lists it
+  (`user/model:QUANT`). One key for both engines. With Studio, `ai.studio_context` (131072, the
+  context `ai load` used when nothing was asked) is its context. With llama.cpp it has to be one
+  of `ai.models` and gets `load-on-startup` in `models.ini` instead of the first; without it the
+  file is the same as before. `ai load` without a name loads it after a start, before the
+  record in `ai/<machine>.json`.
+- **Studio's key on the machine**: `ai.studio_key`, a secret setting. The render fills it from
+  the secret store (`secrets/ai/<machine>.key`, what `ai key` writes) where it is not set. It
+  rests on the machine's encrypted disk like Studio's password does already.
+- **On the machine**: `kn-ai-model.service` runs `kiwi/ai-model.sh watch`. Every 30 seconds it
+  asks Studio's `/v1/models` on the stack network (the container's address, port 8000) with the
+  key on curl's input, and keeps the answer in `/run/kiwi-server/ai/models.json`. After each
+  start of the container (`inspect`'s `StartedAt`) and after `ai.model` changes, it loads
+  `ai.model` once with `POST /v1/load`, the body `ai load` sends. A model chosen on Studio's own
+  page in between stays. What the load did is in `/run/kiwi-server/ai/said`.
+- **The report**: the machine's facts carry the list and that line (`ai_models`, `ai_said`;
+  `facts.ai_of` keeps only names that are model names).
+- **The page, Kiwi Server and Kiwi**: one part of `ui.machine_services`, a group *Local AI* with
+  a choice *Model* and *Load*. Load starts the control node's job `ai-load`
+  (`ai load NETWORK MACHINE MODEL --save`): it loads the model and writes `ai.model` (and
+  `ai.studio_context` when it was loaded with another). Kiwi Server sends the same job to the
+  control node, or runs `ai load --save` itself without one; a computer with a control node
+  saves the setting there (`POST /api/settings`).
+
 ## Open
 
-- The chosen model as a setting of the module in the fleet file, loaded by the machine itself
-  after a start. Today someone runs `ai load`.
-- The same on the control page and in Kiwi Server: choose a model, load it.
 - How `unsloth/unsloth-rocm` takes `--disable-tools`, whether its API runs without the UI, and
   whether its ROCm knows RDNA 4 (gfx1201: ROCm 6.4 or newer).
 - Podman or the machine itself: measured on the workstation.

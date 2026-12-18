@@ -304,10 +304,19 @@ def not_enrolled(error):
 
 def fill_ai(host):
     """ai.allow from ai.listen: lan, the machine's local network (from its fixed address); vpn,
-    the mesh. A machine on DHCP has no known local network: lan needs network.address."""
+    the mesh. A machine on DHCP has no known local network: lan needs network.address. And
+    Studio's API key from the secret store (`ai key`), where ai.studio_key does not set one: its
+    machine loads its model with it after a start (backlog 41, 18 Dec 2026)."""
     import ipaddress
     a = host.module_settings.get("ai")
-    if a is None or a.get("allow"):
+    if a is None:
+        return
+    if a.get("engine") != "llama" and not a.get("studio_key") and getattr(host, "fleet", None) is not None:
+        from . import ai as aimod
+        kept = aimod.key_path(host.fleet, host)
+        if os.path.isfile(kept):
+            a["studio_key"] = util.read_text(kept).strip()
+    if a.get("allow"):
         return
     allow = []
     listen = [str(x) for x in (a.get("listen") or [])]
@@ -1954,6 +1963,7 @@ def cmd_list(args):
                      "admin_sites": sorted(r._admin.get(h.hostname) or []),
                      "logins": [] if errs else loginsmod.listed(h, roles, ms),     # without the passwords
                      "games": [] if errs else game_servers(h),      # the game page lists them
+                     "ai": None if errs else ai_listed(h),          # its page's Model row (backlog 41)
                      "status": o.status(), "dir": o.dir, "iso": o.iso,
                      # its maintenance window as it keeps it (after its Tang servers' machines', windows.py), and why
                      # when it is not as set: the ⓘ beside it
@@ -8646,6 +8656,19 @@ def service_script(name, action, lines=200):
             + held + ('echo "$n: %s"\n' % done if done else ""))
 
 
+def ai_listed(h):
+    """The local AI of a machine (ai module) for its page's Model row: its engine, the model it loads after a start
+    (ai.model), Studio's context, whether its machine has Studio's API key, and llama.cpp's models. No secret. None
+    without the app (backlog 41, 18 Dec 2026)."""
+    if "ai" not in (h.modules or []):
+        return None
+    a = (h.module_settings or {}).get("ai") or {}
+    lean = a.get("engine") == "llama"
+    return {"engine": "llama" if lean else "studio", "model": str(a.get("model") or ""),
+            "context": int(a.get("studio_context") or 0) or None, "key": bool(lean or a.get("studio_key")),
+            "models": [str(x) for x in a.get("models") or []] if lean else []}
+
+
 def game_servers(h):
     """The game servers of a machine (games module): server, game, its container and where players connect."""
     if "games" not in (h.modules or []):
@@ -8800,7 +8823,8 @@ def cmd_ai(args):
         if not re.fullmatch(r"[A-Za-z0-9_.-]{16,200}", key):
             raise KiwiError("that does not look like an API key")
         util.write_text(aimod.key_path(fleet, h), key + "\n", 0o600)
-        util.say("%s: its API key is in the secret store (secrets/ai/%s.key)" % (h.name, h.name))
+        util.say("%s: its API key is in the secret store (secrets/ai/%s.key); its machine takes it with its next apply, to "
+                 "load ai.model after a start" % (h.name, h.name))
         return
     porcelain = getattr(args, "porcelain", False)
     top_k = args.top_k if args.top_k is not None else aimod.TOP_K
@@ -8825,6 +8849,8 @@ def cmd_ai(args):
         return
     if args.what == "load":
         now = aimod.ready(fleet, h, name, args.quant, args.context, args.images)
+        if getattr(args, "save", False):
+            save_ai_model(fleet, h, aimod.save_values(h, now))
         if porcelain:
             print(json.dumps(dict(now, host=h.name)))
         return
@@ -8854,6 +8880,48 @@ def cmd_ai(args):
     rows = aimod.bench(fleet, h, args.models or None, context=args.context, top_k=top_k)
     if porcelain:
         print(json.dumps({"host": h.name, "rows": rows}))
+
+
+def save_ai_model(fleet, h, values):
+    """`ai load --save`: the model just loaded as the setting its machine loads after every start (ai.model, and with
+    Studio ai.studio_context; ai.save_values). With a control node, there, as its page saves settings: its data is the
+    truth. Else in this fleet file, in its text (its comments stay); the control node's own copy, which its page writes
+    anyway, from its data where the text has no block for it (backlog 41, 18 Dec 2026)."""
+    if not values:
+        util.say("%s: ai.model says so already: its machine loads it after every start" % h.name)
+        return
+    named = {".".join(path): v for path, v in values.items()}
+    if to_control_node(fleet.dir):
+        from . import controlsync
+        got = controlsync.settings_api(fleet.dir, [{"host": h.name, "values": named}])
+        if got.get("error"):
+            raise KiwiError("%s: loaded, but the control node did not keep it as its setting: %s" % (h.name, got["error"]))
+    else:
+        import yaml
+        text = util.read_text(fleet.path)
+        new = text
+        for path, v in values.items():
+            new = fleettext.put(new, ["hosts", h.name] + list(path), v) if new is not None else None
+        if new is None:             # its ai: written on one line ({ gpu: amd, … }): the block anew, with them in it
+            try:
+                was = ((((yaml.safe_load(text) or {}).get("hosts") or {}).get(h.name) or {}).get(h.role) or {}).get("ai")
+            except yaml.YAMLError:
+                was = None
+            was = dict(was) if isinstance(was, dict) else {}
+            new = fleettext.put(text, ["hosts", h.name, h.role, "ai"], dict(was, **{p[-1]: v for p, v in values.items()}))
+        if new is None:
+            if not os.environ.get("KIWI_CONTROL_HOST"):
+                keys = ", ".join("%s: %s" % (p[-1], v) for p, v in values.items())
+                raise util.Worded("%s: loaded; the fleet file has no place for it that can be written without losing its "
+                                  "comments: under %s's %s:, ai:, write %s" % (h.name, h.name, h.role, keys),
+                                  "%s: loaded, but not kept as its setting: set Model in its settings" % h.name)
+            doc = formmod.Doc.parse(text)
+            doc.apply(h.name, values)
+            new = doc.dump()
+        util.write_text(fleet.path, new, 0o600)
+    util.say("%s: kept as %s: its machine loads it after every start%s" % (
+        h.name, ", ".join("%s %s" % (k.split(".", 1)[1], v) for k, v in named.items()),
+        "" if os.environ.get("KIWI_CONTROL_HOST") or to_control_node(fleet.dir) else " (apply it)"))
 
 
 def cmd_disks(args):
@@ -11310,6 +11378,8 @@ def build_parser():
     s.add_argument("--local-only", action="store_true", help="connect: hide OpenCode's own cloud models, so no answer comes from outside")
     s.add_argument("--top-k", type=int, metavar="N", help="connect, bench: sent with every request (default 20; Studio's own 0 is a third slower)")
     s.add_argument("--no-test", action="store_true", help="connect --apply: no test answer and tool call at the end")
+    s.add_argument("--save", action="store_true", help="load: keep it as the setting ai.model (and Studio's context): its machine "
+                                                       "loads it after every start")
     s = sub("bundle", cmd_pieces, aliases=["pieces"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--out", required=True, metavar="DIR", help="where the bundles are kept: a folder in RAM on the control node")
     s.add_argument("--record", metavar="DIR", help="a folder on the disk for their checksums alone: what each machine had, after a reboot")

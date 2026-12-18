@@ -4,13 +4,15 @@ loaded, OpenCode's settings on this computer, and a benchmark of the models it h
     kiwi-server ai key FLEET MACHINE        the key made on its page (Settings, API), from stdin
                                             (Unsloth Studio; llama.cpp's key is made by kiwi-server)
     kiwi-server ai models FLEET MACHINE     the models it has, and which one is loaded
-    kiwi-server ai load FLEET MACHINE [MODEL]
+    kiwi-server ai load FLEET MACHINE [MODEL] [--save]
     kiwi-server ai connect FLEET MACHINE [--apply]
     kiwi-server ai bench FLEET MACHINE [MODEL...]
 
 The API is OpenAI's (/v1/models, /v1/chat/completions) at https://ai.<hostname>, with the fleet's
 CA, and Studio's own /v1/status and /v1/load beside it. After a start Studio has no model loaded
 and answers 400 to every chat: `load` and `connect --apply` load one, with the context asked for.
+The setting ai.model names the one its machine loads by itself after every start (kn-ai-model.service,
+with ai.studio_key); `load --save` and Load on its page set it (backlog 41, 18 Dec 2026).
 llama.cpp's server alone (ai.engine: llama) differs: its models and their context are settings of
 the fleet, and it loads a model by itself with the request that names it. `load` only does that
 ahead of time.
@@ -82,9 +84,13 @@ def lean(host):
 
 def api_key(fleet, host):
     """The key its API asks for. llama.cpp's is a setting of the module, made from the fleet's seed
-    (the machine's settings resolved); Studio's is made on its page and put in the store by `ai key`."""
+    (the machine's settings resolved); Studio's is made on its page and put in the store by `ai key`,
+    or set as ai.studio_key (its machine loads its model with it after a start: backlog 41)."""
     if lean(host):
         return str(host.module_settings["ai"].get("api_key") or "")
+    own = str((((getattr(host, "module_settings", None) or {}).get("ai") or {}).get("studio_key")) or "").strip()
+    if own:
+        return own
     return util.read_text(key_path(fleet, host)).strip() if os.path.isfile(key_path(fleet, host)) else ""
 
 
@@ -337,8 +343,9 @@ def lean_ready(fleet, host, name=None, context=None, say=util.say, run=None):
         raise KiwiError("%s: llama.cpp offers no model: ai.models in the fleet file names them" % host.name)
     if name:
         e, _q = pick(entries, lean_id(name))
-    else:       # the one in memory, else the fleet's first; the list's first only when the fleet names none it has
-        first = [lean_id(x) for x in (host.module_settings.get("ai") or {}).get("models") or []][:1]
+    else:       # the one in memory, else ai.model or the fleet's first; the list's first only when the fleet names none it has
+        a = host.module_settings.get("ai") or {}
+        first = [lean_id(x) for x in ([a["model"]] if a.get("model") else []) + list(a.get("models") or [])][:1]
         e = (next((x for x in entries if x["loaded"]), None) or next((x for x in entries if x["id"] in first), None)
              or entries[0])
     there = e["state"] == "loaded"
@@ -365,14 +372,61 @@ def _choice_path(fleet, host):
     return os.path.join(fleet.dir, "ai", "%s.json" % host.name)
 
 
+MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$")     # as module.yaml checks ai.model
+
+
+def setting(host):
+    """The model its machine loads after every start (ai.model, backlog 41, 18 Dec 2026): {model, quant, context}
+    as Studio names them (user/model, its quant, ai.studio_context), or {} when none is set. llama.cpp's is one
+    name with its quant in it (as ai.models names it), its context the fleet's ai.context."""
+    a = ((getattr(host, "module_settings", None) or {}).get("ai") or {})
+    name = str(a.get("model") or "").strip()
+    if not name:
+        return {}
+    if lean(host):
+        return {"model": name, "quant": "", "context": None}
+    head, colon, tail = name.partition(":")
+    return {"model": head, "quant": tail if colon else "", "context": int(a.get("studio_context") or 0) or None}
+
+
 def chosen(fleet, host):
     """The model loaded last through kiwi-server (model, quant, context, images): what `load`
-    loads again after the machine started, when nothing is named."""
+    loads again after the machine started, when nothing is named. The setting ai.model comes
+    first: that is the one its machine keeps loaded (its image reader as the record says)."""
     try:
         d = json.loads(util.read_text(_choice_path(fleet, host)))
-        return d if isinstance(d, dict) else {}
+        d = d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return {}
+        d = {}
+    s = setting(host)
+    if s and not lean(host):
+        same = d.get("model") == s["model"] and (d.get("quant") or "") == s["quant"]
+        return {"model": s["model"], "quant": s["quant"], "context": s["context"] or d.get("context"),
+                "images": bool(d.get("images")) if same else False}
+    return d
+
+
+def saved_name(host, now):
+    """What ai.model says for the model ready() loaded (`now`): Studio's id:QUANT; with llama.cpp the fleet's own
+    name of it in ai.models (llama.cpp may list it under another, lean_id)."""
+    if lean(host):
+        names = [str(x) for x in ((host.module_settings.get("ai") or {}).get("models") or [])]
+        return next((x for x in names if x == now["model"] or lean_id(x) == now["model"]), now["model"])
+    return now["model"] + (":" + now["quant"] if now.get("quant") else "")
+
+
+def save_values(host, now):
+    """{(role, "ai", key): value} of the settings that keep `now` (ready()'s answer) as the one loaded after a start:
+    ai.model, and with Studio ai.studio_context when it was loaded with another. Only what changes."""
+    a = host.module_settings.get("ai") or {}
+    out = {}
+    name = saved_name(host, now)
+    if str(a.get("model") or "") != name:
+        out[(host.role, "ai", "model")] = name
+    asked = int(now.get("asked") or now.get("context") or 0)
+    if not lean(host) and asked and asked != int(a.get("studio_context") or 0):
+        out[(host.role, "ai", "studio_context")] = asked
+    return out
 
 
 def ready(fleet, host, name=None, quant=None, context=None, images=None, say=util.say, keep=True):
@@ -396,8 +450,9 @@ def ready(fleet, host, name=None, quant=None, context=None, images=None, say=uti
         else:
             context, images = context or st["context"], st["images"] if images is None else images
     there = got is not None
-    if not there:
-        context = int(context or again.get("context") or CONTEXT)
+    if not there:       # (another model than the one kept: at the setting's context, ai.studio_context)
+        own = ((getattr(host, "module_settings", None) or {}).get("ai") or {}).get("studio_context")
+        context = int(context or again.get("context") or own or CONTEXT)
         images = bool(again.get("images")) if images is None else images
         say("%s: loading %s with %d tokens of context (a minute or so)" % (host.name, label, context))
         got = load(fleet, host, e["id"], q, context, images=images)
@@ -406,7 +461,8 @@ def ready(fleet, host, name=None, quant=None, context=None, images=None, say=uti
     if keep:
         util.write_text(_choice_path(fleet, host), json.dumps(
             {"model": e["id"], "quant": q, "context": int(context), "images": bool(images)}, indent=1) + "\n")
-    return {"model": e["id"], "quant": q, "context": int(got), "images": bool(images), "loaded": not there}
+    return {"model": e["id"], "quant": q, "context": int(got), "images": bool(images), "loaded": not there,
+            "asked": int(context)}
 
 
 # ---------------------------------------------------------------- asking, the benchmark

@@ -27364,7 +27364,8 @@ class TestLocalAI(unittest.TestCase):
         loads = lambda: [b for p, b in s.calls if p == "/v1/load"]
         with mock.patch.object(ai, "_call", s):
             now = ai.ready(fleet, h, say=said.append)
-            self.assertEqual(now, {"model": self.TIEL, "quant": "UD-Q4_K_S", "context": 262144, "images": False, "loaded": False})
+            self.assertEqual(now, {"model": self.TIEL, "quant": "UD-Q4_K_S", "context": 262144, "images": False, "loaded": False,
+                                   "asked": 262144})
             self.assertEqual(loads(), [])
             self.assertIn("is loaded, 262144 tokens", said[-1])
             ai.ready(fleet, h, "tiel", "UD-Q4_K_S", 262144, say=said.append)    # asked for what is there

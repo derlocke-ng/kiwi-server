@@ -239,6 +239,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
+            # its local AI: engine, ai.model, Studio's context, whether it has Studio's key (`list`'s ai; backlog 41)
+            "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
             "engine": listed.get("engine") if (listed.get("engine") or {}).get("state") else None}     # (the control node's: engine_words)
 
 
@@ -1356,6 +1358,7 @@ def machine_services(m, net, now=None):
         parts.append(group("Open a service", rows, desc="From a device that is on your network"))
     if m.get("logins"):             # (the page shows them here, each password fetched when asked; Kiwi Server in a dialog)
         parts.append({"kind": "slot", "name": "logins", "where": "page"})
+    parts += ai_model_parts(m)
     f = m["facts"]
     if f.get("services") is not None or f.get("kiwi_units"):
         parts.append(group("Containers", container_rows(m), key="containers",
@@ -1378,6 +1381,60 @@ def machine_services(m, net, now=None):
         parts.append({"kind": "status", "icon": "view-app-grid-symbolic", "title": "No services",
                       "desc": "Not installed yet." if m["new"] else "The machine is unreachable, and none of its apps has a "
                                                                     "service to open."})
+    return parts
+
+
+AI_INFO = "%s loads it after every start. Load loads it now and keeps it."
+AI_KEY_INFO = "Make one on Studio's page (Settings, API) and enter it in its settings as Studio's API key."
+
+
+def ai_choices(m):
+    """The models its local AI has, as a choice's (value, label): Studio's from its report (each quant of a model, as
+    user/model:QUANT, "· loaded" on the loaded one), llama.cpp's from ai.models. And the one shown chosen: the loaded
+    one, else ai.model, else (llama.cpp) the first. ([(value, label)], chosen, loaded name or "")."""
+    a = m.get("ai") or {}
+    if a.get("engine") == "llama":
+        names = list(a.get("models") or [])
+        return [(x, x.split("/")[-1]) for x in names], a.get("model") or (names[0] if names else ""), ""
+    out, loaded = [], ""
+    for e in ((m["facts"] or {}).get("ai") or {}).get("models") or []:
+        for q in e["quants"] or [""]:
+            value = e["id"] + (":" + q if q else "")
+            on = e["loaded"] and (not q or q == e["quant"])
+            if on:
+                loaded = value
+            out.append((value, "%s%s%s" % (e["id"].split("/")[-1], " " + q if q else "", " · loaded" if on else "")))
+    return out, loaded or a.get("model") or "", loaded
+
+
+def ai_model_parts(m):
+    """A machine's local AI on its Services tab: its Model, a choice of the models it has and Load, which loads it now
+    and keeps it as ai.model (the job ai-load); its machine loads that after every start (kn-ai-model.service, Studio;
+    llama.cpp's models.ini). What the load after its last start did, when it did not work (backlog 41, 18 Dec 2026)."""
+    a, name = m.get("ai"), m["name"]
+    if not a or "ai" not in (m["modules"] or []) or m["new"]:
+        return []
+    kept = a.get("model") or ""
+    shown = (kept.split("/")[-1].replace(":", " ") if kept else "None")
+    if not a.get("key"):            # Studio without its API key: nothing listed, nothing loaded after a start
+        return [group("Local AI", [row("Model", shown, pills=[("no API key", "warn")], info=AI_KEY_INFO,
+                                       go="/hosts/%s?tab=settings&section=mod:ai" % name)], key="ai-model")]
+    options, chosen, loaded = ai_choices(m)
+    said = ((m["facts"] or {}).get("ai") or {}).get("said")
+    parts = []
+    if m["ok"] and options:
+        parts.append({"kind": "form", "title": "Local AI", "key": "ai-model", "do": "ai-load:%s" % name, "info": AI_INFO % name,
+                      "submit": button("Load", "ai-load:%s" % name),
+                      "fields": [{"name": "at", "label": "Model", "kind": "choice", "options": options, "value": chosen}]})
+    else:                           # off, or Studio not answering yet: what it loads after its start
+        parts.append(group("Local AI", [row("Model", shown, pills=[("not running", "dim")] if not m["ok"] else
+                                            [("not answering", "dim")], info=AI_INFO % name)], key="ai-model"))
+    if said and said["what"] == "refused":
+        parts.append({"kind": "note", "text": "Studio refused its API key. Make a new one on its page."})
+    elif said and not said["ok"]:           # (the machine's words: MODEL did not load (CODE: WHY))
+        why = re.search(r"\(([^()]*)\)$", said["text"])
+        parts.append({"kind": "note", "text": fit("Not loaded after its last start%s." % (" (%s)" % why.group(1) if why else ""),
+                                                  TEXT_LIMITS["text"])[0]})
     return parts
 
 

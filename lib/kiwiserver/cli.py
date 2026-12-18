@@ -5466,6 +5466,22 @@ def cmd_control(args):
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
         print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
         return
+    if args.action == "scim":           # the SCIM token for Entra ID and Okta (scim.py): its state, new (shown once), withdraw
+        if args.link not in (None, "new", "withdraw"):
+            raise KiwiError("control scim NETWORK [new|withdraw]")
+        got = controlsync.scim_api(fleet_dir, args.link, key)
+        if args.porcelain:
+            print(json.dumps(got))
+            return
+        if got.get("token"):
+            util.say("a new SCIM token, shown once (the one before no longer works): in Entra ID or Okta the Secret Token, "
+                     "with the tenant URL %s" % got.get("url"))
+            print(got["token"])
+            return
+        made = got.get("made")
+        util.say("tenant URL %s; %s" % (got.get("url"), "SCIM token made %s by %s" % (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(made["made"])), made["by"]) if made else "no SCIM token"))
+        return
     if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
         out = controlsync.controllers_api(fleet_dir, args.remove, key)
         if args.porcelain:
@@ -5775,7 +5791,9 @@ def cmd_serve(args):
 
 
 ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
-ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members")
+ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
+               # (the SCIM API's, scim.py: accounts module 1.4.1)
+               "update", "disable", "enable", "groups", "group")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),
@@ -5898,10 +5916,10 @@ def cmd_accounts(args):
         cmd = "sudo podman exec %s-signup kiwi-server signup %s --state /state" % (
             prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
     elif what in ACCOUNT_OPS:
-        name = {"create": "create", "link": "reset", "list": "list", "delete": "delete", "jabber": "jabber",
-                "desktop": "desktop", "member": "member", "members": "members"}[what]
+        name = {"link": "reset"}.get(what, what)
+        # (group GROUP add|remove takes up to a hundred names at once; the others three words at most)
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
-               "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:3]))
+               "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + (rest[:102] if what == "group" else rest[:3])))
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
@@ -10838,15 +10856,18 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
+                                      "scim"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
-                        "controllers the control node knows; settings: changed settings (JSON on stdin) saved there")
+                        "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
+                        "scim: the SCIM token for Entra ID and Okta")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
-                                           "order, orders: the machine; add: phone, vpn (a device), desktop or managed")
+                                           "order, orders: the machine; add: phone, vpn (a device), desktop or managed; "
+                                           "scim: new (shown once) or withdraw")
     s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update; add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")

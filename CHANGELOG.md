@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.404.0 — Unlock from outside
+
+- **Unlock from outside:** a machine waiting for its LUKS password at boot can be unlocked from Kiwi and the control page from anywhere, not only on its home network. Each master relays the machine's boot SSH through the VPN to the machines allowed to unlock it; only their keys get in, only while the machine waits.
+- **Watch:** `GET /api/watch?device=NAME` also says which master the device should use next (`vpn_next`).
+- **Backups:** after a restore, Nextcloud rescans its files (kiwi-modules 0.206.0).
+
 ## 2.403.0 — The AI model kept loaded; the control node's name on both masters
 
 - **Local AI:** the chosen model is kept loaded and comes back after every start; Model and Load on a machine's Services tab, in Kiwi Server and in Kiwi.

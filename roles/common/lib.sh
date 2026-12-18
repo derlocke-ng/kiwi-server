@@ -877,10 +877,10 @@ SH
 }
 
 ks_names_resolved() { # systemd-resolved runs here, and programs ask it; installed on Debian and Armbian. 1: it does not
-    local was=() installed=0 fresh=0
+    local upstream=() installed=0 fresh=0
     if ! systemctl cat systemd-resolved.service >/dev/null 2>&1; then
         ks_is_debian || { ks_warn "the network's names: this machine has no systemd-resolved"; return 1; }
-        mapfile -t was < <(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" {print $2}' "$KS_RESOLV_CONF" 2>/dev/null)
+        mapfile -t upstream < <(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" {print $2}' "$KS_RESOLV_CONF" 2>/dev/null)
         ks_say "the network's names: installing systemd-resolved, which asks the network's DNS servers for them"
         if ! { (( KS_APT_UPDATED )) || apt-get -o DPkg::Lock::Timeout=600 -q update; } \
                 || ! apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved; then
@@ -894,7 +894,7 @@ ks_names_resolved() { # systemd-resolved runs here, and programs ask it; install
     if (( installed || fresh )); then
         ks_resolved_setup               # (a Pi-hole here: the stub listener off, as every apply has it)
     fi
-    if (( installed )); then ks_names_upstream "${was[@]}"; fi
+    if (( installed )); then ks_names_upstream "${upstream[@]}"; fi
     if ! ks_names_in_path; then
         if [[ -e $KS_RESOLVED_STUB ]] && ! grep -qs '^DNSStubListener=no' /etc/systemd/resolved.conf.d/*.conf; then
             ln -sf ../run/systemd/resolve/stub-resolv.conf "$KS_RESOLV_CONF"

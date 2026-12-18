@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.402.0 — Machines ask for names
+
+- **Names asked (step 3):** machines ask for the network's names (their own DNS, the site's gateway, then the masters) instead of a fixed copy, so with two masters a name answers through whichever master is up.
+
 ## 2.401.0 — DNS servers answer from the zone
 
 - **Names asked (step 3):** a master's Pi-hole and a gateway's DNS answer the network's names from the zone their agent holds, each master in its own VPN subnet, a gateway its site's LAN addresses; a machine without the zone stays as it was.

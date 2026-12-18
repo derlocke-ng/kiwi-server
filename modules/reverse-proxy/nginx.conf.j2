@@ -55,9 +55,9 @@
             deny {{ c }};
 {% endfor %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}
-            deny {{ c }};
-{% endfor %}
+{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+            deny {{ p }};
+{% endfor %}{% endfor %}
 {% endif %}
 {% for d in s.extra_directives %}
 {# at a hidden service: no allow or deny (they are about the VPN's addresses), and no proxy_redirect of the
@@ -273,7 +273,7 @@ http {
         # the addresses this network's own machines come from (fail2ban here writes them down): the
         # nodes this machine hands visitors on to ask for them, so that they never ban them either
         location = /.well-known/kiwi-own {
-            allow {{ mesh_subnet }};
+            {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
             deny all;
             default_type text/plain;
             alias /etc/nginx/kiwi-own/list;
@@ -403,9 +403,9 @@ http {
 {% endfor %}
 {% endif %}
 {% set acc = access or {} %}
-{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}
-        deny {{ c }};      # a VPN group that reaches this machine for other services only
-{% endfor %}
+{% for c in (acc.names or {}).get(s.server_name, acc.others or []) %}{% for p in c | parallel(mesh_subnets) %}
+        deny {{ p }};      # a VPN group that reaches this machine for other services only
+{% endfor %}{% endfor %}
 {% if s.public and v == 'site' %}
         ssl_certificate     /etc/nginx/acme/{{ s.server_name }}/fullchain.pem;
         ssl_certificate_key /etc/nginx/acme/{{ s.server_name }}/privkey.pem;
@@ -417,7 +417,7 @@ http {
 {% elif (public_names or ex.names) and not via %}
         # 443 is open to the internet on this machine (its own public names, or a node's it hands on);
         # this site is not for it
-        allow {{ mesh_subnet }};
+        {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
         {{ headers(s, '        ') | trim }}
@@ -455,9 +455,9 @@ http {
         location {{ loc.path }} {
 {% if loc.admin %}
             # an admin area inside this site: not for the VPN groups without the admin pages
-{% for c in (access or {}).admin or [] %}
-            deny {{ c }};
-{% endfor %}
+{% for c in (access or {}).admin or [] %}{% for p in c | parallel(mesh_subnets) %}
+            deny {{ p }};
+{% endfor %}{% endfor %}
 {% endif %}
             {{ loc.config }}
 {% if loc.proxy %}
@@ -484,7 +484,7 @@ http {
         http2 on;
         server_name {{ s.alias }};
 {% if (public_names or ex.names) and not via %}
-        allow {{ mesh_subnet }};
+        {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
         return 301 https://{{ s.server_name }}$request_uri;
@@ -520,9 +520,9 @@ http {
         location {{ loc.path }} {
 {% if loc.admin %}
             # an admin area inside this site: not for the VPN groups without the admin pages
-{% for c in (access or {}).admin or [] %}
-            deny {{ c }};
-{% endfor %}
+{% for c in (access or {}).admin or [] %}{% for p in c | parallel(mesh_subnets) %}
+            deny {{ p }};
+{% endfor %}{% endfor %}
 {% endif %}
             {{ loc.config }}
 {% if loc.proxy %}

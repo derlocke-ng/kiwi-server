@@ -1453,6 +1453,7 @@ address as the DNS server in your router (or in the device's Wi-Fi settings). Wi
 Away from home they do not open: a master gives your devices the VPN.</p></div>{% endif %}
 {% if config %}{% from "addbits.html" import qr_steps with context %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
 {% if through %}<p class="banner ok">{{ through }}. Scan this QR code on the device again, or import the WireGuard config: the one it has still sends as before.</p>{% endif %}
+{% if moved %}<p class="banner ok">{{ moved }}. Scan this QR code on the device again, or import the WireGuard config: the one it has no longer connects.</p>{% endif %}
 {{ qr_steps(shown, qr) }}
 {% if "0.0.0.0/0" not in config %}<p class="muted small">Split tunnel: only the network goes through this one. For a PC,
 <a href="/add?kind=pc&amp;way=desktop">Add device, Desktop</a> does it all with Kiwi Agent: the VPN connection, and only the network's names asked through it.</p>{% endif %}
@@ -5183,6 +5184,11 @@ def make_app(control: Control):
                  "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
             luks = control.desk_luks(name) if tab == "overview" else None
             v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])
+            if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
+                v.update(vpn=next((r for r in control.device_rows() if r["name"] == name), None), groups=control.group_choices())
+                moved = request.query_params.get("moved")
+                if moved and not kw.get("said") and not kw.get("error") and (v["vpn"] or {}).get("group") == moved:
+                    kw["said"] = "In the VPN group %s now. Its machine agent takes the new VPN config with its next profile." % moved
             place = uimod.desktop_place(v, tab)
             here = "/desktops/" + name
             ctx = PageCtx(request, net, {"said": lambda _p: markupsafe.Markup("".join(str(x) for x in (
@@ -5260,6 +5266,12 @@ def make_app(control: Control):
             if what == "remove":
                 control.remove_computer(name, u)
                 return RedirectResponse("/machines", status_code=303)
+            if what == "group":         # its VPN group (its Settings' Move): the masters give it an address there, the same key
+                form = await request.form()
+                group = str(form.get("group") or "").strip()
+                control.set_device_group(name, group, user=u)
+                return RedirectResponse("/desktops/%s?tab=settings&moved=%s" % (urllib.parse.quote(name), urllib.parse.quote(group)),
+                                        status_code=303)
             if what == "save":          # its Settings as one form (kiwiserver.ui.desktop_settings): what changed, nothing else
                 import yaml
                 form = await request.form()
@@ -6780,6 +6792,16 @@ def make_app(control: Control):
             return login_page()
         return devices_page(request)
 
+    @app.get("/devices/{name}/group")
+    def device_group(request: Request, name: str):
+        """A device's VPN group, a page of its own (its ⋮: VPN group…; kiwiserver.ui.vpn_group_place, Kiwi Server's too)."""
+        if not user(request):
+            return login_page()
+        row = next((d for d in control.device_rows() if d["name"] == name.strip().lower()), None)
+        if row is None:
+            return RedirectResponse("/devices", status_code=303)
+        return shared_place(request, "/devices", uimod.vpn_group_place(row["name"], row, control.group_choices()))
+
     def accounts_view():
         """What the Accounts page shows, for the page and for a controller: the people, the invite
         codes (never a code itself: shown once when made), the requests, Jabber's; `error` when the
@@ -7123,6 +7145,20 @@ def make_app(control: Control):
                     return devices_page(request, own=wgeasy.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
+            if what == "group":                 # into another VPN group (its page's Move): an address there, the same key
+                config = control.set_device_group(name, group.strip(), u)
+                try:
+                    desk = any(c["name"] == name for c in control.clients())
+                except (KiwiError, OSError, ValueError):
+                    desk = False
+                if desk:                        # a desktop: its Settings say it; its machine agent takes the config
+                    return RedirectResponse("/desktops/%s?tab=settings&moved=%s" % (urllib.parse.quote(name),
+                                                                                    urllib.parse.quote(group.strip())), status_code=303)
+                moved = "%s is in the VPN group %s now" % (name, group.strip())
+                if wgeasy.own_key(config or ""):    # its key is on the phone: Kiwi there takes the new config
+                    return devices_page(request, own=wgeasy.OWN_KEY % name, through=moved)
+                return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
+                                    dns_domains=split_domains(), moved=moved)
             config = control.add_device(name, group, u, split=split == "yes") if what == "add" else control.device_config(name)
         except KiwiError as e:
             return devices_page(request, error=str(e))
@@ -7318,8 +7354,10 @@ def make_app(control: Control):
 
     @app.put("/api/devices/{name}")
     async def api_device_change(request: Request, name: str):
-        """{split} -> {name, config, split, sum}: only the network through the device's VPN, or everything;
-        the same as the Devices page's Change."""
+        """{split} or {group}, or both -> {name, config, split, sum}: `split`, only the network through the device's VPN
+        (true) or everything (false), as the Devices page's Split tunnel… and Full tunnel…; `group`, its VPN group, as its
+        VPN group page's Move: an address in that group's range, the same key, split or full as it was (both given: the
+        group first, then the split). A desktop with a place on the VPN is changed the same way."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7327,11 +7365,17 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict) or not isinstance(body.get("split"), bool):
-            return JSONResponse({"error": "a JSON object: {split: true or false}"}, status_code=400)
+        if not isinstance(body, dict) or not ("split" in body or "group" in body) \
+                or ("split" in body and not isinstance(body["split"], bool)) \
+                or ("group" in body and not (isinstance(body["group"], str) and body["group"].strip())):
+            return JSONResponse({"error": "a JSON object: {split: true or false} or {group: a VPN group's name}, or both"},
+                                status_code=400)
         name = name.strip().lower()
         try:
-            control.set_device_split(name, body["split"], who)
+            if "group" in body:
+                control.set_device_group(name, body["group"].strip(), who)
+            if "split" in body:
+                control.set_device_split(name, body["split"], who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return JSONResponse(control.device_info(name) or {"name": name}, headers={"Cache-Control": "no-store"})
@@ -8201,6 +8245,10 @@ def make_app(control: Control):
                 "source-update": {"post": "/modules/update", "fields": {"name": host}},
                 "source-remove": {"post": "/modules/remove", "fields": {"name": host}},
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
+                # its VPN group: a page of its own; its Move (a desktop's on its Settings, back there with what happened)
+                "device-group": {"href": "/devices/%s/group" % host},
+                "vpn-group": {"post": "/desktops/%s/group?tab=settings" % host} if here.startswith("/desktops/")
+                else {"post": "/devices/group", "fields": {"name": host}},
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
                 "desk-order": {"post": "/devices/computer-" + rest.split(":")[0], "fields": {"name": host}},
                 "held-now": {"post": "/hosts/%s/now" % host}, "again": {"post": "/hosts/%s/again" % host},

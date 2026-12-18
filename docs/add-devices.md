@@ -39,7 +39,13 @@ The code works once, within a day. [Desktops](machines-reference.md#desktops) ha
 
 ## Change or remove a device
 
-**Devices** lists all of them. The ⋮ at a device shows its QR code again, changes its tunnel, or removes it.
+**Devices** lists all of them. The ⋮ at a device shows its QR code again, changes its tunnel, moves it to another VPN group, or
+removes it.
+
+Its VPN group decides what a device reaches ([Access rules](network-reference.md#access-rules)). **VPN group…** in its ⋮ moves it: choose the group and
+press **Move**. The masters give it a new VPN address in that group's subnet and keep its WireGuard key and its tunnel. Its old
+config stops working at once, so scan the new QR code or import the new config. A desktop has the same choice at the top of its
+**Settings**; its machine agent takes the new config with its next profile, and its VPN is down until then.
 
 Is a phone lost? Press **Remove…** at once. Its connection ends immediately, and nobody can come in with it. If it also managed the
 network, remove it under **Controllers** too. [Recovery](recovery.md#a-device-was-lost-or-stolen) says what else to think of.

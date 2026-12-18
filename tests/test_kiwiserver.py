@@ -11444,6 +11444,77 @@ class TestManage(Base):
         self.assertEqual(on_b["family"], dict(groups["family"], subnet="10.9.5.0/24"))   # what it may reach, on B too
         self.assertRegex(on_b["kids"]["subnet"], r"^10\.9\.\d+\.0/24$")
 
+    def test_a_place_on_the_vpn_moves_to_another_group_with_its_key(self):
+        """`enroll NAME --existing --group G` (a device's or a desktop's VPN group changed, control.set_device_group, the
+        owner 18 Dec 2026): the master gives the place it has an address in G's range and keeps its key, split or full
+        tunnel as asked. On wg-easy, on plain WireGuard, and on each of two masters in use, in that master's range."""
+        def fake_run(tgt, script, data=None, runner=None, options=(), timeout=None):
+            if script.startswith("cat ") and "cat > " not in script:
+                return json.dumps({"server": {"privateKey": "S"}, "clients": {}}).encode()
+            return b"given\n" if "cat > " in script else b""
+        reach = mock.patch.object(remote, "reach", lambda h, o=None: "root@" + h.name)
+        d = os.path.join(self.tmp, "secrets", "devices")
+
+        def conf(stem):
+            return util.read_text(os.path.join(d, stem + ".conf"))
+        # wg-easy, one master
+        api = FakeWgEasy("w")
+        self.addCleanup(api.stop)
+        f = self.manage_fleet()
+        with mock.patch.object(remote, "run", fake_run), reach:
+            self.assertEqual(self.run_cli("enroll", f.path, "annas-phone", "--api", api.url)[0], 0)
+            self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.5\.\d+/")              # family: the default group
+            key = wgeasy.private_key(conf("annas-phone"))
+            rc, out, err = self.run_cli("enroll", f.path, "annas-phone", "--existing", "--group", "devices", "--split", "--api", api.url)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(api.clients), 1)                                                 # the same place, moved
+        self.assertRegex(api.clients[0]["address"], r"^10\.8\.3\.\d+$")
+        self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.3\.\d+/")
+        self.assertIn("AllowedIPs = 10.8.0.0/16\n", conf("annas-phone"))                     # split, as asked
+        self.assertEqual(wgeasy.private_key(conf("annas-phone")), key)                       # its key stays
+        # plain WireGuard: the master's peers in the network's data
+        from kiwiserver import wgplain
+        shutil.rmtree(d)
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: None):
+            f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+            self.assertEqual(self.run_cli("enroll", f.path, "desk")[0], 0)
+            key = wgeasy.private_key(conf("desk"))
+            rc, out, err = self.run_cli("enroll", f.path, "desk", "--existing", "--group", "pentest")
+            self.assertEqual(rc, 0, err)
+        self.assertRegex(conf("desk"), r"Address = 10\.8\.2\.\d+/")
+        self.assertIn("0.0.0.0/0", conf("desk"))                                              # full, as asked
+        self.assertEqual(wgeasy.private_key(conf("desk")), key)
+        peers = json.loads(util.read_text(wgplain.state_path(config.Fleet.load(f.path), "gate")))["clients"].values()
+        self.assertRegex(next(c["address"] for c in peers if c["name"] == "desk"), r"^10\.8\.2\.\d+$")
+        self.assertIn("AllowedIPs = %s/32" % re.search(r"Address = ([0-9.]+)/", conf("desk")).group(1),
+                      util.read_text(wgplain.conf_path(config.Fleet.load(f.path), "gate")))
+        # two masters in use: a phone's one config and a desktop's config per master, each in the group's range there
+        shutil.rmtree(d)
+        a, b = FakeWgEasy("w"), FakeWgEasy("w")
+        self.addCleanup(a.stop)
+        self.addCleanup(b.stop)
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}},
+                        "clients": {"desk": {"kind": "personal"}}})
+        both = "gate=%s,gate-b=%s" % (a.url, b.url)
+        with mock.patch.object(remote, "run", fake_run), reach, mock.patch.object(wgeasy, "public_key", lambda k: "PUB-" + k):
+            for name in ("annas-phone", "desk"):
+                self.assertEqual(self.run_cli("enroll", f.path, name, "--api", both)[0], 0, name)
+            key = wgeasy.private_key(conf("annas-phone"))
+            for name in ("annas-phone", "desk"):
+                rc, out, err = self.run_cli("enroll", f.path, name, "--existing", "--group", "devices", "--split", "--api", both)
+                self.assertEqual(rc, 0, err)
+        for api, net in ((a, "10.8"), (b, "10.9")):
+            self.assertEqual(sorted(c["name"] for c in api.clients), ["annas-phone", "desk"])
+            for c in api.clients:
+                self.assertRegex(c["address"], r"^%s\.3\.\d+$" % re.escape(net), c["name"])
+        self.assertRegex(conf("annas-phone"), r"Address = 10\.8\.3\.\d+/16, 10\.9\.3\.\d+/16\n")
+        self.assertEqual(wgeasy.private_key(conf("annas-phone")), key)
+        self.assertNotIn("0.0.0.0/0", conf("annas-phone"))
+        self.assertRegex(conf("desk"), r"Address = 10\.8\.3\.\d+/")
+        self.assertRegex(conf("desk@gate-b"), r"Address = 10\.9\.3\.\d+/")
+
     def test_two_masters_a_new_place_on_the_other_master_is_in_the_devices_group(self):
         """`enroll --existing` for a device that has no place on the second master yet (a master added later): the
         place made there is in its group on the first master, not in the plain range."""
@@ -19782,6 +19853,126 @@ if args[0] == "enroll":
                                      headers={"Cookie": self.cookie, "Origin": "null"})
         with urllib.request.urlopen(req) as r:
             return r.status, r.headers, r.read().decode()
+
+    # enroll as it moves a place on the VPN (TestManage proves the real one): the address in the group's range, the
+    # traffic as asked; a master that does not answer
+    MOVE_KIWI = r'''import os, sys
+args = sys.argv[1:]
+top = os.path.dirname(args[1])
+open(os.path.join(top, "kiwi-calls.log"), "a").write(" ".join(args) + "\n")
+if args[0] == "enroll":
+    if os.path.exists(os.path.join(top, "master-down")):
+        sys.exit("error: sorbet did not answer")
+    name, a = args[2], args[3:]
+    conf = os.path.join(top, "secrets", "devices", name + ".conf")
+    address = ({"family": "10.8.1", "admins": "10.8.2", "exits": "10.8.3", "guests": "10.8.4"}[a[a.index("--group") + 1]] + ".9"
+               if "--group" in a else open(conf).read().split("Address = ")[1].split("/")[0])
+    open(conf, "w").write("[Interface]\nPrivateKey = sEcReT\nAddress = %s/32\n[Peer]\nPublicKey = mAsTeR\n"
+                          "Endpoint = 203.0.113.10:51820\nAllowedIPs = %s\n" % (address, "10.8.0.0/16" if "--split" in a else "0.0.0.0/0, ::/0"))
+'''
+
+    def test_a_devices_and_a_desktops_vpn_group_is_changed(self):
+        """The owner, 18 Dec 2026: a device's or a desktop's VPN group changed (control.set_device_group): `enroll --existing
+        --group`, split or full tunnel as it was, nothing when it is in that group already. A device's VPN group page (its ⋮:
+        VPN group…) and a desktop's Settings move it, and so does PUT /api/devices/NAME {group}."""
+        from kiwiserver import fleettext
+        tok, info, now = self.add_one_setup()
+        util.write_text(os.path.join(self.tmp, "fake-kiwi.py"), self.MOVE_KIWI)
+        ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(ddir, exist_ok=True)
+        calls = os.path.join(self.c.fleet_dir, "kiwi-calls.log")
+
+        def enrolled():
+            return [x for x in util.read_text(calls).splitlines() if x.startswith("enroll ")] if os.path.exists(calls) else []
+        util.write_text(os.path.join(ddir, "annas-phone.conf"), "[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.1.5/32\n"
+                        "[Peer]\nAllowedIPs = 10.8.0.0/16\n", 0o600)
+        self.c._gen += 1
+        # the control node's part: its group by name, its traffic as it was, in the audit log
+        config = self.c.set_device_group("annas-phone", "guests", "admin")
+        self.assertEqual(enrolled(), ["enroll %s annas-phone --existing --group guests --split" % self.c.fleet_path])
+        self.assertIn("Address = 10.8.4.9/32", config)
+        self.assertIn("annas-phone: VPN group guests", [e["what"] for e in self.c.audit_tail(5)])
+        self.c._gen += 1
+        self.assertIn("10.8.4.9", self.c.set_device_group("annas-phone", "guests", "admin"))      # there already: nothing
+        self.assertEqual(len(enrolled()), 1)
+        for name, group, said in (("annas-phone", "nowhere", "no VPN group called nowhere"), ("annas-phone", "", "no VPN group called"),
+                                  ("annas-phone", "kiwi-join", "no VPN group called kiwi-join"),
+                                  ("nobody", "family", "no device called nobody")):
+            with self.assertRaisesRegex(KiwiError, said):
+                self.c.set_device_group(name, group, "admin")
+        util.write_text(os.path.join(self.c.fleet_dir, "master-down"), "")
+        with self.assertRaisesRegex(KiwiError, "sorbet did not answer"):
+            self.c.set_device_group("annas-phone", "family", "admin")
+        os.remove(os.path.join(self.c.fleet_dir, "master-down"))
+        self.c._gen += 1
+        # the page: the device's ⋮ leads to its VPN group page; Move there gives its new QR code
+        self.assertIn('href="/devices/annas-phone/group"', self.ask("/devices?look=shared")[1])
+        page = self.ask("/devices/annas-phone/group")[1]
+        self.assertIn("10.8.4.9 · guests", page)
+        self.assertIn('<option value="guests" selected>', page)
+        self.assertIn('action="/devices/group"', page)
+        self.assertEqual(self.ask("/devices/nobody/group")[0], 303)
+        code, body = self.ask("/devices/group", {"name": "annas-phone", "group": "admins", "csrf": tok})
+        self.assertEqual(code, 200)
+        self.assertIn("annas-phone is in the VPN group admins now", body)
+        self.assertIn("the one it has no longer connects", body)
+        self.assertIn("<svg", body)                                                     # its new QR code
+        self.assertEqual(enrolled()[-1], "enroll %s annas-phone --existing --group admins --split" % self.c.fleet_path)
+        self.assertIn("no VPN group called nowhere", self.ask("/devices/group", {"name": "annas-phone", "group": "nowhere", "csrf": tok})[1])
+        # a desktop: on its Settings, back there with what happened
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
+        util.write_text(os.path.join(ddir, "desk.conf"), "[Interface]\nPrivateKey = sEcReT\nAddress = 10.8.1.7/32\n"
+                        "[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n", 0o600)
+        self.c._gen += 1
+        settings = self.ask("/desktops/desk?tab=settings&look=shared")[1]
+        self.assertIn('action="/desktops/desk/group?tab=settings"', settings)
+        self.assertIn('<option value="family" selected>', settings)
+        code, where = self.ask("/desktops/desk/group?tab=settings", {"group": "exits", "csrf": tok})
+        self.assertEqual((code, where), (303, "/desktops/desk?tab=settings&moved=exits"))
+        self.assertEqual(enrolled()[-1], "enroll %s desk --existing --group exits" % self.c.fleet_path)     # full, as it was
+        self.c._gen += 1
+        settings = self.ask(where + "&look=shared")[1]
+        self.assertIn("In the VPN group exits now", settings)
+        self.assertIn("10.8.3.9 · exits", settings)
+        # (its row in Devices' table has VPN group… too: back to its Settings, not to a QR code of a desktop's config)
+        self.assertEqual(self.ask("/devices/group", {"name": "desk", "group": "family", "csrf": tok}),
+                         (303, "/desktops/desk?tab=settings&moved=family"))
+        # the API: {group}, {split} or both; what it was asked wrong
+        import urllib.request
+        import urllib.error
+
+        def api(body, token="tok"):
+            req = urllib.request.Request(self.url + "/api/devices/annas-phone", data=json.dumps(body).encode(), method="PUT",
+                                         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        with mock.patch.object(self.c, "controller", lambda t: "annas-pixel" if t == "tok" else None):
+            self.assertEqual(api({"group": "family"}, "nope")[0], 401)
+            for wrong in ({}, {"group": ""}, {"group": 5}, {"split": "no"}, {"group": "family", "split": 1}):
+                self.assertEqual(api(wrong)[0], 400, wrong)
+            self.c._gen += 1
+            code, out = api({"group": "family"})
+            self.assertEqual((code, out["name"], out["split"]), (200, "annas-phone", True))
+            self.assertIn("Address = 10.8.1.9/32", out["config"])
+            self.assertEqual(enrolled()[-1], "enroll %s annas-phone --existing --group family --split" % self.c.fleet_path)
+            self.assertIn("annas-phone: VPN group family", [e["what"] for e in self.c.audit_tail(5)])
+            self.c._gen += 1
+            code, out = api({"group": "guests", "split": False})                    # both: the group first, then the traffic
+            self.assertEqual(code, 200)
+            self.assertEqual(enrolled()[-1:], ["enroll %s annas-phone --existing" % self.c.fleet_path])
+            self.assertEqual(enrolled()[-2], "enroll %s annas-phone --existing --group guests --split" % self.c.fleet_path)
+            self.assertEqual(api({"group": "nowhere"})[0], 400)
+            req = urllib.request.Request(self.url + "/api/devices/nobody", data=b'{"group": "family"}', method="PUT",
+                                         headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as gone:
+                urllib.request.urlopen(req)
+            self.assertEqual(gone.exception.code, 404)
+            gone.exception.close()
 
     def test_add_a_phone_or_computer_is_one_flow(self):
         """Add a phone or computer (addone.py, the owner 8 Dec 2026): what it is first, then only what that kind needs.

@@ -25,7 +25,8 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
            {kind: "note", text, links: [(label, go)]}  a dimmed line under the rest
            {kind: "form", title, info, do, fields: [{name, label, hint, pattern, required}], submit}  a group of entry
-           rows (AdwEntryRow; on the page a form) and its button: `do` gets what was typed, by the fields' names
+           rows (AdwEntryRow; on the page a form) and its button: `do` gets what was typed, by the fields' names;
+           a `submit` with an `ask` asks first
            {kind: "table", …, widths, cols, groups: [{title, rows: [{name, sub, go, cells: {col: cell()}, menu}]}]}  a
            table whose rows say their cells (Devices, Desktops)
            {kind: "filters", items: [{label, on, do}], info}  linked toggle buttons, one of them on (the audit log's)
@@ -34,7 +35,8 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            (Access rules, Linked networks); Settings' sections are drawn in one the same way ({kind: "pages"})
     group  {…, key, fold}  fold: the group opens to its rows (Kiwi Server: a toggle in its heading; the page: <details>)
     field  row {…, field: {name, kind (switch, entry, choice, text, hidden), value, hint, options, help}}: a setting
-    form   fields [{name, label, hint, pattern, required, value, number, kind: "text"}]
+    form   fields [{name, label, hint, pattern, required, value, number, kind: "text"}], a choice {…, kind: "choice",
+           options: [(value, label)]} (AdwComboRow; on the page a select)
 
 `do` and `go` say what happens, never how: a place ("/machines", "/hosts/quince?tab=settings") or something to do
 ("run:apply:quince", "sync"); each side looks it up in its own table. `where` keeps a row to one side: "app" for what
@@ -1680,9 +1682,45 @@ def cell(text, pill=None, tip="", mono=False, dim=False):
     return {"text": "–" if empty else str(text), "pill": pill, "tip": tip, "mono": mono and not empty, "dim": dim or empty}
 
 
-def device_row(d):
+VPN_GROUP_INFO = "Access rules apply per group. Moved: a new VPN address in the group's subnet, the same WireGuard key."
+
+
+def vpn_group_form(name, d, choices, desktop=False):
+    """The VPN group of a device or a desktop with a place on the VPN, changed (control.set_device_group, `enroll
+    --existing --group`): a choice of the groups and Move, asked first. `d`: its row (machtable.device_rows: address,
+    group, split); `choices`: addone.groups ([{name, says}]), the phones' one-time group never among them. None without
+    a group to choose."""
+    from . import access
+    opts = [(c["name"], "%s: %s" % (c["name"], c["says"]) if c.get("says") else c["name"])
+            for c in choices or [] if c["name"] != access.JOIN_GROUP]
+    if not opts:
+        return None
+    now = (d or {}).get("group") or ""
+    if now not in [v for v, _l in opts]:
+        opts.insert(0, ("", "none"))
+    after = ("Its VPN is down until its machine agent has the new profile." if desktop
+             else "Its WireGuard config is made again; the one it has stops working.")
+    return {"kind": "form", "title": "VPN group", "key": "vpn-group", "do": "vpn-group:" + name, "info": VPN_GROUP_INFO,
+            "fields": [{"name": "group", "label": "VPN group", "kind": "choice", "value": now, "options": opts}],
+            "submit": dict(button("Move", "vpn-group:" + name, "suggested"),
+                           ask=["Move %s to another VPN group?" % name, "It gets a new VPN address. " + after, "Move"])}
+
+
+def vpn_group_place(name, d, choices):
+    """A device's VPN group, a page of its own (its ⋮ in the Devices table: VPN group…; docs/design/look.md, a form is a
+    page): its VPN address and group now, the groups, Move."""
+    form = vpn_group_form(name, d, choices)
+    now = row("Now", " · ".join(x for x in ((d or {}).get("address"), (d or {}).get("group") or "no group") if x),
+              property=True, lines=0)
+    return {"key": "vpn-group", "title": name, "sub": "VPN group", "back": {"to": "/devices", "label": "Devices"},
+            "parts": [group("", [now])] + ([form] if form else [
+                {"kind": "status", "icon": "network-vpn-symbolic", "title": "No VPN groups",
+                 "desc": "Access rules makes them."}])}
+
+
+def device_row(d, groups=False):
     """A device's row of the Devices table (machtable.device_rows): its group, its VPN address on each master, its traffic;
-    under ⋮ its QR code again, the other traffic, and Remove."""
+    under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
     places = d.get("places") or []
     address = ", ".join("%s %s" % (p.get("address") or "–", p.get("master") or "") for p in places) if places else d.get("address")
     change = "full" if d.get("split") else "split"
@@ -1699,9 +1737,11 @@ def device_row(d):
                       "do": "device-tunnel:%s" % d["name"],
                       "ask": ["Traffic through the VPN of %s: %s tunnel?" % (d["name"], change.capitalize()),
                               ("Everything, the Internet too, goes through the VPN." if change == "full"
-                               else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]},
-                     {"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"], "apart": True,
-                      "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
+                               else "Only the network goes through the VPN; its own Internet stays as it is.") + again, "Change"]}]
+            + ([{"label": "VPN group…", "line": "A new VPN address in another group", "do": "device-group:%s" % d["name"]}]
+               if groups and not d["name"].endswith("-join") else [])
+            + [{"label": "Remove…", "line": "Off the VPN: its connection stops at once", "do": "device-remove:%s" % d["name"], "apart": True,
+                "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
 
 
 def desktop_row(d, masters=(), now=None):
@@ -1770,7 +1810,7 @@ def devices(net, q="", now=None):
                     "go": filtered(machtable.toggled(t["q"], "group", g["group"])), "tip": "Show only this group"} for g in t["groups"]]
     by_site = len(t["site_names"]) > 1
     groups = [{"title": (g["site"] or "Master not known") if by_site else "", "slug": g["slug"], "n": len(g["devices"]),
-               "rows": [device_row(d) for d in g["devices"]]}
+               "rows": [device_row(d, bool((net.get("info") or {}).get("groups"))) for d in g["devices"]]}
               for g in (t["sites"] if by_site else [{"site": "", "slug": "", "devices": t["devices"]}])]
     if net.get("locked"):
         empty, groups = "The secret store is closed: open it and the devices show.", []
@@ -1868,7 +1908,8 @@ def desktop_place(v, tab="overview", now=None):
     report; Update OS and Apply profile), Settings (one form: managed, its kill switch, its Tang servers, how it is
     installed; desktop_changes() reads it back for both sides) and Jobs (its orders of the last hours).
     `v`: {name, row (machtable.desktops' row, its site worked out), report, block (the fleet file's), rings (the
-    network's Tang servers), ring_gaps (machtable.ring_gaps), on_vpn, links (the tunnels its report shows), added (its kill switch as it was added),
+    network's Tang servers), ring_gaps (machtable.ring_gaps), on_vpn, vpn (its row as machtable.device_rows reads its config:
+    address, group, split), groups (addone.groups: the VPN groups it may be moved to), links (the tunnels its report shows), added (its kill switch as it was added),
     install (machtable.install_of), exit (the master it exits through now), locked, orders ([{what, at, state, said}] or
     None: not asked), why (why not), luks (its LUKS password, where the network keeps it: the page's), media (its install
     media, made on the control node: bytes; the page's)}."""
@@ -1955,12 +1996,15 @@ def desk_apps(block):
 
 
 def desktop_settings(v):
-    """A desktop's Settings, one form: This desktop (managed, its VPN), Kill switch, Disk (its Tang servers), Installation."""
+    """A desktop's Settings, one form: This desktop (managed, its VPN), Kill switch, Disk (its Tang servers), Installation;
+    with a place on the VPN and VPN groups to choose, its VPN group above it (vpn_group_form: Move, a step of its own)."""
     name, block, inst = v["name"], v.get("block") or {}, v.get("install") or {}
     managed = block.get("kind") == "managed"
+    place = v.get("vpn") if v.get("on_vpn") else None       # (its row as the Devices table reads it: address, group, split)
     rows = [field("Managed desktop", "managed", "switch", managed,
                   sub="Network accounts, no local admin"),
-            row("On the VPN", ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
+            row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
+                else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     if managed:
@@ -2009,7 +2053,10 @@ def desktop_settings(v):
         field("Admin SSH key", "admin_key", "entry", inst.get("admin_key") or "", hint="logs in as kiwi",
               info="An SSH public key that may log in as the local admin user kiwi. Empty: none.")],
         desc="Its next install media are made with these.", key="install"))
-    return [sheet(inner, "desk-save:" + name, note="Only what you change is saved. Apply profile brings it to the desktop.")]
+    # its VPN group: a step of its own beside the form (Move, asked first), as a device's VPN group page has it
+    moved = vpn_group_form(name, place, v.get("groups"), desktop=True) if place else None
+    return ([moved] if moved else []) + [sheet(inner, "desk-save:" + name,
+                                               note="Only what you change is saved. Apply profile brings it to the desktop.")]
 
 
 def desktop_changes(block, inst, typed, network_rings=()):

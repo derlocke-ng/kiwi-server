@@ -156,7 +156,7 @@ Reporting, Away or Not enrolled, with its operating system; one at a place no
 machine stands at is under *elsewhere*. Desktops have tick boxes, as machines do: the
 ticked ones get *Update OS* and *Apply profile*. A click opens its own page:
 *Overview* (state, site, operating system, the hardware it runs on, VPN, disk,
-updates, machine agent), *Settings* (*Managed desktop*), *Audit log* (its
+updates, machine agent), *Settings* (*VPN group*, *Managed desktop*), *Audit log* (its
 updates and profiles), and its menu: *Install media…* (Bluefin Classic, Bluefin Classic DX,
 Silverblue or Phoenix, made from Fedora's installer), *Enrolment code…*,
 *Remove…*. *Add desktop* adds a new one. `role:desktop` shows the desktops
@@ -227,7 +227,7 @@ same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add smartphone or PC…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
+| Devices | *Add smartphone or PC…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |

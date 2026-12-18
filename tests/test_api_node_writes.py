@@ -163,23 +163,30 @@ class TestDesktopSettingsApi(NodeApi):
     def test_as_its_settings_show_them(self):
         st, out = self.call("GET", "/api/desktops/office/settings")
         self.assertEqual(st, 200, out)
-        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": [], "apps": []},
+        self.assertEqual(out, {"desktop": "office", "settings": {"managed": True, "killswitch_mode": "full", "rings": [], "apps": [],
+                                                                "auto_connect": True},
                                "rings": machtable.rings_of(self.fleet_file())})
         self.assertEqual(self.call("GET", "/api/desktops/annas-laptop/settings")[1]["settings"],
-                         {"managed": False, "killswitch_mode": "", "rings": [], "apps": []})
+                         {"managed": False, "killswitch_mode": "", "rings": [], "apps": [], "auto_connect": True})
 
     def test_saved_as_its_settings_save_them(self):
         st, out = self.call("PUT", "/api/desktops/annas-laptop/settings", {"managed": True, "killswitch_mode": "network"})
         self.assertEqual(st, 200, out)
-        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": [], "apps": []})
+        self.assertEqual(out["settings"], {"managed": True, "killswitch_mode": "network", "rings": [], "apps": [], "auto_connect": True})
         self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "killswitch_mode": "network"})
         self.assertEqual(self.audit(), [("phone", "changed the settings of the desktop annas-laptop")])
         self.assertEqual(self.call("PUT", "/api/desktops/annas-laptop/settings", {"killswitch_mode": "full"})[1]["settings"]
                          ["killswitch_mode"], "full")
         self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed"})
+        # Auto-connect (backlog 196, 18 Dec 2026): on unless turned off, and only off is written
+        self.assertIs(self.call("PUT", "/api/desktops/annas-laptop/settings", {"auto_connect": False})[1]["settings"]["auto_connect"], False)
+        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed", "auto_connect": False})
+        self.call("PUT", "/api/desktops/annas-laptop/settings", {"auto_connect": True})
+        self.assertEqual(self.fleet_file()["clients"]["annas-laptop"], {"kind": "managed"})
         before = self.fleet_file()
         for body, field, why in (({"colour": "red"}, "colour", "There is no such setting."),
                                  ({"managed": "yes"}, "managed", "true or false"),
+                                 ({"auto_connect": "on"}, "auto_connect", "true or false"),
                                  ({"rings": "infra"}, "rings", "a list"),
                                  ({"managed": False, "killswitch_mode": "off"}, "killswitch_mode", "the kill switch of an unmanaged desktop"),
                                  ({"killswitch_mode": "half"}, "killswitch_mode", "full (full tunnel), network"),

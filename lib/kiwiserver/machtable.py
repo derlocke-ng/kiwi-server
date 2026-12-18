@@ -163,12 +163,19 @@ def ring_gaps(data):
     return out
 
 
-def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None):
+def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None, auto=None):
     """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
     the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's
     own on any other (clientagent.killswitch_policy); its rings are the network's; `apps` the Flatpak ids a managed
-    one has. KiwiError says what is wrong."""
+    one has; `auto` Auto-connect with two masters (clientagent.auto_connect: on unless said). KiwiError says what is wrong."""
     b = dict(block or {})
+    if auto is not None:                    # (backlog 196, 18 Dec 2026: on by default, so only `false` is written)
+        if auto not in (True, False):
+            raise KiwiError("Auto-connect is on or off")
+        if auto:
+            b.pop("auto_connect", None)
+        else:
+            b["auto_connect"] = False
     if managed is not None:
         if managed:
             b["kind"] = "managed"
@@ -726,8 +733,11 @@ def internet_of(configs, masters, groups=None, exits=None):
 def desk_exit(facts, masters):
     """The master that carries a desktop's Internet now, as its agent reports it: the master's address
     (`exit_via`, agent 18), else `exit a` or `exit b` (agent 17: a was the network's first master, before a group
-    could name its exit); "" when it does not say (one master, or not everything through the VPN)."""
+    could name its exit); the network's gateway on a LAN its agent checked (`exit_gateway`, agent 32: Auto-connect); "" when
+    it does not say (one master, or not everything through the VPN)."""
     facts = facts or {}
+    if facts.get("exit_gateway") and masters:
+        return str(facts["exit_gateway"])
     via = str(facts.get("exit_via") or "")
     if via:
         return next((x["name"] for x in masters or [] if _in(via, x.get("mesh"))), "")

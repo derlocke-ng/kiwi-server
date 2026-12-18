@@ -2091,6 +2091,14 @@ def desktop_settings(v):
             row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
                 else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
+    # Auto-connect (backlog 196, 18 Dec 2026): with two masters in use, or while it is off (to be turned on again)
+    auto = block.get("auto_connect", True) is not False
+    if (v.get("masters") or 0) > 1 or not auto:
+        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is",
+                       info="With two masters: its Internet through the master that answers, again within seconds after a "
+                            "Wi-Fi, cable or resume, and through the network's gateway on a LAN its machine agent checked. "
+                            "Off: the exit moves once a minute."),
+                 field("", "auto_shown", "hidden", "1")]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     if managed:
         mode = block.get("killswitch_mode") or "full"
@@ -2146,12 +2154,14 @@ def desktop_settings(v):
 
 def desktop_changes(block, inst, typed, network_rings=()):
     """A desktop's Settings as sent (`typed`: {name: value}, a switch there only when on), back into what changed:
-    ({managed, mode, apps, rings} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
+    ({managed, mode, apps, rings, auto} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
     block, inst = block or {}, inst or {}
     managed = "managed" in typed
     settings = {}
     if managed != (block.get("kind") == "managed"):
         settings["managed"] = managed
+    if "auto_shown" in typed and ("auto_connect" in typed) != (block.get("auto_connect", True) is not False):
+        settings["auto"] = "auto_connect" in typed
     if managed and "mode" in typed and str(typed["mode"]) != (block.get("killswitch_mode") or "full"):
         settings["mode"] = str(typed["mode"])
     if managed and "apps_shown" in typed:

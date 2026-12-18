@@ -712,8 +712,9 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 ```
 
 The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
-managed desktop only), `rings` (its Tang servers, separated by commas; empty for none) and `apps`
-(a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`). How
+managed desktop only), `rings` (its Tang servers, separated by commas; empty for none), `apps`
+(a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
+`auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect-with-two-masters) below). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
 commas), `wifi`, `admin_key` and `over_vpn` (`yes`: for a place where no machine of the network stands; its
@@ -862,6 +863,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   for a desktop added with `--full`, else `network`. On a managed desktop the network sets it:
   `killswitch_mode` in its block (`full` when not said), and its people cannot change it. The
   desktop's *Settings* in Kiwi Server and on the control page set it (*Kill switch*).
+- With two masters in use, *Auto-connect* is on unless you turn it off: see below.
 - It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
   is told and has five minutes) and *Apply profile*, buttons in the
   Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
@@ -878,6 +880,70 @@ built yet.
 
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
 desktop.
+
+### Auto-connect with two masters
+
+With two masters in use, a desktop has a VPN connection to each of them (`kiwi-home` and
+`kiwi-home-b`). *Auto-connect* is the setting that lets its machine agent move the VPN with the
+computer. It is on unless you turn it off: `auto_connect: false` in the desktop's block, the
+*Auto-connect* switch in its *Settings* (shown with two masters), or
+`kiwi-server client set fleet.yaml office-1 auto_connect=no`. Machine agent 32 or later does it.
+
+With Auto-connect on, the machine agent runs a second service, `kiwi-client-watch`, as root. It
+looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
+sleep), and every 15 seconds otherwise. In between, every 3 seconds, it only reads how many bytes
+went out through the master in use and how many came back:
+
+- **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
+  one its VPN group names, else the network's first master. When traffic goes out through it and
+  nothing comes back, the agent asks that master's DNS server through its connection. After 15
+  seconds without an answer, the other master gets the default route if it answers. The first
+  one gets it back as soon as it answers again; the agent asks it every 30 seconds.
+- **The DNS server for every name.** With split tunnel, and on the network's own LAN, no master
+  carries the Internet, and every name is asked at one master's DNS server (`prefer` in the kill
+  switch's file). When that master does not answer, the agent moves the names to the other one
+  in the same way.
+- **The kill switch.** With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch)
+  0.4.0 or later, the agent writes version 2 of `/etc/kiwi-killswitch/network.json`, which names
+  both masters. The kill switch then accepts either master as the exit and changes none of the
+  masters' connections. The agent keeps both connections up in the kill switch's `full` and
+  `network` modes. When the kill switch is set to `own` or `off`, the agent takes them down once,
+  and NetworkManager no longer brings them up automatically. After that they are the person's:
+  one they bring up by hand stays up, and the connection they protect in `own` is never touched.
+  An older kill switch gets version 1 of the file, as before. If the kill switch is removed, or
+  refuses version 2, the agent writes version 1 at once and applies the profile again with its
+  next report. A file version 2 that was refused is not tried again until the network changes it.
+- **The network's own LAN.** On a LAN whose router is one of the network's gateways, with one of
+  its MAC addresses, the agent checks that the control page answers at the control node's LAN
+  address with a certificate of the network's CA. Only then does it record the LAN as checked
+  (`verified` in the kill switch's file, with NetworkManager's run: `nm_invocation`) and let the
+  Internet go through the gateway. An address and a MAC address can be copied by any LAN; the
+  certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a resume), a
+  restart of NetworkManager and a new boot all end the record, and the agent checks again. The
+  record is kept in RAM only, and it leaves the kill switch's file when the watch starts and when
+  it stops. kiwi-killswitch 0.4.1 needs `nm_invocation` in it; 0.4.0 passes it over. A gateway
+  whose LAN has no control node with a static address is never treated as the network's own LAN:
+  full tunnel goes through the masters there.
+
+`sudo kiwi-client-agent look` runs one look and prints what it found. The same state is in
+`/run/kiwi-client/connect`, readable by every user, for Kiwi Agent:
+
+```text
+auto on
+mode full
+exit master crumble
+prefer crumble
+master a kiwi-home up crumble
+master b kiwi-home-b up crumble-b
+```
+
+`exit` is `master NAME`, `gateway NAME` or `none`, and `prefer` names the master whose DNS server
+gets every name while none carries the Internet. `home DEVICE GATEWAY` appears on a checked LAN,
+and `silent_since TIME` while the master in use does not answer. kiwi-killswitch 0.4.1 also says
+in its own status, over D-Bus, how each master's connection is (`network_master_states`: down,
+with or without a WireGuard session) and whether a gateway is trusted now, or why not
+(`network_gateway`). With Auto-connect off, the exit moves once a minute, as before, and the kill
+switch gets version 1 of its file.
 
 ## Remove a machine
 

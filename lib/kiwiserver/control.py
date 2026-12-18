@@ -5765,7 +5765,7 @@ class Control:
         self.set_computer(name, user=user, managed=managed)
 
     def set_computer(self, name, user="admin", **changes):
-        """A desktop's settings (machtable.desk_settings: managed, mode, modes, rings), checked, into the
+        """A desktop's settings (machtable.desk_settings: managed, mode, rings, apps, auto), checked, into the
         network's file. Its next profile brings them."""
         from . import fleettext, machtable
         import yaml
@@ -5788,8 +5788,8 @@ class Control:
         self.audit(user, "changed the settings of the desktop %s" % name)
 
     def desk_settings_now(self, name):
-        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings, apps} (`killswitch_mode` "" on a
-        desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
+        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings, apps, auto_connect} (`killswitch_mode`
+        "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
         from . import clientagent, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
@@ -5800,7 +5800,8 @@ class Control:
         managed = block.get("kind") == "managed"
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         return {"settings": {"managed": managed, "killswitch_mode": str(block.get("killswitch_mode") or "full") if managed else "",
-                             "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else []},
+                             "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],
+                             "auto_connect": clientagent.auto_connect(block)},
                 "rings": machtable.rings_of(data)}
 
     def _invites_path(self):

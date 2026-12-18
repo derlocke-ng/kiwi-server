@@ -5101,9 +5101,9 @@ def make_app(control: Control):
 
     @app.get("/api/desktops/{name}/settings")
     def api_desktop_settings(request: Request, name: str):
-        """{desktop, settings: {managed, killswitch_mode, rings, apps}, rings}: a desktop's settings as its Settings show them
-        (This desktop, Kill switch, Apps, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person picks
-        it), `rings` (outside) the network's Tang servers it can be bound to."""
+        """{desktop, settings: {managed, killswitch_mode, rings, apps, auto_connect}, rings}: a desktop's settings as its Settings
+        show them (This desktop, Kill switch, Apps, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person
+        picks it), `auto_connect` true unless turned off, `rings` (outside) the network's Tang servers it can be bound to."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         name = name.strip().lower()
@@ -5111,26 +5111,29 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
-    DESK_KEYS = ("managed", "killswitch_mode", "rings", "apps")
+    DESK_KEYS = ("managed", "killswitch_mode", "rings", "apps", "auto_connect")
 
     @app.put("/api/desktops/{name}/settings")
     async def api_desktop_settings_put(request: Request, name: str):
-        """{managed, killswitch_mode, rings, apps} -> as GET: saved as its Settings save them (control.set_computer: the checks
-        of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
+        """{managed, killswitch_mode, rings, apps, auto_connect} -> as GET: saved as its Settings save them (control.set_computer:
+        the checks of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
         or false; `killswitch_mode` full, network or off, on a managed desktop only ("" or full: the managed desktop's
-        own); `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has. Kiwi Server's Save and `desktop set` send it."""
+        own); `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
+        true or false (two masters: its VPN follows where it is). Kiwi Server's Save and `desktop set` send it."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None:
-            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings, apps}", "wrong": {}}, status_code=400)
+            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings, apps, auto_connect}", "wrong": {}}, status_code=400)
         name = name.strip().lower()
         if not is_desktop(name):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         wrong = {k: "There is no such setting." for k in body if k not in DESK_KEYS}
         if "managed" in body and not isinstance(body["managed"], bool):
             wrong["managed"] = "true or false"
+        if "auto_connect" in body and not isinstance(body["auto_connect"], bool):
+            wrong["auto_connect"] = "true or false"
         if "killswitch_mode" in body and not isinstance(body["killswitch_mode"], str):
             wrong["killswitch_mode"] = "full, network or off"
         if "rings" in body and not (isinstance(body["rings"], list) and all(isinstance(r, str) for r in body["rings"])):
@@ -5142,6 +5145,8 @@ def make_app(control: Control):
         changes = {k: body[k] for k in ("managed", "rings", "apps") if k in body}
         if "killswitch_mode" in body:
             changes["mode"] = body["killswitch_mode"].strip()
+        if "auto_connect" in body:
+            changes["auto"] = body["auto_connect"]
         try:
             await run_in_threadpool(lambda: control.set_computer(name, user=who, **changes))
         except KiwiError as e:
@@ -5203,6 +5208,7 @@ def make_app(control: Control):
             v = {"name": name, "row": d, "report": report, "block": block, "rings": rings_here, "ring_gaps": ring_gaps, "on_vpn": os.path.isfile(conf),
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
+                 "masters": len(machtable.masters_in_use(_info)),
                  "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
             luks = control.desk_luks(name) if tab == "overview" else None
             v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])

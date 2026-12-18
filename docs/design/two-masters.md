@@ -153,6 +153,57 @@ Found in the lab on the way:
   container: no packet of the peer arrived again. kiwi-modules 0.152.1 forgets unanswered UDP
   after 3 s.
 
+### Auto-connect (18 December 2026)
+
+Until machine agent 32, a desktop with kiwi-killswitch never moved its exit: the kill switch's
+network file (version 1) named one VPN connection and let out only that master, and the machine
+agent's move ran only without the kill switch. The owner, 18 December 2026: "a proper change
+mechanism … if it is enabled, probably enabled by default, so that if we change location it can
+properly enable the VPN and change the kill switch properly". Backlog 196.
+
+- **Who does what.** The machine agent decides; the kill switch only protects. kiwi-killswitch
+  0.4.0 reads a network file version 2 (its docs/network-masters.md) with every master's
+  connection, VPN subnets and DNS servers. It accepts any of them as the exit, so a switch of
+  master needs no new firewall rules, and it changes none of the masters' connections.
+- **The profile** carries version 1 as before (`killswitch`), and beside it, with two masters,
+  version 2 (`killswitch2`), the masters (`master a|b NAME DNS`) and the network's gateways with
+  their check address (`gateway IP MACS CHECKS NAME`). The agent writes version 2 where the kill
+  switch's status names `network_version`, else version 1. With one master the profile is as
+  before, apart from the agent's version.
+- **No master has domains of its own** in version 2: each master's DNS answers every name of the
+  network in its own VPN subnet (above), so a domain tied to one master would fail with it.
+- **The watch** (`kiwi-client-watch.service`, `kiwi-client-agent watch`) follows
+  `nmcli monitor`, looks whole every 15 seconds and reads the byte counters every 3 seconds. It
+  reads the kill switch's mode (`kiwi-killswitch status`) and keeps both connections up in `full`
+  and `network`. When the mode becomes `own` or `off` it takes them down once (autoconnect off
+  too, so a resume does not bring them back); then they are the person's, and the one the person
+  protects in `own` (the status's `vpn`) is never touched. It moves the default route, asking
+  NetworkManager each whole look which connection has it, so that one lost by both is put right.
+  A dead master is found as Kiwi on a phone finds it (kiwi-app's `Answers.kt`): traffic out of
+  its connection and nothing back, its DNS server asked through that connection, and after 15
+  seconds the other master takes over if it answers within 2 seconds. With split tunnel and on
+  the gateway's LAN the same moves `prefer`, the master that gets every name.
+- **Version 1 again** when the kill switch is removed, or refuses version 2 (0.3.x has no
+  `network_version` and then no policy at all; 0.4 says why in `network_error`): at once, from the
+  version 1 kept beside it, and the profile once more. A refused file version 2 is not tried
+  again until the network changes it. The watch and the profile's apply take turns (one lock).
+- **Home by more than an address.** On a LAN whose router is a gateway with one of its MAC
+  addresses, the agent connects as root, out of that card, to the control page at the control
+  node's static LAN address, and checks its certificate against the network's CA. Only then it
+  writes `verified` (gateway, card, the card's NetworkManager activation and NetworkManager's run,
+  `nm_invocation`, which kiwi-killswitch 0.4.1 requires), and the gateway carries the Internet. The
+  kill switch opens exactly that address and port for root until the LAN is checked; a new
+  activation ends the record on both sides. NetworkManager numbers its activations from 1 again
+  after a start, so the record lives in RAM with the boot and NetworkManager's run, and leaves the
+  kill switch's file when the watch starts and stops (`ExecStopPost`) and with the next minute's
+  report after a boot. kiwi-killswitch 0.4.1's status adds `network_master_states` and
+  `network_gateway` for Kiwi Agent.
+- **The setting.** `auto_connect: false` in the desktop's block turns it off: version 1 and the
+  move once a minute, as before. On the desktop's *Settings* in Kiwi Server and on the control
+  page, and with `desktop set … auto_connect=no`.
+
+Tested against stand-ins (`tests/test_auto_connect.py`); not tried on machines yet.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

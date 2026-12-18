@@ -9965,6 +9965,7 @@ class Window(Adw.ApplicationWindow):
              "ring_gaps": machtable.ring_gaps(self.doc.data),
              "on_vpn": os.path.isfile(conf), "links": ", ".join(x.get("link") or "" for x in f.get("vpn") or [] if x.get("link")),
              "added": machtable.added_mode(conf), "exit": machtable.desk_exit(f, machtable.masters_in_use(self.fleet_info)),
+             "masters": len(machtable.masters_in_use(self.fleet_info)),
              "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}

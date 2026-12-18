@@ -7090,13 +7090,13 @@ def cmd_enroll(args):
         print(qrmod.text_blocks(text))
 
 
-DESK_SET = ("managed", "killswitch_mode", "rings", "apps") + formmod.DESK_INSTALL
+DESK_SET = ("managed", "killswitch_mode", "rings", "apps", "auto_connect") + formmod.DESK_INSTALL
 
 
 def desk_values(pairs, password=None):
-    """`desktop set`'s KEY=VALUE words as a desktop's settings ({managed, killswitch_mode, rings, apps}, as PUT
+    """`desktop set`'s KEY=VALUE words as a desktop's settings ({managed, killswitch_mode, rings, apps, auto_connect}, as PUT
     /api/desktops/NAME/settings takes them) and its install settings ({system, …, wifi}, as PUT …/install takes them).
-    `managed=yes|no`; `rings=home,away` (empty or none: no Tang server); `network=dhcp` or ADDRESS/PREFIX,GATEWAY[,DNS…];
+    `managed=yes|no`; `auto_connect=yes|no`; `rings=home,away` (empty or none: no Tang server); `network=dhcp` or ADDRESS/PREFIX,GATEWAY[,DNS…];
     `wifi=NAME` with its password from `password()` (never on a command line; empty keeps the one it has), `wifi=` none;
     any other empty value puts it back to its default."""
     settings, install = {}, {}
@@ -7109,9 +7109,9 @@ def desk_values(pairs, password=None):
             raise KiwiError("a desktop has no setting %s (there is: %s)" % (k, ", ".join(DESK_SET)))
         if k in settings or k in install:
             raise KiwiError("%s is given twice" % k)
-        if k == "managed":
+        if k in ("managed", "auto_connect"):
             if v not in ("yes", "no"):
-                raise KiwiError("managed=yes or managed=no")
+                raise KiwiError("%s=yes or %s=no" % (k, k))
             settings[k] = v == "yes"
         elif k == "killswitch_mode":
             settings[k] = v
@@ -7164,7 +7164,8 @@ def desk_set(args, fleet, name, have):
     block = dict(have.get(name) or {})
     if settings:
         block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=settings.get("managed"),
-                                        mode=settings.get("killswitch_mode"), rings=settings.get("rings"), apps=settings.get("apps"))
+                                        mode=settings.get("killswitch_mode"), rings=settings.get("rings"), apps=settings.get("apps"),
+                                        auto=settings.get("auto_connect"))
     if install:
         wifi = install.get("wifi")
         if wifi and not wifi.get("password"):       # (its name again with no password: the one it has, as on the page)

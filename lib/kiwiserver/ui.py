@@ -736,6 +736,14 @@ def note_row(text):
     return row(title, sub, info=info_of(more, *rest))
 
 
+def silenced_row(s):
+    """A message kiwi-stack keeps out of the machine's log (its ks_silence; the owner, 18 Dec 2026: "silence both, but
+    make that visible"): its program in the title, the message behind the ⓘ."""
+    said = fit(str(s.get("message") or ""), 90)[0]
+    return row("Silenced: %s" % s["name"], "Since %s" % s["since"] if s.get("since") else "",
+               info=info_of("“%s”" % said if said else "", "Re-tested at each apply; undone once fixed"))
+
+
 def machine_overview(m):
     name, f, parts = m["name"], m["facts"], []
     banner = machine_banner(m)
@@ -768,8 +776,9 @@ def machine_overview(m):
     # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
-    if notes:
-        parts.append(group("Details", [note_row(t) for t in notes]))
+    details = [note_row(t) for t in notes] + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
+    if details:
+        parts.append(group("Details", details))
     moved = site_row(m)
     if moved:
         parts.append(group("", [moved]))

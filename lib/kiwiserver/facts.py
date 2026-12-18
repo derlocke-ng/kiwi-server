@@ -115,6 +115,10 @@ if [ -s /var/lib/kiwi-server/update-went-back ]; then
 fi
 # its update window's restart was held back to the window's end by fwupd's lock or a backup job: when, and whose (targets.HELD_FILE)
 if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /run/kiwi-server/restart-held | tr '\n' ' ')"; fi
+# what kiwi-stack keeps out of its log (kiwi-stack 0.9.74, ks_silence): NAME SINCE MESSAGE a line, tested again at each apply
+if [ -s /etc/kiwi-server/silenced ]; then
+    grep -v '^#' /etc/kiwi-server/silenced | head -n 5 | cut -c1-300 | tr -cd '[:print:]\n' | while read -r line; do kv silenced "$line"; done
+fi
 # (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
 kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
@@ -415,6 +419,8 @@ CONTAINER = re.compile(r"^k[nm]-[a-z0-9][a-z0-9-]{0,40}$")
 CONTAINER_KEYS = ("service", "unhealthy", "went-back", "image-kept", "image-moved")
 _NOTE_FIELD = re.compile(r"[A-Za-z0-9._:/@-]{1,255}")
 _NOTE_WHY = re.compile(r"[^A-Za-z0-9 ._:;,/@()+'-]")
+_SILENCED_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+SILENCED_MOST = 5
 
 
 def part_word(name):
@@ -449,6 +455,7 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, acted, restarts, out_extra, tests, firmware_found = [], [], {}, {}, [], []
+    silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
     for line in data.splitlines():
@@ -523,6 +530,12 @@ def parse(data, local_now=None):
             u = firmware.parse_line(value)
             if u and len(firmware_found) < 20:
                 firmware_found.append(u)
+        elif key == "silenced":     # NAME SINCE MESSAGE (kiwi-stack's ks_silence): the file is the machine's, the words are shown
+            p = value.split(" ", 2)
+            if (len(p) == 3 and _SILENCED_NAME.fullmatch(p[0]) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p[1])
+                    and p[2].strip() and len(silenced) < SILENCED_MOST):
+                said = " ".join(p[2].split())
+                silenced.append({"name": p[0], "since": p[1], "message": said if len(said) <= 160 else said[:159].rstrip() + "…"})
         elif key == "standby":
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
@@ -651,6 +664,8 @@ def parse(data, local_now=None):
         out["peers"] = {"total": peers[0], "recent": peers[1]}
     if tang_keys:
         out["tang_keys"] = tang_keys
+    if silenced:
+        out["silenced"] = silenced
     return out
 
 

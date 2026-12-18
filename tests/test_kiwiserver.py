@@ -14552,6 +14552,35 @@ peers=4 3
         self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
         self.assertIn("update-missed", facts.QUIETABLE)
 
+    def test_what_kiwi_stack_keeps_out_of_the_log_is_reported(self):
+        """The owner, 18 Dec 2026: "silence both, but make that visible". kiwi-stack lists what it silences in
+        /etc/kiwi-server/silenced (NAME SINCE MESSAGE, its ks_silence); the probe reports each line, plain sh, and the
+        parse keeps only lines of that shape. A list, not a problem: no warning, no note."""
+        block = re.search(r"(?ms)^if \[ -s /etc/kiwi-server/silenced \]; then\n.*?^fi\n", facts.PROBE).group(0)
+        listed = os.path.join(self.tmp, "silenced")
+        write(listed, "# NAME SINCE MESSAGE: kept out of the log by kiwi-stack, tested again at each apply\n"
+                      "systemd-ssh-generator 2026-12-18 Failed to query local AF_VSOCK CID: Cannot assign requested address\n"
+                      "setroubleshoot 2026-12-01 SELinux is preventing ... (one analysis per denial; the denials stay in the audit log)\n"
+                      "Not A Name 2026-12-01 x\nsome-name yesterday x\nno-message 2026-12-01\n")
+        sh = "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + block.replace("/etc/kiwi-server/silenced", shlex.quote(listed))
+        out = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("# NAME", out)
+        f = facts.parse("now=1000\n" + out)
+        self.assertEqual(f["silenced"], [
+            {"name": "systemd-ssh-generator", "since": "2026-12-18",
+             "message": "Failed to query local AF_VSOCK CID: Cannot assign requested address"},
+            {"name": "setroubleshoot", "since": "2026-12-01",
+             "message": "SELinux is preventing ... (one analysis per denial; the denials stay in the audit log)"}])
+        _st, problems, notes = facts.assess(f)
+        self.assertFalse([p for p in problems if "silenced" in str(p).lower()] + [n for n in notes if "silenced" in n.lower()])
+        # none listed: no key; at most five, a long message cut
+        self.assertNotIn("silenced", facts.parse("now=1000\n"))
+        many = facts.parse("".join("silenced=n%d 2026-12-18 %s\n" % (i, "x " * 200) for i in range(9)))
+        self.assertEqual(len(many["silenced"]), facts.SILENCED_MOST)
+        self.assertLessEqual(len(many["silenced"][0]["message"]), 160)
+        write(listed, "")
+        self.assertEqual(subprocess.run(["sh", "-c", sh], capture_output=True, text=True).stdout, "")     # (empty: nothing)
+
     def test_an_update_that_waits_weeks_for_a_reboot_is_a_warning(self):
         """The research of 13 Dec 2026: "an update is waiting for a reboot" stayed a note for months on a machine whose
         window never took it (a guard, a lock). After two weeks it is a warning, with Reboot, and can be left out."""

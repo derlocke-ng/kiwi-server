@@ -487,6 +487,18 @@ and change nothing. A machine whose kiwi-stack is older than 0.9.63 does not kno
 them: they stop without running it and say to update the network first. Done
 from the control page, they are in the machine's audit log.
 
+### Known noise in the log
+
+Two programs fill a machine's log with lines that mean nothing for the network:
+systemd-ssh-generator on Debian 13 in a virtual machine (`Failed to query local AF_VSOCK CID`,
+at every reload of systemd), and setroubleshoot on uCore (an analysis of each SELinux denial).
+kiwi-stack (0.9.74 and later) silences each of them only while the program still writes that line. Every apply
+tests the program again and undoes the change once the line is gone. The SELinux denials
+themselves stay in the audit log. A machine's Details list what is silenced, for example
+**Silenced: systemd-ssh-generator**, with the message behind the ⓘ. kiwi-stack's
+[What apply does](https://github.com/derlocke-ng/kiwi-stack/blob/main/docs/apply.md#known-noise-in-the-log)
+says how each is silenced.
+
 ### What a machine remembers
 
 ```bash

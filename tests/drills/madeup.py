@@ -278,6 +278,14 @@ def answers():
                 {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
                  "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
             w["notes"] = w["notes"] + ["1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
+    # what kiwi-stack keeps out of their logs (facts.parse's silenced): sorbet's systemd-ssh-generator (systemd 257 in a
+    # virtual machine), quince's setroubleshoot (uCore)
+    silenced = {"sorbet": ("systemd-ssh-generator", "Failed to query local AF_VSOCK CID: Cannot assign requested address"),
+                "quince": ("setroubleshoot", "SELinux is preventing ... (one analysis per denial; the denials stay in the audit log)")}
+    for w in said:
+        if w["host"] in silenced:
+            w["facts"] = dict(w["facts"], silenced=[{"name": silenced[w["host"]][0], "since": "2026-12-18",
+                                                     "message": silenced[w["host"]][1]}])
     # what their updates found (kiwi-stack's notes, facts.went_back_of), one of each kind: lychee's Portainer went back to
     # its earlier image; quince's Vaultwarden is not well on its new one and reports unhealthy (one row: backlog 109);
     # lime's Tang server starts its earlier image at its next start. Their problems as the real look says them

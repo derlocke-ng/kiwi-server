@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import warnings
@@ -219,6 +220,31 @@ def guard_store_dir(d):
         if parent == d:
             break
         d = parent
+
+
+def there(path):
+    """Is this secret file there? False only when there is really none. os.path.isfile also says no to a file that cannot be
+    read, and an empty one (a write cut off) read as no key: both got a new key in place of the one machines and disks know
+    (18 Dec 2026)."""
+    try:
+        folder = stat.S_ISDIR(os.stat(path).st_mode)
+        size = 0 if folder else len(read_bytes(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        raise KiwiError("%s cannot be read (%s): no new one is made in its place" % (path, e.strerror or e))
+    if not size:
+        raise KiwiError("%s is %s: put it back from a network backup, or remove it for a new one" % (path, "a folder" if folder else "empty"))
+    return True
+
+
+def ssh_key(path, comment):
+    """The SSH key at path (path.pub beside it), made on first use. The path."""
+    if not there(path):
+        guard_store_dir(os.path.dirname(path))      # a closed store: no key in a folder on the disk
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True)
+    return path
 
 
 def _write(path, data, mode, binary):

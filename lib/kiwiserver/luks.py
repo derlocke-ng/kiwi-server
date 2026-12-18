@@ -122,10 +122,16 @@ def set_aside(fleet, name, day):
 
 
 def _read(path):
-    return util.read_bytes(path).decode().strip() if os.path.isfile(path) else ""
+    try:
+        return util.read_bytes(path).decode().strip()
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
+    except OSError as e:
+        raise KiwiError("%s cannot be read (%s)" % (path, e.strerror or e))
 
 
 def _make(path, length):
+    util.there(path)                    # a file that is there and empty: the disk may have the password it held
     util.guard_store_dir(os.path.dirname(path))
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     key = "".join(secrets.choice(ALPHABET) for _ in range(length))

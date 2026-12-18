@@ -1081,9 +1081,10 @@ class Fleet:
         render of the fleet gives the same values. Backed up with the fleet;
         a new seed rotates every generated secret."""
         p = self.resolve_path("secrets/seed")
-        if not os.path.isfile(p) and not getattr(self, "make_seed", True):
+        made = util.there(p)
+        if not made and not getattr(self, "make_seed", True):
             raise KiwiError("this network has no seed yet (secrets/seed): nothing is made here")
-        if not os.path.isfile(p):
+        if not made:
             from . import store
             st = store.Store.for_fleet(self.path)
             if st.exists() and not st.is_open() and not os.environ.get("KIWI_SECRETS_DIR"):
@@ -1115,7 +1116,7 @@ class Fleet:
         the seed was replaced, because they live somewhere a restart does not reach (a
         database, an account). Written by `rotate seed`."""
         p = self.resolve_path("secrets/pins.json")
-        if not os.path.isfile(p):
+        if not util.there(p):
             return {}
         return json.loads(util.read_text(p))
 
@@ -1123,7 +1124,7 @@ class Fleet:
         """The id of the seed this one replaced, or "": a machine takes a changed seed from
         that one only."""
         p = self.resolve_path("secrets/rotation.json")
-        if not os.path.isfile(p):
+        if not util.there(p):
             return ""
         state = json.loads(util.read_text(p))
         return str((state.get("seed") or {}).get("from") or (state.get("last") or {}).get("seed_from") or "")

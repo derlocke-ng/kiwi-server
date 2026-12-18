@@ -370,11 +370,7 @@ REMOVE = ("[ -e %(lease)s ] || [ -e %(vote)s ] || exit 0; "
 
 def key_path(fleet, voter):
     """A voter's key for giving permissions and asking the witness: one per voting machine."""
-    path = fleet.resolve_path("secrets/lease/%s_ed25519" % voter)
-    if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-lease-%s" % voter, "-f", path], check=True)
-    return path
+    return util.ssh_key(fleet.resolve_path("secrets/lease/%s_ed25519" % voter), "kiwi-lease-%s" % voter)
 
 
 def hostkey_path(fleet, name):

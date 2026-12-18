@@ -120,9 +120,10 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
     because every machine built trusts it. `key_type`: tls.ca_key (CA_KEYS)."""
     key = os.path.join(ca_dir, "kiwiCA.key")
     pem = os.path.join(ca_dir, "kiwiCA.pem")
-    if os.path.isfile(key) and os.path.isfile(pem):
+    has = util.there(key), util.there(pem)
+    if all(has):
         return key, pem
-    if os.path.isfile(key) != os.path.isfile(pem):
+    if any(has):
         raise KiwiError("%s: only one of kiwiCA.key / kiwiCA.pem exists — restore the other or remove both" % ca_dir)
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
     os.makedirs(ca_dir, mode=0o700, exist_ok=True)

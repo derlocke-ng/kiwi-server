@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.401.0 — DNS servers answer from the zone
+
+- **Names asked (step 3):** a master's Pi-hole and a gateway's DNS answer the network's names from the zone their agent holds, each master in its own VPN subnet, a gateway its site's LAN addresses; a machine without the zone stays as it was.
+
 ## 2.400.0 — Two masters: access from both
 
 - **Two masters:** the control page and admin areas let in from each master's VPN subnet; a VPN group's limits hold on both.

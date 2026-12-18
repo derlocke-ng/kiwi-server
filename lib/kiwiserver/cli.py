@@ -603,12 +603,47 @@ class Renderer:
     _NOT_FOUND = frozenset(("fleet", "roles", "out_dir", "tc", "media_dir", "ms", "reads", "_told", "_leases", "_scanned",
                             "updating", "also_moving"))
 
-    def scan_print(self):
+    # and what it found of the network's names: each machine's fingerprint holds what it reads of them (names_print)
+    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin"))
+
+    def scan_print(self, names=True):
         """A fingerprint of what the fleet-wide look found (records, masters, neighbours, relays…):
-        every machine's script reads it, so it is in every machine's fingerprint (reach.py)."""
+        every machine's script reads it, so it is in every machine's fingerprint (reach.py). `names`: False
+        without what it found of the network's names (_NAMES_FOUND): each machine's own fingerprint holds what it
+        reads of them then (names_print)."""
         self.scan()
-        found = {k: v for k, v in sorted(vars(self).items()) if k not in self._NOT_FOUND}
+        skip = self._NOT_FOUND if names else self._NOT_FOUND | self._NAMES_FOUND
+        found = {k: v for k, v in sorted(vars(self).items()) if k not in skip}
         return hashlib.sha256(json.dumps(found, sort_keys=True, default=_plain).encode()).hexdigest()
+
+    def names_print(self, host):
+        """What `host`'s render reads of the network's names (_NAMES_FOUND), for its fingerprint (host_print): all of it,
+        with how its Pi-hole answers them (zone.view) and whom it asks for them (zone.asks), which its agent's report
+        decides. A machine that asks (its agent holds the zone) and has no part that lists the names (names_readers; a
+        master, a gateway) reads only the names its hosts file keeps (zone.kept), their LAN addresses and whether they
+        answer at the mesh address only, its own names and admin pages, and every machine's address (fail2ban's): a
+        changed name elsewhere does not render it again (backlog 4, 18 Dec 2026)."""
+        from . import zone as zonemod
+        self.scan()
+        full = {k: getattr(self, k) for k in sorted(self._NAMES_FOUND)}
+        role = self.roles.get(host.role)
+        if role is None or not role.stack or host.standby_of or host.name in self.skipped:
+            return full
+        try:
+            spec = rolesmod.stack_spec(host, role, master_ip=self._master_ip)
+            ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
+            view, ask = zonemod.view(self, host, role), zonemod.asks(self, host, role, spec)
+            if not ask or role.node_type == "master" or "gateway" in ordered or names_readers(self.ms, ordered):
+                return dict(full, view=view, ask=ask)
+            keep = zonemod.kept(self, host, self._records, spec.vpn_ip)
+        except Exception:       # (a fingerprint never fails: in doubt it reads them all)
+            return full
+        ips = {ip for ip, n in self._records if n in keep}
+        return {"view": view, "ask": ask, "records": sorted((ip, n) for ip, n in self._records if n in keep),
+                "lan": sorted((m, str(ip), site) for m, ip, site in self._node_lan if m in ips),
+                "mesh_only": sorted(n for n in self._mesh_only if n in keep),
+                "names": self._names.get(host.hostname), "admin": self._admin.get(host.hostname),
+                "aliases": sorted(a for a in self.aliases if a in keep), "addresses": sorted({ip for ip, _n in self._records})}
 
     def _scan(self):
         recs, needs_ca, master_ip, node_lan = [], False, "", []
@@ -1005,10 +1040,22 @@ class Renderer:
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
                                    leased=self.leased_parts(host))
+        # a machine whose agent holds the zone asks the network's DNS servers for its names, and its containers too
+        # (zone.asks; backlog 4, 18 Dec 2026)
+        ask = zonemod.asks(self, host, role, spec)
+        if ask:
+            _domain, _own, gateway, masters = zonemod.asked(ask)
+            spec.name_servers = [x for x in [gateway] + masters if x]
         # (kiwi-modules' renderer, which notes the module each opened port is for: the firewall names it, baseline.py)
         b = baselinemod.Renderer(self.ms).render(spec)
         b.no_resolved_stub = any(bool(self.ms.get(m).host.get("disable_resolved_stub")) for m in b.modules)
         b.names_view = view         # (KS_STACK_NAMES_VIEW: roles.stack_manifest, render_script)
+        if ask:
+            # its hosts file keeps the control node's names and its own: the rest is asked, so a changed name makes no
+            # new pieces for it, and with two masters it is answered in the range of one that answers
+            keep = zonemod.kept(self, host, records, spec.vpn_ip)
+            b.hosts = [(a, n) for a, n in b.hosts if n in keep]
+        b.names_ask = ask           # (KS_STACK_NAMES_ASK: roles.stack_manifest, render_script)
         return b
 
     def leased_parts(self, host):
@@ -2444,9 +2491,10 @@ def _same_as_told(script, told):
 
 
 # the lines of a role script that only the stack's own steps act on (kiwi-stack --stack-only): its
-# files, its quadlets, the fleet's names in /etc/hosts, how its Pi-hole answers the network's names (zone.view). Every
-# other line is the machine's own.
-_STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=|KS_STACK_NAMES_VIEW=).*$\n?", re.M)
+# files, its quadlets, the fleet's names in /etc/hosts, how its Pi-hole answers the network's names (zone.view), whom it
+# asks for them (zone.asks: ks_stack_hosts sets the resolver up). Every other line is the machine's own.
+_STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=|KS_STACK_NAMES_VIEW=|KS_STACK_NAMES_ASK=).*$\n?",
+                          re.M)
 # and the lines of its maintenance window, its OS updates and its security baseline: their own small steps after every
 # apply (roles.window_lines, os_updates_lines, baseline_lines), so a window moved after its Tang servers' machines'
 # (windows.py), updates switched on or off, or `firewall: false`, runs those steps, not the whole role
@@ -2562,19 +2610,60 @@ def host_print(pre, name, shared, reads):
     return d.hexdigest()
 
 
+# where a machine's fingerprint holds what it reads of the network's names (Renderer.names_print): no part has the name
+NAMES_READ = "~names"
+
+
 def _inputs_now(fleet, roles, r):
     """(shared, pre) for the fingerprints (host_print), from the fleet as it is loaded, never from
     one rendered already: a render changes what it is given in place (a resolved value, a
-    certificate). `pre` as text at once, before anything else can change it."""
+    certificate). `pre` as text at once, before anything else can change it; with what each machine
+    reads of the network's names (NAMES_READ)."""
     clean = config.Fleet.load(fleet.path)
     namesmod.assign(clean, r.ms)
     rc = Renderer(clean, roles, r.out_dir, None, r.ms)
     rc.scan()
-    shared = "%s:%s:%s:%s" % (inputs_key(clean, r.ms, hosts=False), rc.scan_print(), _roster(clean, roles, rc),
+    shared = "%s:%s:%s:%s" % (inputs_key(clean, r.ms, hosts=False), rc.scan_print(names=False), _roster(clean, roles, rc),
                               json.dumps([bool(getattr(r, "updating", False)), sorted(getattr(r, "also_moving", None) or ())]))
     pre = {h.name: {p: json.dumps(v, sort_keys=True, default=_plain) for p, v in reachmod.part_data(h, "*").items()}
            for h in clean.hosts.values()}
+    with reachmod.unwatched():
+        for h in clean.hosts.values():
+            pre[h.name][NAMES_READ] = json.dumps(rc.names_print(h), sort_keys=True, default=_plain)
     return shared, pre
+
+
+_NAMES_USED = re.compile(r"\b(?:dns_records|lan_addresses|moving_names|mesh_only)\b(?!\s*:)")
+
+
+def names_readers(ms, ordered):
+    """The parts among `ordered` whose files read the network's names (dns_records, lan_addresses, moving_names,
+    mesh_only in a template or their module.yaml): today the dns part, which lists them, and the vpn-server part, which
+    names the machines' addresses by them. A machine with one reads them all (Renderer.names_print). By a look at the
+    files, kept per module set: a new part that reads them counts without a list to keep."""
+    seen = getattr(ms, "_names_readers", None)
+    if seen is None:
+        seen = {}
+        try:
+            ms._names_readers = seen
+        except AttributeError:
+            pass
+    out = []
+    for m in ordered:
+        if m not in seen:
+            hit = False
+            d = getattr(ms.modules.get(m), "dir", None) if m in ms.modules else None
+            for root, _dirs, files in os.walk(d) if d and os.path.isdir(d) else ():
+                for f in files:
+                    if f == "module.yaml" or f.endswith(".j2"):
+                        try:
+                            hit = hit or bool(_NAMES_USED.search(util.read_text(os.path.join(root, f))))
+                        except (OSError, UnicodeDecodeError):
+                            hit = True
+            seen[m] = hit or d is None
+        if seen[m]:
+            out.append(m)
+    return out
 
 
 def refuse_names_left_out(fleet, r, hosts):

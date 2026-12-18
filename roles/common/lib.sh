@@ -718,9 +718,14 @@ ks_stack_host_prep() {
             ks_say "systemd-networkd leaves the stack's routes and rules alone from now on"
         fi
     fi
+    ks_resolved_setup
+}
+
+ks_resolved_setup() {
     # Pi-hole wants port 53 on the host; systemd-resolved's stub listener (Fedora
     # CoreOS, uCore) sits on 127.0.0.53:53 and would block it. Debian's default
-    # install has no systemd-resolved, so nothing happens there.
+    # install has no systemd-resolved, so nothing happens there (until a machine asks
+    # the network's DNS servers for its names: ks_names_resolved installs it, then runs this).
     if systemctl is-active -q systemd-resolved 2>/dev/null && { (( KS_STACK_NO_RESOLVED_STUB )) || [[ -n ${KS_STACK_DNS_IP:-} ]]; }; then
         # the stub listener on 127.0.0.53:53 would block the dns module's port 53; and the
         # host itself asks this stack's Pi-hole (a public resolver behind it while the stack is down),
@@ -762,12 +767,26 @@ ks_stack_dir_is_data() { # DIR   — true when no rendered file lives under it
     return 0
 }
 
+KS_HOSTS_FILE=/etc/hosts
 ks_stack_hosts() {
     # The fleet's names in /etc/hosts: the host resolves every node and service
     # without a Pi-hole (backups, certificate renewal, kiwi-stack itself). Its own
     # names point at itself. The block is replaced on every run.
-    local begin='# >>> kiwi-server fleet names >>>' end='# <<< kiwi-server fleet names <<<' rest=''
-    [[ -f /etc/hosts ]] && rest=$(sed "/^${begin}\$/,/^${end}\$/d" /etc/hosts)
+    # A machine that asks the network's DNS servers for its names (KS_STACK_NAMES_ASK) has them set up in
+    # systemd-resolved first, and its block holds the control node's names and its own. Where that cannot be set up,
+    # the block it had stays: never a moment without the names (backlog 4, 18 Dec 2026).
+    local begin='# >>> kiwi-server fleet names >>>' end='# <<< kiwi-server fleet names <<<' rest='' asked=0
+    if [[ -n ${KS_STACK_NAMES_ASK:-} ]]; then
+        if ks_names_ask; then
+            asked=1
+        elif grep -qxF "$begin" "$KS_HOSTS_FILE" 2>/dev/null; then
+            ks_warn "the network's names: this machine could not be set up to ask its DNS servers, so /etc/hosts keeps the names it has (the next apply tries again)"
+            return 0
+        else
+            ks_warn "the network's names: this machine could not be set up to ask its DNS servers; /etc/hosts has the control node's names and its own"
+        fi
+    fi
+    [[ -f $KS_HOSTS_FILE ]] && rest=$(sed "/^${begin}\$/,/^${end}\$/d" "$KS_HOSTS_FILE")
     {
         printf '%s\n' "$rest"
         if [[ ${#KS_STACK_HOSTS[@]} -gt 0 ]]; then
@@ -775,7 +794,146 @@ ks_stack_hosts() {
             printf '%s\n' "${KS_STACK_HOSTS[@]}"
             echo "$end"
         fi
-    } | ks_write /etc/hosts 0644
+    } | ks_write "$KS_HOSTS_FILE" 0644
+    (( asked )) || ks_names_unask      # (after: the names are in the block again before the resolver lets them go)
+}
+
+# ---- the network's names, asked (kiwi-server's docs/design/names.md, "What a machine and a part ask") ----------------
+# Once a machine's agent holds the network's zone, kiwi-server says whom it asks for the network's names
+# (KS_STACK_NAMES_ASK, STACK_NAMES_ASK in stack.env): "DOMAIN PIHOLE GATEWAY [MASTER]...", '-' where it has none: its own
+# Pi-hole, its site's gateway (the pair's moving address), the masters it reaches. systemd-resolved asks them, in that
+# order, for the names under DOMAIN (Domains=~DOMAIN) and keeps an answer when none of them answers
+# (StaleRetentionSec); the other names go as before. While the stack runs, a machine with its own Pi-hole asks it first
+# for every name, then these, then the public resolvers (kiwi-stack's own_dns); in the file here it has the gateway only,
+# which its LAN reaches before the stack is up. Debian and Armbian get systemd-resolved where it is missing.
+KS_NAMES_CONF=/etc/systemd/resolved.conf.d/92-kiwi-names.conf
+KS_NAMES_UPSTREAM=/usr/local/lib/kiwi-stack/names-upstream.sh
+KS_NAMES_UPSTREAM_UNIT=kiwi-names-upstream.service
+KS_RESOLV_CONF=/etc/resolv.conf
+KS_RESOLVED_STUB=/run/systemd/resolve/stub-resolv.conf
+KS_NSSWITCH=/etc/nsswitch.conf
+
+# KS_STACK_NAMES_ASK for stack.env, where kiwi-stack's own_dns reads it; one with other characters is left out
+ks_stack_names_ask() {
+    local v=${KS_STACK_NAMES_ASK:-}
+    if [[ $v =~ ^[A-Za-z0-9.:\ -]*$ ]]; then printf '%s' "$v"
+    else ks_warn "KS_STACK_NAMES_ASK is not one kiwi-stack takes: left out (the names are asked as before)"; fi
+}
+
+ks_names_conf() { # ASK-LINE: the text of KS_NAMES_CONF; 1: not a line kiwi-stack takes
+    local -a w=()
+    local x servers=()
+    read -r -a w <<<"$1" || true
+    (( ${#w[@]} >= 3 )) && [[ ${w[0]} =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || return 1
+    for x in "${w[@]:1}"; do [[ $x == - || $x =~ ^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*$ ]] || return 1; done
+    if [[ ${w[2]} != - ]]; then servers+=("${w[2]}"); fi
+    if [[ ${w[1]} == - ]]; then servers+=("${w[@]:3}"); fi        # (with a Pi-hole of its own: own_dns names them)
+    echo "# kiwi-stack: the names under ${w[0]} are asked of the network's DNS servers (kiwi-server's docs/design/names.md)"
+    echo '[Resolve]'
+    if (( ${#servers[@]} )); then echo "DNS=${servers[*]}"; fi
+    echo "Domains=~${w[0]}"
+    echo 'StaleRetentionSec=1d'
+}
+
+ks_names_in_path() { # programs here ask systemd-resolved: /etc/resolv.conf is its own, or names it, or NSS asks it
+    local target link
+    target=$(readlink -f "$KS_RESOLV_CONF" 2>/dev/null || true)
+    link=$(readlink "$KS_RESOLV_CONF" 2>/dev/null || true)
+    [[ $target == /run/systemd/resolve/* || $link == */run/systemd/resolve/* ]] && return 0
+    grep -qsE '^[[:space:]]*nameserver[[:space:]]+127\.0\.0\.53([[:space:]]|$)' "$KS_RESOLV_CONF" && return 0
+    grep -qsE '^[[:space:]]*hosts:.*[[:space:]]resolve([[:space:]]|$)' "$KS_NSSWITCH"
+}
+
+ks_names_upstream() { # SERVER...: the DNS servers /etc/resolv.conf named before systemd-resolved came, for the names
+    # outside the network, where it learns none by itself (Debian with ifupdown and a fixed address). On the card of the
+    # default route, which takes every name outside the network's domain (~.), again after each start of resolved
+    local s
+    (( $# )) || return 0
+    for s in "$@"; do [[ $s =~ ^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*$ ]] || return 0; done
+    if resolvectl dns 2>/dev/null | grep -qE '^Link [0-9]+ \([^)]*\):[[:space:]]*[0-9A-Fa-f]'; then return 0; fi
+    {
+        echo '#!/bin/sh'
+        echo "# kiwi-stack: this machine's DNS servers from before systemd-resolved, for the names outside the network"
+        cat <<'SH'
+i=$(ip -o route show default | awk '{print $5; exit}')
+[ -n "$i" ] || exit 0
+SH
+        echo "resolvectl dns \"\$i\" $* && resolvectl domain \"\$i\" '~.' && resolvectl default-route \"\$i\" yes"
+    } | ks_write "$KS_NAMES_UPSTREAM" 0755
+    printf '%s\n' '[Unit]' "Description=kiwi-stack: this machine's DNS servers for the names outside the network" \
+        'After=systemd-resolved.service network-online.target' 'Wants=network-online.target' 'PartOf=systemd-resolved.service' '' \
+        '[Service]' 'Type=oneshot' 'RemainAfterExit=yes' "ExecStart=$KS_NAMES_UPSTREAM" '' \
+        '[Install]' 'WantedBy=systemd-resolved.service' | ks_write "$KS_SYSTEMD_DIR/$KS_NAMES_UPSTREAM_UNIT" 0644
+    systemctl daemon-reload
+    ks_enable "$KS_NAMES_UPSTREAM_UNIT" || true
+    local ifc
+    ifc=$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')      # (now, as the unit does at each start)
+    if [[ -n $ifc ]] && resolvectl dns "$ifc" "$@" && resolvectl domain "$ifc" '~.' && resolvectl default-route "$ifc" yes; then
+        ks_say "the names outside the network: asked of $* as before"
+    else
+        ks_warn "the names outside the network: $* could not be given to systemd-resolved yet (its unit does at the next start)"
+    fi
+    return 0
+}
+
+ks_names_resolved() { # systemd-resolved runs here, and programs ask it; installed on Debian and Armbian. 1: it does not
+    local was=() installed=0 fresh=0
+    if ! systemctl cat systemd-resolved.service >/dev/null 2>&1; then
+        ks_is_debian || { ks_warn "the network's names: this machine has no systemd-resolved"; return 1; }
+        mapfile -t was < <(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" {print $2}' "$KS_RESOLV_CONF" 2>/dev/null)
+        ks_say "the network's names: installing systemd-resolved, which asks the network's DNS servers for them"
+        if ! { (( KS_APT_UPDATED )) || apt-get -o DPkg::Lock::Timeout=600 -q update; } \
+                || ! apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved; then
+            ks_warn "the network's names: systemd-resolved could not be installed"
+            return 1
+        fi
+        KS_APT_UPDATED=1 installed=1
+    fi
+    systemctl is-active -q systemd-resolved 2>/dev/null || fresh=1
+    ks_enable --now systemd-resolved || { ks_warn "the network's names: systemd-resolved does not start"; return 1; }
+    if (( installed || fresh )); then
+        ks_resolved_setup               # (a Pi-hole here: the stub listener off, as every apply has it)
+    fi
+    if (( installed )); then ks_names_upstream "${was[@]}"; fi
+    if ! ks_names_in_path; then
+        if [[ -e $KS_RESOLVED_STUB ]] && ! grep -qs '^DNSStubListener=no' /etc/systemd/resolved.conf.d/*.conf; then
+            ln -sf ../run/systemd/resolve/stub-resolv.conf "$KS_RESOLV_CONF"
+        else
+            ln -sf ../run/systemd/resolve/resolv.conf "$KS_RESOLV_CONF"
+        fi
+        ks_say "the network's names: /etc/resolv.conf is systemd-resolved's now"
+    fi
+    ks_names_in_path
+}
+
+ks_names_ask() { # systemd-resolved asks the servers of KS_STACK_NAMES_ASK for the network's names. 1: not set up (the
+    # hosts file then stays as it is)
+    local conf
+    if ! conf=$(ks_names_conf "${KS_STACK_NAMES_ASK:-}"); then
+        ks_warn "KS_STACK_NAMES_ASK is not one kiwi-stack takes: ${KS_STACK_NAMES_ASK:-}"
+        return 1
+    fi
+    ks_names_resolved || return 1
+    if [[ -f $KS_NAMES_CONF && $(< "$KS_NAMES_CONF") == "$conf" ]]; then return 0; fi
+    printf '%s\n' "$conf" | ks_write "$KS_NAMES_CONF" 0644
+    if ! systemctl restart systemd-resolved || ! systemctl is-active -q systemd-resolved; then
+        rm -f "$KS_NAMES_CONF"
+        systemctl restart systemd-resolved 2>/dev/null || true
+        ks_warn "the network's names: systemd-resolved did not take them"
+        return 1
+    fi
+    local -a w=() who=()
+    local x
+    read -r -a w <<<"$KS_STACK_NAMES_ASK" || true
+    for x in "${w[@]:1}"; do [[ $x == - ]] || who+=("$x"); done
+    ks_say "the network's names: systemd-resolved asks ${who[*]} for the names under ${w[0]}"
+}
+
+ks_names_unask() { # a machine that no longer asks: the network's names are in its hosts file again, resolved's setting goes
+    [[ -f $KS_NAMES_CONF ]] || return 0
+    rm -f "$KS_NAMES_CONF"
+    systemctl try-restart systemd-resolved 2>/dev/null || true
+    ks_say "the network's names: in /etc/hosts again, no longer asked of the network's DNS servers"
 }
 
 ks_local_cache() {
@@ -1511,6 +1669,7 @@ ks_stack_unpack() {
         echo "STACK_SEED_ID=${KS_SEED_ID:-}"
         echo "STACK_AUTO_UPDATE=${KS_STACK_AUTO_UPDATE:-registry}"
         echo "STACK_NAMES_VIEW=\"$(ks_stack_names_view)\""
+        if [[ -n ${KS_STACK_NAMES_ASK:-} ]]; then echo "STACK_NAMES_ASK=\"$(ks_stack_names_ask)\""; fi
     } | ks_write "$KS_STACK_ENV" 0644
     ks_stack_names after
 }

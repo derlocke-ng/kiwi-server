@@ -416,7 +416,7 @@ def said(body):
     """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
     secret, tries, said} or None, "held": [the services that restart in its window], "agent": which agent
     it is (0: one that says nothing of it, and applies its stack only), "names": the checksum of the network's
-    zone it holds (a master or a site's gateway, agent 5 on; zone.py), or None}."""
+    zone it holds (a machine with a stack, agent 5 on; zone.py), or None}."""
     out = {"runs": None, "failed": None, "held": [], "agent": 0, "names": None}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)

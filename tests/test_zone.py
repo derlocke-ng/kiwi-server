@@ -178,9 +178,16 @@ class TestZone(Base):
         with self.assertRaises(subprocess.CalledProcessError):     # another format: no view at all
             awk("kiwi-zone\t2\tkiwi\tgate\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n", "gate")
 
-    def test_the_masters_and_the_gateways_take_it(self):
+    def test_every_machine_with_a_stack_takes_it_and_the_masters_and_the_gateways_answer_from_it(self):
+        """Since backlog 4's PR 6 (18 Dec 2026) every machine with a stack fetches the zone: holding one is the sign that
+        its render may move it (zone.asks). The servers among them answer from it (zone.takes, zone.view)."""
         f = self.network(two=True)
-        self.assertEqual(zone.takers(f, self.roles, self.ms), ["gate", "gate-b", "m1"])
+        self.assertEqual(zone.takers(f, self.roles, self.ms), ["gate", "gate-b", "lychee", "m1", "papaya", "quince"])
+        r = self.renderer(f)
+        r.scan()
+        self.assertEqual(sorted(n for n, h in f.hosts.items() if zone.takes(h, self.roles)), ["gate", "gate-b", "m1"])
+        g = self.changed(f, "lychee", role="bare")
+        self.assertNotIn("lychee", zone.takers(g, self.roles, self.ms))           # no stack: nothing to move
 
     def control(self, f, clock=time.time):
         c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=clock, run_dir=os.path.join(self.tmp, "ram"))
@@ -233,7 +240,7 @@ class TestZone(Base):
         c = self.control(f)
         self.assertIsNone(c.names_line("gate"))                         # no zone made yet
         total = zone.keep(f, self.roles, self.ms, c.pieces_dir)
-        self.assertEqual(pieces.read_names(c.pieces_dir)["takers"], ["gate", "m1"])
+        self.assertEqual(pieces.read_names(c.pieces_dir)["takers"], ["gate", "lychee", "m1", "papaya", "quince"])
         line = c.names_line("gate")
         kind, said, at, sign = line.split(" ")
         self.assertEqual((kind, said), ("names", total))
@@ -241,9 +248,9 @@ class TestZone(Base):
         self.assertEqual(sign, pieces.names_signature(key, "gate", total, int(at)))
         self.assertEqual(sign, self.agent_sig(key, ("names\n%s\n%s\n%s" % ("gate", total, at)).encode()))
         self.assertNotEqual(sign, pieces.names_signature(agent.key(f, f.hosts["m1"]), "gate", total, int(at)))
-        self.assertIsNotNone(c.names_line("m1"))
-        for other in ("papaya", "lychee", "quince", "nobody"):          # they answer for no names: no new line
-            self.assertIsNone(c.names_line(other))
+        for other in ("m1", "papaya", "lychee", "quince"):                # every machine with a stack (PR 6)
+            self.assertIsNotNone(c.names_line(other))
+        self.assertIsNone(c.names_line("nobody"))
         # fetched as the other pieces are: a signed request, a signed answer, the checksum the line named
         when = str(int(time.time()))
         got, why = c.piece("gate", when, pieces.request_signature(key, "gate", when, "names"), "names")
@@ -254,14 +261,19 @@ class TestZone(Base):
         self.assertEqual(blob_sign, self.agent_sig(key, blob))
         self.assertTrue(blob.startswith(b"kiwi-zone\t1\tkiwi\tgate\n"))
         pk = agent.key(f, f.hosts["papaya"])
-        self.assertEqual(c.piece("papaya", when, pieces.request_signature(pk, "papaya", when, "names"), "names"),
-                         (None, "this machine answers for no names"))
+        self.assertEqual(c.piece("papaya", when, pieces.request_signature(pk, "papaya", when, "names"), "names")[0][0], blob)
         self.assertEqual(c.piece("gate", when, pieces.request_signature(pk, "gate", when, "names"), "names")[1],
                          "the signature is not this machine's")
         # unchanged: the same checksum, the files left alone
         before = os.path.getmtime(os.path.join(c.pieces_dir, pieces.ZONE))
         self.assertEqual(zone.keep(f, self.roles, self.ms, c.pieces_dir), total)
         self.assertEqual(os.path.getmtime(os.path.join(c.pieces_dir, pieces.ZONE)), before)
+        g = self.changed(f, "lychee", role="bare")                      # a machine without a stack takes none
+        zone.keep(g, self.roles, self.ms, c.pieces_dir)
+        lk = agent.key(g, g.hosts["lychee"])
+        self.assertIsNone(c.names_line("lychee"))
+        self.assertEqual(c.piece("lychee", when, pieces.request_signature(lk, "lychee", when, "names"), "names"),
+                         (None, "this machine takes no names"))
 
     def test_the_pieces_command_makes_it(self):
         f = self.network()
@@ -270,7 +282,7 @@ class TestZone(Base):
                 mock.patch.object(cli.Renderer, "pieces", lambda *_a, **_k: None):      # (the machines' own pieces: elsewhere)
             cli.main(["pieces", f.path, "--out", out])
         self.assertEqual(pieces.read_names(out)["sum"], pieces.checksum(pieces.read_zone(out)))
-        self.assertEqual(pieces.read_names(out)["takers"], ["gate", "m1"])
+        self.assertEqual(pieces.read_names(out)["takers"], ["gate", "lychee", "m1", "papaya", "quince"])
 
     # ---- the servers answer from the zone (backlog 4, PR 5; 18 Dec 2026) --------------------------------------------
 
@@ -298,19 +310,20 @@ class TestZone(Base):
         """Its render leaves the network's records out of its Pi-hole's names files (moving.hosts too) and says how it
         answers instead (KS_STACK_NAMES_VIEW, in its role script and its stack.sh); what it answers is what it answered
         before, a name of dns.extra_records under the network's domain on every server now. The TXT records stay in its
-        render. A machine that answers for no names renders as before; an apply of the change is the stack's alone."""
+        render. A machine whose agent holds no zone renders as before; an apply of the change is the stack's alone (with
+        whom it asks, PR 6: tests/test_names_asked.py)."""
         f = self.network()
         text = zone.make(f, self.roles, self.ms, self.renderer(f))
         before = {n: self.rendered(f, n) for n in ("gate", "m1", "papaya")}
         for n, (script, b, sh) in before.items():                       # no reports (an apply from a computer): as before
             self.assertEqual(b.names_view, "")
             self.assertNotIn("\nKS_STACK_NAMES_VIEW=", script + sh)
-        with self.holding("gate", "m1", "papaya"):
+        with self.holding("gate", "m1"):
             after = {n: self.rendered(f, n) for n in ("gate", "m1", "papaya")}
         script, b, sh = after["gate"]
         self.assertEqual(b.names_view, "master gate")
         self.assertIn("\nKS_STACK_NAMES_VIEW='master gate'\n", script)
-        self.assertTrue(sh.endswith("\nKS_STACK_NAMES_VIEW='master gate'\n"), sh[-200:])
+        self.assertTrue(sh.endswith("\nKS_STACK_NAMES_VIEW='master gate'\nKS_STACK_NAMES_ASK='kiwi %s -'\n" % b.dns_ip), sh[-200:])
         self.assertEqual(names_file(b), [])
         self.assertNotIn(cli.MOVING_FILE % b.prefix, b.files)
         self.assertIn(cli.MOVING_FILE % b.prefix, before["gate"][1].files)
@@ -324,7 +337,8 @@ class TestZone(Base):
         # what changed is the stack's: its names files, the view, and the moving names' folder that is no longer there
         changed = set(script.splitlines()) ^ set(before["gate"][0].splitlines())
         self.assertEqual({re.sub(r"^(KS_FILES\[[a-z]+/|KS_[A-Z_]+=).*", r"\1", x) for x in changed},
-                         {"KS_FILES[stack/", "KS_FILES[quadlet/", "KS_STACK_NAMES_VIEW=", "KS_STACK_FILES=", "KS_STACK_DIRS=", "KS_STACK_LIVE="})
+                         {"KS_FILES[stack/", "KS_FILES[quadlet/", "KS_STACK_NAMES_VIEW=", "KS_STACK_FILES=", "KS_STACK_DIRS=", "KS_STACK_LIVE=",
+                          "KS_STACK_NAMES_ASK=", "KS_STACK_HOSTS="})
         # the site's gateway: the LAN addresses of its site, the first master's range; its own other records stay
         script, b, sh = after["m1"]
         self.assertEqual(b.names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
@@ -398,9 +412,12 @@ class TestZone(Base):
             self.assertEqual(published.call_count, 1)
             c._names_seen("m1", {"names": None})        # installed anew: the records until it holds one again
             self.assertEqual(published.call_count, 2)
-            for said in (None, "ab" * 32, None):        # it answers for no names
+            for said in (None, "ab" * 32, None):        # a machine with a stack moves too (PR 6)
                 c._names_seen("papaya", {"names": said})
-            self.assertEqual(published.call_count, 2)
+            self.assertEqual(published.call_count, 4)
+            for said in (None, "ab" * 32, None):        # one that takes no zone
+                c._names_seen("nobody", {"names": said})
+            self.assertEqual(published.call_count, 4)
 
     def test_an_apply_puts_the_zone_where_the_agent_keeps_it(self):
         """zone.PUT, as an apply sends it before the role script: kept as the agent keeps it (zone_take), the one before

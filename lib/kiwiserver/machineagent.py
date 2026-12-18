@@ -278,8 +278,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         return 0
     done < "$1"
 }
-# ---- the network's names (docs/design/names.md, zone.py): the control node's answer to a master or a
-# site's gateway names the zone, the line "names SUM AT SIGNATURE". Fetched as the pieces are, checked against SUM and
+# ---- the network's names (docs/design/names.md, zone.py): the control node's answer to a machine with a
+# stack names the zone, the line "names SUM AT SIGNATURE". Fetched as the pieces are, checked against SUM and
 # kept beside the one before ($eng/names: zone.tsv, zone.prev.tsv; root's, no secret in it). Taken before the pieces
 # apply: a Pi-hole that answers from it has it at once (zone_view)
 zone_take() {

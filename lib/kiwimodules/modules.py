@@ -499,7 +499,7 @@ class StackSpec:
                  variables=None, module_config=None, files=None, dns_records=None, lan_addresses=None, mesh_only=None,
                  service_user="user", master_ip="", mesh_subnet="10.8.0.0/16", domain="", runtime="podman",
                  ca_cert=None, auto_update="registry", wg_mtu=None, bridge_mtu=None, without=(), at_home=False,
-                 ready=(), moving=(), leased=()):
+                 ready=(), moving=(), leased=(), name_servers=()):
         if node_type not in ("master", "node"):
             raise KiwiError("node_type must be master or node")
         self.node_type = node_type
@@ -554,6 +554,10 @@ class StackSpec:
         # the fleet CA (PEM) for containers that call back into the fleet over TLS
         self.ca_cert = ca_cert.decode() if isinstance(ca_cert, bytes) else (ca_cert or "")
         self.auto_update = auto_update or "registry"
+        # the DNS servers this machine asks for the network's names besides its own Pi-hole: its site's gateway, the
+        # masters it reaches (kiwi-server's docs/design/names.md, set once its agent holds the network's zone). Its
+        # containers ask them too, instead of the names a copy of /etc/hosts gave them. Empty: as before
+        self.name_servers = [str(x) for x in (name_servers or ()) if str(x).strip()]
 
 
 class Bundle:
@@ -971,6 +975,10 @@ class Renderer:
         # address there leads nowhere (sorbet's own names went to 172.64.0.5, found by check)
         own = [(n, base["proxy_netns_ip"]) for ip, n in spec.dns_records if spec.vpn_ip and ip == spec.vpn_ip]
         dns_ip = base.get("dns_container_ip") or ""
+        # a machine that asks for the network's names (StackSpec.name_servers): its containers ask the same servers,
+        # its own Pi-hole first, a public resolver last; podman's resolver asks them in this order
+        asked = list(dict.fromkeys([x for x in [dns_ip] + list(getattr(spec, "name_servers", ()) or ()) if x]))
+        servers = asked + ["1.1.1.1"] if getattr(spec, "name_servers", ()) else [dns_ip, "1.1.1.1"] if dns_ip else []
         for svc, body in services.items():
             body = body or {}
             if body.get("network_mode") or "networks" not in body:
@@ -980,9 +988,9 @@ class Renderer:
             # client (found on the first gateway node); Pi-hole serves the fleet's records
             if own and base["proxy_netns_ip"] and "extra_hosts" not in body and svc != "%s-pihole" % base["container_prefix"]:
                 body["extra_hosts"] = ["%s:%s" % (n, ip) for n, ip in own]
-            if dns_ip and "dns" not in body and svc not in ("%s-pihole" % base["container_prefix"],
-                                                             "%s-vpn-client" % base["container_prefix"]):
-                body["dns"] = [dns_ip, "1.1.1.1"]      # one that answers every name (Quad9 left some out)
+            if servers and "dns" not in body and svc not in ("%s-pihole" % base["container_prefix"],
+                                                              "%s-vpn-client" % base["container_prefix"]):
+                body["dns"] = list(servers)      # one that answers every name last (Quad9 left some out)
 
     @staticmethod
     def check_ports(services):

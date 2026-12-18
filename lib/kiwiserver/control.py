@@ -5268,14 +5268,17 @@ class Control:
     hosts_file = "/etc/hosts" if os.environ.get("KIWI_CONTROL_HOST") and os.environ.get("KIWI_PROXY") else None
 
     def _know_names(self):
-        """This container learns the names of machines added since it started (zone.for_hosts)."""
+        """This container learns the names of machines added since it started (zone.for_hosts). Not once its machine
+        asks the network's DNS servers for them (zone.asks: its agent holds the zone): it asks them too, and the names
+        it learnt here go, or they would keep it on one master's range (backlog 4, 18 Dec 2026)."""
         from . import pieces, zone
         data = pieces.read_zone(self.pieces_dir) if self.hosts_file else None
         if not data:
             return
         try:
             was = util.read_text(self.hosts_file)
-            text = zone.for_hosts(data.decode(), was, util.proxies())
+            asks = zone.holds(os.environ.get("KIWI_CONTROL_HOST") or "", self.reports_dir)
+            text = zone.without_copy(was) if asks else zone.for_hosts(data.decode(), was, util.proxies())
             if text != was:
                 with open(self.hosts_file, "w") as fh:       # in place: the file is mounted into the container
                     fh.write(text)
@@ -5338,9 +5341,9 @@ class Control:
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
 
     def names_line(self, name):
-        """The line that tells a machine that answers for names (a master, a site's gateway) which zone to take,
-        `names SUM AT SIGNATURE`, signed with its key as the want line is (zone.py, docs/design/names.md). None
-        for every other machine and while there is no zone. Its agent takes it (machineagent.SCRIPT's zone_take); an
+        """The line that tells a machine with a stack which zone to take (zone.fetches), `names SUM AT SIGNATURE`,
+        signed with its key as the want line is (zone.py, docs/design/names.md). None for every other machine and while
+        there is no zone. Its agent takes it (machineagent.SCRIPT's zone_take); an
         older one skips a line it does not know."""
         from . import pieces
         zone = pieces.read_names(self.pieces_dir)
@@ -5493,10 +5496,10 @@ class Control:
         why = pieces.check_request(key, name, when, sign, kind, self.clock())
         if why:
             return None, why
-        if kind == pieces.NAMES:            # the network's zone: to the machines that answer for names only
+        if kind == pieces.NAMES:            # the network's zone: to the machines with a stack only
             zone = pieces.read_names(self.pieces_dir)
             if not zone or name not in zone["takers"]:
-                return None, "this machine answers for no names"
+                return None, "this machine takes no names"
             blob = pieces.read_zone(self.pieces_dir)
             if blob is None:
                 return None, "no zone yet"
@@ -6309,9 +6312,9 @@ class Control:
         self.publish()
 
     def _names_seen(self, name, engine):
-        """A machine that answers for names says it holds a zone now, or no longer (its first one taken; one installed anew):
-        its pieces are made again, its Pi-hole answering from the zone or from the records in them (zone.view; backlog 4,
-        18 Dec 2026). Not at its first report since this node started: the pieces made then read the reports as they are."""
+        """A machine says it holds a zone now, or no longer (its first one taken; one installed anew): its pieces are made
+        again, moved or as before (zone.view, zone.asks; backlog 4, 18 Dec 2026). Not at its first report since this node
+        started: the pieces made then read the reports as they are."""
         from . import pieces
         held = bool((engine or {}).get("names"))
         was = self._names_held.get(name)

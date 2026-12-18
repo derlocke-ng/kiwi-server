@@ -2733,6 +2733,36 @@ def account_erase_place():
          "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
 
 
+SCIM_INFO = ("SCIM 2.0 for Entra ID and Okta via their on-premises provisioning agent: accounts created, changed, "
+             "disabled, deleted; group members.")
+
+
+def scim_place(v, shown=None):
+    """SCIM token… (Accounts ⋮), a place of its own: the tenant URL to copy, the token there (when it was made, by whom)
+    with New token (it replaces it) and Withdraw…, a new token shown once. `v`: {url, made: {made, by} or None, error}."""
+    url, made, ok = v.get("url") or "", v.get("made"), ["emblem-ok-symbolic", "ok", ""]
+    parts = []
+    if shown and shown.get("value"):
+        parts.append(group("", [row(shown["title"], shown.get("text") or "", icon=ok, lines=0),
+                                row(shown["value"], shown.get("note") or "", copy=True, lines=0,
+                                    buttons=[button("Copy", "copy:" + shown["value"], icon="edit-copy-symbolic")])],
+                           where="page", once=True))
+    if v.get("error"):
+        parts.append(group("", [row(v["error"], icon=["dialog-warning-symbolic", "bad", ""], lines=0)]))
+    rows = [row("Tenant URL", url, copy=True, lines=0, gap=bool(made),
+                buttons=[button("Copy", "copy:" + url, icon="edit-copy-symbolic")] if url else [])]
+    if made:
+        rows.append(row("Token", "Made %s by %s" % (time.strftime("%d %b %Y", time.localtime(made.get("made") or 0)), made.get("by") or "?"),
+                        buttons=[button("New token", "scim-make", "", ["Replace the SCIM token?", "The current token stops working.",
+                                                                       "Replace"])],
+                        menu=[{"label": "Withdraw…", "line": "Provisioning stops", "do": "scim-drop", "apart": True,
+                               "ask": ["Withdraw the SCIM token?", "Provisioning stops until a new token is set.", "Withdraw"]}]))
+    else:
+        rows.append(row("Token", "None yet", gap=True, buttons=[button("Make token", "scim-make", "suggested")]))
+    parts.append(group("Provisioning", rows, info=SCIM_INFO, link="docs/accounts.md#from-entra-id-or-okta-scim"))
+    return once_of({"key": "scim", "title": "SCIM token", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": parts}, shown)
+
+
 def once_of(place, shown):
     """A place that shows a code once (an invite code, a reset link): `shown_once` for a controller, which shows it in
     its own dialog and keeps it nowhere (the page draws the part marked `once`)."""
@@ -2822,6 +2852,7 @@ def accounts(v, now=None):
                                   info="OpenID Connect: the service logs people in with these accounts; a person's first login "
                                        "makes their user there.")]})
     menu = [{"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
+            {"label": "SCIM token…", "line": "Entra ID or Okta provisioning", "do": "accounts:scim"},
             {"label": "Erase deleted user…", "line": "Leftover app data by account name",
              "do": "accounts:erase"}]
     if site:

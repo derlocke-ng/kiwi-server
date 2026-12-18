@@ -43,6 +43,35 @@ Get-ADUser -Filter 'Enabled -eq $true' -Properties DisplayName |
 ```
 
 There is no live sync from Active Directory: Kanidm's LDAP sync needs RFC 4533 content sync (OpenLDAP, 389 Directory Server), which AD does not offer.
+If your directory reaches Microsoft Entra ID, use SCIM instead, as the next section describes.
+
+### From Entra ID or Okta (SCIM)
+
+SCIM 2.0 is the standard protocol with which an identity provider keeps the accounts of other systems up to date. With it,
+Microsoft Entra ID, Okta or an HR tool creates, changes, disables and deletes the accounts and sets the members of groups.
+The control node answers SCIM only inside your network. Entra ID and Okta reach it through their on-premises provisioning
+agent (the Microsoft Entra provisioning agent, the Okta On-Prem Provisioning agent), which you install on a computer in your
+network. The control node gets no public address for this.
+
+1. On the control page, open **Accounts**, then **⋮** → **SCIM token…**, and press **Make token**. The token is shown once:
+   copy it. Kiwi Server has the same entry.
+2. In Entra ID or Okta, set up provisioning to an on-premises SCIM app through the agent. As tenant URL, enter
+   `https://control.<machine>.<domain>/scim/v2` (the page shows it). As secret token, enter the token from step 1.
+3. The agent's computer needs a way to the control page. Either it is on the VPN in a group with the admin pages, or its
+   LAN is set in the control app's settings, under **Controllers from the LAN** or **Allowed network**. It must also trust
+   your network's CA, because the control page's certificate comes from it.
+
+| | |
+|---|---|
+| **Account names** | `userName` becomes the account's name and its id. It must be 2-32 lowercase letters, digits, `-` and `_`, starting with a letter; capital letters are made lowercase. Any other value, for example a UPN such as `anna.berg@corp.example`, is refused with an error that names the attribute mapping. Send a valid name there: in Entra ID `mailNickname` or an expression such as `Replace(ToLower([mailNickname]), ".", , , "-", , )`, in Okta the application username format. Keep `userName` as the matching attribute. |
+| **What is kept** | `userName`, `displayName` (or `name` when no display name is sent), one email address (the primary one, else the work one) and `active`. Other attributes are accepted and not kept. Remove them from the attribute mapping, so that the tool does not send them again and again. |
+| **Disabling** | `active` set to false sets the account's expiry into the past. The person can then no longer log in anywhere. `active` set to true removes the expiry again. |
+| **Groups** | A group's `displayName` is its name, with the same rule as account names. Name a group `admins`, `computers` or `tech` to give its members those rights. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are not visible through SCIM. The groups `admins`, `computers`, `tech` and `jabber` cannot be deleted; only their members change. |
+| **Not offered** | Renaming an account or a group, passwords, and bulk requests. A new person sets their first password with a **Reset link** from the Accounts page. |
+| **The token** | There is one SCIM token at a time. **New token** replaces it, and **Withdraw…** ends it. Every change made through SCIM is in the audit log under the name `scim`. |
+
+The API follows Microsoft's and Okta's published SCIM request examples, including Entra ID's older forms (`"op": "Replace"`,
+`"value": "False"`). It has been tested against those examples, not yet against a real Entra ID or Okta tenant.
 
 ## Help someone who cannot log in
 

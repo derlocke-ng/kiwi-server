@@ -3590,6 +3590,7 @@ class AccountsDialog(Area):
             "account-delete": lambda name: self.act(["delete", name], "%s deleted" % name),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
             "account-group": self.right, "sso": self.single_sign_on, "accounts": self.sub,
+            "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
@@ -3611,6 +3612,8 @@ class AccountsDialog(Area):
 
     def sub(self, rest, *_):
         """One of Accounts' pages of its own (uimod.account_new_place, invite_place, account_erase_place), pushed."""
+        if rest == "scim":                  # (the control node's: asked first)
+            return self.scim()
         make = {"new": uimod.account_new_place, "invite": uimod.invite_place, "invite-xmpp": lambda: uimod.invite_place(True),
                 "erase": uimod.account_erase_place, "import": uimod.account_import_place}.get(rest)
         if make is None:
@@ -3621,6 +3624,38 @@ class AccountsDialog(Area):
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(Adw.HeaderBar())
         self.nav.push(Adw.NavigationPage(child=tb, title=place["title"]))
+
+    def scim(self, then=None):
+        """SCIM token… (Accounts ⋮): the control node's tenant URL and SCIM token (`kiwi-server control scim`), its place
+        pushed; `then` new or withdraw first. A new token in a dialog, this once; it is kept nowhere here."""
+        path = self.win.doc.path
+
+        def work():
+            rc, out, err = run_cli(self.win.cli, ["control", "scim", path] + ([then] if then else []) + ["--porcelain"], timeout=120)
+            try:
+                got = json.loads(out.strip().splitlines()[-1]) if rc == 0 else None
+            except (ValueError, IndexError):
+                got = None
+            said = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
+            GLib.idle_add(lambda: self.scim_shown(got, said) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def scim_shown(self, got, said):
+        if not isinstance(got, dict):
+            self.win.toast(said)
+            return
+        if got.get("token"):
+            TextDialog("SCIM token", "%s\n\nShown once. In Entra ID or Okta: Secret Token, with the tenant URL %s. The one "
+                                     "before no longer works." % (got["token"], got.get("url") or ""), mono=False).present(self.win)
+        place = uimod.scim_place({"url": got.get("url") or "", "made": got.get("made")})
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        if getattr(self, "scim_page", None) is not None and self.nav.get_visible_page() is self.scim_page:
+            self.nav.pop()                  # (after New token or Withdraw: the place anew, not a second one on top)
+        self.scim_page = Adw.NavigationPage(child=tb, title=place["title"])
+        self.nav.push(self.scim_page)
 
     # the ways of Accounts' buttons (kiwiserver.ui.accounts), as `kiwi-server accounts` takes them
     def answer(self, op, rest):

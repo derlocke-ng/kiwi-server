@@ -1055,6 +1055,7 @@ class Renderer:
             # new pieces for it, and with two masters it is answered in the range of one that answers
             keep = zonemod.kept(self, host, records, spec.vpn_ip)
             b.hosts = [(a, n) for a, n in b.hosts if n in keep]
+            b.hosts += control_on_others(self.fleet, b.hosts, masters)
         b.names_ask = ask           # (KS_STACK_NAMES_ASK: roles.stack_manifest, render_script)
         return b
 
@@ -6561,6 +6562,31 @@ def mesh_places(fleet, host, masters, mesh_ip=""):
         m = by.get(x["name"])
         addr = _conf_address(fleet, conf_stem(fleet, m, host.hostname)) if m is not None else ""
         out.append({"master": x["name"], "address": addr or (mesh_ip if i == 0 else "")})
+    return out
+
+
+def control_on_others(fleet, hosts, asked):
+    """The control node's kept names (zone.kept) at its address on each other master in use this machine asks too: with
+    the first master gone its first address does not answer, and the hosts file is read before DNS (kiwi2, 18 Dec 2026:
+    the control page by name did not answer while crumble-b carried the network; backlog 208). glibc gives every line
+    of a name (multi on), and a client tries the next address when one does not answer. [(address, name)]."""
+    from . import machineagent
+    c = machineagent.control_host(fleet)
+    seen = masters_seen(fleet)
+    if c is None or len(seen) < 2:
+        return []
+    first = _conf_address(fleet, c.hostname)
+    if not first:
+        return []
+    by = {m.name: m for m in fleet.masters()}
+    out = []
+    for x in seen[1:]:
+        m = by.get(x["name"])
+        if m is None or x["address"] not in (asked or []):
+            continue
+        addr = _conf_address(fleet, conf_stem(fleet, m, c.hostname))
+        if addr and addr != first:
+            out += [(addr, n) for a, n in hosts if a == first and (addr, n) not in hosts]
     return out
 
 

@@ -148,6 +148,22 @@ class TestMachinesAsk(Base):
             self.assertEqual(self.dns(b)["kn-nginx"], ["192.168.1.6", "10.8.0.1", "10.9.0.1", "1.1.1.1"])
             self.assertEqual(self.rendered(f, "gate-b")[1].names_ask, "kiwi %s -" % self.rendered(f, "gate-b")[1].dns_ip)
 
+    def test_with_two_masters_the_control_nodes_names_answer_on_either(self):
+        """Backlog 208 (kiwi2, 18 Dec 2026): with the first master gone the control page by name did not answer, its
+        kept line named its first-master address only. Now a machine that asks both masters keeps it at both."""
+        for stem, addr in (("lychee.kiwi", "10.8.0.61"), ("lychee.kiwi@gate-b", "10.9.0.61"),
+                           ("ctl.kiwi", "10.8.0.5"), ("ctl.kiwi@gate-b", "10.9.0.5")):
+            write(os.path.join(self.tmp, "secrets", stem + ".conf"),
+                  "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\nAllowedIPs = 0.0.0.0/0\n"
+                  "Endpoint = vpn.example.org:51820\n" % (addr, addr))
+        f = self.network(two=True, lychee={"node": {"modules": ["mesh", "reverse-proxy"]}})
+        with self.holding("lychee", "gate", "gate-b"):
+            _s, b, _sh = self.rendered(f, "lychee")
+        ctl = sorted(a for a, n in b.hosts if n == "ctl.kiwi")
+        self.assertEqual(ctl, ["10.8.0.5", "10.9.0.5"], b.hosts)
+        self.assertEqual(sorted(a for a, n in b.hosts if n == "control.ctl.kiwi"), ["10.8.0.5", "10.9.0.5"])
+        self.assertEqual(cli.control_on_others(f, [("192.168.1.5", "ctl.kiwi")], ["10.8.0.1", "10.9.0.1"]), [])   # its LAN address: as is
+
     def test_a_machine_off_the_vpn_asks_its_gateway_only(self):
         off = {"vpn": False, "modules": ["reverse-proxy", "vault"]}
         f = self.network(lychee={"network": {"address": "192.168.1.61/24"}, "node": off})

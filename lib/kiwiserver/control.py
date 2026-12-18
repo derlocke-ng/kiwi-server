@@ -6605,6 +6605,39 @@ class Control:
         self.audit(user, "%s: traffic through the VPN: %s" % (name, "split tunnel" if split else "full tunnel"))
         return self.device_config(name)
 
+    def set_device_group(self, name, group, user="admin"):
+        """A device or a desktop with a place on the VPN into another VPN group (Access rules decide what each group
+        reaches; the owner, 18 Dec 2026): every master in use gives it an address in the group's range and keeps its key
+        (`enroll --existing --group`), split or full tunnel as it was. The config it has stops working: a phone needs
+        the new one, a desktop takes it with its next profile. Returns its config; KiwiError says why not."""
+        from . import access as accessmod
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if name not in self.devices():
+            raise util.NamedError("no-such-device", "there is no device called %s" % name)
+        groups = sorted(g for g in (self.fleet_info() or {}).get("groups") or {} if g != accessmod.JOIN_GROUP)
+        if group not in groups:
+            raise KiwiError("there is no VPN group called %s (there are: %s)" % (group or '""', ", ".join(groups) or "none"))
+        if name.endswith("-join"):          # a phone's one-time place reaches this page only, until it ends
+            raise KiwiError("%s is a phone's one-time VPN key: it stays in its group until it ends" % name)
+        if name in dict(self.controllers()):    # a controller's own phone: never into a group that cuts it off (as Add)
+            from . import addone
+            why = addone.manage_refused(self.group_choices(), group)
+            if why:
+                raise util.NamedError("group-no-admin", why)
+        row = next((d for d in self.device_rows() if d["name"] == name), {})
+        if row.get("group") == group:
+            return self.device_config(name)
+        argv = list(self.kiwi) + ["enroll", self.fleet_path, name, "--existing", "--group", group] + (["--split"] if row.get("split") else [])
+        with self.lock:
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
+            if not self._pushed():
+                self.save_fleet()
+        if r.returncode != 0:
+            raise util.failed(r.stderr or r.stdout, "the master did not move it to the VPN group %s" % group)
+        self.audit(user, "%s: VPN group %s" % (name, group))
+        return self.device_config(name)
+
     def remove_device(self, name, user="admin"):
         """A device off the VPN (a lost phone): the master forgets its key."""
         if self.locked():

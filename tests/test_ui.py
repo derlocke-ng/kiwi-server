@@ -241,11 +241,23 @@ def made_up_rotation(under_way=False):
                            "finishes_words": "2026-12-10 03:30", "devices": []}]}
 
 
+def made_up_choices():
+    """The VPN groups a device may be moved to, as both sides read them (addone.groups over `access --porcelain`)."""
+    from kiwiserver import addone
+    listed, _status = madeup.answers()
+    rows, _onion = made_up_access()
+    return addone.groups(rows.get("who") or [], sorted(listed["groups"]), listed.get("default_group") or "")
+
+
 def places():
     yield ui.help_place("2.999.0", {"ring": "lime-tang", "server": "lime"}), ("app", "page")
     for tab in ("overview", "settings", "history"):
         yield ui.desktop_place(made_up_desktop(), tab), ("app", "page")
         yield ui.desktop_place(made_up_desktop("office-pc"), tab), ("app", "page")
+    # a desktop with its place on the VPN in a group, and a device's VPN group page
+    yield ui.desktop_place(made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True},
+                                           groups=made_up_choices()), "settings"), ("app", "page")
+    yield ui.vpn_group_place("annas-phone", {"address": "10.9.3.2", "group": "family", "split": False}, made_up_choices()), ("app", "page")
     yield ui.audit_log(made_up_log(), "all", ["quince did not answer"], "quince"), ("app", "page")
     yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
     yield ui.linked_networks(made_up_partners()), ("app", "page")
@@ -621,7 +633,11 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
         self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
         self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
-        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "Remove…"])
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "VPN group…", "Remove…"])
+        self.assertEqual(next(e["do"] for e in rows["laptop"]["menu"] if e["label"] == "VPN group…"), "device-group:laptop")
+        bare = ui.devices(dict(net, info=dict(net["info"], groups={})))           # (a network without VPN groups: none to move to)
+        self.assertNotIn("VPN group…", [e["label"] for t in bare["parts"] if t["kind"] == "table" for g in t["groups"]
+                                        for r in g["rows"] for e in r["menu"]])
         self.assertEqual([c["label"] for c in devs["counts"]], ["3 devices", "2 family", "1 guests"])     # a count per group
         self.assertIsNone(devs["filter"])                       # (three devices: no filter)
         self.assertEqual([b["label"] for b in devs["buttons"]], ["Add device…"])
@@ -934,6 +950,41 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
         fresh = dict(m, new=True, sites={}, logins=[], facts={})
         self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services")
+
+    def test_a_vpn_group_is_changed_with_a_step_of_its_own(self):
+        """The owner, 18 Dec 2026: a device's and a desktop's VPN group changed, as their traffic is. A device's on a page of
+        its own (its ⋮: VPN group…), a desktop's above its Settings: the groups to choose, and Move, asked first; never the
+        phones' one-time group. The page sends the group chosen by its name, Kiwi Server hands it to the same `do`."""
+        choices = made_up_choices() + [{"name": "kiwi-join", "says": "", "admin": False, "default": False}]
+        phone = {"address": "10.9.3.2", "group": "family", "split": False}
+        place = ui.vpn_group_place("annas-phone", phone, choices)
+        self.assertEqual((place["title"], place["sub"], place["back"]["to"]), ("annas-phone", "VPN group", "/devices"))
+        self.assertEqual(place["parts"][0]["rows"][0]["sub"], "10.9.3.2 · family")
+        form = place["parts"][1]
+        self.assertEqual((form["kind"], form["do"], form["submit"]["label"], form["submit"]["ask"][2]),
+                         ("form", "vpn-group:annas-phone", "Move", "Move"))
+        field = form["fields"][0]
+        self.assertEqual((field["name"], field["kind"], field["value"]), ("group", "choice", "family"))
+        self.assertEqual([v for v, _l in field["options"]], ["admins", "family", "guests", "staff"])     # (no kiwi-join)
+        self.assertIn("stops working", form["submit"]["ask"][1])
+        # drawn by the page: a select with its group chosen, the question on the form, the group sent by its name
+        page = str(uihtml.draw(place["parts"], SheetCtx()))
+        self.assertIn('<option value="family" selected>', page)
+        self.assertIn("data-ask=", page.split("<form", 1)[1].split(">", 1)[0])
+        self.assertEqual(sent_by(page.split("<form", 1)[1])["group"], ["family"])
+        # in no group yet: "none" first; no group to choose: nothing to move to
+        self.assertEqual(ui.vpn_group_form("tablet", {"address": "10.9.0.7", "group": ""}, choices)["fields"][0]["options"][0], ("", "none"))
+        self.assertIsNone(ui.vpn_group_form("tablet", phone, []))
+        self.assertEqual(ui.vpn_group_place("tablet", phone, [])["parts"][1]["kind"], "status")
+        # a desktop: above its Settings, its machine agent takes the new address with its next profile
+        v = made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True}, groups=choices)
+        parts = ui.desktop_place(v, "settings")["parts"]
+        self.assertEqual([p["kind"] for p in parts], ["slot", "form", "sheet"])
+        self.assertEqual(parts[1]["do"], "vpn-group:annas-laptop")
+        self.assertIn("machine agent", parts[1]["submit"]["ask"][1])
+        self.assertEqual(parts[2]["parts"][0]["rows"][1]["sub"], "10.9.3.9 · family")
+        self.assertEqual([p["kind"] for p in ui.desktop_place(made_up_desktop(), "settings")["parts"]], ["slot", "sheet"])
+        self.assertEqual([p["kind"] for p in ui.desktop_place(dict(v, on_vpn=False), "settings")["parts"]], ["slot", "sheet"])
 
     def test_a_desktop_as_kiwi_server(self):
         """A desktop's page from one definition (the page's /desktops/NAME and Kiwi Server's): its hero, its ⋮ with

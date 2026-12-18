@@ -6995,6 +6995,18 @@ class DeviceDialog(Area):
         dlg.connect("response", resp)
         dlg.present(self)
 
+    def moved(self, rc, text, name, group):
+        """Its VPN group changed (Window.vpn_group): its new QR code and config, as after a change of its traffic."""
+        if rc != 0:
+            self.win.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
+            return False
+        own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
+        self.win.toast("%s is in the VPN group %s now%s" % (name, group, "" if own else ": scan its new QR code on the device"))
+        self.win.sync(after_save=True)
+        self.done(0, "", name)
+        self.fill()
+        return False
+
     def changed(self, rc, text, name):
         if rc != 0:
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
@@ -7006,6 +7018,20 @@ class DeviceDialog(Area):
             self.done(0, "", name)
         self.fill()
         return False
+
+    def group_page(self, name):
+        """Its VPN group, a page of its own (kiwiserver.ui.vpn_group_place, as the control page's /devices/NAME/group): its
+        address and group now, the groups, Move (Window.vpn_group)."""
+        folder = os.path.join(self.win.doc.dir, "secrets", "devices") if self.win.doc.path else ""
+        row = next(iter(machtable.device_rows(folder, [name], self.win.fleet_info or {})), None) \
+            if folder and os.path.isfile(os.path.join(folder, name + ".conf")) else None
+        if row is None:
+            return self.win.toast("%s has no place on the VPN here" % name)
+        place = uimod.vpn_group_place(name, row, self.win.vpn_choices())
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"]))
+        self.nav.pop_to_tag("devices")
+        self.nav.push(Adw.NavigationPage(title="%s · %s" % (place["title"], place["sub"]), child=col.widget, tag="vpn-group"))
 
     def ask_remove(self, name):
         dlg = Adw.AlertDialog(heading="Remove %s?" % name,
@@ -9860,6 +9886,9 @@ class Window(Adw.ApplicationWindow):
              "install": machtable.install_of(block, str((self.doc.data.get("defaults") or {}).get("timezone") or "")),
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
+        if v["on_vpn"] and not self.locked():       # its VPN group, and the ones it may be moved to (vpn_group_form)
+            v.update(vpn=next(iter(machtable.device_rows(os.path.dirname(conf), [name], self.fleet_info or {})), None),
+                     groups=self.vpn_choices())
         place = uimod.desktop_place(v)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=4, margin_end=4)
         top = Gtk.Box(spacing=8)
@@ -9882,9 +9911,11 @@ class Window(Adw.ApplicationWindow):
                 box.append(w)
             return box
         stack.add_titled_with_icon(column(place["parts"]), "overview", "Overview", "computer-symbolic")
-        sheet = next(p for p in uimod.desktop_place(v, "settings")["parts"] if p["kind"] == "sheet")
+        settings = uimod.desktop_place(v, "settings")["parts"]
+        sheet = next(p for p in settings if p["kind"] == "sheet")
         self.desk_fields = {}
-        sbox = column(sheet["parts"], self.desk_fields)
+        # (its VPN group above the form: a step of its own, its Move not the form's Save)
+        sbox = column([p for p in settings if p["kind"] == "form"] + sheet["parts"], self.desk_fields)
         foot = Gtk.Box(spacing=12)
         for b in sheet["buttons"]:
             w = self.ui_button(b)
@@ -9948,6 +9979,60 @@ class Window(Adw.ApplicationWindow):
         if self.save():
             self.toast("Saved. Apply profile brings it to %s." % name)
         GLib.idle_add(lambda: (self.render_desktop(name), False)[1])
+
+    def vpn_choices(self):
+        """The VPN groups a device or a desktop may be moved to (addone.groups, the phones' one-time group left out): Devices'
+        list with what each reaches once its Access rules came, else the names alone."""
+        info = self.fleet_info or {}
+        names = sorted(g for g in info.get("groups") or {} if g != accessmod.JOIN_GROUP)
+        holder = self.area_bins.get("devices")
+        area = holder.get_child() if holder is not None else None
+        known = [c for c in getattr(area, "choices", None) or [] if c["name"] != accessmod.JOIN_GROUP]
+        return known if [c["name"] for c in known] == names else addone.groups([], names, info.get("default_group") or "")
+
+    def vpn_group(self, name, typed):
+        """Its VPN group, changed (kiwiserver.ui.vpn_group_form's Move, asked first; the control page's does the same through
+        control.set_device_group): every master gives it an address in the group's range and keeps its key, split or full
+        tunnel as it was (`enroll --existing --group`, as Devices' change of its traffic runs `enroll --existing`). A device
+        shows its new QR code; a desktop takes it with its next profile."""
+        group = str((typed or {}).get("group") or "").strip()
+        if not self.doc.path:
+            return
+        folder = os.path.join(self.doc.dir, "secrets", "devices")
+        row = next(iter(machtable.device_rows(folder, [name], self.fleet_info or {})), {}) \
+            if os.path.isfile(os.path.join(folder, name + ".conf")) else {}
+        if not row:
+            return self.toast("%s has no place on the VPN here" % name)
+        if not group:
+            return self.toast("Pick a VPN group")
+        if group == row.get("group"):
+            return self.toast("%s is in the VPN group %s already" % (name, group))
+        desk, path, cli = name in self.clients_of(), self.doc.path, self.cli
+        self.toast("Moving %s to the VPN group %s…" % (name, group))
+
+        def work():
+            rc, out, err = run_cli(cli, ["enroll", path, name, "--existing", "--group", group] + (["--split"] if row.get("split") else []),
+                                   timeout=300)
+            GLib.idle_add(done, rc, err or out)
+
+        def done(rc, text):
+            if not desk:
+                self.area_do("devices", lambda a: a.moved(rc, text, name, group))
+                return False
+            if rc != 0:
+                self.toast((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1], "warn")
+                return False
+            self.toast("%s is in the VPN group %s now. Its next profile brings the new VPN address." % (name, group))
+            self.sync(after_save=True)
+            holder = self.area_bins.get("devices")
+            area = holder.get_child() if holder is not None else None
+            if isinstance(area, DeviceDialog):      # (moved from Devices: its group page is done)
+                area.nav.pop_to_tag("devices")
+                area.fill()
+            if self.desk_now() == name and self.doc.path == path:
+                self.render_desktop(name)
+            return False
+        threading.Thread(target=work, daemon=True).start()
 
     def desk_order(self, names, what):
         """An update or its profile for these desktops, through the control node, one after the other."""
@@ -11088,6 +11173,9 @@ class Window(Adw.ApplicationWindow):
             "device-tunnel": lambda: self.area_do("devices", lambda a: a.ask_change(host, a.everything(
                 os.path.join(self.doc.dir, "secrets", "devices", host + ".conf")))),
             "device-remove": lambda: self.area_do("devices", lambda a: a.ask_remove(host)),
+            # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
+            "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),
+            "vpn-group": lambda typed: self.vpn_group(host, typed),
             "desk-order": lambda: self.desk_order([host], rest.split(":")[0]),
             "desk-code": (lambda: self.desk_join()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.join_command(host))),
@@ -11178,17 +11266,18 @@ class Window(Adw.ApplicationWindow):
         then = self.ui_action(do, label)
         if then is None or not ask or do.split(":")[0] in self.UI_ASKS_ITSELF:
             return then
+        return lambda: self.ui_ask(ask, then)
 
-        def asked():
-            dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
-            dlg.add_response("cancel", "Cancel")
-            dlg.add_response("go", ask[2])
-            dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
-                                        else Adw.ResponseAppearance.SUGGESTED)
-            dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, r: r == "go" and then())
-            dlg.present(self)
-        return asked
+    def ui_ask(self, ask, then):
+        """The model's question ([heading, body, verb]) before `then()`: Cancel, or its verb (red where it removes)."""
+        dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", ask[2])
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE if ask[2] in ("Remove", "Revoke", "Delete", "Skip")
+                                    else Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and then())
+        dlg.present(self)
 
     def ui_button(self, b):
         then = self.ui_then(b["do"], b["label"], b.get("ask"))
@@ -11477,22 +11566,35 @@ class Window(Adw.ApplicationWindow):
         g.ks_fold = fold
 
     def ui_form(self, p):
-        """A form of kiwiserver.ui: a group of entry rows and its button, which hands what was typed to its `do`."""
+        """A form of kiwiserver.ui: a group of entry rows (a choice: a combo row) and its button, which hands what was typed
+        to its `do`, after its question where the button has one (as the page's form)."""
         g = Adw.PreferencesGroup(title=p.get("title") or "")
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
         typed = {}
         for f in p["fields"]:
+            if f.get("kind") == "choice":
+                values = [str(v) for v, _l in f.get("options") or []]
+                r = Adw.ComboRow(use_markup=False, title=f["label"], model=Gtk.StringList.new([str(lb) for _v, lb in f.get("options") or []]))
+                r.set_selected(values.index(str(f.get("value") or "")) if str(f.get("value") or "") in values else 0)
+                typed[f["name"]] = lambda r=r, values=values: values[r.get_selected()] if values else ""
+                r.ks_field = f["name"]
+                g.add(r)
+                continue
             r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
-            typed[f["name"]] = r
+            typed[f["name"]] = r.get_text
             g.add(r)
         then = self.ui_action(p["do"], p.get("title") or "")
         b = p.get("submit") or {"label": "Save", "style": "suggested"}
         go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["suggested-action"] if b.get("style") == "suggested" else []),
                         halign=Gtk.Align.START, margin_top=10, sensitive=then is not None)
-        go.connect("clicked", lambda *_: then and then({k: r.get_text() for k, r in typed.items()}))
+
+        def send():
+            if then is not None:
+                then({k: get() for k, get in typed.items()})
+        go.connect("clicked", lambda *_: self.ui_ask(b["ask"], send) if b.get("ask") else send())
         g.add(go)
         enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
         return g

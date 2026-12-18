@@ -202,7 +202,7 @@ marked *moved here*. Each site's desktops (people's computers with Kiwi Agent, w
 network looks after) are under its machines, as *Desktop* or *Managed desktop*, with their
 state (*Reporting*, *Away* or *Not enrolled*) and their operating system; one that reports
 from a place where no machine stands is under *elsewhere*. Ticked desktops get *Update OS* and
-*Apply profile*. A desktop's name leads to its own page: Overview, Settings (*Managed desktop*),
+*Apply profile*. A desktop's name leads to its own page: Overview, Settings (*VPN group*, *Managed desktop*),
 Audit log (its updates and profiles), and in its ⋮ menu at the top right *Enrolment code…*,
 *Make install media* (the control node makes them, then *Fetch the install media*), *Install
 settings* (its operating system and keyboard layout for the install media) and *Remove…*.
@@ -256,9 +256,13 @@ network goes through the VPN). With more than one group, the counts above the ta
 group on a click. The filter is text in the page's address, as on Machines: `group:staff`,
 some letters of a name, or the start of an address (`10.9.8`). Each row has a ⋮ with *Show QR
 code* (the device's QR code and WireGuard config again), *Change to split tunnel…* or *Change
-to full tunnel…* and *Remove…*. A change of tunnel makes the device's WireGuard config again
+to full tunnel…*, *VPN group…* and *Remove…*. A change of tunnel makes the device's WireGuard config again
 at the masters, and the page shows its new QR code. The device sends as before until it has
-the new config. With two masters, a master that does not answer keeps the device: the page names
+the new config. *VPN group…* opens a page with the network's VPN groups and *Move*: every
+master gives the device an address in the chosen group's subnet and keeps its key, and the page
+shows its new QR code. Its old config stops working at once. A desktop with a place on the VPN
+has the same choice at the top of its Settings; its machine agent takes the new config with its
+next profile. With two masters, a master that does not answer keeps the device: the page names
 it, with *Remove again* beside it. A desktop's row has a ⋮ too: *Update OS*, *Apply profile*,
 *Enrolment code…* and *Remove…*.
 
@@ -644,7 +648,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Home's banner's **Publish the restored network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
-| `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; gives the same as `GET` |
+| `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
 | `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |

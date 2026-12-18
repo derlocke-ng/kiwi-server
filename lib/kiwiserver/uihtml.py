@@ -487,9 +487,11 @@ def form(p, ctx):
                     'onchange="var f=this.files[0],t=this.form.elements[%s];if(f)f.text().then(function(x){t.value=x})"></label>'
                     % (esc(f.get("accept") or ".yaml,.yml,.txt,text/plain"), esc(_js(f["name"])))
                     for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
-    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s">%s%s%s<div class="boxed-list">%s</div>'
+    # (a button whose `ask` says what follows: the page's alert dialog first, as Kiwi Server's)
+    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s"%s>%s%s%s<div class="boxed-list">%s</div>'
             '<div><button class="adw-btn pill%s">%s</button>%s</div></form></section>' % (
-                (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), ctx.tok if method == "post" else "",
+                (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
+                ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
                 head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
 

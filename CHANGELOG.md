@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.403.0 — The AI model kept loaded; the control node's name on both masters
+
+- **Local AI:** the chosen model is kept loaded and comes back after every start; Model and Load on a machine's Services tab, in Kiwi Server and in Kiwi.
+- **Two masters:** the control node's name answers through either master.
+
 ## 2.402.0 — Machines ask for names
 
 - **Names asked (step 3):** machines ask for the network's names (their own DNS, the site's gateway, then the masters) instead of a fixed copy, so with two masters a name answers through whichever master is up.

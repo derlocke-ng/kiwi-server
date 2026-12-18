@@ -13861,12 +13861,10 @@ class Application(Adw.Application):
 
     def show_about(self):
         win = self.get_active_window()
-        cli = getattr(win, "cli", None) or find_cli()
-        version = "?"
-        if cli:
-            rc, out, _err = run_cli(cli, ["version"])
-            if rc == 0 and out.split():
-                version = out.split()[-1]
+        # the version of the kiwi-server this app runs with (its library): asking the CLI held the window up (the
+        # app walk, 18 Dec 2026), and the app and its CLI come as one release
+        import kiwiserver
+        version = getattr(kiwiserver, "VERSION", "") or "?"
         if kit_about is not None and APP_INFO is not None:
             kit_about.show(dataclasses.replace(APP_INFO, version=version), win)
             return

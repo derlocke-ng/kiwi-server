@@ -5062,7 +5062,9 @@ def cmd_apply(args):
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             if not args.no_run:
-                luks.swap(h, tgt)       # before the role script: its secrets must not land on a disk the old key opens
+                st = store.Store.for_fleet(args.fleet)
+                # before the role script: its secrets must not land on a disk the old key opens
+                luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 if h.target == "armbian" and h.cfg["armbian"].get("encrypt"):
                     unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
             script = scripts[h.name]

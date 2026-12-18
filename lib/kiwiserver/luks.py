@@ -205,11 +205,13 @@ def _disks(tgt):
         return []
 
 
-def swap(host, tgt):
+def swap(host, tgt, keep=lambda: None):
     """At first contact, before the role's secrets reach the machine: the
-    one-time key out, a generated one in. The new key is on disk here before
-    the machine changes, and the one-time key stays until it has, so a run
-    that is cut off can be repeated.
+    one-time key out, a generated one in. The new key is in the secret store's
+    file here before the machine changes (`keep` writes it: the open store itself
+    lies in RAM, and a power cut here took the only key of a disk that had it
+    already, until 18 Dec 2026), and the one-time key stays until it has, so a
+    run that is cut off can be repeated.
 
     A one-time key made for a later install waits while the machine runs on its old disk. That
     disk is asked once whether the key opens it (three tries of a key, seconds each by design);
@@ -228,6 +230,7 @@ def swap(host, tgt):
         if disks and _read(seen_path) == "%s %s" % (mark, " ".join(disks)):
             return                  # asked before: these disks are not the ones this key is for
     new = _read(next_path) or _make(next_path, KEY_LENGTH)
+    keep()
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
@@ -247,6 +250,7 @@ def swap(host, tgt):
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
     util.settle(next_path, key_path)
     os.remove(once_file(host))
+    keep()
     util.say("%s: the one-time LUKS password is replaced; the machine asks for the LUKS password in %s at every boot until it has a Clevis binding"
              % (host.name, key_path))
 

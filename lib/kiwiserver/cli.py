@@ -578,8 +578,26 @@ class Renderer:
         if self._scanned:
             return
         self._scanned = True
+        self._plain_confs()
         with reachmod.unwatched():      # what it found is in every fingerprint instead (scan_print)
             self._scan()
+
+    def _plain_confs(self):
+        """Plain WireGuard (docs/design/wireguard-plain.md): each such master's wg0.conf from the network's peers, which
+        its vpn-server ships (server_config), and a master that never ran wg-easy gets its own key here. Before any
+        setting is read: a conf first written while a machine rendered made its first script one without it, and the
+        master counted as changed at once (backlog 181)."""
+        done = set()
+        for host in self.fleet.hosts.values():
+            if not wgplain.plain(host):
+                continue
+            master = self.fleet.hosts.get(wgplain.owner(host)) or host
+            if master.name in done:
+                continue
+            done.add(master.name)
+            if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
+                wgplain.Peers(self.fleet, master).save()
+            wgplain.write_confs(self.fleet, master)
 
     # what is not what the fleet-wide look found (scan_print)
     _NOT_FOUND = frozenset(("fleet", "roles", "out_dir", "tc", "media_dir", "ms", "reads", "_told", "_leases", "_scanned",
@@ -826,13 +844,7 @@ class Renderer:
             return None
         records = self.dns_records()   # the scan re-resolves every host, this one included,
         self.tls_for(host)             # so the certificate files are injected afterwards
-        if wgplain.plain(host):
-            # plain WireGuard (docs/design/wireguard-plain.md): its wg0.conf from the network's peers, which its
-            # vpn-server ships (server_config); a master that never ran wg-easy gets its own key here
-            if not os.path.isfile(wgplain.state_path(self.fleet, wgplain.owner(host))):
-                master = self.fleet.hosts.get(wgplain.owner(host)) or host
-                wgplain.Peers(self.fleet, master).save()
-            wgplain.write_confs(self.fleet, self.fleet.hosts.get(wgplain.owner(host)) or host)
+        # (a plain WireGuard master's wg0.conf: written by the scan, _plain_confs)
         if "onion" in host.modules:
             # its hidden services: their keys and addresses from the seed, and the proxy's site for each
             keys, sites = {}, {}
@@ -2377,7 +2389,7 @@ def _fingerprint(script):
     """What a machine gets, without the version of kiwi-server that made it: a release that
     changes nothing on a machine does not make it one with changes (the owner, 18 Nov 2026: every
     release sent every machine its role again). "v2:" marks this kind."""
-    text = script.decode(errors="replace") if isinstance(script, bytes) else script
+    text = rolesmod.without_peers(script.decode(errors="replace") if isinstance(script, bytes) else script)
     return "v2:" + hashlib.sha256(_VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""),
                                                      text).encode()).hexdigest()
 
@@ -2389,7 +2401,7 @@ def _data_print(script):
     got = rolesmod.data_print_of(script)
     if got:
         return got
-    text = script.decode(errors="replace") if isinstance(script, bytes) else script
+    text = rolesmod.without_peers(script.decode(errors="replace") if isinstance(script, bytes) else script)
     return "d1:" + hashlib.sha256(_VERSION_LINES.sub(lambda m: (m.group(1) or "") + (m.group(2) or "") + (m.group(3) or ""),
                                                      text).encode()).hexdigest()
 

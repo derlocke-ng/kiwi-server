@@ -5168,6 +5168,36 @@ class TestSetup(Base):
         self.assertEqual(self.since(dest, roles), ([], []))
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
+    def test_a_peer_on_a_plain_wireguard_master_is_no_change_to_apply(self):
+        """Backlog 181: a new network's master runs plain WireGuard, and its peers reach it by a push and its pieces.
+        Adding or removing a device changed its wg0.conf, and the master was listed as changed every time. Its own
+        part of the conf (key, address, port) still is a change."""
+        from kiwiserver import wgplain
+        dest = self.made_up()
+        roles = rolesmod.discover()
+        fleet = config.Fleet.load(dest)
+        master = next(h for h in fleet.hosts.values() if h.role == "master")
+        rolesmod.resolve_settings(roles[master.role], master, cli.modset(fleet))
+        self.assertTrue(wgplain.plain(master))                              # the default now
+        self.applied(dest, roles)
+        self.assertEqual(self.since(dest, roles), ([], []))
+        peers = wgplain.Peers(config.Fleet.load(dest), master)
+        cid = peers.create("anna-phone")["id"]
+        conf = util.read_text(wgplain.conf_path(fleet, master.name))
+        self.assertIn("# anna-phone (%s)\n[Peer]" % cid, conf)
+        self.assertEqual(self.since(dest, roles), ([], []))                 # a device: no change to apply
+        self.assertEqual(rolesmod.peerless(conf), rolesmod.peerless(conf.replace("anna-phone", "bob")))
+        self.assertNotIn("[Peer]", rolesmod.peerless(conf))
+        self.assertIn("PrivateKey = ", rolesmod.peerless(conf))
+        wgplain.Peers(config.Fleet.load(dest), master).delete(cid)
+        self.assertEqual(self.since(dest, roles), ([], []))
+        # the master's own part is one
+        state = json.loads(util.read_text(wgplain.state_path(fleet, master.name)))
+        state["server"]["address"] = "10.8.0.254"
+        write(wgplain.state_path(fleet, master.name), json.dumps(state))
+        self.assertEqual(self.since(dest, roles)[0], [master.name])
+
+    @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_what_the_network_says_is_a_change_however_the_script_looks(self):
         """Review of #572: a post script, a data disk and a secret are changes; a setting whose text holds a
         line that looks like one of the script's own marks hides nothing after it (a cut at the first mark
@@ -23169,9 +23199,10 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/hosts/%s?tab=services" % master, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>', body)
-        self.assertIn('<a href="https://wg.%s" target="_blank" rel="noopener">VPN server (wg-easy)</a>' % host.hostname, body)
+        # a new network's master runs plain WireGuard (backlog 181): no wg-easy page, so no login for it
+        self.assertNotIn('VPN server (wg-easy)', body)
         self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">DNS server (Pi-hole)</a>' % host.hostname, body)
-        self.assertEqual(body.count(">Show password</button>"), 2)
+        self.assertEqual(body.count(">Show password</button>"), 1)
         self.assertIn("/logins", body)                                          # where the button asks
         for secret in (wg, pihole):
             self.assertNotIn(secret, body)
@@ -23189,7 +23220,6 @@ class TestFirstRunPage(StoreBase):
         answer = json.loads(said)
         self.assertEqual(answer["host"], master)
         self.assertEqual([(x["label"], x["address"], x["user"], x["password"]) for x in answer["logins"]], [
-            ("VPN server (wg-easy)", "https://wg." + host.hostname, "", wg),
             ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
         # the audit says that they were shown, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
@@ -23223,7 +23253,7 @@ class TestFirstRunPage(StoreBase):
         with mock.patch.object(self.c, "fleet_info", lambda **_k: info):
             body = self.ask("/services", cookie=cookie)[1]             # every service under its machine
         self.assertIn("<h1>Services</h1>", body)
-        self.assertEqual(body.count('href="/hosts/%s?tab=services#logins">login</a>' % master), 2)
+        self.assertEqual(body.count('href="/hosts/%s?tab=services#logins">login</a>' % master), 1)       # (Pi-hole; plain WireGuard has no page)
         self.assertNotIn(wg, body)
         # the keys locked: nothing is handed out
         self.c.lock_store()

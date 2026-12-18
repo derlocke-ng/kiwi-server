@@ -16,6 +16,18 @@ Two things are backed up, and you need both to get everything back:
 Backups are encrypted before they leave a machine. A machine can add to its backups but cannot delete them, so whoever breaks into it cannot
 destroy them.
 
+### Three copies, one far away
+
+The usual rule for data that matters is 3-2-1: three copies, on two kinds of storage, one of them at another place.
+
+| Copy | Where |
+|---|---|
+| 1 | the data itself, on its machine |
+| 2 | the backup server at your site |
+| 3 | the offsite copy (below), or a second backup server at another site |
+
+The network backup file on a USB stick (further below) keeps the network's own settings and keys apart from all three.
+
 ### A copy at another place
 
 Fire, water and burglars take the onsite backup server too. In its settings, enter an *offsite copy*: a Nextcloud or another WebDAV folder, a
@@ -35,6 +47,7 @@ On the control page, open **Backups** and press **Download network backup**. Put
 | one file | open the app first: Nextcloud, Immich and others have a trash and older versions |
 | an app's data | **Backups**, **Restore…** at the machine, then choose the app and the day. What the app has now is replaced |
 | a whole machine | install it again under the same name. It restores its data automatically: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
+| the backup server | install it again under the same name. With an offsite copy, its backups come back from there automatically |
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |
 
 ## Know that it works

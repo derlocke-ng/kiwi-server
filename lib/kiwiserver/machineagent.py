@@ -117,6 +117,9 @@ whole() {       # DIR PREV: does DIR bring another role than the folder PREV tha
     return 0
 }
 apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): what the agent applies waits a minute
+    # an app changes machines right now (cli.hold_agents, at most half an hour): pieces from before it would stop the app
+    # where it just started, or start it again where it just stopped (Nextcloud on kiwi2, 18 Dec 2026)
+    [ -z "$(find "${KIWI_AGENT_RUN:-/run}/kiwi-server/switching" -mmin -30 2>/dev/null)" ] || return 1
     exec 7>"${KIWI_AGENT_RUN:-/run}/kiwi-apply.lock" && flock -n 7
 }
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone

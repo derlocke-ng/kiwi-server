@@ -22,7 +22,7 @@ import time
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
-from . import baseline as baselinemod, front as frontmod, thin, windows as windowsmod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -6498,10 +6498,16 @@ def _in_range(value, frm, to):
     return out[:-2] + tail if tail else out
 
 
+# a master's settings that name places in its VPN subnet, which a second master in use has at the same places in its own:
+# its VPN server's (its address, the range of the devices in no group, the legacy isolated subnet; the groups' too) and
+# its Tor's allow list (backlog 60, 18 Dec 2026: the second master's Tor took the first one's VPN subnet only)
+RANGE_KEYS = {"vpn-server": ("server_ip", "wg_subnet", "wg_default_address", "isolated_subnet"), "tor": ("socks_policy_accept",)}
+
+
 def master_range_settings(fleet, host):
     """A second master in use (docs/design/two-masters.md) has a range of its own, while the network's VPN server
     settings (its address, the clients' range, the groups' ranges) are written for the network's: they are put
-    at the same places in its own range. What its own block says wins."""
+    at the same places in its own range (RANGE_KEYS). What its own block says wins."""
     if host.role != "master" or host.standby_of or len(fleet.masters()) < 2:
         return
     try:
@@ -6510,22 +6516,25 @@ def master_range_settings(fleet, host):
         return
     if frm == to:
         return
-    own = ((host.overrides.get(host.role) or {}).get("vpn-server") or {})
-    # its resolved settings (the module's defaults among them) where it has them, else what is written
-    resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get("vpn-server"), dict)
-    vs = dict(host.module_settings["vpn-server"] if resolved else ((host.role_settings_raw or {}).get("vpn-server") or {}))
-    for key in ("server_ip", "wg_subnet", "wg_default_address"):
-        if key in vs and key not in own:
-            vs[key] = _in_range(vs[key], frm, to)
-    if isinstance(vs.get("groups"), dict) and "groups" not in own:
-        vs["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
-                        for g, v in vs["groups"].items()}
-    if resolved:
-        host.module_settings["vpn-server"] = vs
-    else:
-        raw = host.role_settings_raw or {}
-        raw["vpn-server"] = vs
-        host.role_settings_raw = raw
+    for mod, keys in RANGE_KEYS.items():
+        own = ((host.overrides.get(host.role) or {}).get(mod) or {})
+        # its resolved settings (the module's defaults among them) where it has them, else what is written
+        resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get(mod), dict)
+        s = dict(host.module_settings[mod] if resolved else ((host.role_settings_raw or {}).get(mod) or {}))
+        if not s and mod != "vpn-server":
+            continue
+        for key in keys:
+            if key in s and key not in own:
+                s[key] = _in_range(s[key], frm, to)
+        if mod == "vpn-server" and isinstance(s.get("groups"), dict) and "groups" not in own:
+            s["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
+                           for g, v in s["groups"].items()}
+        if resolved:
+            host.module_settings[mod] = s
+        else:
+            raw = host.role_settings_raw or {}
+            raw[mod] = s
+            host.role_settings_raw = raw
 
 
 def _group_on(fleet, roles, ms, master, name):
@@ -10627,6 +10636,9 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 how old each replica is (old name: standby)
   kiwi-server parts <network> [machine...]      for every app, what happens to it when its machine stops (defaults.parts)
   kiwi-server switchover <network> <app>        switch an app over to its warm standby (--yes: do it) (old name: switch)
+  kiwi-server masters <network> [standby --in-use]
+                                                the masters in use and their standby masters; --in-use: the standby
+                                                master becomes a second master in use, with its own VPN subnet
   kiwi-server renumber <network> --vpn-subnet S --domain D
                                                 what renumbering the whole network would change (a preview only;
                                                 also: move --mesh)
@@ -11087,6 +11099,11 @@ def build_parser():
     s = sub("switchover", cmd_switch, aliases=["switch"]); s.add_argument("fleet", metavar="network"); s.add_argument("part", metavar="app")
     s.add_argument("host", nargs="?", metavar="machine", help="the machine with its warm standby, when it has more than one")
     s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
+    s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")
+    s.add_argument("name", nargs="?", metavar="standby", help="a standby master, with --in-use")
+    s.add_argument("--in-use", action="store_true",
+                   help="the standby master becomes a second master in use: its own VPN subnet, its own VPN server keys")
+    s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its VPN subnet (default: the next free /16)")
     for name in ("move", "renumber"):
         s = sub(name, cmd_move); s.add_argument("fleet", metavar="network")
         if name == "move":

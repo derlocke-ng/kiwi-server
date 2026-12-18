@@ -3655,6 +3655,30 @@ class Control:
         except (ValueError, AttributeError):
             return []
 
+    # ---- two masters in use (docs/design/two-masters.md) ------------------------------------------------------------
+    def master_in_use(self, name, vpn_subnet="", user="admin"):
+        """The standby master `name` made a second master in use (`kiwi-server masters NAME --in-use`, masters.in_use,
+        backlog 60): its own VPN subnet (`vpn_subnet`, else the next free /16), its own VPN server keys at its next apply.
+        What the command says: {name, first, subnet, address, wg_host, places, mesh, warnings, ...}."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which standby master?")
+        argv = ["masters", self.fleet_path, name, "--in-use", "--porcelain"] + (["--vpn-subnet=" + vpn_subnet] if vpn_subnet else [])
+        with self.lock:
+            r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               cwd=self.fleet_dir, env=self._env())
+            if r.returncode:
+                raise util.failed(r.stderr or r.stdout, "not done")
+            self.save_fleet()
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {"name": name}
+        self.audit(user, "a standby master made a second master in use", hosts=[name], subnet=str(out.get("subnet") or ""))
+        self.fleet_info(fresh=True)
+        return out
+
     def _onion(self, *argv):
         r = subprocess.run(list(self.kiwi) + ["onion", self.fleet_path] + list(argv), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())

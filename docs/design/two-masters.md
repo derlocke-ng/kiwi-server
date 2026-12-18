@@ -220,6 +220,28 @@ master's interface, and its LAN's Internet through the second master while the f
 
 Not tried on machines yet.
 
+### A standby master made a second master in use (18 December 2026)
+
+`kiwi-server masters NETWORK NAME --in-use` (`masters.py`, backlog 60; the control node's `POST /api/masters`) turns
+a standby master into the second master in use, in the fleet file:
+
+- Its block moves out of the first master's `standby:` to a machine of its own (role master), with the settings it
+  ran with as a standby master (no ring of its own; no Tor at home), but its own name, its own public endpoint
+  (`vpn-server.wg_host`: its standby address) and its own VPN subnet (`master.mesh_subnet`: the next free /16 after
+  the first master's, or `--vpn-subnet`). A /16 is free when none of the network's ranges, its LANs and VLANs, its
+  LAN groups, the linked networks and the other networks on this computer overlap it.
+- The first master's settings of its VPN subnet move to the same places in the second's: the VPN server's address,
+  the range of the devices in no group, the VPN groups, the legacy isolated subnet and Tor's allow list (Tor's was
+  missing for any second master until now). VPN groups in the first master's own block go to the defaults.
+- Its first apply takes the first master's wg-easy state off it (a state that holds the public key of another master
+  in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
+  those as its copy. A state that is another master's is never kept as its own.
+- Refused: no such machine, not a standby master, two masters in use already, no address of its own.
+- The way back (a second master in use to a standby master) is not built: the places on it, the phones' configs that
+  name it and the groups whose exit it is would have to go with it.
+
+Not tried on machines yet.
+
 ## Decided
 
 - The owner, 7 December 2026: the node's VPN connection in the machine's own kernel WireGuard

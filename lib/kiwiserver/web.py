@@ -7747,6 +7747,29 @@ def make_app(control: Control):
                                 status_code=400)
         return {"saved": list(done or [])}
 
+    @app.post("/api/masters")
+    async def api_masters_do(request: Request):
+        """{name, in_use: true, vpn_subnet} -> what `kiwi-server masters NAME --in-use --porcelain` says: the standby master
+        `name` becomes a second master in use (docs/design/two-masters.md, backlog 60) with its own VPN subnet (`subnet`:
+        `vpn_subnet`, else the next free /16) and its own VPN server keys at its next apply; `address` its VPN address,
+        `places` the machines, desktops and devices with no place on it yet, `mesh` the nodes without the mesh app,
+        `warnings` validate's about two masters ({machine, text}). The applies are jobs (POST /api/jobs). Only
+        `in_use: true` is built: back to a standby master is not."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("name"), str) or not isinstance(body.get("vpn_subnet") or "", str):
+            return JSONResponse({"error": "a JSON object: {name, in_use: true, vpn_subnet}"}, status_code=400)
+        if body.get("in_use") is not True:
+            return JSONResponse({"error": "in_use: true makes a standby master a second master in use; nothing else is built"},
+                                status_code=400)
+        try:
+            return await run_in_threadpool(control.master_in_use, body["name"].strip().lower(),
+                                           str(body.get("vpn_subnet") or "").strip(), who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     FED_KEYS = ("domain", "mesh", "share", "from", "exit", "internet")
 
     def fed_rows():

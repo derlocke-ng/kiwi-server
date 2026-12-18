@@ -181,8 +181,10 @@ document it and are not tried.
   `args:` is the server's command line.
 - The big games need a machine for it: Enshrouded wants about 16 GB of memory,
   Abiotic Factor and Palworld about 8.
-- **Abiotic Factor always has a password.** Without `password:` its container image
-  sets the word `password`; players type that. It also does not end when it
+- **Abiotic Factor always has a password.** Without `password:` each server gets
+  one of its own, made from the network's seed; the game page shows it to the
+  people of its group. (Its container image would otherwise set the word
+  `password`.) It also does not end when it
   is asked to: a stop waits its 90 seconds and then ends it, and its world is
   its last autosave (every five minutes).
 - **A server that is idle while nobody plays**: `sleep: 30` stops it after 30

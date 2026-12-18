@@ -8696,9 +8696,12 @@ def game_servers(h):
         if not game.get("ports"):
             continue
         port = int(s.get("port") or str(game["ports"][0]).split("/")[0])
+        # its password, for the game page only (people of its group): the given one, or the one the games app made
+        # for a game that always has one (Abiotic Factor, games 1.8.0; backlog 45, 18 Dec 2026)
+        made = (g.get("server_passwords") or {}).get(name, "") if game.get("password_required") else ""
         out.append({"server": name, "game": s.get("game"), "title": game.get("title") or s.get("game"),
                     "container": "kn-game-%s" % name, "address": "%s:%d" % (h.hostname, port),
-                    "sleep": int(s.get("sleep") or 0)})
+                    "sleep": int(s.get("sleep") or 0), "password": str(s.get("password") or made or "")})
     return out
 
 

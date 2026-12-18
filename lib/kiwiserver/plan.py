@@ -26,7 +26,10 @@ def _sha(content):
 
 def _nameless(text):
     """A quadlet's hash without the names it gives its container (kiwi-stack: ks_nameless)."""
-    return _sha("".join(line + "\n" for line in text.splitlines() if not line.startswith("AddHost=")))
+    lines = text.splitlines()
+    if "[Install]" in lines:            # (the last section: who starts it at boot, nothing of the container)
+        lines = lines[:lines.index("[Install]")]
+    return _sha("".join(line + "\n" for line in lines if line and not line.startswith("AddHost=")))
 
 
 def wanted(host, bundle):
@@ -54,7 +57,7 @@ def machine(tgt, paths):
     """(release that wrote the stack, {path: sha256}, [services]) as the machine has them."""
     script = ("head -n1 %s 2>/dev/null | sed 's/^/V /'\n" % STACK_ENV +
               "for p in %s; do [ -f \"$p\" ] && sha256sum \"$p\" | sed 's/^/H /'; done\n" % " ".join(shlex.quote(p) for p in paths) +
-              "for p in %s; do [ -f \"$p\" ] && echo \"N $(grep -v '^AddHost=' \"$p\" | sha256sum | cut -d' ' -f1)  $p\"; done\n"
+              "for p in %s; do [ -f \"$p\" ] && echo \"N $(sed -e '/^AddHost=/d' -e '/^\\[Install\\]$/,$d' -e '/^$/d' \"$p\" | sha256sum | cut -d' ' -f1)  $p\"; done\n"
               % (" ".join(shlex.quote(p) for p in paths if p.endswith(".container")) or "''") +
               "sed -n 's/^STACK_SERVICES=\"\\(.*\\)\"$/S \\1/p' %s 2>/dev/null\n" % STACK_ENV)
     version, have, services = "", {}, []

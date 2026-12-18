@@ -8626,7 +8626,9 @@ def cmd_onion(args):
 # a container of the stack (kn-…, km-…), or one of kiwi's own units on the machine (kiwi-stack-update,
 # kiwi-runbook, kiwi-role, …): the owner, 23 Nov 2026, "services like the update thingy we don't see and
 # can't restart"
-SERVICE_NAME = re.compile(r"^(k[nm]-[a-z0-9][a-z0-9-]{0,40}|kiwi-[a-z0-9][a-z0-9-]{0,40})$")
+# Nextcloud's containers keep the names its images look for (nextcloud-aio-…): without them its switchover, its move
+# and its Restart were refused (18 Dec 2026)
+SERVICE_NAME = re.compile(r"^(k[nm]-[a-z0-9][a-z0-9-]{0,40}|kiwi-[a-z0-9][a-z0-9-]{0,40}|nextcloud-aio-[a-z][a-z-]{0,40})$")
 SERVICE_ACTIONS = ("restart", "stop", "start", "logs", "go-back", "forget")
 # what an update found for a container (kiwi-stack 0.9.63, facts.went_back_of): back to the image it had before its
 # update (go-back), or the note let go (forget: kept on its new image, or a new image tried again at the next update)
@@ -9353,6 +9355,14 @@ def forward_to_control(fleet, action, hosts, part):
 
 
 def move_part(args, part, src_name, dst_name):
+    held = []
+    try:
+        return _move_part(args, part, src_name, dst_name, held=held)
+    finally:
+        let_agents_go(held)
+
+
+def _move_part(args, part, src_name, dst_name, held=None):
     """A part to another machine, with its data, its secrets and its name (partmove.py). Without
     --yes: the plan. --gone: the machine it leaves is dead, the part comes from its newest backup
     (a person's decision: what came after that backup is lost)."""
@@ -9420,6 +9430,7 @@ def move_part(args, part, src_name, dst_name):
         services = []           # nothing to stop or start there again: it is gone
         util.say("%s is lost: %s comes from its newest backup" % (src_name, part))
     # 1. it stops where it is, and that machine makes its last copy of it
+    hold_agents(held, *([] if gone else [(src_name, s_tgt)]), (dst_name, d_tgt))
     for c in services:
         remote.run(s_tgt, service_script(c, "stop"))
     if not gone:
@@ -9636,7 +9647,40 @@ def point_moving_name(args, name, skip=()):
     return told
 
 
+SWITCHING = "/run/kiwi-server/switching"
+
+
+def hold_agents(held, *machines):
+    """An app changes machines: from here on the agents of both (`machines`: (name, its ssh target)) run no pieces of their
+    own, and one that applies right now ends first. Older pieces stopped Nextcloud right after a switchover started it
+    (kiwi2, 18 Dec 2026); on the machine it leaves they would start it again, and it would run twice. `held` takes the
+    targets for let_agents_go; a mark left behind counts for half an hour (machineagent: apply_lock)."""
+    for name, tgt in machines:
+        held.append(tgt)
+        try:
+            remote.run(tgt, "mkdir -p %s && touch %s && { ! command -v flock >/dev/null 2>&1 || flock -w 300 /run/kiwi-apply.lock true; }"
+                       % (os.path.dirname(SWITCHING), SWITCHING))
+        except KiwiError as e:
+            raise KiwiError("%s is busy with an apply, or could not be asked to wait (%s): nothing was changed" % (name, str(e).splitlines()[-1][:80]))
+
+
+def let_agents_go(held):
+    for tgt in held:
+        try:
+            remote.run(tgt, "rm -f %s" % SWITCHING)
+        except KiwiError:
+            pass                        # (its mark ends by itself)
+
+
 def cmd_switch(args):
+    held = []
+    try:
+        return _switch(args, held)
+    finally:
+        let_agents_go(held)
+
+
+def _switch(args, held):
     """A part to the machine that keeps it ready (partstandby.py), while the machine it runs on
     answers: the part stops there, the copy is fetched once more, and it starts on the other one with
     nothing lost. A machine that does not answer is not switched away from (the owner, 22 Nov 2026:
@@ -9704,6 +9748,7 @@ def cmd_switch(args):
     if why_not or not services:
         raise KiwiError("%s answers, but which containers of %s run there could not be worked out (%s): nothing was switched over"
                         % (src_name, part, why_not or "none found"))
+    hold_agents(held, (src_name, s_tgt), (dst_name, d_tgt))
     for c in services:
         remote.run(s_tgt, service_script(c, "stop"))
     util.say("%s: %s stopped" % (src_name, part))
@@ -9738,7 +9783,10 @@ def cmd_switch(args):
     # makes it that machine's own
     if ready:
         try:
-            said = remote.run(d_tgt, "kiwi-stack ready start %s 2>&1" % " ".join(shlex.quote(c) for c in ready)).decode(errors="replace")
+            names = " ".join(shlex.quote(c) for c in ready)
+            # (stopped here by an earlier switchover: no person's stop, or this machine's runbook would leave it down)
+            said = remote.run(d_tgt, "(cd /run/kiwi-server/stopped 2>/dev/null && rm -f -- %s); kiwi-stack ready start %s 2>&1"
+                              % (names, names)).decode(errors="replace")
             util.say("%s: %s runs there, %s after the switchover began (warm standby)%s"
                      % (dst_name, part, util.count(int(time.time() - began), "second"),
                         "; its name answers there" if "the proxy answers for them now" in said else ""))

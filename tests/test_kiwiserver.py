@@ -7498,6 +7498,27 @@ class TestMounts(Base):
             self.assertEqual(out, journal)
         del climod
 
+    def test_every_apps_containers_can_be_stopped_and_started_by_name(self):
+        """A switchover and a move stop every container of the app: Nextcloud's are not named kn-…, and both were refused
+        before anything moved (kiwi2, 18 Dec 2026)."""
+        from kiwiserver import cli as climod
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules")
+        names = set()
+        for mod in sorted(os.listdir(root)):
+            path = os.path.join(root, mod, "docker-compose.yml.j2")
+            if os.path.isfile(path):
+                for n in re.findall(r"container_name: *(.+)", util.read_text(path)):
+                    n = re.sub(r"\{\{ *container_prefix *\}\}", "kn", n.strip())
+                    names.add(re.sub(r"\{\{.*?\}\}|\{%.*?%\}", "x", n))
+        names.discard("x")                          # (a whole name from a variable: said where it is set)
+        self.assertIn("nextcloud-aio-database", names)
+        self.assertGreater(len(names), 40)
+        for n in sorted(names):
+            self.assertIn("n=%s\n" % n, climod.service_script(n, "stop"), n)
+        for bad in ("nextcloud-aio-", "nextcloud-aio-x y", "nextcloud-aio-$(id)", "nextcloud"):
+            with self.assertRaises(KiwiError):
+                climod.service_script(bad, "stop")
+
     def test_service_restarts_stops_starts_or_shows_the_log_of_one_container_of_the_stack(self):
         from kiwiserver import cli as climod
         for bad in ("nginx", "kn-x; rm -rf /", "kn-$(id)", "../kn-a", "", "kn-" + "a" * 50):
@@ -9059,8 +9080,34 @@ class TestPlan(unittest.TestCase):
         with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: asked.append(script) or
                                ("H aaa  %skn-app.container\nN bbb  %skn-app.container\n" % (q, q)).encode()):
             _v, got, _s = planmod.machine("core@m", sorted(want))
-        self.assertIn("grep -v '^AddHost='", asked[0])
+        self.assertIn("sed -e '/^AddHost=/d'", asked[0])
         self.assertEqual((got[q + "kn-app.container"], got[planmod.NAMELESS + q + "kn-app.container"]), ("aaa", "bbb"))
+
+    def test_a_warm_standbys_container_is_not_started_twice_at_a_switchover(self):
+        """Kept ready, a container's quadlet has no [Install]; the apply after the switchover adds it. The machine (lib.sh),
+        its preview (plan.py) and the preview's question to the machine all call that no change of the container: Nextcloud
+        was away twice, 54 s in all (kiwi2, 18 Dec 2026)."""
+        ready = "[Unit]\nDescription=x\n\n[Container]\nImage=a:1\nAddHost=cloud.a.home:10.0.0.5\n\n[Service]\nRestart=always\n"
+        own = ready.replace("cloud.a", "cloud.b") + "\n[Install]\nWantedBy=kiwi-stack.target\n"
+        other = own.replace("a:1", "a:2")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        func = next(l for l in util.read_text(os.path.join(root, "roles", "common", "lib.sh")).splitlines() if l.startswith("ks_nameless()"))
+        asked = []
+        with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: asked.append(script) or b""):
+            planmod.machine("core@m", ["/etc/containers/systemd/kn-app.container"])
+        box = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, box, True)
+        question = re.search(r"\$\((sed [^|]*) \| sha256sum", asked[0]).group(1)
+
+        def sums(text):
+            f = os.path.join(box, "x.container")
+            write(f, text)
+            here = subprocess.run(["bash", "-c", func + '\nks_nameless "$1"', "-", f], capture_output=True, text=True, check=True).stdout
+            there = subprocess.run(["bash", "-c", 'p=$1; %s | sha256sum' % question, "-", f], capture_output=True, text=True, check=True).stdout
+            return {here.split()[0], there.split()[0], planmod._nameless(text)}
+        self.assertEqual(len(sums(ready)), 1)                   # all three agree
+        self.assertEqual(sums(ready), sums(own))
+        self.assertNotEqual(sums(own), sums(other))             # another image: restarted
 
 
 class TestBackups(unittest.TestCase):
@@ -26151,6 +26198,44 @@ class TestRecovery(Base):
         on_papaya = [sc for t, sc in ran if t == "core@papaya"]
         self.assertTrue(any("stop" in sc for sc in on_papaya) and any("start" in sc for sc in on_papaya), on_papaya)
         self.assertEqual(util.read_text(f.path), before)                 # the fleet file as it was
+        # both machines' agents wait from before anything stops until the end: older pieces stopped Nextcloud where it had
+        # just started (18 Dec 2026), and could start it again where it had stopped
+        marks = [(t, "hold" if "touch " + cli.SWITCHING in sc else "go" if sc == "rm -f " + cli.SWITCHING else "stop")
+                 for t, sc in ran if cli.SWITCHING in sc or "systemctl stop" in sc]
+        self.assertEqual([m for m in marks if m[1] == "hold"], [("core@papaya", "hold"), ("core@lychee", "hold")])
+        self.assertEqual(marks[-2:], [("core@papaya", "go"), ("core@lychee", "go")])
+        self.assertEqual([m[1] for m in marks].index("stop"), 2, marks)
+        # one that cannot be held: nothing stops, and the other one goes on
+        ran[:] = []
+        plain = run
+
+        def busy(tgt, script, data=None):
+            if tgt == "core@lychee" and "flock -w" in script:
+                ran.append((tgt, script))
+                raise KiwiError("exit 1")
+            return plain(tgt, script, data)
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", busy), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
+        self.assertIn("lychee is busy with an apply", err.getvalue())
+        self.assertFalse(any("systemctl stop" in sc for _t, sc in ran), ran)
+        self.assertIn(("core@papaya", "rm -f " + cli.SWITCHING), ran)
+
+    def test_the_agents_pieces_wait_while_an_app_changes_machines(self):
+        from kiwiserver import machineagent
+        lock = re.search(r"^apply_lock\(\) \{.*?^\}$", machineagent.SCRIPT, re.S | re.M).group(0)
+        run = os.path.join(self.tmp, "run")
+        mark = os.path.join(run, "kiwi-server", "switching")
+        os.makedirs(os.path.dirname(mark))
+        self.assertTrue(cli.SWITCHING.endswith("/kiwi-server/switching"))
+
+        def free():
+            return subprocess.run(["bash", "-c", lock + "\napply_lock"], env=dict(os.environ, KIWI_AGENT_RUN=run)).returncode == 0
+        self.assertTrue(free())
+        write(mark, "")
+        self.assertFalse(free())
+        os.utime(mark, (time.time() - 3600, time.time() - 3600))        # left behind: it counts for half an hour
+        self.assertTrue(free())
 
     def test_a_dead_machines_part_comes_from_its_newest_backup_on_another(self):
         """move --gone: a person decides that papaya is dead; vault comes from papaya's newest backup

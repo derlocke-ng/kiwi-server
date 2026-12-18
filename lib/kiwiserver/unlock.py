@@ -175,6 +175,7 @@ hook='%s'
 if [ "$(cat $h 2>/dev/null)" != "$hook" ]; then
     printf '%%s\n' "$hook" > $h; chmod 0755 $h; changed=1
 fi
+%s
 [ -z "$changed" ] || { update-initramfs -u >/dev/null 2>&1; echo updated >&2; }
 dropbearkey -y -f $d/dropbear_ed25519_host_key | grep '^ssh-ed25519' | cut -d' ' -f1,2
 v=$(dropbear -V 2>&1 | grep -o 'v[0-9][0-9.]*' | head -1); echo "dropbear ${v#v}"
@@ -197,6 +198,7 @@ if [ -n "${MARK:-}" ] && [ "$(cat $mf 2>/dev/null)" = "$MARK" ] && [ -f /etc/ssh
         && [ "$(cat /etc/dracut-sshd/authorized_keys 2>/dev/null)" = "$keys" ] \
         && rpm-ostree initramfs 2>/dev/null | grep -q 'Initramfs regeneration: enabled'; then
     cut -d' ' -f1,2 /etc/ssh/dracut_ssh_host_ed25519_key.pub
+    # KIWI_RELAY_SAY
     exit 0
 fi
 RING_TIMEOUT_FILES_HERE
@@ -237,10 +239,15 @@ BOOT_UNLOCK_HERE
 UNLOCK
 chmod 0755 $d/kiwi-boot-unlock.new
 if ! cmp -s $d/kiwi-boot-unlock.new $d/kiwi-boot-unlock; then mv $d/kiwi-boot-unlock.new $d/kiwi-boot-unlock; changed=1; else rm $d/kiwi-boot-unlock.new; fi
-cat > $d/kiwi-sshd.conf <<'UNIT'
+# KIWI_RELAY_PART
+# (the unlock tunnel, backlog 209: sshd's start brings it along)
+{ if [ -n "${relay:-}" ]; then printf '[Unit]\nWants=kiwi-relay.service\n\n'; fi
+  cat <<'UNIT'
 [Service]
 ExecStartPre=/bin/sh -c 'grep -q ^root: /etc/shadow || cat /etc/kiwi-shadow >> /etc/shadow'
 UNIT
+} > $d/kiwi-sshd.conf.new
+if ! cmp -s $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; then mv $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; changed=1; else rm $d/kiwi-sshd.conf.new; fi
 # rpm-ostree does one thing at a time, and the automatic update check may be at work (it is,
 # on a machine that was just installed): wait for it, ten minutes at most
 ostree() {
@@ -263,9 +270,17 @@ more="--arg=--include --arg=/etc/kiwi-curl/.curlrc --arg=/etc/kiwi-curl/.curlrc"
 more="$more --arg=--include --arg=/etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf --arg=/etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf"
 w=/etc/systemd/system.conf.d/50-kiwi-watchdog.conf
 [ ! -f $w ] || more="$more --arg=--include --arg=$w --arg=$w"
+# the unlock tunnel (backlog 209): its client, key, masters and unit
+inst="/usr/lib/systemd/systemd-reply-password grep sed sleep"
+if [ -n "${relay:-}" ]; then
+    inst="$inst ssh"
+    more="$more --arg=--include --arg=/etc/kiwi-server/boot-relay --arg=/etc/kiwi-relay"
+    more="$more --arg=--include --arg=$d/kiwi-relay.service --arg=/etc/systemd/system/kiwi-relay.service"
+fi
 now=$(rpm-ostree initramfs)
 case $now in *kiwi-curl*) ;; *) changed=1 ;; esac
 case $now in *50-kiwi-watchdog*) ;; *) [ ! -f $w ] || changed=1 ;; esac
+case $now in *kiwi-relay*) [ -n "${relay:-}" ] || changed=1 ;; *) [ -z "${relay:-}" ] || changed=1 ;; esac
 if printf '%s' "$now" | grep -q 'Initramfs regeneration: enabled'; then
     [ -z "$changed" ] || ostree initramfs --disable
 fi
@@ -274,7 +289,7 @@ rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
     ostree initramfs --enable --arg=--include --arg=$d/kiwi-shadow --arg=/etc/kiwi-shadow \
         --arg=--include --arg=$d/kiwi-sshd.conf --arg=/etc/systemd/system/sshd.service.d/kiwi.conf \
         --arg=--include --arg=$d/kiwi-boot-unlock --arg=/usr/bin/kiwi-boot-unlock \
-        --arg=--install --arg="/usr/lib/systemd/systemd-reply-password grep sed sleep" $more
+        --arg=--install --arg="$inst" $more
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
 cut -d' ' -f1,2 $k.pub
 '''
@@ -1082,9 +1097,11 @@ def _boot_key_of(host):
 
 
 def kit(fleet, controller):
-    """{made, sum, machines: [{name, addresses, port, host_key, password, ready}]} for one controller: the machines whose
-    boot system takes the LUKS password over SSH. `ready`: that controller's SSH key is in the machine's boot system.
-    `sum` changes when anything in it does (not the time)."""
+    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, tunnels}]} for one
+    controller: the machines whose boot system takes the LUKS password over SSH. `ready`: that controller's SSH key is in
+    the machine's boot system. `tunnels`: [{master, address, port}], where the same boot system answers through a master
+    on the VPN (bootrelay.tunnels). `sum` changes when anything in it does (not the time)."""
+    from . import bootrelay
     mine = controller_keys(fleet).get(controller) or ""
     installed = _json_at(fleet, CONTROLLER_KEYS_IN)
     versions = _json_at(fleet, BOOT_DROPBEAR)
@@ -1100,7 +1117,9 @@ def kit(fleet, controller):
                          "ready": bool(mine) and key_print(mine) in (installed.get(h.name) or []),
                          # its boot system's dropbear, and whether it offers a hybrid post-quantum key exchange
                          # (CoreOS's is OpenSSH, which prefers one)
-                         "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name)) if debian_like(h) else True})
+                         "dropbear": str(versions.get(h.name) or ""), "pq": pq_kex(versions.get(h.name)) if debian_like(h) else True,
+                         # from outside its LAN: through a master, on the VPN, with the same host key (backlog 209, 18 Dec 2026)
+                         "tunnels": bootrelay.tunnels(h)})
     machines.sort(key=lambda m: m["name"])
     total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
     return {"made": int(time.time()), "sum": total, "machines": machines}
@@ -1131,7 +1150,14 @@ def boot_ssh(host, tgt):
 def _initramfs_ssh(host, tgt, servers=None):
     """SSH in the initramfs, and its host key on record while the machine can vouch for it:
     the boot partition is not encrypted, so that key is the only proof of who answers."""
-    script = (PREPARE_DROPBEAR % (dropbear_conf(host), LOOPBACK_PATH, LOOPBACK_HOOK)) if debian_like(host) else PREPARE_DRACUT_SSHD
+    from . import bootrelay
+    # the masters its boot system dials, so that it is reached from outside its LAN too (backlog 209, 18 Dec 2026)
+    relay = bootrelay.boot_targets(host)
+    if debian_like(host):
+        script = PREPARE_DROPBEAR % (dropbear_conf(host), LOOPBACK_PATH, LOOPBACK_HOOK, bootrelay.debian_part(host, relay))
+    else:
+        part, say = bootrelay.coreos_part(host, relay)
+        script = PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
     keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
@@ -1158,6 +1184,8 @@ def _initramfs_ssh(host, tgt, servers=None):
         if got.get(host.name) != now:
             got[host.name] = now
             util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    # its tunnel key on record, and on the masters it dials (backlog 209)
+    bootrelay.took(host, out, relay)
 
 
 def _coreos_key(host, tgt, servers):
@@ -1485,16 +1513,65 @@ def forwarded_ring(host, ring=None):
     return name, urllib.parse.urlsplit(str(via[name])).port
 
 
-def _initramfs_ssh_argv(host, address, options=(), command=()):
+def _initramfs_ssh_argv(host, address, options=(), command=(), via=None):
     """ssh into the initramfs: its own known_hosts, and the first option given is the one that
     counts. Before the first apply nothing can have vouched for the host key, and what goes
-    over that session is a key that dies at that apply."""
-    strict = "accept-new" if luks.at_first_boot(host) else "yes"
+    over that session is a key that dies at that apply. `via`: through that master's tunnel (backlog 209), where only the
+    key on record counts, under its LAN name."""
+    strict = "accept-new" if luks.at_first_boot(host) and not via else "yes"
     opts = list(options or ["-p", str(ssh_port(host))])
     port = opts[opts.index("-p") + 1] if "-p" in opts[:-1] else str(ssh_port(host))
+    alias = _tunnel_alias(host) if via else _alias(host, address, port)
     return (["ssh", "-o", "UserKnownHostsFile=%s" % _known_hosts(host), "-o", "StrictHostKeyChecking=%s" % strict,
-             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + _alias(host, address, port) + remote.ssh_opts(identities=False)
+             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + alias + remote.ssh_opts(identities=False)
             + opts + ["root@%s" % address] + list(command))
+
+
+def _tunnel_alias(host):
+    """Through a tunnel the boot system answers at a master's VPN address: ssh checks its key under the name it is on
+    record with, [LAN address]:boot port, as _initramfs_ssh wrote it."""
+    try:
+        known = {e for line in util.read_text(_known_hosts(host)).splitlines() if line.strip() for e in line.split(" ", 1)[0].split(",")}
+    except OSError:
+        return []
+    for name in remote.addresses(host):
+        tag = "[%s]:%d" % (name, ssh_port(host))
+        if tag in known:
+            return ["-o", "HostKeyAlias=%s" % tag]
+    return []
+
+
+def ways_in(host, address=None, port=None, tunnels=True):
+    """[(address, port, master)]: where its boot system may answer. Its LAN first, then through each master that carries
+    its tunnel (master: its name; None on the LAN). An address given: that one only. `tunnels` False: never through a
+    master (the watchdog's automatic unlock: a tunnel proves where it comes from, not which disk answers)."""
+    if address:
+        return [(address, int(port or ssh_port(host)), None)]
+    from . import bootrelay
+    out = [(a, int(port or ssh_port(host)), None) for a in remote.addresses(host)]
+    try:
+        out += [(t["address"], int(t["port"]), t["master"]) for t in bootrelay.tunnels(host)] if tunnels else []
+    except (KiwiError, OSError, AttributeError, TypeError, ValueError):
+        pass
+    return out
+
+
+def _proves_boot_key(host, address, port, runner=subprocess.run):
+    """Does the boot system there hold this machine's boot key, proven by a key exchange (ssh-keyscan checks no signature:
+    anyone could show the public key)? It logs in with nothing, so only a server whose key checked out gets as far as
+    "Permission denied" (the review of 18 Dec 2026)."""
+    alias = _tunnel_alias(host)
+    if not alias:
+        return False
+    argv = (["ssh", "-o", "UserKnownHostsFile=%s" % _known_hosts(host), "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes"]
+            + alias + ["-o", "PubkeyAuthentication=no", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+                       "-o", "GSSAPIAuthentication=no", "-o", "HostbasedAuthentication=no", "-o", "ConnectTimeout=8"]
+            + remote.ssh_opts(identities=False) + ["-p", str(port), "root@%s" % address, "true"])
+    try:
+        r = runner(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 255 and "Permission denied" in (r.stderr or b"").decode(errors="replace")
 
 
 def _alias(host, address, port):
@@ -1514,16 +1591,30 @@ def _alias(host, address, port):
     return []
 
 
-def waiting_at(host, runner=subprocess.run):
-    """The address where this machine's initramfs is waiting for its key, or None. It is known
-    by the key it shows, without logging in: a port that merely answers could be the system."""
+def waiting_place(host, runner=subprocess.run, tunnels=True):
+    """(address, port, master) where this machine's initramfs waits for its key, or None; master None on its LAN. It is
+    known by the key it shows, without logging in: a port that merely answers could be the system. Through a tunnel the
+    key has to be proven (_proves_boot_key)."""
     if not host.cfg["unlock"].get("ssh"):
         return None
-    port = ssh_port(host)
-    for a in remote.addresses(host):
-        if remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner):
-            return a
+    for a, port, via in ways_in(host, tunnels=tunnels):
+        if via is None and remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner):
+            return a, port, None
+        if via is not None and remote._answers(a, port) and _proves_boot_key(host, a, port, runner):
+            return a, port, via
     return None
+
+
+def place_text(place):
+    """Where it waits, in words: its address, or the master whose tunnel it answers through."""
+    a, port, via = place
+    return "%s:%d through %s" % (a, port, via) if via else a
+
+
+def waiting_at(host, runner=subprocess.run, tunnels=True):
+    """The address where this machine's initramfs is waiting for its key (place_text), or None."""
+    place = waiting_place(host, runner, tunnels)
+    return place_text(place) if place else None
 
 
 def boot_key_unknown(host, runner=subprocess.run):
@@ -1620,30 +1711,40 @@ def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60)
     return False
 
 
-def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep):
+def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
+             tunnels=True):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
-    on stdin without a line end: Debian passes stdin to cryptsetup as it is."""
+    on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master."""
     if not takes_password(host):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
-    addresses = [address] if address else remote.addresses(host)
-    sshport = port or ssh_port(host)
+    ways = ways_in(host, address, port, tunnels)
     deadline, last = clock() + timeout, ""
     # on the control node, for a machine at another site: its boot system has no VPN, so nothing at this site reaches it
-    # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026)
+    # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026). Not when it has a tunnel
+    # through a master: that reaches it from anywhere on the VPN (backlog 209)
     fleet = getattr(host, "fleet", None)
     me = (fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") if fleet is not None and not address
           and not os.environ.get("KIWI_SSH_JUMP") else None)
-    elsewhere = me is not None and me.name != host.name and _site(me) != _site(host)
+    elsewhere = (me is not None and me.name != host.name and _site(me) != _site(host)
+                 and not any(via for _a, _p, via in ways))
     if elsewhere:
         deadline = min(deadline, clock() + 30)
+    # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
+    # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026)
+    wrong = {}
     while clock() < deadline:
-        for a in addresses:
-            if not remote._answers(a, sshport):
+        for a, sshport, via in ways:
+            if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
-            r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"]), input=key.encode(), capture_output=True)
+            r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(), capture_output=True)
+            if _key_not_on_record(r) and via:
+                # through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key
+                wrong[(a, sshport)] = via
+                util.warn("%s: through %s's tunnel an SSH host key that is not on record answers: nothing sent there" % (host.name, via))
+                continue
             if _key_not_on_record(r):
                 r = _as_new_installation(host, a, sshport, runner)
             if r.returncode == 0:
@@ -1664,7 +1765,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
+        if wrong and all((a, p) in wrong for a, p, _v in ways):
+            break
         sleep(3)
+    if wrong:
+        raise KiwiError("%s: through %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
+                        "nothing sent" % (host.name, " and ".join(sorted(set(wrong.values())))))
     if elsewhere:
         raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
                               "its site, via a Tang server, or at its console." % (host.name, _site(host)))
@@ -1674,7 +1780,8 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
 TANG_TAKES = 90     # seconds a Tang server that is there gets to open a disk: the boot system asks it every few seconds
 
 
-def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep):
+def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
+              tunnels=True):
     """Forward a ring into a machine's initramfs and stay until the disk has opened, which
     is when the initramfs and its SSH server go away. The machine learns nothing it can
     use, and needs no key or tunnel of its own on the unencrypted boot partition. A disk that is not bound to that Tang
@@ -1683,24 +1790,30 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     control node holding the line)."""
     name, forward = _forward(host, servers, ring)
     util.say("%s: waiting for its initramfs; forwarding the Tang server %s" % (host.name, name))
-    addresses = [address] if address else remote.addresses(host)
-    sshport = port or ssh_port(host)
-    options = ["-p", str(sshport), "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-               "-R", forward]
+    ways = ways_in(host, address, port, tunnels)
     # The key's forced command prints a marker once it is in and the port is forwarded. It
     # ends when the initramfs does, which can be seconds later: how long it lasted says nothing.
     command = ["wait"]
     deadline, last = clock() + timeout, ""
+    wrong = {}          # tunnels where another key answered: no Tang server forwarded there, the others tried on
     while clock() < deadline:
-        for a in addresses:
-            if not remote._answers(a, sshport):
+        for a, sshport, via in ways:
+            if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
+            options = ["-p", str(sshport), "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+                       "-R", forward]
             stay = max(5, min(deadline - clock(), TANG_TAKES if password_over_ssh(host) else timeout))
             try:
-                r = runner(_initramfs_ssh_argv(host, a, options, command), stdin=subprocess.DEVNULL, capture_output=True, timeout=stay)
+                r = runner(_initramfs_ssh_argv(host, a, options, command, via), stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=stay)
             except subprocess.TimeoutExpired:
                 raise KiwiError("%s: the Tang server %s was there for %d s and its disk did not open: it is not bound to it"
                                 % (host.name, name, stay))
+            if _key_not_on_record(r) and via:
+                wrong[(a, sshport)] = via
+                util.warn("%s: through %s's tunnel an SSH host key that is not on record answers: no Tang server forwarded there"
+                          % (host.name, via))
+                continue
             if _key_not_on_record(r):
                 # with a ring, a machine that cannot prove which it is could open the real one's disk
                 raise util.Worded("%s: its initramfs at %s shows an SSH host key that is not on record, so no Tang server is forwarded to it. "
@@ -1713,7 +1826,12 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
             if _CONNECTED.encode() in r.stdout:
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
+        if wrong and all((a, p) in wrong for a, p, _v in ways):
+            break
         sleep(3)
+    if wrong:
+        raise KiwiError("%s: through %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
+                        "no Tang server forwarded" % (host.name, " and ".join(sorted(set(wrong.values())))))
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
 
 

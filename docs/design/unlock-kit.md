@@ -1,7 +1,8 @@
 # Unlock from Kiwi when the control node waits
 
 Status: designed 13 December 2026. The control node's side is built with this page; Kiwi's side
-is built in kiwi-app. Nothing here changes how a disk is encrypted.
+is built in kiwi-app. Nothing here changes how a disk is encrypted. The unlock from outside the LAN
+(below) is built since 18 December 2026 and not yet tested on real machines.
 
 ## The problem
 
@@ -16,10 +17,12 @@ open that machine.
 
 ## What an unlock is
 
-From a computer, `kiwi-server unlock` does this for a Debian or Armbian machine with
-`unlock.ssh` (`unlock.type_key`):
+From a computer, `kiwi-server unlock` does this for a machine with `unlock.ssh` (`unlock.type_key`).
+The *boot system* is the small system in the initramfs that waits for the LUKS password.
 
-1. It connects to the machine's boot system: SSH on port 2222, at the machine's address on its LAN.
+1. It connects to the machine's boot system: SSH on port 2222 (Debian, Armbian) or 22 (Fedora
+   CoreOS, uCore), at the machine's address on its LAN. If nothing answers there, it tries the
+   tunnels through the masters (below).
 2. It checks the boot system's SSH host key against the one on record
    (`secrets/known_hosts.initramfs`). Another key: it stops. The LUKS password is never sent to a
    machine that cannot prove which it is.
@@ -28,7 +31,78 @@ From a computer, `kiwi-server unlock` does this for a Debian or Armbian machine 
 4. It sends the LUKS password (`secrets/luks/NAME.key`) on standard input, without a line end.
 5. The boot system closes; the machine goes on booting.
 
-This works only from the machine's own LAN: a boot system has no VPN.
+A boot system has no VPN: its WireGuard key is on the encrypted disk. Without the tunnel below,
+this works only from the machine's own LAN.
+
+## From outside the LAN
+
+On 18 December 2026 the owner unlocked damson, his control node, from his phone on the home Wi-Fi;
+on mobile data Kiwi found nothing to unlock. Now the boot system opens the connection to the
+masters itself (`lib/kiwiserver/bootrelay.py`):
+
+- **The boot system** logs in to each master over SSH as the user `kiwi-relay`, with a key made on
+  the machine for this purpose only. It asks for one remote port forward: the master listens on
+  its own address on its stack network (the bridge's gateway, 172.64.0.1 by default), at a port
+  of the machine's own, and passes what comes there to the boot system's SSH. It tries again every
+  20 seconds and stops when the disk is open. Debian and Armbian use dropbear's client `dbclient`
+  (initramfs-tools scripts `kiwi-relay`); Fedora CoreOS and uCore use OpenSSH's client, started by
+  the unit `kiwi-relay.service` in the initramfs.
+- **The master** lets that key do nothing else: `restrict,port-forwarding,permitlisten=` in
+  `/etc/ssh/kiwi-relay/authorized_keys`, and a `Match User kiwi-relay` block in sshd with remote
+  forwarding only, no other forward, no session (`MaxSessions 0`) and no certificate of the
+  network's SSH CA (`TrustedUserCAKeys none`). When a key goes or changes, the master ends the
+  tunnels at once instead of waiting for the boot system to hang up.
+- **The gate.** Every 30 seconds the master writes each key's own `from=`: the endpoint of that
+  machine's WireGuard peer while its last handshake is less than a day old, the endpoint of its
+  site's gateway, and at the home (the control node's site) the names in
+  `vpn-server.relay_names`. A master that dials another master comes from its own public address.
+  Never the network's other peers: no phone, no guest, no other site. A machine with no place
+  known just now is refused. A stolen machine that boots somewhere else is refused before anyone
+  sees it waiting.
+- **The VPN server** (`vpn-server.unlock_tunnels`, the ports given out and no others) passes those
+  ports from its own VPN address (10.8.0.1) to the master's stack address, for the control node,
+  the groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The
+  master's own firewall (the nftables table `kiwi_relay`) lets nothing but the VPN server's
+  container reach the ports on the stack address. Nothing of it is reachable from the Internet.
+- **Ports.** A machine's port follows from its address on the network's first master: 10.8.0.9
+  has 61009. Masters, which have no such address, get 63048 and on. The range 61001-63063 is
+  above Linux's ephemeral ports.
+- **Which masters.** Every master in use and every standby master, except the machine itself. A
+  master that waits at boot opens its tunnel on the other master: this is the unlock of a master
+  without a person at its site.
+
+The master only passes bytes. The SSH session inside is between the phone or computer and the boot
+system: the host key is checked against the one on record, the key exchange is the boot system's
+own, and the LUKS password goes over it on standard input. The master never sees the password or
+a key that opens anything.
+
+What a tunnel does not prove: which disk answers. The boot system's SSH host key and its tunnel
+key both lie on its unencrypted boot partition, so whoever has the disk can show the right host
+key through a tunnel. The gate is what keeps such a copy out: it must dial from that machine's own
+place. Because of this:
+
+- **Only a person unlocks through a tunnel.** The watchdog's automatic unlock never uses one
+  (`kiwi-server unlock --no-tunnel`). A machine seen waiting only through a tunnel stays waiting
+  until someone presses *Unlock disk*.
+- A tunnel never takes a new host key, and kiwi-server sends nothing through it, not even the
+  one-time LUKS password of a new installation, when the key is not the one on record. It goes on
+  with the other tunnels and the LAN.
+- *Waiting for unlock* through a tunnel needs a real key exchange with the key on record, not
+  only the public key shown.
+
+What sits where:
+
+| Place | What | Why it is acceptable |
+|---|---|---|
+| the machine's encrypted root (`/etc/kiwi-server/boot-relay`) | the tunnel key, the masters' addresses, and each master's SSH host key in a file of its own | as the boot system's own SSH host key |
+| its initramfs on the unencrypted boot partition | the same | needed to dial before the disk is open; whoever takes it can only listen on that machine's port on a master, from that machine's own place. Debian's images are for root only (`UMASK=0077`, and a post-update hook for Armbian's `uInitrd`); a boot partition on FAT has no file modes. The mode of CoreOS's image is still to be checked on a VM |
+| the master | the machines' public keys, ports and WireGuard public keys | nothing that opens a disk |
+| the network data (`secrets/boot_relay.json`) | the public keys, ports, the masters' host keys | nothing secret |
+
+The order: a machine's apply sets up a master that has no host key on record yet, writes its
+boot system, and gives the masters its key when they do not have it. A master's own apply writes
+its VPN server's rules; only after that does the kit name the tunnel. Parallel applies take turns
+on the record and on each master.
 
 ## The unlock kit
 
@@ -39,9 +113,12 @@ that it has it when the control node is not.
   the asking controller's key (as the login challenge is, `store.encrypt_to`). Inside, as JSON:
   the time it was made, and for each machine that takes its LUKS password over SSH: its name, its
   LAN addresses, the port, the boot system's SSH host key, the LUKS password, and whether this
-  controller's SSH key is in that boot system yet (`ready`).
+  controller's SSH key is in that boot system yet (`ready`). Since 18 December 2026 also
+  `tunnels`: `[{master, address, port}]`, where the same boot system answers through a master on
+  the VPN, with the same host key. An empty list means no tunnel.
 - **`GET /api/unlock`** also says the kit's `sum` (of what is inside, not of the encrypted file),
-  so that Kiwi fetches a new kit only when something changed.
+  so that Kiwi fetches a new kit only when something changed, and `away`: the machines with a
+  tunnel.
 - Every fetch is written to the audit log with the controller's name and the machines' names.
 
 A controller can read every secret of the network already: its key opens the secret store. The
@@ -76,21 +153,26 @@ Nothing of it is on the phone's storage in plain text.
   the control node then does not answer, Kiwi shows *The control node does not answer* with the
   kit's machines under it, instead of its lock screen.
 - **It looks whether a machine waits.** For each machine of the kit: does its LAN address answer
-  on port 2222 with the SSH host key on record? Then it says *Waits for unlock* and offers
-  *Unlock disk*.
+  on its port with the SSH host key on record, or else one of its `tunnels`? Then it says *Waits
+  for unlock* and offers *Unlock disk*.
 - **Unlock disk** does steps 1 to 5 above. Another host key than the one on record: Kiwi stops
   and says so, as a computer does.
-- **Only at home.** Kiwi's SSH connection goes over the Wi-Fi, not over the VPN: with the machine
-  down, the VPN leads nowhere. Away from home Kiwi says that the machine can only be opened from
-  its own LAN.
+- **At home and away.** Kiwi tries the LAN first, then each tunnel over the VPN, with the same
+  host key. kiwi-server, Kiwi Server and the control page do the same (`unlock.ways_in`).
 
 ## Limits
 
-- **Not from away.** Opening a machine from outside its LAN needs the machine to dial out from
-  its boot system, with a key on its unencrypted boot partition. That is a different design and
-  waits for the owner's word.
-- **Debian and Armbian only.** A Fedora CoreOS or uCore machine with a LUKS password takes it at
-  its screen only, for a computer too (`unlock.type_key`).
+- **From away, only through the gate.** A boot system's tunnel is taken only from that machine's
+  own place. After a power cut that gave the home a new address, with no gateway there back on
+  the VPN, it is refused until one is, or until `vpn-server.relay_names` names the home's dynamic
+  DNS name. A machine at another site has no names of its own yet. A machine whose own last
+  handshake is more than a day old counts only through its site's gateway.
+- **A master installed anew** shows another SSH host key: the boot systems refuse it until their
+  machine's next apply.
+- **A standby master** has its master's VPN address. A phone reaches the tunnel on the master its
+  VPN connection goes to, so the kit names that address once.
+- **`unlock.ssh_from`** on a CoreOS machine limits where the network's unlock key may come from.
+  Through a tunnel it comes from the boot system itself (127.0.0.1), so that key is refused there.
 - **A lost phone.** Removing the controller takes its SSH line out of every boot system with the
   next apply, which the control node starts by itself. The phone knew the LUKS passwords of the
   kit's machines, as it knew every secret of the store. Nothing changes a LUKS password today;

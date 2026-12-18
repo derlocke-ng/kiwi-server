@@ -187,7 +187,8 @@ class TestApiForms(WebBase):
         with mock.patch.object(unlock, "kit", lambda fleet, name: dict(kit, **{"for": name})), \
                 mock.patch.object(self.c, "unlock_picture", lambda: []):
             st, state, _h = self.call("GET", "/api/unlock")
-            self.assertEqual(state.get("kit"), {"sum": "abc", "key": True, "ready": ["papaya"], "waits": [], "no_pq": []}, state)
+            self.assertEqual(state.get("kit"), {"sum": "abc", "key": True, "ready": ["papaya"], "waits": [], "no_pq": [],
+                                                 "away": []}, state)
             self.assertNotIn("thediskkey", json.dumps(state))
             st, got, headers = self.call("GET", "/api/unlock/kit")
         self.assertEqual((st, got["sum"], headers["Cache-Control"]), (200, "abc", "no-store"))

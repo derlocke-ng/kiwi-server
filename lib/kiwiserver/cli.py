@@ -969,6 +969,11 @@ class Renderer:
                 vs = host.module_settings["vpn-server"]
                 vs["unlock_relay"] = dict({str(e["port"]): e["to"] for e in self._relays.values()},
                                           **{str(k): v for k, v in (vs.get("unlock_relay") or {}).items()})
+        if role.node_type == "master" and "vpn-server" in host.modules:
+            from . import bootrelay
+            if bootrelay.serves(host):  # machines waiting at boot reached through here from the VPN (backlog 209, 18 Dec 2026)
+                # the ports given out, each machine's own, and no other (the review of 18 Dec 2026)
+                host.module_settings["vpn-server"]["unlock_tunnels"] = [str(p) for p in bootrelay.ports_on(host)]
         if role.node_type == "master" and "tang" in host.modules and "vpn-server" in host.modules:
             # a ring here (away): the VPN server publishes it, to the home's addresses only
             host.module_settings["vpn-server"]["local_rings"] = dict(host.module_settings["tang"].get("rings") or {})
@@ -3661,16 +3666,21 @@ def cmd_recover(args):
     # asleep by its window: not gone (nothing restarts it, nothing switches away from it)
     said = {h["host"]: bool(h.get("ok")) or h.get("state") == "asleep" for h in seen.get("hosts") or []}
     waits = {h["host"]: bool(h.get("locked")) for h in seen.get("hosts") or []}      # there, its disk locked: not gone
+    tunneled = {h["host"]: h["through"] for h in seen.get("hosts") or [] if h.get("through")}
 
     def open_it(name):
         h = fleet.hosts[name]
+        if name in tunneled:
+            # seen only through a master's tunnel: its boot system's key and its tunnel key lie on its unencrypted boot
+            # partition, so whoever has its disk can be there. A person unlocks it, never the watchdog (backlog 209 review)
+            raise KiwiError("it waits through %s's tunnel: Unlock disk opens it" % tunneled[name])
         key_only = not unlock.wanted(h) and h.cfg["unlock"].get("ssh")      # no ring bound (none, or auto-unlock off)
         if not unlock._forwarded_rings(h) and not key_only:
             # a ring at home it reaches by itself: it opens when a machine that serves it is back
             raise KiwiError(unlock.locked_advice(h, args.fleet))
         if args.dry_run:
             return
-        if main(["unlock", args.fleet, name]):
+        if main(["unlock", args.fleet, name, "--no-tunnel"]):
             raise KiwiError("forwarding its Tang server did not unlock it")
 
     def where(name):
@@ -5092,6 +5102,9 @@ def cmd_apply(args):
                     #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
                     openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
+                if h.role == "master":      # the boot systems' unlock tunnels end here (backlog 209, 18 Dec 2026)
+                    from . import bootrelay
+                    bootrelay.after_apply(h, tgt)
                 agentmod.after_apply(fleet, h, tgt, ms)     # reports to the control node every minute (the agent)
                 # what it does itself, as the admins wrote it (runbook.py); the fleet remembers who has lines
                 from . import runbook as runbookmod
@@ -6457,7 +6470,8 @@ def cmd_status(args):
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"],
                         "facts": {}}
-            at = unlock.waiting_at(h)
+            place = unlock.waiting_place(h)
+            at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
             if at:
@@ -6476,6 +6490,8 @@ def cmd_status(args):
                 problems.insert(0, {"level": "warn", "text": st["text"], "key": "rebuilt", "hint": facts.HINTS["rebuilt"],
                                     "actions": facts.actions("rebuilt")})
             return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "down", "locked": bool(at),
+                    # waits where only a person unlocks it: through that master's tunnel (backlog 209)
+                    "through": place[2] if place and place[2] else "",
                     "story": st["text"] if st else "", "stage": st["stage"] if st else "",
                     "problems": problems, "notes": [], "facts": {}}
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
@@ -10155,13 +10171,14 @@ def cmd_unlock(args):
         unlock_automated(fleet, hosts[0], args.automated, unlock.ring_servers(
             fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
         return
+    tunnels = not getattr(args, "no_tunnel", False)
     if args.manual or not unlock.wanted(hosts[0]):     # no ring bound: its key opens it
-        unlock.type_key(hosts[0], address=args.address, port=args.port, timeout=args.timeout)
+        unlock.type_key(hosts[0], address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
         return
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     h = hosts[0]
     try:
-        unlock.open_disk(h, servers, ring=args.ring, address=args.address, port=args.port, timeout=args.timeout)
+        unlock.open_disk(h, servers, ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
     except KiwiError as e:
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
@@ -10174,7 +10191,7 @@ def cmd_unlock(args):
             why = str(e).splitlines()[-1]
             util.warn("%s: no Tang server could open it (%s): its LUKS password instead"
                       % (h.name, why if len(why) <= 200 else why[:200].rsplit(" ", 1)[0] + " …"))
-        unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
+        unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
 
 
 def unlock_automated(fleet, h, state, servers):
@@ -11443,6 +11460,8 @@ def build_parser():
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")
+    s.add_argument("--no-tunnel", action="store_true",
+                   help="only where it answers itself, never through a master's tunnel (the watchdog's automatic unlock)")
     s.add_argument("--port", type=int, metavar="N", help="the initramfs's SSH port, where something forwards it elsewhere")
     s.add_argument("--timeout", type=int, default=300, metavar="SECONDS", help="how long to wait for its initramfs (default %(default)s)")
     s = sub("prune", cmd_prune); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")

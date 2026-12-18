@@ -71,6 +71,28 @@ iptables -A INPUT -i wg0 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 443 -j DROP
 {% endif %}
 
+{% if unlock_tunnels %}
+{% set t_ports = unlock_tunnels | map('int') | unique | sort | list %}
+# Unlock tunnels (kiwi-server, backlog 209): a machine that waits at boot dials this master's sshd and offers its boot
+# system's SSH on a port of its own at {{ docker_gateway }}, the master's side of the stack network. A VPN client reaches
+# that port here, at {{ server_ip }}: the control node and the admin groups{{ ', and the plain VPN subnet' if admin_from_mesh else '' }}.
+# Only bytes pass: the SSH inside is the boot system's own, with its own host key. Only the ports given out
+# ({{ t_ports | join(', ') }}), and the master's own firewall lets nothing but this container reach them.
+{% set t_from = [] %}
+{% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = t_from.append(ip) %}{% endfor %}
+{% for gname, g in all_groups.items() if g.get('admin') and g.get('subnet') %}{% set _ = t_from.append(g.get('subnet')) %}{% endfor %}
+{% if admin_from_mesh %}{% set _ = t_from.append(wg_subnet) %}{% endif %}
+{% for chunk in t_ports | batch(15) %}
+{% set t_dports = chunk | join(',') %}
+{% for src in t_from | unique %}
+iptables -t nat -A PREROUTING -i wg0 -s {{ src }} -d {{ server_ip }} -p tcp -m multiport --dports {{ t_dports }} -j DNAT --to-destination {{ docker_gateway }}
+{% endfor %}
+iptables -t nat -A POSTROUTING -o eth0 -d {{ docker_gateway }} -p tcp -m multiport --dports {{ t_dports }} -m conntrack --ctstate DNAT -j SNAT --to-source {{ container_ip }}
+# before the rule that keeps VPN clients off the stack network
+iptables -I FORWARD 1 -i wg0 -o eth0 -d {{ docker_gateway }} -p tcp -m multiport --dports {{ t_dports }} -m conntrack --ctstate DNAT --ctorigdst {{ server_ip }} -j ACCEPT
+{% endfor %}
+
+{% endif %}
 {% if unlock_relay or local_rings %}
 # The Tang relay. A machine rebooting where it cannot reach its ring asks this public port;
 # the packet goes into the mesh without leaving the kernel, and this master learns nothing

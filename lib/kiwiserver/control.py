@@ -6572,6 +6572,11 @@ class Control:
             raise KiwiError("there is no VPN group called %s (there are: %s)" % (group or '""', ", ".join(groups) or "none"))
         if name.endswith("-join"):          # a phone's one-time place reaches this page only, until it ends
             raise KiwiError("%s is a phone's one-time VPN key: it stays in its group until it ends" % name)
+        if name in dict(self.controllers()):    # a controller's own phone: never into a group that cuts it off (as Add)
+            from . import addone
+            why = addone.manage_refused(self.group_choices(), group)
+            if why:
+                raise util.NamedError("group-no-admin", why)
         row = next((d for d in self.device_rows() if d["name"] == name), {})
         if row.get("group") == group:
             return self.device_config(name)

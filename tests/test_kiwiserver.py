@@ -19895,6 +19895,13 @@ if args[0] == "enroll":
         self.c._gen += 1
         self.assertIn("10.8.4.9", self.c.set_device_group("annas-phone", "guests", "admin"))      # there already: nothing
         self.assertEqual(len(enrolled()), 1)
+        # a controller's own phone never goes into a group without the admin services (as Add refuses it)
+        with mock.patch.object(self.c, "controllers", lambda: [("annas-phone", "KEY")]), \
+                mock.patch.object(self.c, "group_choices", lambda: [{"name": "family", "admin": False}, {"name": "guests", "admin": True}]):
+            with self.assertRaises(util.NamedError) as e:
+                self.c.set_device_group("annas-phone", "family", "admin")
+            self.assertEqual(e.exception.name, "group-no-admin")
+        self.assertEqual(len(enrolled()), 1)
         for name, group, said in (("annas-phone", "nowhere", "no VPN group called nowhere"), ("annas-phone", "", "no VPN group called"),
                                   ("annas-phone", "kiwi-join", "no VPN group called kiwi-join"),
                                   ("nobody", "family", "no device called nobody")):

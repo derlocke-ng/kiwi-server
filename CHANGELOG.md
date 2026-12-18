@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.395.0 — SCIM, quiet logs, gateway tunnels
+
+- **SCIM 2.0** for Entra ID, Okta and HR tools: they create, change and remove people through their own on-premises agent; Accounts ⋮ → SCIM token….
+- **Quiet logs, listed:** two known noise lines (setroubleshoot, systemd-ssh-generator) are silenced by narrow filters; a machine's Details show what is silenced.
+- **Gateways:** a LAN host's own tunnel reaches the masters (a desktop's kill switch on a gateway's LAN); a gateway set up by its preset alone is in desktops' kill switch policy.
+- **Drill:** machine-over-vpn takes a preset, apps, a LAN and a site.
+
 ## 2.394.0 — notifications, sites, VPN groups, old data
 
 - **Unlock notifications** on the control page (the browser's, asked once) and in Kiwi Server (the desktop's), once per wait.

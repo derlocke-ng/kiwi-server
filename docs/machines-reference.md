@@ -891,27 +891,39 @@ computer. It is on unless you turn it off: `auto_connect: false` in the desktop'
 
 With Auto-connect on, the machine agent runs a second service, `kiwi-client-watch`, as root. It
 looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
-sleep), and every 3 seconds otherwise:
+sleep), and every 15 seconds otherwise. In between, every 3 seconds, it only reads how many bytes
+went out through the master in use and how many came back:
 
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
   one its VPN group names, else the network's first master. When traffic goes out through it and
   nothing comes back, the agent asks that master's DNS server through its connection. After 15
   seconds without an answer, the other master gets the default route if it answers. The first
   one gets it back as soon as it answers again; the agent asks it every 30 seconds.
+- **The DNS server for every name.** With split tunnel, and on the network's own LAN, no master
+  carries the Internet, and every name is asked at one master's DNS server (`prefer` in the kill
+  switch's file). When that master does not answer, the agent moves the names to the other one
+  in the same way.
 - **The kill switch.** With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch)
   0.4.0 or later, the agent writes version 2 of `/etc/kiwi-killswitch/network.json`, which names
   both masters. The kill switch then accepts either master as the exit and changes none of the
-  masters' connections. The agent brings both connections up in the kill switch's `full` and
-  `network` modes and down in its own modes (`own` and `off`). An older kill switch gets
-  version 1 of the file, as before.
+  masters' connections. The agent keeps both connections up in the kill switch's `full` and
+  `network` modes. When the kill switch is set to `own` or `off`, the agent takes them down once,
+  and NetworkManager no longer brings them up automatically. After that they are the person's:
+  one they bring up by hand stays up, and the connection they protect in `own` is never touched.
+  An older kill switch gets version 1 of the file, as before. If the kill switch is removed, or
+  refuses version 2, the agent writes version 1 at once and applies the profile again with its
+  next report. A file version 2 that was refused is not tried again until the network changes it.
 - **The network's own LAN.** On a LAN whose router is one of the network's gateways, with one of
   its MAC addresses, the agent checks that the control page answers at the control node's LAN
   address with a certificate of the network's CA. Only then does it record the LAN as checked
-  (`verified` in the kill switch's file) and let the Internet go through the gateway. An address
-  and a MAC address can be copied by any LAN; the certificate cannot. A new activation of the
-  network card (a cable, another Wi-Fi, a resume) ends the record, and the agent checks again. A
-  gateway whose LAN has no control node with a static address is never treated as the network's
-  own LAN: full tunnel goes through the masters there.
+  (`verified` in the kill switch's file, with NetworkManager's run: `nm_invocation`) and let the
+  Internet go through the gateway. An address and a MAC address can be copied by any LAN; the
+  certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a resume), a
+  restart of NetworkManager and a new boot all end the record, and the agent checks again. The
+  record is kept in RAM only, and it leaves the kill switch's file when the watch starts and when
+  it stops. kiwi-killswitch 0.4.1 needs `nm_invocation` in it; 0.4.0 passes it over. A gateway
+  whose LAN has no control node with a static address is never treated as the network's own LAN:
+  full tunnel goes through the masters there.
 
 `sudo kiwi-client-agent look` runs one look and prints what it found. The same state is in
 `/run/kiwi-client/connect`, readable by every user, for Kiwi Agent:
@@ -920,13 +932,18 @@ sleep), and every 3 seconds otherwise:
 auto on
 mode full
 exit master crumble
+prefer crumble
 master a kiwi-home up crumble
 master b kiwi-home-b up crumble-b
 ```
 
-`exit` is `master NAME`, `gateway NAME` or `none`. `home DEVICE GATEWAY` appears on a checked
-LAN, and `silent_since TIME` while the exit does not answer. With Auto-connect off, the exit
-moves once a minute, as before, and the kill switch gets version 1 of its file.
+`exit` is `master NAME`, `gateway NAME` or `none`, and `prefer` names the master whose DNS server
+gets every name while none carries the Internet. `home DEVICE GATEWAY` appears on a checked LAN,
+and `silent_since TIME` while the master in use does not answer. kiwi-killswitch 0.4.1 also says
+in its own status, over D-Bus, how each master's connection is (`network_master_states`: down,
+with or without a WireGuard session) and whether a gateway is trusted now, or why not
+(`network_gateway`). With Auto-connect off, the exit moves once a minute, as before, and the kill
+switch gets version 1 of its file.
 
 ## Remove a machine
 

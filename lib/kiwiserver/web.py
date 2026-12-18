@@ -9004,7 +9004,8 @@ def make_app(control: Control):
     async def api_watch(request: Request):
         """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since). 401: the
-        token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN."""
+        token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
+        {vpn_next} of that device (null: none announced; left out: no such device)."""
         auth = request.headers.get("authorization") or ""
         who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
         if not who:
@@ -9013,7 +9014,20 @@ def make_app(control: Control):
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
-        return JSONResponse({"waiting": waiting}, headers={"Cache-Control": "no-store"})
+        out = {"waiting": waiting}
+        # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
+        # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
+        # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)
+        device = (request.query_params.get("device") or "").strip().lower()
+        if device:
+            got = await run_in_threadpool(control.device_info, device)
+            if got is not None:
+                out["vpn_next"] = got.get("vpn_next")
+                try:
+                    control.note_phone(got["name"], got.get("vpn_next"))
+                except OSError:
+                    pass
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --
     # (looked up at each call: the public pages' stand-in for the control node has neither)

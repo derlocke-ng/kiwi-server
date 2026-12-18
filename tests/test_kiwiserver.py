@@ -6419,6 +6419,25 @@ class TestLocalCache(Base):
         self.assertNotIn("Acquire::http::Proxy", debian_t.late_script(f.hosts["far"]))
 
 
+class TestGatewaysForTheKillSwitch(Base):
+    def test_a_gateway_by_its_preset_alone_is_a_gateway(self):
+        """kiwi2's mango (18 Dec 2026): added with the preset gateway and no list of apps, it was never in a desktop's
+        kill switch policy, so the kill switch never saw the gateway's LAN."""
+        from kiwiserver import control as controlmod
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "mango": {"role": "node", "network": {"dhcp": False, "address": "10.79.0.30/24", "gateway": "10.79.0.1"},
+                      "node": {"preset": "gateway", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}},
+            "fig": {"role": "node", "network": {"dhcp": False, "address": "10.79.0.31/24", "gateway": "10.79.0.1"},
+                    "node": {"preset": "minimal", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}}}})
+        hosts = {h[0]: h for h in controlmod.gateway_hosts(f)}
+        self.assertIn("gateway", hosts["mango"][1])
+        self.assertNotIn("gateway", hosts["fig"][1])
+        from kiwiserver import clientagent
+        got = clientagent.gateways_of(list(hosts.values()), {"mango": "52:54:00:aa:bb:cc", "fig": "52:54:00:aa:bb:cd"}.get)
+        self.assertEqual(got, [{"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:aa:bb:cc"]}])
+
+
 class TestCheck(Base):
     def test_check_reports_each_probe_and_fails_on_a_dead_name(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {

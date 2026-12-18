@@ -362,6 +362,25 @@ def linked_apply(info, partners):
         [h["name"] for h in hosts if h.get("role") != "master" and h["name"] in shared and h["name"] in waits]
 
 
+
+def gateway_hosts(fleet):
+    """[(name, apps, LAN address, moving address)] of every machine, for clientagent.gateways_of: its apps, or its
+    preset's when it names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
+    from . import setup as setupmod
+    out = []
+    for h in fleet.hosts.values():
+        node = h.cfg.get(h.role) or {}
+        apps = node.get("modules")
+        if not apps:
+            preset = node.get("preset") or (fleet.defaults.get(h.role) or {}).get("preset")
+            try:
+                apps = setupmod.preset_modules(preset) if preset and h.role == "node" else []
+            except (KeyError, OSError, TypeError):
+                apps = []
+        out.append((h.name, list(apps or []), str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
+                    str((node.get("vip") or {}).get("address") or "").split("/")[0]))
+    return out
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -5541,11 +5560,7 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            hosts = []
-            for h in fleet.hosts.values():
-                node = h.cfg.get(h.role) or {}
-                hosts.append((h.name, node.get("modules") or [], str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
-                              str((node.get("vip") or {}).get("address") or "").split("/")[0]))
+            hosts = gateway_hosts(fleet)
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
             body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}

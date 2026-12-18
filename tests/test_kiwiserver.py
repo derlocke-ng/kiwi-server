@@ -784,6 +784,9 @@ class TestStarter(Base):
         self.assertEqual(setupmod.check(answers), {})
         data, _made = setupmod.make(answers, self.tmp)
         mango, quince = data["hosts"]["mango"], data["hosts"]["quince"]
+        # a new network's stack networks in the benchmark range, never the public 172.64/172.128 of before (18 Dec 2026)
+        self.assertEqual((data["defaults"]["master"]["docker_subnet"], data["defaults"]["node"]["docker_subnet"]),
+                         ("198.18.0.0/24", "198.18.1.0/24"))
         self.assertEqual(mango["target"], "coreos")                           # the starter's system, as it is
         self.assertNotIn("disk", mango)
         self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "control", "tang"])

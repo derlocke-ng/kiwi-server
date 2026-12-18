@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.397.0 — A second master in use; Firefox policy on managed desktops
+
+- **A standby master made a second master in use:** `kiwi-server masters FLEET NAME --in-use` (and the control node's API) gives it its own VPN subnet and VPN server; it lists what to do next.
+- **Managed desktops:** Firefox sends nothing to Mozilla and takes only the admins' extensions (machine agent 31).
+
 ## 2.396.0 — Plain WireGuard for new networks, the kit's About, quiet game servers
 
 - **New networks run plain WireGuard** on their master (no wg-easy); adding or removing a device is no change to apply on the master.

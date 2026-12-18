@@ -195,6 +195,24 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("DisableTelemetry", self.read(there + "policies.json"))
         self.assertIn("policies of its own", self.read("logged"))
 
+    def test_a_managed_computers_firefox_sends_nothing_and_takes_the_admins_extensions(self):
+        """Backlog 37 (the owner, 18 Dec 2026: "Firefox policy on managed desktops: yes"): beside the network's CA, no
+        telemetry, no studies, and no extensions but the admins'. A person's own computer gets the CA only (above)."""
+        import json
+        self.managed_stubs()
+        self.w("bin/flatpak", "#!/bin/bash\nexit 0\n", 0o755)
+        self.run_managed()
+        there = "sys/flatpak/extension/org.mozilla.firefox.systemconfig/%s/stable/policies/" % os.uname().machine
+        pol = json.loads(self.read(there + "policies.json"))["policies"]
+        self.assertEqual(pol["Certificates"], {"Install": ["/app-firefox/policies/kiwi-home.pem"]})
+        self.assertIs(pol["DisableTelemetry"], True)
+        self.assertIs(pol["DisableFirefoxStudies"], True)
+        self.assertEqual(pol["ExtensionSettings"]["*"]["installation_mode"], "blocked")
+        # its own policies.json is known as its own on the next run: kept up to date, not "policies of its own"
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        self.run_managed()
+        self.assertNotIn("policies of its own", self.read("logged"))
+
     def test_a_newer_agent_installs_itself_when_its_profile_says_so(self):
         import hashlib
         newer = self.profile.decode().replace("network home", "network home\nagent_version %d" % (clientagent.VERSION + 1)).encode()

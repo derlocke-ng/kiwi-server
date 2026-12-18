@@ -92,13 +92,36 @@ LIVE = """<script>(function () {
     }).catch(function () {}).then(function () { inflight = false; });
   }
   function stop() { if (es) { es.close(); es = null; } }
+  /* a machine that waits for its unlock: a browser notification, once per wait (backlog 74); the stream stays open in a
+     tab in the background while notifications are allowed, and what changed is fetched when it is shown again */
+  var later = false, N = window.Notification;
+  function allowed() { return N && N.permission === "granted"; }
+  function waits(list) {
+    var seen = {}, before = {};
+    try { before = JSON.parse(localStorage.getItem("kiwi-waits") || "{}"); } catch (x) {}
+    (list || []).forEach(function (w) {
+      var k = w.name + ":" + w.since; seen[k] = 1;
+      if (!before[k] && allowed()) {
+        var n = new N(w.name + " waits for unlock", {body: "Unlock disk", tag: k});
+        n.onclick = function () { window.focus(); location.href = "/hosts/" + encodeURIComponent(w.name); };
+      }
+    });
+    try { localStorage.setItem("kiwi-waits", JSON.stringify(seen)); } catch (x) {}
+  }
   function start() {
     if (es) return;
     es = new EventSource("/api/v1/events");
-    es.addEventListener("change", function (e) { var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; take(); } });
+    es.addEventListener("change", function (e) { var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; if (document.hidden) later = true; else take(); } });
+    es.addEventListener("waiting", function (e) { waits(JSON.parse(e.data).waiting); });
     es.addEventListener("gone", stop);
   }
-  document.addEventListener("visibilitychange", function () { document.hidden ? stop() : start(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { if (!allowed()) stop(); } else { start(); if (later) { later = false; take(); } }
+  });
+  /* asked once per browser, at the first click (a browser asks only after one) */
+  document.addEventListener("click", function () {
+    if (N && N.permission === "default" && !localStorage.getItem("kiwi-asked")) { localStorage.setItem("kiwi-asked", "1"); N.requestPermission(); }
+  }, {once: true});
   if (!document.hidden) start();
 })();</script>"""
 
@@ -9069,7 +9092,7 @@ def make_app(control: Control):
         from fastapi.responses import StreamingResponse
 
         async def stream():
-            last, quiet = None, 0
+            last, quiet, waited = None, 0, []
             while not await request.is_disconnected():
                 if quiet >= EVENT_QUIET:
                     if not (user(request) or bearer(request)):
@@ -9081,6 +9104,14 @@ def make_app(control: Control):
                 if mark != last:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})
                     last, quiet = mark, 0
+                    # the machines that wait for their unlock, when that list changed: the page notifies (backlog 74)
+                    try:
+                        now = await run_in_threadpool(waiting_now)
+                    except KiwiError:
+                        now = waited
+                    if now != waited:
+                        yield "event: waiting\ndata: %s\n\n" % json.dumps({"waiting": now})
+                        waited = now
                 await asyncio.sleep(1)
                 quiet += 1
         return StreamingResponse(stream(), media_type="text/event-stream",

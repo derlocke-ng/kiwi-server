@@ -12844,7 +12844,27 @@ class Window(Adw.ApplicationWindow):
             self.checked = now
         self.update_rows()
         self.render_current()
+        self.notify_waits()
         return False
+
+    def notify_waits(self):
+        """A machine that waits for its unlock: a desktop notification, once per wait, gone when it no longer waits
+        (backlog 74; the same words as Kiwi's and the control page's)."""
+        try:
+            now = {m["name"] for m in self.table_machines() if machtable.state(m) == "unlock"}
+        except Exception:       # noqa: BLE001     (a look that could not be read: nothing said)
+            return
+        before = getattr(self, "_waits", set())
+        self._waits = now
+        app = self.get_application()
+        if app is None:
+            return
+        for name in sorted(now - before):
+            n = Gio.Notification.new("%s waits for unlock" % name)
+            n.set_body("Unlock disk")
+            app.send_notification("unlock-" + name, n)
+        for name in before - now:
+            app.withdraw_notification("unlock-" + name)
 
     # ---- hosts ----
     # what a machine on site does, as the first run asks it (kiwi-server's setup.PRESETS)

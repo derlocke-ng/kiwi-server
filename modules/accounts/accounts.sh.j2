@@ -1,9 +1,14 @@
 #!/bin/sh
 # The network's accounts on {{ hostname }} (Kanidm), for kiwi-server and its sign-up page:
-#   accounts.sh create NAME [DISPLAY NAME]   a new account; prints the link that sets its password
+#   accounts.sh create NAME [DISPLAY NAME] [MAIL]   a new account; prints the link that sets its password
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
 #   accounts.sh delete NAME
+#   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
+#   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
+#   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
+#   accounts.sh group GROUP make|delete      a group made or deleted (never Kanidm's own: idm_*, system_*, domain_*)
+#   accounts.sh group GROUP add|remove NAME [NAME…]   several accounts into or out of a group at once
 #   accounts.sh jabber NAME on|off           whether Jabber takes this account (LDAP)
 #   accounts.sh desktop NAME on|off          whether it may log in to the network's managed computers
 #   accounts.sh member GROUP NAME on|off     whether the account is in a group (made when missing), e.g. games;
@@ -86,12 +91,15 @@ token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
 name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
+# Kanidm's own groups (its admins, its rules): never through this script
+not_own() { case $1 in idm_*|system_*|domain_*) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
+is_person() { k person get "$1" 2>/dev/null | grep -Eq "^ *name: $1 *\$"; }
 case "${1:-}" in
     create)
         name_ok "$2"
         k person create "$2" "${3:-$2}" >/dev/null 2>&1 || { echo "accounts: $2 exists already" >&2; exit 3; }
         # an address nobody reads: apps like Forgejo want one, and the network sends no mail
-        k person update "$2" --mail "$2@{{ id_host }}" >/dev/null 2>&1 || true
+        k person update "$2" --mail "${4:-$2@{{ id_host }}}" >/dev/null 2>&1 || true
         t=$(token "$2"); printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
     reset)
         name_ok "$2"; t=$(token "$2")
@@ -120,7 +128,7 @@ case "${1:-}" in
         k group get computers 2>/dev/null | grep -q "member: $2@" && on=on || on=off
         printf '{"name": "%s", "desktop": "%s"}\n' "$2" "$on" ;;
     member)
-        name_ok "$2"; name_ok "$3"
+        name_ok "$2"; name_ok "$3"; not_own "$2"
         k group get "$2" 2>&1 | grep -q "name: $2" || k group create "$2" >/dev/null 2>&1
         if [ "${4:-on}" = on ]; then k group add-members "$2" "$3" >/dev/null 2>&1
             # an admin, a tech, or someone of the computers: on a managed computer that is a Unix account
@@ -132,6 +140,55 @@ case "${1:-}" in
         name_ok "$2"
         printf '{"group": "%s", "members": [%s]}\n' "$2" "$(k group list-members "$2" 2>/dev/null |
             sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/"\1"/p' | paste -sd, -)" ;;
+    update)     # NAME DISPLAY [MAIL]: "" leaves one as it is (SCIM's PATCH and PUT)
+        name_ok "$2"
+        is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        if [ -n "${3:-}" ]; then
+            k person update "$2" --displayname "$3" >/dev/null 2>&1 || { echo "accounts: Kanidm did not take the display name" >&2; exit 4; }
+        fi
+        if [ -n "${4:-}" ]; then
+            k person update "$2" --mail "$4" >/dev/null 2>&1 || { echo "accounts: Kanidm did not take the address $4" >&2; exit 4; }
+        fi
+        printf '{"name": "%s", "updated": true}\n' "$2" ;;
+    disable|enable)
+        # no login anywhere while its expiry is in the past (Kanidm's own way to lock an account); enable takes the expiry away
+        name_ok "$2"
+        is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        if [ "$1" = disable ]; then at=1970-01-01T00:00:00+00:00; else at=clear; fi
+        k person validity expire-at "$2" "$at" >/dev/null 2>&1 || { echo "accounts: Kanidm did not take $2's expiry" >&2; exit 4; }
+        k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
+        printf '{"name": "%s", "active": %s}\n' "$2" "$on" ;;
+    groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
+        k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
+    group)
+        [ $# -ge 3 ] || { echo "accounts: group GROUP make|delete|add|remove [NAME…]" >&2; exit 2; }
+        name_ok "$2"; not_own "$2"
+        g=$2; what=$3; shift 3
+        case $what in
+            make)
+                k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+                case $g in admins|computers|tech) k group posix set "$g" >/dev/null 2>&1 || true ;; esac
+                k group get "$g" 2>&1 | grep -Eq "^ *name: $g *\$" && on=true || on=false
+                printf '{"group": "%s", "exists": %s}\n' "$g" "$on" ;;
+            delete)
+                k group delete "$g" >/dev/null 2>&1 || true
+                k group get "$g" 2>&1 | grep -Eq "^ *name: $g *\$" && on=true || on=false
+                printf '{"group": "%s", "exists": %s}\n' "$g" "$on" ;;
+            add|remove)
+                for n in "$@"; do name_ok "$n"; done
+                [ $# -gt 0 ] || { echo "accounts: group $g $what NAME [NAME…]" >&2; exit 2; }
+                if [ "$what" = add ]; then
+                    k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+                    k group add-members "$g" "$@" >/dev/null 2>&1
+                    # an admin, a tech, or someone of the computers: on a managed computer that is a Unix account
+                    case $g in admins|computers|tech) for n in "$@"; do k person posix set "$n" >/dev/null 2>&1; done ;; esac
+                else
+                    k group remove-members "$g" "$@" >/dev/null 2>&1
+                fi
+                printf '{"group": "%s", "members": [%s]}\n' "$g" "$(k group list-members "$g" 2>/dev/null |
+                    sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/"\1"/p' | paste -sd, -)" ;;
+            *)  echo "accounts: group GROUP make|delete|add|remove [NAME…]" >&2; exit 2 ;;
+        esac ;;
     oauth)
         name_ok "$2"
         c=$2; shift 2                           # now: DISPLAY ORIGIN CALLBACK…
@@ -177,5 +234,5 @@ case "${1:-}" in
         fi
         echo '{"setup": "done"}' ;;
     *)
-        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

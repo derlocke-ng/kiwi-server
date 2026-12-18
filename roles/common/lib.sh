@@ -1085,9 +1085,7 @@ KS_NAMES_FAILED=()
 # A quadlet without the names it gives its container (its AddHost lines). A new site on the machine
 # changes these lines in every container's quadlet and nothing else: no reason to restart them all
 # (27 Nov 2026: adding a vault to a machine restarted the eleven containers of its Nextcloud).
-# Nor for its [Install] lines (the last section: who starts it at boot): a warm standby's container has none, and after a
-# switchover the apply restarted all seven of Nextcloud's, the app away a second time (18 Dec 2026).
-ks_nameless() { sed -e '/^AddHost=/d' -e '/^\[Install\]$/,$d' -e '/^$/d' -- "$1" | sha256sum; }
+ks_nameless() { grep -v '^AddHost=' -- "$1" | sha256sum; }
 ks_quadlet_path() { # NAME: where the stack's quadlet list entry lies (its target is a plain unit)
     case $1 in *.target) echo "${KS_SYSTEMD_DIR:-/etc/systemd/system}/$1" ;; *) echo "$KS_QUADLET_DIR/$1" ;; esac
 }

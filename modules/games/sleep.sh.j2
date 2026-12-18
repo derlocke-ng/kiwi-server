@@ -8,13 +8,21 @@
 # master server list) does not keep it awake. A sleeping server has a file in $DIR: kiwi-stack's
 # status and kiwi-server's count it as sleeping, not as down. One stopped by hand has none and
 # stays stopped.
+#
+# Only people at home or on the VPN wake a sleeping server (the owner, 18 Dec 2026): what the
+# master hands on from the Internet keeps a running server awake but does not wake one, or the
+# Internet's scanners woke a public server on a well-known port again and again. Counted apart
+# in $WAKE: on a node everything but what comes from the masters' own addresses, on a master
+# only what comes from the VPN. Anyone else gets it going at the game page.
 set -u
 RUNTIME={{ runtime }}
 DIR=${KS_SLEEPING:-/run/kiwi-stack/sleeping}
 CHAIN=KN-GAMES-SLEEP
 STEP=${KIWI_SLEEP_STEP:-5}
 MINUTE=${KIWI_SLEEP_MINUTE:-60}     # (seconds: the tests make it shorter)
-MASTER={{ master_ip if node_type != 'master' else '' }}       # what the master hands on comes from its own mesh address
+MASTERS=({{ (master_ips | join(' ')) if node_type != 'master' else '' }})   # what a master hands on comes from its own VPN address
+VPN={{ mesh_subnet if node_type == 'master' else '' }}           # on a master: only the VPN wakes a server
+WAKE=KN-GAMES-WAKE
 # container, minutes, its ports
 SERVERS=(
 {% for n, s in servers.items() if s.game in catalog and s.sleep %}{% set g = catalog[s.game] %}{% set shift = (s.port | int) - (g.ports[0].split('/')[0] | int) if s.port else 0 %}
@@ -26,19 +34,30 @@ say() { echo "[games-sleep] $*"; }
 tables() { echo iptables; command -v ip6tables >/dev/null 2>&1 && ip6tables -t mangle -S >/dev/null 2>&1 && echo ip6tables; }
 
 rules() {
-    local t line name _min p
+    local t line name _min p m
     for t in $(tables); do
         "$t" -t mangle -N "$CHAIN" 2>/dev/null || "$t" -t mangle -F "$CHAIN"
+        "$t" -t mangle -N "$WAKE" 2>/dev/null || "$t" -t mangle -F "$WAKE"
         "$t" -t mangle -C PREROUTING -j "$CHAIN" 2>/dev/null || "$t" -t mangle -I PREROUTING -j "$CHAIN"
+        # who may wake a server: the masters' own addresses (the Internet, handed on) may not; on a
+        # master only the VPN may (IPv6 has neither: the VPN is IPv4, so nothing there wakes one on a master)
+        if [[ $t == iptables ]]; then
+            for m in "${MASTERS[@]}"; do "$t" -t mangle -A "$WAKE" -s "$m" -j RETURN; done
+            [[ -n $VPN ]] && "$t" -t mangle -A "$WAKE" ! -s "$VPN" -j RETURN
+        elif [[ -n $VPN ]]; then
+            "$t" -t mangle -A "$WAKE" -j RETURN
+        fi
         for line in "${SERVERS[@]}"; do
             read -r name _min ports <<<"$line"
             for p in $ports; do
                 # no target: the rule only counts, and the packet goes on as before. Where the kernel
                 # keeps such a list it also remembers who sent it: the log then says who woke a server
-                "$t" -t mangle -A "$CHAIN" -p "${p#*/}" --dport "${p%/*}" -m conntrack --ctdir ORIGINAL -m recent --name "$name" --set -m comment --comment "$name" 2>/dev/null \
-                    || "$t" -t mangle -A "$CHAIN" -p "${p#*/}" --dport "${p%/*}" -m conntrack --ctdir ORIGINAL -m comment --comment "$name"
+                "$t" -t mangle -A "$CHAIN" -p "${p#*/}" --dport "${p%/*}" -m conntrack --ctdir ORIGINAL -m comment --comment "$name"
+                "$t" -t mangle -A "$WAKE" -p "${p#*/}" --dport "${p%/*}" -m conntrack --ctdir ORIGINAL -m recent --name "$name" --set -m comment --comment "wake:$name" 2>/dev/null \
+                    || "$t" -t mangle -A "$WAKE" -p "${p#*/}" --dport "${p%/*}" -m conntrack --ctdir ORIGINAL -m comment --comment "wake:$name"
             done
         done
+        "$t" -t mangle -A "$CHAIN" -j "$WAKE"
     done
 }
 
@@ -47,16 +66,19 @@ unrules() {
     for t in $(tables); do
         "$t" -t mangle -D PREROUTING -j "$CHAIN" 2>/dev/null
         "$t" -t mangle -F "$CHAIN" 2>/dev/null
+        "$t" -t mangle -F "$WAKE" 2>/dev/null
         "$t" -t mangle -X "$CHAIN" 2>/dev/null
+        "$t" -t mangle -X "$WAKE" 2>/dev/null
     done
     return 0
 }
 
-# "container packets" per server, over both tables
+# "container packets" per server ("wake:container" for those that may wake it), over both tables
 counts() {
     local t
     for t in $(tables); do
         "$t" -t mangle -L "$CHAIN" -v -x -n 2>/dev/null
+        "$t" -t mangle -L "$WAKE" -v -x -n 2>/dev/null
     done | awk '{ for (i = 1; i <= NF; i++) if ($i == "/*") { n[$(i + 1)] += $1 } } END { for (k in n) print k, n[k] }'
 }
 
@@ -93,8 +115,8 @@ start_it() {
 }
 
 watch() {
-    local -A last seen
-    local line name min ports now c from first=1
+    local -A last seen lastw told
+    local line name min ports now c w from first=1
     mkdir -p "$DIR"
     while :; do
         now=$(date +%s)
@@ -102,22 +124,31 @@ watch() {
         while read -r name c; do got[$name]=$c; done < <(counts)
         for line in "${SERVERS[@]}"; do
             read -r name min ports <<<"$line"
-            c=${got[$name]:-0}
-            if [[ $c != "${last[$name]:-}" ]]; then
+            c=${got[$name]:-0} w=${got[wake:$name]:-0}
+            if [[ $w != "${lastw[$name]:-}" ]]; then
                 if (( ! first )) && [[ -e $DIR/$name ]]; then
                     from=$(who "$name")
-                    [[ -n $MASTER && $from == "$MASTER" ]] && from="outside the home, through the master"
                     say "$name: a player knocked, it wakes up${from:+ (the knock came from $from)}"
                     start_it "$name"
+                    seen[$name]=$now
+                    told[$name]=
+                fi
+                lastw[$name]=$w
+            fi
+            if [[ $c != "${last[$name]:-}" ]]; then
+                if (( ! first )) && [[ -e $DIR/$name && -z ${told[$name]:-} ]]; then
+                    say "$name: a knock from outside the home, through the master: it sleeps on (people at home or on the VPN wake it, or the game page)"
+                    told[$name]=1           # (once a sleep: scanners knock all day)
                 fi
                 last[$name]=$c
-                seen[$name]=$now
+                [[ -e $DIR/$name ]] || seen[$name]=$now
             fi
             if running "$name"; then
                 if [[ -e $DIR/$name ]]; then rm -f "$DIR/$name"; fi      # started by someone else
                 if (( now - ${seen[$name]:-$now} >= min * MINUTE )); then
                     say "$name: nobody played for $min minutes, it sleeps"
                     stop_it "$name"
+                    told[$name]=
                 fi
             elif [[ ! -e $DIR/$name ]]; then
                 seen[$name]=$now        # stopped by hand, or starting: its time begins when it runs

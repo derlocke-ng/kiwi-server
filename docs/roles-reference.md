@@ -192,9 +192,11 @@ document it and are not tried.
   `kiwi-server status` say *Idle*, not *Stopped*. A server you stop by hand stays
   stopped. Leave `sleep` out for its first start, while a game downloads.
   The log on the machine says who woke it (`journalctl -u kn-games-sleep`): an
-  address, or "outside the home, through the master". Any packet for its port
-  wakes a server, so a public one on a well-known port (Minecraft's 25565) is
-  woken by the Internet's scanners again and again and is hardly ever idle.
+  address. Only people at home or on the VPN wake a sleeping server: what the
+  master hands on from the Internet keeps a running one awake but does not
+  wake it (the Internet's scanners knock on well-known ports all day). The log
+  says once a sleep that such a knock came. Players from outside start it at
+  the game page.
 - **The people who play start and stop them** at the game page, without being
   admins: [control.md](control-reference.md#the-game-page).
 

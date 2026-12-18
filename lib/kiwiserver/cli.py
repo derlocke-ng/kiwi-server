@@ -11104,6 +11104,8 @@ def build_parser():
     s.add_argument("--in-use", action="store_true",
                    help="the standby master becomes a second master in use: its own VPN subnet, its own VPN server keys")
     s.add_argument("--vpn-subnet", metavar="SUBNET", help="with --in-use: its VPN subnet (default: the next free /16)")
+    s.add_argument("--places", action="store_true",
+                   help="every machine, desktop and device gets a place on this master in use, with the key it has")
     for name in ("move", "renumber"):
         s = sub(name, cmd_move); s.add_argument("fleet", metavar="network")
         if name == "move":

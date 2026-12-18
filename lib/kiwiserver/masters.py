@@ -291,6 +291,34 @@ def places_wanted(fleet, master):
     return out
 
 
+def give_places(fleet, args, master_name):
+    """Every machine, desktop and device without a place on the second master in use `master_name` gets one, with
+    the WireGuard key it has (`kiwi-server device add NETWORK NAME --reuse-peer` for each, as places_wanted lists
+    them): what was printed as a step after --in-use, done by the control node (backlog 60, 18 Dec 2026). A phone with
+    a key of its own keeps it. {done: [...], failed: [{name, error}]}; one that fails does not stop the others."""
+    from . import cli
+    master = fleet.hosts.get(master_name)
+    if master is None or master.role != "master" or master.standby_of:
+        raise KiwiError("%s is no master in use" % master_name)
+    if len(fleet.masters()) < 2:
+        raise KiwiError("one master in use: nothing to give a place on a second one")
+    want = places_wanted(fleet, master)
+    done, failed = [], []
+    for kind in ("machines", "desktops", "devices"):
+        for name in want[kind]:
+            one = copy.copy(args)
+            for k, v in (("name", name), ("existing", True), ("master", None), ("remove", False), ("group", None),
+                         ("address", None), ("split", False), ("mtu", None), ("qr", False), ("public_key", None),
+                         ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None), ("group_if_new", None)):
+                setattr(one, k, v)
+            try:
+                cli.cmd_enroll(one)
+                done.append(name)
+            except (KiwiError, OSError) as e:
+                failed.append({"name": name, "error": str(e).splitlines()[-1][:300] if str(e) else type(e).__name__})
+    return {"done": done, "failed": failed}
+
+
 def without_mesh(fleet):
     """The nodes on the VPN that reach the first master only: vpn-client without the mesh app, from their apps as
     resolved (a preset adds some). Before resolve_settings ran, from what is written."""
@@ -355,8 +383,8 @@ def say(rep, path):
     places = rep.get("places") or {}
     named = ["%s (%s)" % (", ".join(v), k) for k, v in places.items() if v]
     if named:
-        steps.append("a place on the VPN of %s: kiwi-server device add %s NAME --reuse-peer, for %s"
-                     % (rep["name"], net, "; ".join(named)))
+        steps.append("a place on the VPN of %s for each, with the key it has: kiwi-server masters %s %s --places (%s)"
+                     % (rep["name"], net, rep["name"], "; ".join(named)))
     rest = [n for n in rep.get("mesh") or [] if n not in warned]
     if rest:
         steps.append("%s: on the VPN of %s only. Give %s the `mesh` app instead of `vpn-client`, so %s on the VPN of %s "
@@ -387,8 +415,11 @@ def listing(fleet, roles, ms):
 def cmd(args):
     """`kiwi-server masters <network> [standby --in-use [--vpn-subnet S]] [--porcelain]`."""
     from . import cli
-    if args.name and not args.in_use:
+    places = getattr(args, "places", False)
+    if args.name and not args.in_use and not places:
         raise KiwiError("--in-use makes %s a second master in use; without it, leave the name out" % args.name)
+    if places and (args.in_use or not args.name):
+        raise KiwiError("--places gives every machine, desktop and device a place on a master in use: its name, without --in-use")
     if args.in_use and not args.name:
         raise KiwiError("--in-use needs the name of a standby master")
     if args.vpn_subnet and not args.in_use:
@@ -396,6 +427,17 @@ def cmd(args):
     if args.porcelain:
         util.QUIET = True           # (a line said on the way, a CA made, is no JSON)
     fleet, roles, ms = cli.load(args)
+    if places:
+        got = give_places(fleet, args, args.name)
+        if args.porcelain:
+            print(json.dumps(got, indent=1))
+        else:
+            util.say("%s: %d have a place now%s" % (args.name, len(got["done"]), "".join(
+                "\n  %s: %s" % (x["name"], x["error"]) for x in got["failed"])))
+        if got["failed"]:
+            raise KiwiError("%d without a place on %s: %s" % (len(got["failed"]), args.name,
+                                                               ", ".join(x["name"] for x in got["failed"])))
+        return
     if args.in_use:
         done = in_use(fleet, args.name, args.vpn_subnet or "")
         fleet, roles, ms = cli.load(args)

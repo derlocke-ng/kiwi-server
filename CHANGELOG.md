@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.406.0 — No backup and no password lost on the way
+
+Ten findings of an outside review of the code, each reproduced or checked first, each with a test:
+
+- **Offsite copy:** an empty folder in the backup store no longer deletes that machine's copy at the other place. A new backup server that got only some backups back asks for the rest.
+- **Restore:** a database and its files come from one run. Nothing is restored under an app that still runs. A rebuilt machine whose backups are not there yet waits, instead of backing up its empty apps.
+- **Move and switchover:** an app that does not stop is not copied. A switchover goes on only with a whole last copy, a move only with the backup made after the app stopped, whatever the clocks say. Otherwise everything stays as it was.
+- **Setup:** a machine's new LUKS password is saved before its disk changes.
+- **Updates with Docker:** a postponed update starts nothing.
+
 ## 2.405.0 — Nextcloud switches over; Auto-connect
 
 - **Warm standby:** Nextcloud switches over to its warm standby with nothing lost (it was refused before). It keeps its database on a machine that never ran it, after a switchover, a move or a restore; its containers start once instead of twice; both machines' agents wait while an app changes machines.

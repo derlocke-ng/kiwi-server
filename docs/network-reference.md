@@ -506,7 +506,7 @@ it has not run on real machines yet.
 ### LAN groups
 
 At home, the network trusts the whole LAN: anything on it reaches every node
-across the switch. A piece of the home LAN can be a group too, a **LAN group**: a guest
+across the switch. A piece of the local network can be a group too, a **LAN group**: a guest
 Wi-Fi, a camera network, a VLAN, anything with a subnet of its own. It is given things
 in the same words as a VPN group:
 
@@ -518,9 +518,9 @@ It lands in the fleet file as `lan.groups` in the defaults. The master never
 sees that traffic, so each node keeps the rules itself: its reverse proxy refuses
 the names the group was not given, and its firewall (the nftables table
 `kiwi_lan`, which `kiwi-stack` writes) the ports. A gateway node does the same for
-what it routes from the home LAN into the VPN. DNS, DHCP and ping stay open
+what it routes from the local network into the VPN. DNS, DHCP and ping stay open
 to everyone. A LAN group has the admin switch, but not the VPN group's
-*Reach other devices* or "the Internet": the home's router decides those. Apply the
+*Reach other devices* or "the Internet": the site's router decides those. Apply the
 nodes after a change.
 
 A LAN group's subnet is a piece of a site's LAN, or all of it. It may not overlap any
@@ -655,7 +655,7 @@ alias onto the linked network's real addresses at the link, a small DNS on the m
 linked network's machines answer the alias name and carry it in their certificates.
 Nothing to set by hand; only `share`, `from` and the rest stay in the linked network's
 own words. Two other networks that use the same VPN subnet as each other cannot both be
-linked to yours. The home LANs behind them do not matter: only the VPN subnets go over
+linked to yours. The local networks behind them do not matter: only the VPN subnets go over
 the link.
 The masters are linked by WireGuard on UDP 51822, each Pi-hole asks the other
 for the other's domain, and a linked network reaches only what it is given, in the

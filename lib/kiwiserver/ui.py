@@ -521,7 +521,7 @@ def home(net):
         row("Update network", "Every machine to its settings, newest versions", go="update-all", act=True),
         row("Machines", "The state of each, add one, update the network", go="/machines"),
         row("Services", "Open what runs on them, with its logins", go="/services"),
-        row("Add device", "Without a master: your services at home" if alone else
+        row("Add device", "Without a master: your services on site" if alone else
             "Phone or PC: VPN, desktop, controller", go="add:device")]
         + ([] if alone else [row("Access rules", "VPN groups, linked networks", go="/access")])))
     return {"key": "home", "title": "Home", "sub": checked_line(net), "parts": parts}
@@ -2088,7 +2088,7 @@ GLOSSARY = (
      "Usually a rented server. Every machine and device connects to its VPN server; services may run on it too."),
     ("Standby master", "A second master that takes over (failover)", ""),
     ("Node", "A machine behind a master, at any site",
-     "Server at a site; runs the apps."),
+     "Server at a site (office, branch, home); runs the apps."),
     ("Control node", "Network data, control page", ""),
     ("Site", "Where machines stand: the LAN behind one router", "Worked out from where each machine reports from."),
     ("App", "Nextcloud, Immich, Pi-hole…", "Each comes from a module."),
@@ -2381,7 +2381,7 @@ def access(rules, hidden=None, loose=(), error="", saved=""):
             inner.append(group("Onion services", rows + [field("", "tor", "hidden", "1")], info=ONION_DESC, key="tor",
                                desc="Addresses that open with Tor Browser, without your VPN."))
     inner.append(group("New group", [
-        field("Name", "new", "entry", hint="like kids"),
+        field("Name", "new", "entry", hint="like interns"),
         field("Subnet", "new_lan", "entry", hint="empty: a VPN group",
               info="A subnet (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a LAN group: each machine enforces it itself."),
         field("Initial access", "new_as", "choice", "nothing", options=(
@@ -2513,7 +2513,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                   sub="Egress via %s's master" % n,
                   info="%s has to allow that on its side." % n),
             field("VPN groups only", "exit_groups." + n, "entry", " ".join(ex) if isinstance(ex, list) else "",
-                  hint="empty: every device", info="Like family phones: only their devices exit through %s, the others through "
+                  hint="empty: every device", info="Like field staff's phones: only their devices exit through %s, the others through "
                                                    "your own master." % n),
             field("Allow as exit", "internet." + n, "switch", bool(p.get("internet")),
                   sub="%s egress via your master" % n,

@@ -29,8 +29,8 @@ def words(action, master=False, control=False, opens="", ssh=False, wol=False, r
     if person:
         when = "When it starts again, its" if action == "off" else "Its"
         if control:         # its page is the one that is away: nothing but a computer with the network data, or its screen
-            out.append("%s disk waits for its LUKS password, and no page can send it then: Kiwi Server on a computer at "
-                       "home can, or type it at its screen." % when)
+            out.append("%s disk waits for its LUKS password, and no page can send it then: Kiwi Server on a computer on site "
+                       "can, or type it at its screen." % when)
         elif ssh:
             out.append("%s disk waits for its LUKS password: Unlock disk on its page sends it." % when)
         else:

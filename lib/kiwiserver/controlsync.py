@@ -471,7 +471,7 @@ def api_for(fleet_dir, key=None, timeout=None):
         api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
         api.timeout = timeout or api.timeout
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-        util.note("the control node answers at its address at home (%s): this controller is not on the VPN" % home)
+        util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % home)
     return api, key
 
 

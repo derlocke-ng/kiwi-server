@@ -1128,7 +1128,7 @@ print("\n".join(d.get("sigs", [])))
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_the_first_run_is_https_with_a_certificate_of_its_own(self):
         """Nothing typed into the starter's page (the setup code, the password, the hoster's sign-in)
-        crosses the home network unencrypted: plain HTTP only sends the browser on."""
+        crosses the local network unencrypted: plain HTTP only sends the browser on."""
         try:
             from kiwiserver import web
             import uvicorn  # noqa: F401
@@ -4438,7 +4438,7 @@ class TestSetup(Base):
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_answers_the_questions_offer_make_a_network_that_validates(self):
         """2 Dec 2026, from trying many sets of answers: three that the questions offer made a network
-        that did not validate. A Debian machine at home with a fixed address got the network's ring
+        that did not validate. A Debian machine on site with a fixed address got the network's ring
         and no encrypted disk to bind it to; a fixed address with the router's address left empty
         was written without a gateway; and without a master a machine could not have the name a
         master would have got."""
@@ -4504,7 +4504,7 @@ class TestSetup(Base):
         self.assertEqual(errors(path), [])
         self.assertIn("Two machines", setupmod.check(dict(base, master_name="trifle", nodes=[{"name": "trifle", "preset": "cloud"}]))["nodes.0.name"])
         # Add a machine into a network of a master only: no machine says where the router is. This
-        # computer's own home network does, when the address is in it
+        # computer's own local network does, when the address is in it
         rc, err, path = made(dict(base, nodes=[]), "master-only")
         self.assertEqual(rc, 0, err)
         def this_computer(probe=True):
@@ -4521,7 +4521,7 @@ class TestSetup(Base):
                          {"dhcp": False, "address": "192.168.1.31/23", "gateway": "192.168.1.1"})
         setupmod.add_home_machine(path, "minimal", "", "lime")                        # none needed without a fixed address
         self.assertEqual(errors(path), [])
-        # an address outside this computer's home network, or a computer that knows no router (a control
+        # an address outside this computer's local network, or a computer that knows no router (a control
         # node's container): the person is asked for the router's address, and nothing is written without it
         rc, err, path = made(dict(base, nodes=[]), "master-only-2")
         before = util.read_text(path)
@@ -4691,7 +4691,7 @@ class TestSetup(Base):
         self.assertEqual(data["defaults"]["privacy"], {"logs_days": 7, "dns_days": 7, "audit_days": 365})
         self.assertEqual(setupmod.check(dict(self.ANSWERS, mesh="10.8.1.0/24")).get("mesh"),
                          "Like 10.37.0.0/16: 10, a number from 1 to 254, then 0.0/16.")
-        self.assertIn("home network", setupmod.check(dict(self.ANSWERS, mesh="10.5.0.0/16", lan_subnet="10.5.0.0/24"))["mesh"])
+        self.assertIn("local network", setupmod.check(dict(self.ANSWERS, mesh="10.5.0.0/16", lan_subnet="10.5.0.0/24"))["mesh"])
         q = {q["id"]: q for st in setupmod.questions({"subnet": "192.168.2.0/24", "gateway": "192.168.2.1", "timezone": "UTC",
                                                        "keyboard": "us", "locale": "en_US.UTF-8", "ssh_key": "", "addresses": []})
              for q in st["questions"]}
@@ -4722,7 +4722,7 @@ class TestSetup(Base):
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_without_a_master_tor_leaves_through_a_commercial_vpn(self):
         """The owner's rule: Tor never on the home line, always behind a VPN. Without a master, a
-        commercial VPN is the machine's exit; the home network is not routed into it."""
+        commercial VPN is the machine's exit; the local network is not routed into it."""
         alone = dict(self.ANSWERS, master_where="none", master_address="",
                      nodes=[{"name": "mango", "preset": "cloud", "address": "192.168.2.30/16"}])
         answers = os.path.join(self.tmp, "answers.json")
@@ -4756,7 +4756,7 @@ class TestSetup(Base):
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_a_network_without_a_master_gets_one(self):
-        """docs/design/no-master.md: `add FLEET master` puts the machines at home back on the VPN."""
+        """docs/design/no-master.md: `add FLEET master` puts the machines on site back on the VPN."""
         alone = dict(self.ANSWERS, master_where="none", master_address="",
                      nodes=[{"name": "mango", "preset": "cloud", "address": "192.168.2.30/16"}])
         answers = os.path.join(self.tmp, "answers.json")
@@ -4778,7 +4778,7 @@ class TestSetup(Base):
                                                         "wireguard_private_key": "test-key-only"}
         data["hosts"]["quince"]["node"]["modules"] = ["vpn-client", "reverse-proxy"]
         write(dest, yaml.safe_dump(data, sort_keys=False))
-        # a master comes: every machine at home goes onto the VPN
+        # a master comes: every machine on site goes onto the VPN
         rc, out, err = self.run_cli("add", dest, "master", "trifle", "--address", "203.0.113.7")
         self.assertEqual(rc, 0, err)
         hosts = yaml.safe_load(util.read_text(dest))["hosts"]
@@ -4822,7 +4822,7 @@ class TestSetup(Base):
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_is_told_where_a_machine_on_dhcp_answers(self):
-        """A machine at home whose address the router gives: nobody knows it but its owner, who says
+        """A machine on site whose address the router gives: nobody knows it but its owner, who says
         it (--at; the app asks for it). The same steps then: its disk's key first when it waits for
         it at boot, the set-up when it runs. The app's Set it up ran `apply` there, which has no
         first step for a waiting machine (the review of 1 Dec 2026)."""
@@ -4860,7 +4860,7 @@ class TestSetup(Base):
         self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
                                  ["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
-        # its name on the home network, as apply --ssh takes one
+        # its name on the local network, as apply --ssh takes one
         self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
         rc, err = run("--at", "not an address")
@@ -5735,7 +5735,7 @@ class TestSetup(Base):
     def test_the_terminal_asks_little_and_enter_takes_the_suggestion(self):
         a, said = self.ask(["",                    # the hub: at netcup
                             "198.51.100.4", "",    # its address, the Riseup exit
-                            "", "", "", "",        # a machine at home: yes, files and passwords, its apps as they are, the address
+                            "", "", "", "",        # a machine on site: yes, files and passwords, its apps as they are, the address
                             "",                    # no second one
                             ""])                   # backups: later
         self.assertEqual(a["backup"], "later")
@@ -5763,10 +5763,10 @@ class TestSetup(Base):
         self.assertEqual((a["backup"], a["backup_url"], a["backup_user"], a["backup_password"]),
                          ("outside", "sftp://box.example.org/kiwi", "u1", "pw"))
         self.assertIn("A number from 1 to 4", said)
-        self.assertIn("inside a home network", said)
+        self.assertIn("inside a local network", said)
         self.assertIn("neither an address", said)
         self.assertIn("is the default gateway", said)
-        self.assertIn("is not in your home network", said)
+        self.assertIn("is not in your local network", said)
         self.assertEqual((a["master_where"], a["master_address"]), ("vps", "vpn.example.org"))
         self.assertEqual((a["nodes"][0]["preset"], a["nodes"][0]["address"]), ("gateway", ""))
 
@@ -5781,7 +5781,7 @@ class TestSetup(Base):
         rows = [{"id": 7, "address": "198.51.100.7", "label": "crumble · v2202 · 198.51.100.7"},
                 {"id": 9, "address": "198.51.100.9", "label": "trifle · v2203 · 198.51.100.9"}]
         a, said = self.ask(["", "", "5", "2",              # netcup, sign in: yes, no such number, the second server
-                            "", "n"],                      # the direct exit, no machine at home
+                            "", "n"],                      # the direct exit, no machine on site
                            lookup=lambda provider, show: (rows, "/run/x.token"))
         self.assertEqual((a["master_address"], a["provider_server"], a["provider_token"]), ("198.51.100.9", 9, "/run/x.token"))
         self.assertNotIn("Its address on the Internet", said)    # not asked: netcup said it
@@ -6743,7 +6743,7 @@ class TestAccess(Base):
         self.assertRegex(out, r"guests +10\.8\.1\.0/24 +cloud\.papaya +\(other devices: no, internet: no, admin services: no\)")
 
     def test_a_group_of_the_home_network_is_kept_by_each_node(self):
-        """docs/design/lans.md: a subnet at home given things in the same words; each node keeps it,
+        """docs/design/lans.md: a subnet on site given things in the same words; each node keeps it,
         its nginx the names, its nftables (kiwi-stack, lan_rules) the ports."""
         f = self.net()
         rc, out, err = TestManage.run_cli(self, "access", f.path, "iot", "cloud.papaya")
@@ -6767,7 +6767,7 @@ class TestAccess(Base):
         vault = nginx.split("server_name vault.papaya.home;", 1)[1].split("server {", 1)[0]
         self.assertNotIn("deny 192.168.20.0/24;", cloud)
         self.assertIn("deny 192.168.20.0/24;", vault)
-        # the whole node, then nothing; --peers is not a home network's
+        # the whole node, then nothing; --peers is not a local network's
         self.assertEqual(TestManage.run_cli(self, "access", f.path, "iot", "papaya")[0], 0)
         fleet = config.Fleet.load(f.path)
         self.assertEqual(cli.accessmod.lan_ports(cli._lan_groups(fleet), "papaya", "papaya.home"), ["192.168.20.0/24 all"])
@@ -14914,7 +14914,7 @@ class TestPicture(unittest.TestCase):
         for narrow in (False, True):
             lay = self.lay([("papaya", "home"), ("lychee", "home"), ("quince", "home"), ("kumquat", "away")],
                            standbys=["sorbet-b"], linked=["kiwi2"], width=860 if not narrow else 340, narrow=narrow)
-            self.assertEqual([z["label"] for z in lay["zones"]], ["At home", "Away · over the Internet"])
+            self.assertEqual([z["label"] for z in lay["zones"]], ["On site", "Away · over the Internet"])
             kinds = {b["name"]: b["kind"] for b in lay["boxes"]}
             self.assertEqual((kinds["sorbet"], kinds["sorbet-b"], kinds["kiwi2"], kinds["kumquat"]),
                              ("master", "standby", "linked", "machine"))
@@ -14953,7 +14953,7 @@ class TestPicture(unittest.TestCase):
             self.assertEqual(lit("sorbet"), everything, narrow)                                  # the master: all of it
             boxes, zones = lit("quince")
             self.assertEqual(boxes, {"quince", "sorbet"}, narrow)
-            self.assertEqual(zones, {"At home"}, narrow)                                          # its site, not the others
+            self.assertEqual(zones, {"On site"}, narrow)                                          # its site, not the others
             boxes, zones = lit("kiwi2")
             self.assertTrue({"kiwi2", "sorbet", "crumble", "damson"} <= boxes and "quince" not in boxes, (boxes, narrow))
             self.assertIn("kiwi2 · opened to you", zones)
@@ -18408,7 +18408,7 @@ class TestWeb(WebBase):
         self.assertEqual((narrow.count('stub up"'), narrow.count('stub off"')), (1, 1))
         wide = web.picture([m("a", "master", "ok")] + [m("n%d" % i, "node", "ok") for i in range(6)], 0, per_row=4)
         self.assertEqual(wide.count("<rect"), 8)                       # seven machines and the home they stand in
-        self.assertIn("At home", wide)
+        self.assertIn("On site", wide)
         self.assertEqual(web.bars({}), [])
         self.assertEqual(web.stats([], []), [])
 
@@ -22195,7 +22195,7 @@ class TestFirstRunPage(StoreBase):
                 "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
         body = self.ask("/setup", dict(form, **{"nodes.0.address": ""}, password=self.PW, again=self.PW,
                                        code=self.c.setup_code()))[1]
-        self.assertIn("each machine needs its static IP address at home", body)
+        self.assertIn("each machine needs its static IP address on site", body)
         status, body, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
         self.assertIn("AGE-SECRET-KEY-", body)
         self.assertNotIn("The master first", body)
@@ -22207,12 +22207,12 @@ class TestFirstRunPage(StoreBase):
              "sites": [], "next": "build it"}]}))
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("One machine after the other.", body)
-        self.assertIn("Without a master: your services at home", body)
+        self.assertIn("Without a master: your services on site", body)
         self.assertNotIn('href="/access"><b>Access rules', body)        # no VPN, no rules for it
         body = self.ask("/devices", cookie=cookie)[1]
         self.assertIn("no master yet, so there is no VPN", body)
         self.assertIn("asks mango for names", body)
-        # a master comes, from Add a machine: a rented server; the machines at home go onto its VPN
+        # a master comes, from Add a machine: a rented server; the machines on site go onto its VPN
         self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
         self.assertIn("<b>netcup</b>", body)
@@ -22223,7 +22223,7 @@ class TestFirstRunPage(StoreBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         status, where, _c = self.ask("/machines/add-master", {"address": "192.168.1.9", "way": "elsewhere", "csrf": csrf}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=rented&way=elsewhere&error="), where)    # back on its step
-        self.assertIn("inside+a+home+network", where)                            # said where it was asked
+        self.assertIn("inside+a+local+network", where)                            # said where it was asked
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.7", "name": "trifle", "csrf": csrf},
                                      cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/trifle"))
@@ -22269,7 +22269,7 @@ class TestFirstRunPage(StoreBase):
                                                        ("modules", "backup"), ("modules", "nonsense")], cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/lychee"))
         lychee = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["lychee"]
-        # (no master yet: no VPN connection; the second machine at home runs a Tang server for the first one)
+        # (no master yet: no VPN connection; the second machine on site runs a Tang server for the first one)
         self.assertEqual(lychee["node"]["modules"], ["git", "backup", "tang"])
         status, where, _c = self.ask("/machines/add", {"csrf": csrf, "then": "media", "preset": "cloud", "address": "no"}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=media&error="), where)     # said on its step
@@ -22477,7 +22477,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Make its install media", body)                   # the master first
         self.assertIn("Its turn comes when the master is set up", body)
         self.assertNotIn("Checking your machines", body)                # nothing to check yet
-        # one more machine at home; the fleet file stays a link into memory
+        # one more machine on site; the fleet file stays a link into memory
         status, where, _ = self.ask("/machines/add", {"csrf": csrf, "preset": "gateway", "address": "192.168.1.31", "name": "fig"},
                                     cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/fig"))
@@ -23239,13 +23239,13 @@ class TestFirstRunPage(StoreBase):
         status, where, _ = self.ask("/onion", {"csrf": csrf}, cookie=cookie)                                 # unticked
         self.assertNotIn("cloud", (self.data()["hosts"][node]["node"].get("onion") or {}).get("services") or {})
         self.assertEqual(self.ask("/onion", {"csrf": "x"})[:2], (303, "/login"))
-        # a group of the home network from the same form: a subnet at home, every app
+        # a group of the local network from the same form: a subnet on site, every app
         status, where, _ = self.ask("/access", {"csrf": csrf, "new": "iot", "new_lan": "192.168.20.0/24", "new_as": "apps"}, cookie=cookie)
         self.assertEqual(status, 303, where)
         self.assertEqual(self.data()["defaults"]["lan"]["groups"]["iot"], {"subnet": "192.168.20.0/24", "reach": ["apps"]})
         body = self.ask("/access", cookie=cookie)[1]
         self.assertIn("LAN group · 192.168.20.0/24", body)
-        self.assertNotIn('name="peers.iot"', body)                      # the home's router decides that
+        self.assertNotIn('name="peers.iot"', body)                      # the site's router decides that
 
     def test_the_recovery_key_sets_a_new_password(self):
         _s, body, _c = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -23996,7 +23996,7 @@ class TestFirstRunPage(StoreBase):
         cookie, csrf = self.made()
         fleet = config.Fleet.load(self.c.fleet_path)
         name = next(h.name for h in fleet.hosts.values() if h.role == "master")
-        # a machine at home is the control node (the page of this test stands for it): the agents report there
+        # a machine on site is the control node (the page of this test stands for it): the agents report there
         home = next(h for h in fleet.hosts.values() if h.role != "master")
         path = os.path.realpath(self.c.fleet_path)
         mods = list((home.role_settings_raw or {}).get("modules") or [])
@@ -26083,7 +26083,7 @@ class TestRecovery(Base):
         self.assertEqual([e for e in cli.settings_errors(self.roles, self.ms, f.hosts[other]) if "backup." in e], [])
 
     def test_the_local_ai_is_reached_from_the_lan_and_the_vpn_only(self):
-        """ai.listen (docs/design/ai.md): kiwi-server fills in the machine's home network and the mesh."""
+        """ai.listen (docs/design/ai.md): kiwi-server fills in the machine's local network and the mesh."""
         net = self.network()
         pap = net.raw["hosts"]["papaya"]
         node = dict(pap["node"], modules=list(pap["node"]["modules"]) + ["ai"], ai={"gpu": "amd"})
@@ -26269,7 +26269,7 @@ class TestRecovery(Base):
         person = powermod.words("restart", opens="by a person", ssh=True)
         self.assertEqual(person, ["It is away for a few minutes.", "Its disk waits for its LUKS password: Unlock disk on its page sends it."])
         own = " ".join(powermod.words("restart", control=True, opens="by a person", ssh=True))        # the control node's own
-        self.assertIn("no page can send it then: Kiwi Server on a computer at home can, or type it at its screen", own)
+        self.assertIn("no page can send it then: Kiwi Server on a computer on site can, or type it at its screen", own)
         self.assertIn("typed at its screen", " ".join(powermod.words("restart", opens="by a person")))
         self.assertIn("unlocks by its Tang servers", " ".join(powermod.words("restart", opens="by itself")))
         self.assertIn("sets it up again by itself", " ".join(powermod.words("restart", opens="in RAM", master=True)))
@@ -26576,10 +26576,10 @@ class TestRecovery(Base):
     def test_a_disk_whose_rings_are_all_on_one_machine(self):
         f = self.network()
         _r, checks = self.report(f)
-        # no third machine at home: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
+        # no third machine on site: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
         self.assertIsNone(checks["unlock:papaya"]["ok"])
         self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
-        self.assertIn("One more machine at home", checks["unlock:papaya"]["fix"])
+        self.assertIn("One more machine on site", checks["unlock:papaya"]["fix"])
         far = {"network": {"address": "192.168.2.31/24", "site": "friend"}, "role": "node",
                "node": {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"]}}
         self.assertIsNone(self.report(self.network(quince=far))[1]["unlock:papaya"]["ok"])      # (one at another place is not at home)
@@ -26752,7 +26752,7 @@ class TestRecovery(Base):
         self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", "copy"])
         # a whole home: the master, the machine with the backups, the others
         self.assertEqual([h["label"] for h in by["home"]["how"]][:3], ["Restore network", "1. sorbet", "2. lychee"])
-        # the copy noted on a machine at home: the restore fetches it from there
+        # the copy noted on a machine on site: the restore fetches it from there
         recovery.record_copy(f, ["lychee"])
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])

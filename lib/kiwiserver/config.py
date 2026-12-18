@@ -68,7 +68,7 @@ DEFAULTS = {
         "iprange": None,
         "mask": None,
         # where the machine stands: machines of one site with fixed addresses in one LAN reach
-        # each other there; a machine at another site (a friend's, an office) over the VPN, also
+        # each other there; a machine at another site (a branch office, for one) over the VPN, also
         # when its LAN has the same numbers as the home's (two routers of one make)
         "site": "home",
         # tagged interfaces (docs/design/lans.md, step 2): [{id: 20, address: 192.168.20.5/24, name: iot}]
@@ -245,7 +245,7 @@ DEFAULTS = {
     # None: as before, each log as its program keeps it
     "privacy": {"logs_days": None, "dns_days": None, "audit_days": None},
     "lan": {
-        # groups of the home network: a subnet at home given what it may reach (docs/design/lans.md)
+        # groups of the local network: a subnet on site given what it may reach (docs/design/lans.md)
         "groups": {},
     },
     "backup": {

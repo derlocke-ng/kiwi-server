@@ -82,7 +82,7 @@ PARTS = (["dns"], ["cloud", "backup"], ["git"], ["backup-server"], ["immich", "b
 
 
 # Where the machines report from, as sums of their router's card and their own (made up): papaya and
-# lime see the home's router; quince sees lime's card (lime is the home's gateway); kumquat and lychee
+# lime see the site's router; quince sees lime's card (lime is the home's gateway); kumquat and lychee
 # see the router at the friend's. lychee's settings say home: it was carried over there, and is listed
 # there ("moved here"). annas-laptop is at home, the pentest stick last reported from the friend's.
 HOME, FRIEND, LIME, HOSTER = "a1" * 8, "f2" * 8, "c3" * 8, "d4" * 8

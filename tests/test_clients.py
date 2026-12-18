@@ -857,9 +857,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
         from kiwiserver import util
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            util.note("the control node answers at its address at home (192.168.2.30)")
+            util.note("the control node answers at its LAN address (192.168.2.30)")
         self.assertEqual(out.getvalue(), "")                 # `client list --porcelain` is JSON only
-        self.assertIn("at its address at home", err.getvalue())
+        self.assertIn("at its LAN address", err.getvalue())
 
     def test_managed_of_reads_the_block(self):
         self.assertIsNone(clientagent.managed_of({}, "https://id.x"))
@@ -939,7 +939,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                                                           {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra"}}]}})
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home"], "switch": "desk"}}, servers, facts)
         self.assertEqual((tree["t"], tree["pins"]["tang"][0]["url"]), (2, "http://192.168.2.64:7502"))   # its rings AND its own
-        with self.assertRaisesRegex(KiwiError, "no static IP address at home"):
+        with self.assertRaisesRegex(KiwiError, "no static IP address on site"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
                                                  servers, facts)["pins"]["tang"][0]["url"], "http://203.0.113.7:7600")

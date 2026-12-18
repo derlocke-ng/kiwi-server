@@ -162,8 +162,8 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                       _f("provider_server", "Your server at %s" % pname, "server", provider=pid)]
         return picked + [
             _f("address", "Public IP address", required=not provider,
-               help="The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at "
-                    "home." + (" Picked above: filled in." if provider else "")),
+               help="The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on "
+                    "site." + (" Picked above: filled in." if provider else "")),
             _f("name", "Name", help="Empty: it is named after a fruit dish.", advanced=True)]
     if form == "standby":
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),
@@ -200,7 +200,7 @@ WRONG = (("setup code", "code"), ("not the code", "code"), ("already a machine c
          ("operating system", "target"), ("which board", "board"), ("default gateway", "gateway"),
          ("login is a user name", "login"), ("password", "password"), ("hosting provider's list", "provider_server"),
          ("login at the hosting provider", "hoster"), ("looks like", "address"), ("static ip address", "address"),
-         ("inside a home network", "address"), ("public ip address", "address"), ("address", "address"))
+         ("inside a local network", "address"), ("public ip address", "address"), ("address", "address"))
 
 
 def wrong_field(message, names):

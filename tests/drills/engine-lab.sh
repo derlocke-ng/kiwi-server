@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The engine's lab (docs/design/engine.md, step 2): a made-up network of virtual machines on a VM host
 # (tests/drills/lab-vm.sh makes them), run from this checkout, with its control node on the code under
-# test. Nothing of it is on the home LAN, in this computer's keyring or in its settings: the network's
+# test. Nothing of it is on the local network, in this computer's keyring or in its settings: the network's
 # folder is in RAM (KIWI_LAB_DIR), a `secret-tool` that always fails stands first in PATH, and kiwi-server's
 # own settings go to a folder of the lab's.
 #

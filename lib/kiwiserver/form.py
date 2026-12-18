@@ -108,7 +108,7 @@ BASE_GROUPS = [
         dict(path=("recovery", "master", "after"), type="int", label="After (min)", scope="defaults", default=15,
              help="How long a master must be gone before that happens"),
         dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
-             scope="defaults", default="tell", help="restart works for a node at a provider; one at home can only be told about"),
+             scope="defaults", default="tell", help="restart works for a node at a provider; one on site can only be told about"),
         dict(path=("recovery", "node", "after"), type="int", label="After (min)", scope="defaults", default=60,
              help="How long a node must be gone before that happens"),
         dict(path=("recovery", "unlock"), type="bool", label="Remote unlock", scope="defaults", default=True,

@@ -104,7 +104,7 @@ class TestFirstRunApi(StoreBase):
         from kiwiserver import store as storemod
         self.assertEqual(qs["store_keys"]["default"], "combined" if storemod.pq_possible() else "classic")   # (hybrid: the default, 12 Dec 2026)
         self.assertFalse(qs["lan_subnet"]["advanced"])
-        self.assertTrue(qs["lan_subnet"]["help"].startswith("Check that it is your home's."))
+        self.assertTrue(qs["lan_subnet"]["help"].startswith("Check that it is your site's."))
         self.assertEqual(qs["exit_key"]["secret"], True)
         text = json.dumps(out)
         self.assertNotIn(self.c.setup_code(), text)
@@ -163,7 +163,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 400)
         self.assertEqual(out["wrong"]["nonsense"], "There is no such question.")
         st, out, _h = self.setup({"master_address": "192.168.1.9"}, public)
-        self.assertIn("inside a home network", out["wrong"]["master_address"])          # setup.check's words
+        self.assertIn("inside a local network", out["wrong"]["master_address"])          # setup.check's words
         self.assertEqual(out["error"], out["wrong"]["master_address"])
         st, out, _h = self.setup(None, public, name="control")
         self.assertIn("one of the secret store's own keys", out["wrong"]["controller.name"])
@@ -547,7 +547,7 @@ class TestStarterScreen(StoreBase):
     def test_without_an_address_a_code_or_a_fingerprint_no_line_wraps(self):
         for case, fp, address, code, urls_made, says in (
                 ("no address", self.FP, "", "abcd-1234", [], "is the network cable in?"),
-                ("no code", self.FP, "192.168.100.200", "", [], "on a phone or computer in this home network."),
+                ("no code", self.FP, "192.168.100.200", "", [], "on a phone or computer in this local network."),
                 ("no fingerprint", "", "192.168.100.200", "abcd-1234", ["https://192.168.100.200/"], "Setup code: abcd-1234")):
             with self.subTest(case):
                 shown, urls = run_screen(os.path.join(self.tmp, case.replace(" ", "-")), fp, address, code=code)

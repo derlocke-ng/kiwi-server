@@ -92,7 +92,7 @@ class NodeApi(StoreBase):
 
 class TestAccessApi(NodeApi):
     """POST /api/access makes a new group with its own rules when `who` names it too (`access --new` on a computer), and
-    changes a LAN group's subnet at home (`access … --lan`)."""
+    changes a LAN group's subnet on site (`access … --lan`)."""
 
     def rules(self):
         st, out = self.call("GET", "/api/access")

@@ -27,7 +27,7 @@
 #   alone      the VM of `install`, still running: a new network with "No master yet" from its
 #              first-run page (docs/design/no-master.md), "This machine" the only one; "Set it up"
 #              makes it the node off the VPN: nginx, Pi-hole and the control part, no VPN client;
-#              the names answer with its home address, the control page opens from the home network;
+#              the names answer with its home address, the control page opens from the local network;
 #              then a hard reset. Touches no server
 #   up         the VM of `install`, still running: the page and screen checks again (after `code`;
 #              LOG=serial-again.log for the VM of `again`)
@@ -614,7 +614,7 @@ alone)
         out=$(sh_vm "podman exec kn-pihole dig +short +time=3 @127.0.0.1 control.$node.home | tail -1")
         [ "$out" = 10.0.2.15 ]; check $? "its Pi-hole answers control.$node.home with its home address ($out)"
         out=$(sh_vm "curl -sk -o /dev/null -w '%{http_code}' --max-time 20 --resolve control.$node.home:443:10.0.2.15 https://control.$node.home/login")
-        [ "$out" = 200 ]; check $? "the control page opens from the home network ($out)"
+        [ "$out" = 200 ]; check $? "the control page opens from the local network ($out)"
     }
     alone_checks
     # the disk: the stick's TPM gave way to the key for the console (no ring in a network of one),

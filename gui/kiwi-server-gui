@@ -2460,7 +2460,7 @@ class FederationDialog(Area):
             ex = p.get("exit")
             only = Adw.EntryRow(title="VPN groups (empty: all)",
                                 text=" ".join(ex) if isinstance(ex, list) else "")
-            only.set_tooltip_text("Like family phones: only their devices use %s as exit, the others your own master" % name)
+            only.set_tooltip_text("Like the field staff's phones: only their devices use %s as exit, the others your own master" % name)
             g.add(out)
             g.add(only)
             g.add(let)
@@ -2669,7 +2669,7 @@ class AccessDialog(Area):
         page.add(intro)
         self.rows = {}
         for w in self.who:
-            group = w["kind"] in ("group", "lan")       # a group of the home network is given things as a VPN group
+            group = w["kind"] in ("group", "lan")       # a group of the local network is given things as a VPN group
             g = Adw.PreferencesGroup(title=w["name"], description="%s · %s%s. Now: %s." % (
                 {"group": "group", "lan": "LAN group"}.get(w["kind"], "linked network"), w["range"],
                 (" · " + ", ".join(w["devices"])) if w["devices"] else "", w["says"]))
@@ -2720,7 +2720,7 @@ class AccessDialog(Area):
             if group:
                 for key, title in (("peers", "Reach other devices"), ("internet", "Internet egress"),
                                    ("admin", "Admin services (control page, Portainer, Pi-hole, backups)")):
-                    if w["kind"] == "lan" and key != "admin":       # the home's router decides those
+                    if w["kind"] == "lan" and key != "admin":       # the site's router decides those
                         continue
                     r["flags"][key] = Adw.SwitchRow(title=title, active=bool(w[key]))
                     g.add(r["flags"][key])
@@ -2793,7 +2793,7 @@ class AccessDialog(Area):
             page.add(tor)
         more = Adw.PreferencesGroup(title="New group", description="It starts with nothing. A device joins it under "
                                                                       "Devices, Add smartphone or PC.")
-        self.new = Adw.EntryRow(title="Name, like family")
+        self.new = Adw.EntryRow(title="Name, like staff")
         more.add(self.new)
         self.new_lan = Adw.EntryRow(title="LAN subnet (optional)")
         more.add(self.new_lan)
@@ -7106,8 +7106,8 @@ class DeviceDialog(Area):
         if pic is not None:
             box.append(pic)
         box.append(Gtk.Label(label="It puts %s on the VPN and makes it a controller, in one go.%s"
-                                   % (name, "" if data.get("vpn") else " The network has no VPN yet: the phone joins on your "
-                                                                         "home Wi-Fi."), wrap=True, xalign=0))
+                                   % (name, "" if data.get("vpn") else " The network has no VPN yet: the phone joins on the site's "
+                                                                         "Wi-Fi."), wrap=True, xalign=0))
         box.append(Gtk.Label(label="It works once, for fifteen minutes. Whoever scans it gets in as %s: do not send it around."
                                    % name, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
         box.append(Gtk.Label(label=addone.ANDROID_VPN, wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
@@ -9181,7 +9181,7 @@ class Window(Adw.ApplicationWindow):
         devices = os.path.join(self.doc.dir, "secrets", "devices")
         alone = not any(self.value_of(h, "role", "bare") == "master" for h in self.doc.hosts())
         if alone:       # docs/design/no-master.md: no VPN to put a phone on yet
-            rows.append(("Your services open at home only", "The network has no master yet: away from home nothing "
+            rows.append(("Your services open on site only", "The network has no master yet: away from the site nothing "
                          "opens, and a phone finds the names when your router hands out the first machine as DNS.",
                          None, None))
         elif not (os.path.isdir(devices) and any(f.endswith(".conf") for f in os.listdir(devices))) and not self.locked():
@@ -12140,7 +12140,7 @@ class Window(Adw.ApplicationWindow):
         return b
 
     def wake_group(self, name):
-        """A machine at home that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
+        """A machine on site that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
         g = Adw.PreferencesGroup(title="Powered off?")
         row = plain_row("Power on", "Another machine of its LAN sends it the Wake-on-LAN signal")
         row.add_suffix(self.action_button("Power on", ["wake", self.doc.path, name], "Powering on %s…" % name))
@@ -12747,7 +12747,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     # ---- hosts ----
-    # what a machine at home does, as the first run asks it (kiwi-server's setup.PRESETS)
+    # what a machine on site does, as the first run asks it (kiwi-server's setup.PRESETS)
     PRESETS = (("cloud", "Files and passwords"),
                ("cloud-gateway", "Files, passwords and gateway"),
                ("gateway", "Gateway"),
@@ -12931,7 +12931,7 @@ class Window(Adw.ApplicationWindow):
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
                 self.doc.set(name, ("target",), "debian")
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
-                for h in self.doc.hosts() if alone else []:     # its machines at home go onto its VPN
+                for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
                         self.doc.set(h, ("node", "vpn-client", "wireguard_config"), "secrets/%s.%s.conf" % (h, domain))
@@ -12939,7 +12939,7 @@ class Window(Adw.ApplicationWindow):
                         if isinstance(mods, list) and "vpn-client" not in mods:
                             self.doc.set(h, ("node", "modules"), ["vpn-client"] + list(mods))
                 if alone:
-                    self.toast("Your machines at home go onto %s's VPN: set it up first, then each of them" % name)
+                    self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
             elif kind == "node" and alone:
                 self.doc.set(name, ("node", "preset"), "minimal")
                 self.doc.set(name, ("node", "vpn"), False)

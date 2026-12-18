@@ -472,7 +472,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, "https://control." ~ m.hostname) }}{% else %}Set up {{ m.name }} now? The control page moves to https://control.{{ m.hostname }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
-{% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master at home: write them to a USB stick).
+{% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
 {% else %}and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
 from your computer afterwards.</span></p>
@@ -551,7 +551,7 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <div class="actions"><button type="button" class="hoster-go">Log in, pick</button></div></div>
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
-<p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most homes.</p>
+<p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
 <details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
 <p>For a network whose control node is gone. Its other machines keep the network backup.</p>
 {% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
@@ -829,7 +829,7 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <h2>Shortcuts</h2><div class="list">
 <a class="row" href="/machines"><span class="rt">Machines<small>The state of each, add one, update the network</small></span></a>
 <a class="row" href="/services"><span class="rt">Services<small>Open what runs on them, with its logins</small></span></a>
-<a class="row" href="/add"><span class="rt">Add device<small>{% if alone %}Without a master: your services at home{% else %}Phone or PC: VPN, desktop, controller{% endif %}</small></span></a>
+<a class="row" href="/add"><span class="rt">Add device<small>{% if alone %}Without a master: your services on site{% else %}Phone or PC: VPN, desktop, controller{% endif %}</small></span></a>
 {% if not alone %}<a class="row" href="/access"><span class="rt">Access rules<small>Which groups and linked networks reach which machine or service</small></span></a>{% endif %}</div>
 {% endblock %}""",
     "machines.html": """{% extends "base.html" %}{% set bar = {"title": "Machines", "sub": checked_line(looked, looking),
@@ -934,7 +934,7 @@ type="checkbox" name="modules" value="{{ x.name }}"><span class="part">{{ x.name
 <div class="actions"><button type="button" class="hoster-go">{{ pname }} login</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}{% endif %}
-<label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master at home. Picked above: filled in.") }}</label><input id="maddr" name="address">
+<label for="maddr">Public IP address{{ info("The IPv4 address your hosting provider shows, like 203.0.113.7, or a dynamic DNS name for a master on site. Picked above: filled in.") }}</label><input id="maddr" name="address">
 <details><summary>More settings</summary><label for="mmname">Name{{ info("Empty: it is named after a fruit dish.") }}</label><input id="mmname" name="name"></details>
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add the master</button></div></form>
@@ -969,7 +969,7 @@ document.querySelectorAll(".lookup-m").forEach(function (box) {
 <p class="muted small" style="margin-top:0">The same as <a href="/add?kind=pc">Add device, PC or laptop</a>, which also has a managed desktop and a PC with only its VPN.</p>
 <label for="cn">Name</label><input id="cn" name="name" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
-{{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
+{{ group_field(group_rows, default_group, "cg") }}{% if group_rows %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
 {{ traffic_field("network") }}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 <div class="actions"><button class="primary">Add it</button></div></form>
@@ -1450,7 +1450,7 @@ master did not take it off ({{ x.said }}). It is tried again by itself; each mas
 {% if alone %}<div class="banner warn">Your network has no master yet, so there is no VPN to put a device on.</div>
 <div class="card"><p>At home, your services open by their names when a device asks {{ alone }} for names: set {{ alone }}'s
 address as the DNS server in your router (or in the device's Wi-Fi settings). Without that, open them by IP address.
-Away from home they do not open: a master gives your devices the VPN.</p></div>{% endif %}
+Away from the site they do not open: a master gives your devices the VPN.</p></div>{% endif %}
 {% if config %}{% from "addbits.html" import qr_steps with context %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
 {% if through %}<p class="banner ok">{{ through }}. Scan this QR code on the device again, or import the WireGuard config: the one it has still sends as before.</p>{% endif %}
 {{ qr_steps(shown, qr) }}
@@ -1604,7 +1604,7 @@ without a warning.</span></p>{% elif c %}<p class="muted">CA certificate: not of
 <label><input type="checkbox" name="exit.{{ name }}" style="width:auto"{% if p.exit %} checked{% endif %}>
 Exit through {{ name }}</label><p class="muted" style="margin:0">Your devices' Internet traffic exits at its master.
 It has to allow that on its side (Allow as exit).</p>
-<label for="eg-{{ name }}">Only these VPN groups</label><p class="muted" style="margin:0 0 4px">Like family phones: only
+<label for="eg-{{ name }}">Only these VPN groups</label><p class="muted" style="margin:0 0 4px">Like the field staff's phones: only
 their devices exit through {{ name }}, the others through your own master. Empty: every device.</p>
 <input id="eg-{{ name }}" name="exit_groups.{{ name }}" value="{{ p.exit | join(' ') if p.exit is not sameas true and p.exit else '' }}">
 <label><input type="checkbox" name="internet.{{ name }}" style="width:auto"{% if p.internet %} checked{% endif %}>
@@ -1654,9 +1654,9 @@ wg-easy, backups. Without this tick a group does not open them, also not with Ev
 ticked above.</p></div>{% else %}<p class="muted" style="margin:6px 0 0">Allowed IPs and exit of {{ w.name }}:
 <a href="/federation">Linked networks</a>.</p>{% endif %}
 </div></div>{% endfor %}
-<div class="card"><label for="new">New group</label><p class="muted" style="margin:0 0 4px">A name like kids or
+<div class="card"><label for="new">New group</label><p class="muted" style="margin:0 0 4px">A name like interns or
 work. A device goes into it under <a href="/add">Add device</a>.</p>
-<input id="new" name="new" placeholder="kids" pattern="[a-z0-9][a-z0-9-]*">
+<input id="new" name="new" placeholder="interns" pattern="[a-z0-9][a-z0-9-]*">
 <label for="newlan">Subnet (LAN group)</label><p class="muted" style="margin:0 0 4px">Empty: a VPN group. A subnet
 (192.168.20.0/24: a guest Wi-Fi, a VLAN) makes a LAN group: each machine enforces it itself.</p>
 <input id="newlan" name="new_lan" placeholder="192.168.20.0/24">
@@ -2155,7 +2155,7 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <dt>Machine</dt><dd>A server of your network: a master or a node.</dd>
 <dt>Master</dt><dd>Public hub, VPN server, usually a rented server. Every machine and device connects to its VPN server; services may run on it too.</dd>
 <dt>Standby master</dt><dd>A second master that takes over when the master is gone (failover).</dd>
-<dt>Node</dt><dd>A machine behind a master, at any site: at home, at a friend's, at an office. Your files, photos and passwords live on nodes.</dd>
+<dt>Node</dt><dd>A machine behind a master, at any site: at the head office, at a branch office, at home. Your files, photos and passwords live on nodes.</dd>
 <dt>Control node</dt><dd>The node that holds the network data and serves this control page.</dd>
 <dt>Site</dt><dd>Where machines stand: the LAN behind one router. Worked out from where each machine reports from.</dd>
 <dt>App</dt><dd>Nextcloud, Immich, Pi-hole… Each comes from a module.</dd>
@@ -2262,7 +2262,7 @@ A computer that is on your VPN already and should manage the network too: <a hre
 {% if missing %}<p class="warn">{{ missing }} <a href="/machines">Machines</a></p>{% endif %}
 <label for="cn">Name</label><input id="cn" name="name" value="{{ name }}" placeholder="annas-laptop" pattern="[a-z0-9][a-z0-9-]*" required>
 <label class="check"><input type="checkbox" name="vpn" value="yes" checked><span>On the VPN{{ info("Its machine agent sets up its VPN connection, and keeps it.") }}</span></label>
-{{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing at home.</p>{% endif %}
+{{ group_field(groups, pick, "cg") }}{% if groups %}<p class="muted small" style="margin:2px 0 0">A pentest system: a group of its own, out to the Internet and nothing on site.</p>{% endif %}
 {{ traffic_field(aw.traffic_default(way)) }}
 {% if way == "desktop" %}{{ manage_field(false, aw.MANAGE_INFO_PC) }}{% endif %}
 <p class="muted small">Next: its enrolment code.</p>
@@ -3521,12 +3521,12 @@ def make_app(control: Control):
 
     def first_run_questions(host=""):
         """The first-run setup's questions as this machine asks them, the same for the page and the Kiwi app:
-        (found, steps, the machines at home it starts with). `host`: the address the page was opened at."""
+        (found, steps, the machines on site it starts with). `host`: the address the page was opened at."""
         from . import setup as setupmod
         found = setupmod.detect()
         at = host.rsplit(":", 1)[0].strip("[]")
         if not found["subnet"] and any(at.startswith(p) for p in ("192.168.", "10.", "172.")) and at.count(".") == 3:
-            # a container sees no home network: the address this page was opened at is in it
+            # a container sees no local network: the address this page was opened at is in it
             found["subnet"], found["gateway"] = at.rsplit(".", 1)[0] + ".0/24", at.rsplit(".", 1)[0] + ".1"
         steps = setupmod.questions(found)
         for st in steps:            # found by a machine that may sit in a container: shown, to be checked
@@ -3534,11 +3534,11 @@ def make_app(control: Control):
             for q in st["questions"]:
                 if q["id"] in ("lan_subnet", "lan_gateway"):
                     q["advanced"] = False
-                    q["help"] = "Check that it is your home's. " + q.get("help", "")
+                    q["help"] = "Check that it is your site's. " + q.get("help", "")
         return found, steps, first_machines(found)
 
     def first_machines(found):
-        """The machines at home the questions start with: on a starter, the machine itself, the first one."""
+        """The machines on site the questions start with: on a starter, the machine itself, the first one."""
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
@@ -3583,7 +3583,7 @@ def make_app(control: Control):
 
     def first_run_answers(given, nodes, picked):
         """The answers `setup.make` takes, from what the page's form or the Kiwi app sent: a question's
-        answer or its default, a question that does not apply left out. `nodes`: the machines at home, a
+        answer or its default, a question that does not apply left out. `nodes`: the machines on site, a
         dict of fields each; `picked`: provider_server was picked from the hosting provider's list."""
         from . import setup as setupmod
         steps = setupmod.questions(setupmod.detect(probe=False))
@@ -6540,8 +6540,8 @@ def make_app(control: Control):
     OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
                     "itself. A few minutes later:")
     NOT_TAKEN_IN, AGAIN_WORDS = "It is not adopted yet: the last try failed.", "Leave it running as it is. Activity says what went wrong."
-    REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the home "
-                 "network any more. Set it up anyway?")
+    REACH_ASK = ("Nothing on your VPN could open the control page then: it moves to %s, and nobody can log in from the local network "
+                 "any more. Set it up anyway?")
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
@@ -6633,8 +6633,8 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
-            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master at "
-                                                              "home: write them to a USB stick)." if master
+            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
+                                                              "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
                 "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "
@@ -7646,9 +7646,9 @@ def make_app(control: Control):
         """{who: {name: {reach, peers, internet, admin, exit, subnet}}, new, new_as, new_lan} -> {saved: [names]}. What a
         name leaves out stays as it is; `reach` is a list (machines, services like cloud.papaya,
         ports like papaya:22, "apps", "all"); `exit`: with two masters in use, the one a group's Internet
-        goes through; `subnet`: a LAN group's subnet at home; `new` makes a group starting with `new_as` (nothing, apps,
+        goes through; `subnet`: a LAN group's subnet on site; `new` makes a group starting with `new_as` (nothing, apps,
         all), or with its own rules when `who` names it too (what it reaches, the switches named: `access --new`); with
-        `new_lan` (a subnet at home) it is a group of the home network."""
+        `new_lan` (a subnet on site) it is a group of the local network."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -9079,7 +9079,7 @@ def make_app(control: Control):
 
 def self_signed(folder):
     """A certificate of the page's own (key and certificate in `folder`, which is in RAM), for a page that
-    has no proxy in front: the starter's first run, on the home network. Returns (key, cert, the
+    has no proxy in front: the starter's first run, on the local network. Returns (key, cert, the
     SHA-256 fingerprint as the browser shows it)."""
     import subprocess
     os.makedirs(folder, mode=0o700, exist_ok=True)

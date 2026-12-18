@@ -187,7 +187,7 @@ class TestSteps(WebBase):
         # the master's media: an ISO for its hoster; started from them, it switches itself off; no address asked
         self.assertEqual(steps["sorbet"], {
             "machine": "sorbet", "role": "master", "standby_of": "", "phase": "install",
-            "title": "1. Fetch its install media (812 MB) and upload them as an ISO at your hosting provider (a master at home: "
+            "title": "1. Fetch its install media (812 MB) and upload them as an ISO at your hosting provider (a master on site: "
                      "write them to a USB stick).",
             "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
                     "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "

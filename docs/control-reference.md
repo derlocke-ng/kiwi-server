@@ -93,7 +93,7 @@ login opens the secret store (the network's secrets, encrypted) and the fleet fi
 ## Start a network from the page
 
 A machine with nothing on it yet can run the first-run setup itself, with the same
-questions as `kiwi-server init` and Kiwi Server. On any Linux machine at home with podman:
+questions as `kiwi-server init` and Kiwi Server. On any Linux machine on site with podman:
 
 ```bash
 mkdir -p ~/kiwi-control
@@ -109,7 +109,7 @@ podman logs kn-control
 
 The last command shows a setup code and the fingerprint of the page's own certificate. Open
 `https://<the machine's address>:8743` (the browser warns once: compare the fingerprint) from a
-computer in the same home network, answer the first-run setup's questions, type the code and
+computer in the same local network, answer the first-run setup's questions, type the code and
 choose a password for the page. The page then shows the recovery key once: write it down.
 
 - The code proves that the person at the page is the one who started it. Five wrong
@@ -302,7 +302,7 @@ onto its VPN, and Home lists the *Setup steps*: the master first, then for each 
 VPN* and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
-home network, and its screen shows its address and a setup code. *Add machine*, *A node*,
+local network, and its screen shows its address and a setup code. *Add machine*, *A node*,
 *It runs the starter stick*: type both, pick its preset, and *Adopt*. The code proves that you
 are at that machine; the control page gives it the network's SSH key and sets it up, and the
 starter stick's own page goes away. It keeps the IP address it has, as its static IP address,
@@ -316,7 +316,7 @@ kiwi-server take-in ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-1234 --preset clo
 ```
 
 `--gateway 192.168.1.1` gives the default gateway there. From a controller in the same
-home network it is not needed: its own default gateway is taken.
+local network it is not needed: its own default gateway is taken.
 
 Install media hold the machine's secrets, so they are made in memory and never on the
 control node's disk: they are gone after it restarts and after the machine is set up, and
@@ -1121,7 +1121,7 @@ machine that is unreachable).
 `restart` powers the machine off and on at its hosting provider, and touches nothing
 on it. It needs a machine at a hosting provider and a control node that is logged in
 there (`kiwi-server vps login`, see [netcup in detail](getting-started-reference.md#a-server-at-netcup)). About a
-machine at home you can only get a notification.
+machine on site you can only get a notification.
 
 The control node holds back in three cases, whatever the fleet file says:
 
@@ -1433,6 +1433,6 @@ node restarts, the page waits until an admin opens the secret store.
   turns it off), with SSH keys only: that is how the control node reaches them from
   anywhere.
 - `control: { allow_from: 192.168.0.0/16 }` opens the page to one more
-  subnet, e.g. the home LAN.
+  subnet, e.g. the local network.
 
 Design: [design/control-plane.md](design/control-plane.md).

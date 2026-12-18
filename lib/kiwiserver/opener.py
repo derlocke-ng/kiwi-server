@@ -1,4 +1,4 @@
-"""An opener (docs/design/unlock.md): a machine at home that opens the way for a machine away from
+"""An opener (docs/design/unlock.md): a machine on site that opens the way for a machine away from
 home which waits at boot for a ring of this one. Once a minute it looks whether that machine's
 boot system answers (Debian: port 2222, closed while the system runs) and, if so, offers it its
 ring through an SSH tunnel with a key that can do nothing else there. Without it only the control

@@ -1,4 +1,4 @@
-"""Wake-on-LAN: a machine at home that is switched off is woken by another machine on its LAN.
+"""Wake-on-LAN: a machine on site that is switched off is woken by another machine on its LAN.
 
 Each apply learns the machine's card, its MAC and its address on the LAN into the store
 (secrets/macs.json: nothing secret, but kept with the fleet). `network.wol: true` switches

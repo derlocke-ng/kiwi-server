@@ -410,7 +410,7 @@ def copies_check(fleet, roles, ms, hosts):
         bits.append("%s keep%s every copy in the same place as the machine" % (names(home_only), "s" if len(home_only) == 1 else ""))
     return [_check("copies", None, "3-2-1 (two copies, one elsewhere): %s." % "; ".join(bits),
                    "An offsite copy at an outside provider, or a second backup server at another site (a machine "
-                   "at a friend's, for one), keeps a copy when one site burns.")]
+                   "at a branch office, for one), keeps a copy when one site burns.")]
 
 
 def unlock_checks(fleet, hosts, fleet_arg):
@@ -443,10 +443,10 @@ def unlock_checks(fleet, hosts, fleet_arg):
                               (("NBDE settings", _settings(h.name, "base:NBDE")),)))
         elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines
                            and unlockmod._site(x) in {unlockmod._site(fleet.hosts[m]) for m in machines}]:
-            # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine at home)
+            # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine on site)
             out.append(_check(cid, None, "If %s is lost, %s waits for its LUKS password at its next start."
                               % (" or ".join(weak), h.name),
-                              "One more machine at home with an encrypted disk and a static IP address gets a Tang server and unlocks it too.",
+                              "One more machine on site with an encrypted disk and a static IP address gets a Tang server and unlocks it too.",
                               (("Unlock disk", "run:unlock:" + h.name),) if unlockmod.takes_password(h) else ()))
         elif weak:
             out.append(_check(cid, False, "If %s is lost, %s waits for unlock at its next start until someone types its LUKS password."
@@ -514,7 +514,7 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
 
 def passwords(fleet, hosts, servers, stuck):
     """The machines a person unlocks after a power cut, so that all of `stuck` come up one after the other: those that no Tang
-    server unlocks, and one of those that unlock each other (two machines at home; the control node of them)."""
+    server unlocks, and one of those that unlock each other (two machines on site; the control node of them)."""
     control = next((h.name for h in hosts.values() if "control" in (h.modules or [])), "")
     first = [n for n in stuck if not unlockmod.wanted(fleet.hosts[n])]
     left = start_alone(fleet, hosts, servers, on=first)[1]
@@ -756,7 +756,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
     out.append({"id": "master", "title": "The master is lost",
-                "by_itself": "The machines at home keep running and keep their data. Until the master is back, nothing "
+                "by_itself": "The machines on site keep running and keep their data. Until the master is back, nothing "
                              "reaches them from outside, and your devices have no VPN. A control node says so on "
                              "its page, and reboots the server at its hosting provider when its runbook allows it (Runbook: "
                              "unreachable master)."
@@ -779,7 +779,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
 
     # a machine of the network taken (recovery audit, 9 Dec 2026: no case said what to do)
     out.append({"id": "stolen", "title": "A machine was stolen",
-                "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer at home and, through "
+                "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer on site and, through "
                              "the master, only the address it last connected from. Away from your network it waits for its "
                              "LUKS password.",
                 "you": "Switch off automated unlocking for it under NBDE at once, then rotate its Tang servers' keys. Count "

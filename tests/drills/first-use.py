@@ -11,7 +11,7 @@ starter stick as $D/kiwi-starter.iso (from the newest release, checked with its 
 (kiwi-fu-home, kiwi-fu-master). Two of them at once, 8 GB together. The rented server keeps its address, as a real one
 does: a live DHCP entry for its card in libvirt's default network, gone with that network's next start. The network
 knows it by a public address (a private one is refused, rightly), which the lab's router and `gate` translate, as a
-hosting provider does. The lab's router keeps .home, .internal and the home LAN out of reach: a lab network with the usual names must never meet real
+hosting provider does. The lab's router keeps .home, .internal and the local network out of reach: a lab network with the usual names must never meet real
 machines. Test secrets live in $XDG_RUNTIME_DIR/kiwi-fu only.
 """
 import base64, http.client, io, json, os, re, secrets, socket, ssl, subprocess, sys, tarfile, time
@@ -85,7 +85,7 @@ def call(method, path, body=None, timeout=900, again=True):
 
 
 def tunnel(to="", through_phone=False):
-    """The control page on this computer's loopback: from the home network (through the VM host), or over the VPN through the
+    """The control page on this computer's loopback: from the local network (through the VM host), or over the VPN through the
     phone. An ssh of its own, found again by its pid (one shared by the ssh config keeps a forward after this ends)."""
     if T.get("tunnel"):
         try:
@@ -140,7 +140,7 @@ def card(name):
 
 
 def public():
-    """The rented server's public address leads to its VM, from the home network (the router) and from the phone (gate)."""
+    """The rented server's public address leads to its VM, from the local network (the router) and from the phone (gate)."""
     lab("router", "nft list chain inet fw4 dstnat | grep -q %(P)s || nft insert rule inet fw4 dstnat ip daddr %(P)s dnat ip to %(M)s" % {"P": PUBLIC, "M": MASTER})
     translated(GATE)
 
@@ -395,7 +395,7 @@ def keeps(*hosts):
 
 
 def grow2():
-    """The guide's "Add a second machine at home": lychee runs Debian already and is adopted. Backups both ways."""
+    """The guide's "Add a second machine on site": lychee runs Debian already and is adopted. Backups both ways."""
     fresh("kiwi-lab-deb2", "10.79.0.21", "second")
     adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee")
     say("%s backs up to lychee too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "lychee"]}))
@@ -453,7 +453,7 @@ open(sys.argv[1], "w").write(x)
 
 
 def second2(code):
-    """It joins the network; then both machines at home and the master have a Tang server to open them."""
+    """It joins the network; then both machines on site and the master have a Tang server to open them."""
     s, r = call("POST", "/api/machines/take-in", {"address": T["second"], "code": code, "preset": "minimal", "name": "quince",
                                                   "modules": ["reverse-proxy", "paste"]})
     if s != 200:

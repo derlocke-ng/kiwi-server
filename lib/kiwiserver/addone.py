@@ -64,7 +64,7 @@ TRAFFIC = "Traffic through the VPN"
 TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
 TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
                 "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
-                "stays as it is: for a laptop at home that keeps its own Internet.")
+                "stays as it is: for a laptop that keeps its own Internet.")
 
 # what a person does with a QR code (the owner, 8 Dec 2026: Kiwi carries the phone's VPN; the WireGuard
 # app only for what has no Kiwi)

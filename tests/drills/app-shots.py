@@ -234,7 +234,7 @@ def script(win):
     add.present(win)
     yield from settled(700)
     yield from shot("40-add-what", win)
-    add.ways_page("home", "A machine at home")
+    add.ways_page("home", "A machine on site")
     yield from settled(500)
     yield from shot("41-add-home", win)
     add.go(addflow.way("home", "media"))

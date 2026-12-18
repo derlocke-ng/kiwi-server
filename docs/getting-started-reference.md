@@ -41,7 +41,7 @@ with a network cable, it does this unattended:
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
   PLAIN (or press the page's button), and it says so on every page after.
-- A machine alone at home is unlocked with its LUKS password typed at its
+- A machine alone on its site is unlocked with its LUKS password typed at its
   screen after a reboot (*LUKS password* among the machine's logins: *Logins…*
   in Kiwi Server, the *Services* tab on the control page; write it down). So it
   never reboots automatically for updates; they start when you reboot it. With *SSH in
@@ -56,7 +56,7 @@ The installed machine shows where to open its page: `https://kiwi.local`, its
 address, a setup code and a QR code, on its screen. The page runs the first-run
 setup and makes the network.
 
-The machine from the starter stick is the network's first machine at home: the
+The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
 gave it, and nothing is installed again. When the master runs, "Set it up" on
 the page gives it its apps. The page then moves, like every service, onto the
@@ -78,17 +78,17 @@ kiwi-server next                # does the next step and says what it did; run i
 ```
 
 `init` first lists the requirements: a master (the one machine reachable from
-the Internet, usually a small rented server), a machine at home for your
+the Internet, usually a small rented server), a machine on site for your
 files, a USB stick. Then it asks five things: where the master runs, its
 public IP address, how your devices reach the Internet, what the
-machine at home does, and where backups go. "No master yet"
-is an answer too: the machines at home then answer at their own addresses,
-at home only, and the first one answers for their names. A master can come
+machine on site does, and where backups go. "No master yet"
+is an answer too: the machines on site then answer at their own addresses,
+on site only, and the first one answers for their names. A master can come
 later ([A network without a master](design/no-master.md)). Everything else
 it finds on your controller (the computer you run it on) or decides for you:
 
 - the time zone, the keyboard and the language come from your controller;
-- the static IP address of a machine at home is one that does not answer right
+- the static IP address of a machine on site is one that does not answer right
   now, so it looks free;
 - the install disk is `auto`: the installer takes the machine's one disk;
 - the way to the Internet it suggests is Riseup, free and without an account
@@ -114,7 +114,7 @@ media (the machine's own installer), or the setup once the machine
 answers. Where a person has to act, such
 as writing a USB stick, it says exactly what to do. `next fleet.yaml papaya`
 takes that machine even when it was set up before: for one you installed
-anew. A machine at home that gets its IP address from the router (by DHCP)
+anew. A machine on site that gets its IP address from the router (by DHCP)
 answers where only you can look it up (the router's page lists it):
 `next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
 machine its LUKS password and sets it up, and never makes install media or
@@ -137,7 +137,7 @@ New machines are named after fruits, masters after fruit dishes:
 - `kiwi-server add fleet.yaml node` adds the next free fruit
 - `kiwi-server add fleet.yaml master` adds a master; `--address` gives its
   public IP address. In a network without a master this also puts the machines
-  at home onto its VPN
+  on site onto its VPN
 - `kiwi-server add fleet.yaml node mybox --preset gateway` uses a name of
   your own
 - `kiwi-server names` prints the suggestions

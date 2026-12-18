@@ -3,7 +3,7 @@
 This guide is for your first Kiwi network. It starts with one rented server and one machine on site, in your office or
 at home, that keeps your files, leads the local network into the VPN and backs up to an outside provider every night.
 From there it grows: a second machine, then a machine at another site. Each part ends with a network that works, so you
-can stop after any of them. The software calls the first place *at home*.
+can stop after any of them.
 
 A *master* is the one machine reachable from the Internet. A *node* is a machine that runs your apps. Every machine
 and every device opens a WireGuard tunnel to the master, and together they are your VPN.
@@ -48,7 +48,7 @@ Take these answers for the first network. Everything else has an answer that wor
 | Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
 | Public IP address | the IPv4 address your hosting provider shows. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
-| Preset of the machine at home, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
+| Preset of the machine on site, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
 | Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
@@ -129,7 +129,7 @@ everything works as before.
 For more room, or to split the work: one machine as gateway and backup server, the other with your files.
 
 When you know that from the start, add both machines in the questions, the first with the preset *Gateway*, the second
-with *Files and passwords*, and answer *Another machine at home* for the backups. Each then keeps the backups of the
+with *Files and passwords*, and answer *Another machine on site* for the backups. Each then keeps the backups of the
 other.
 
 Later, add it from the network you have:

@@ -56,7 +56,7 @@ ACTIONS = {
     "ring-off": ("unlock", False),      # a switched ring (module: its name) stopped: its machines wait at boot
     "ring-on": ("unlock", False),       # ...running again
     "ring-window": ("unlock", False),   # ...running for a while
-    "wake": ("wake", True),             # a machine at home that is off: another of its LAN sends the magic packet
+    "wake": ("wake", True),             # a machine on site that is off: another of its LAN sends the magic packet
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
@@ -580,7 +580,7 @@ class Control:
         return [" ".join(k.split()[:2]) for k in keys], (lines[-1] if lines[-1] not in keys else "")
 
     def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
-        """A machine that runs the starter stick and waits on the home network: told the network's
+        """A machine that runs the starter stick and waits on the local network: told the network's
         key, with the code from its screen as the proof that the person is at it; added to the fleet
         with the address it has; then taken over and set up by a job (`kiwi-server adopt`). The job's id."""
         if self.locked():
@@ -4248,7 +4248,7 @@ class Control:
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
                     board="", accept_plain=False):
-        """A machine at home, added to the fleet file as the first run's questions add one. `gateway`: the
+        """A machine on site, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet)."""
         from . import setup as setupmod
         if self.locked():
@@ -4263,7 +4263,7 @@ class Control:
 
     def add_master(self, address, name="", user="admin", hoster="", server=""):
         """A network without a master gets one (docs/design/no-master.md): its block in the fleet
-        file, and every machine at home back onto the VPN. Returns (its name, the machines moved).
+        file, and every machine on site back onto the VPN. Returns (its name, the machines moved).
         `hoster`, `server`: a server picked after signing in at the hoster (hoster_start): its address,
         and the login, which goes into the network's secrets as the first run's does."""
         from . import providers, setup as setupmod, fleettext
@@ -5024,9 +5024,9 @@ class Control:
 
     def bind_tick(self, now=None):
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
-        machine at home ran one, and both when a second machine at home gets one. Only the disk is bound (unlock --automated
+        machine on site ran one, and both when a second machine on site gets one. Only the disk is bound (unlock --automated
         on), as soon as they answer; nothing else of the network is applied. Where the machine's own agent does it (a
-        machine at home that is bound already, cli.ring_tree_files), this leaves it alone. The job, or None."""
+        machine on site that is bound already, cli.ring_tree_files), this leaves it alone. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now

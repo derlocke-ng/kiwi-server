@@ -3,13 +3,13 @@
 validates, or is refused in words and leaves no fleet file. Most sets are ones the questions
 offer (every way of placing the master, every way out to the Internet, up to five machines at
 home on uCore or Debian, with and without fixed addresses); about half then get one or two things
-wrong on purpose (a name, an address outside the home network, a key left out).
+wrong on purpose (a name, an address outside the local network, a key left out).
 
 `init --check` (what the app and the page ask while someone types) and `init --answers` must
 agree: what the check lets through is made, what it objects to is not.
 
 It found (2 Dec 2026) three sets the questions offer that made a network which did not validate:
-a Debian machine at home with a fixed address, a fixed address with the router's address left
+a Debian machine on site with a fixed address, a fixed address with the router's address left
 empty, and, without a master, a machine called what a master would have been called.
 
     podman run --rm --network none -v "$PWD":/src:ro,z -w /src --tmpfs /tmp --entrypoint python3 \\
@@ -54,7 +54,7 @@ def answers():
     if random.random() < 0.2:
         a["mesh"] = pick("10.37.0.0/16", "10.200.0.0/16")
     if random.random() < 0.15:
-        a["master_ring"] = True         # a ring on the master for the first machine at home: only when asked for
+        a["master_ring"] = True         # a ring on the master for the first machine on site: only when asked for
     lan, gw, addrs = pick(("192.168.1.0/24", "192.168.1.1", ["192.168.1.30", "192.168.1.31/24", "192.168.1.32", "192.168.1.40", "192.168.1.41"]),
                           ("192.168.0.0/16", "192.168.2.1", ["192.168.2.30", "192.168.2.31/16", "192.168.2.32", "192.168.3.40", "192.168.2.41"]),
                           ("10.20.0.0/24", "10.20.0.1", ["10.20.0.30", "10.20.0.31", "10.20.0.32", "10.20.0.40", "10.20.0.41"]))

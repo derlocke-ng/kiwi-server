@@ -83,7 +83,7 @@ else
 # What is not made up goes to this checkout's kiwi-server, cut off from every network: a preview never
 # looks at a real one. The wizard's questions do (`init --questions` pings each address at home it might
 # suggest, eighteen of them), and the made-up machines carry names that real ones have. Until 2 Dec 2026
-# these commands ran on the computer's own network, and every walk pinged the home network.
+# these commands ran on the computer's own network, and every walk pinged the local network.
 if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then nonet="bwrap --dev-bind / / --unshare-net --"
 elif unshare -r -n true 2>/dev/null; then nonet="unshare -r -n"
 elif [ "${CI:-}" = true ]; then nonet=""    # (a CI container that may make no network namespace: its network is nobody's home)

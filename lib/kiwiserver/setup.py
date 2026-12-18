@@ -27,10 +27,10 @@ MASTERS = ["sorbet", "crumble", "trifle", "parfait", "compote", "pavlova", "stru
            "sundae", "clafoutis", "galette", "tartlet", "fool", "jelly", "mousse"]
 NODES = ["papaya", "lychee", "mango", "quince", "guava", "damson", "medlar", "loquat", "feijoa",
          "rambutan", "longan", "pomelo", "tamarind", "salak", "jujube", "cherimoya"]
-PRESETS = {         # what a machine at home does, in the words the wizard shows; the first is the suggestion
+PRESETS = {         # what a machine on site does, in the words the wizard shows; the first is the suggestion
     "cloud": "Files and passwords (Nextcloud and a password manager)",
     "cloud-gateway": "Files, passwords and gateway (one machine does both)",
-    "gateway": "Gateway (DNS server that blocks ads, and your home's way into the VPN)",
+    "gateway": "Gateway (DNS server that blocks ads, and the site's way into the VPN)",
     "minimal": "VPN only (on the VPN, no apps yet)",
 }
 
@@ -60,7 +60,7 @@ def router_on_record(data):
 
 def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
                      arch="", board="", accept_plain=False):
-    """A machine at home, added to the fleet file as the first run's questions add one: its name
+    """A machine on site, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
     of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
     fixed address when no machine of the file names one and this computer does not know it either.
@@ -100,7 +100,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         home = None
         if not gateway:
             # no machine in the file says where the router is (a network of a master only so far): this
-            # computer's own home network does, when the address is in it. Where this computer does not
+            # computer's own local network does, when the address is in it. Where this computer does not
             # know either (a control node's container), the person is asked for it.
             found = detect(probe=False)
             try:
@@ -120,15 +120,15 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         near = like and ip.ip in ipaddress.ip_interface(like).network
         prefix = ip.network.prefixlen if "/" in address else int(like.rsplit("/", 1)[1]) if near else home.prefixlen if home else 24
         if typed and ipaddress.ip_address(typed) not in ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network:
-            raise KiwiError("The default gateway %s is not in the machine's network %s. (A larger home network: "
+            raise KiwiError("The default gateway %s is not in the machine's network %s. (A larger local network: "
                             "write the machine's address with its size, like %s/16.)" % (
                                 typed, ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network, ip.ip))
         net = "{ dhcp: false, address: %s/%d, gateway: %s }" % (ip.ip, prefix, gateway)
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
-            raise KiwiError("Without a master, a machine needs its static IP address at home: its services answer there.")
+            raise KiwiError("Without a master, a machine needs its static IP address on site: its services answer there.")
         if preset in GATEWAYS:
-            raise KiwiError("A gateway node leads your home into the VPN: it comes with a master.")
+            raise KiwiError("A gateway node leads the site into the VPN: it comes with a master.")
     more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
     if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
         more.append("    armbian: { board: %s }" % board)
@@ -136,7 +136,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     # fixed addresses); without, the key for its screen (docs/design/encryption.md)
     at_home = rings_at_home(data) if net else {}
     ring = ", ".join(at_home)
-    # the second machine at home runs a Tang server too, for the first one and the master (second_tang): where its disk is
+    # the second machine on site runs a Tang server too, for the first one and the master (second_tang): where its disk is
     # encrypted, since its Tang keys are on it
     serves = "home" in at_home and "house" not in at_home and target != "armbian" and not (as_is and target == "debian")
     if net:
@@ -227,7 +227,7 @@ def back_up_to(fleet, host, server):
         if x is None:
             raise KiwiError("there is no machine called %s" % name)
         if x.role != "node":
-            raise KiwiError("%s is the network's master: machines at home or at another place back up and keep backups" % name
+            raise KiwiError("%s is the network's master: machines on site or at another place back up and keep backups" % name
                             if x.role == "master" else "%s has no role yet: set it in its settings first" % name)
     if host == server:
         raise KiwiError("%s cannot be its own second copy: pick another machine" % host)
@@ -289,7 +289,7 @@ FORWARDED = {ring: "http://127.0.0.1:" + port for ring, port in AT_HOME.items()}
 
 
 def rings_at_home(data):
-    """{Tang server: its machine}, of those the machines at home bind (AT_HOME), where a machine with a fixed address runs it."""
+    """{Tang server: its machine}, of those the machines on site bind (AT_HOME), where a machine with a fixed address runs it."""
     out = {}
     for name, h in (data.get("hosts") or {}).items():
         node = (h or {}).get("node") if isinstance(h, dict) else None
@@ -306,7 +306,7 @@ def master_unlock(rings):
 
 
 def second_tang(data, name):
-    """The second machine at home gets a Tang server too (`name`, with a fixed address and an encrypted disk; its own block
+    """The second machine on site gets a Tang server too (`name`, with a fixed address and an encrypted disk; its own block
     has it already): [(machine, its new `unlock`)] for the first machine, which had none to unlock it, and for the master."""
     first = rings_at_home(data).get("home")
     hosts = data.get("hosts") or {}
@@ -390,7 +390,7 @@ def alone(data):
 
 
 def onto_the_vpn(path):
-    """A network without a master gets one: each machine at home that is off the VPN (`vpn: false`)
+    """A network without a master gets one: each machine on site that is off the VPN (`vpn: false`)
     goes back on it. Its VPN client comes back (`enroll` fetches its config once the master runs)
     and leads its own module list when it has one. Changed in the text, so comments stay; where
     the text is laid out otherwise, the file is written from its data. The machines that changed."""
@@ -472,7 +472,7 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         if modules is not None:
             lines.append("      modules: [%s]" % ", ".join(m for m in modules if m != "vpn-client"))
         if network:         # the caller writes its own
-            lines += ["    network:", "      dhcp: false", '      address: ""        # its static IP address at home, like 192.168.1.31/24']
+            lines += ["    network:", "      dhcp: false", '      address: ""        # its static IP address on site, like 192.168.1.31/24']
     elif role == "node":
         domain = (data.get("defaults") or {}).get("domain") or "home"
         lines += ["    node:", "      preset: %s" % (preset or "minimal"),
@@ -695,7 +695,7 @@ def suggest(subnet, n, gateway=""):
 
 
 def apps_catalogue():
-    """The apps a machine at home may run, for the first run's picker: ([{category, apps: [{name, title, text}]}],
+    """The apps a machine on site may run, for the first run's picker: ([{category, apps: [{name, title, text}]}],
     [{preset, title, apps}]), as Add machine has them (addflow.parts, addflow.starts)."""
     from kiwimodules import modules as modmod
     from . import addflow, roles as rolesmod
@@ -737,17 +737,17 @@ def questions(found=None):
     keys = [{"value": "generate", "label": "Make a new SSH key for this network (recommended)"}]
     if found["ssh_key"]:
         keys.append({"value": found["ssh_key"], "label": "My own SSH key, %s" % found["ssh_key"].replace(os.path.expanduser("~"), "~", 1)})
-    lan = ("your home network %s behind the router %s" % (found["subnet"], found["gateway"]) if have_lan
-           else "no home network (this computer has no connection right now)")
+    lan = ("your local network %s behind the router %s" % (found["subnet"], found["gateway"]) if have_lan
+           else "no local network (this computer has no connection right now)")
     return [
         {"step": "Requirements", "id": "start",
          "intro": "Kiwi Server builds your own private network: your files, photos and passwords on machines of your "
                   "own, reachable from anywhere through your own VPN. You need three things.",
          "notes": ["A master: the one machine that is reachable from the Internet and that everything connects to. A "
-                   "small rented server for a few euros a month is the usual choice. Your files are kept at home, not on it. "
-                   "It can come later: until then your services open at home only.",
-                   "A node: a machine at home that stays on, for your files: a mini PC or an old laptop. It can come later.",
-                   "A USB stick (4 GB or more) for the install media of each machine at home, and about an hour.",
+                   "small rented server for a few euros a month is the usual choice. Your files are kept on site, not on it. "
+                   "It can come later: until then your services open on site only.",
+                   "A node: a machine on site that stays on, for your files: a mini PC or an old laptop. It can come later.",
+                   "A USB stick (4 GB or more) for the install media of each machine on site, and about an hour.",
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
          "questions": [
@@ -772,7 +772,7 @@ def questions(found=None):
                          {"value": "classic", "label": "Classic (X25519)"}],
              "help": "Hybrid stays safe if one of the two is broken, by a quantum computer too. Every controller then "
                      "needs age 1.3 or later."},
-            {"id": "lan_subnet", "label": "Your home network", "default": found["subnet"], "advanced": have_lan,
+            {"id": "lan_subnet", "label": "Your local network", "default": found["subnet"], "advanced": have_lan,
              "help": "Like 192.168.1.0/24. Your router's settings page shows it."},
             {"id": "lan_gateway", "label": "Default gateway", "default": found["gateway"], "advanced": have_lan,
              "help": "Your router's address, like 192.168.1.1."}]},
@@ -786,8 +786,8 @@ def questions(found=None):
              "options": [{"value": p.id, "label": "A rented server at %s (Kiwi Server installs it for you)" % p.name}
                          for p in providers.PROVIDERS.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
-                {"value": "home", "label": "A machine at home (your router must pass a port on to it)"},
-                {"value": "none", "label": "No master yet: my services open at home only (a master can come later)"}]},
+                {"value": "home", "label": "A machine on site (your router must pass a port on to it)"},
+                {"value": "none", "label": "No master yet: my services open on site only (a master can come later)"}]},
             {"id": "provider_server", "label": "Your server there", "type": "lookup", "lookup": "master_where",
              "when": "master_where in %s" % ",".join(providers.PROVIDERS),
              "names": {p.id: p.name for p in providers.PROVIDERS.values()},
@@ -823,20 +823,20 @@ def questions(found=None):
             {"id": "master_disk", "label": "Its disk", "default": "auto", "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
              "help": "auto: the install finds the machine's one disk. A device like /dev/vda when it has several. "
                      "Everything on it is erased."}]},
-        {"step": "At home", "id": "home",
-         "intro": ("The machines at home. This machine is the first: it keeps your files. More can come later."
+        {"step": "On site", "id": "home",
+         "intro": ("The machines on site. This machine is the first: it keeps your files. More can come later."
                    if found.get("this") else
-                   "The machines at home. Add the one that will keep your files; more can come later."),
+                   "The machines on site. Add the one that will keep your files; more can come later."),
          "questions": [
-            {"id": "nodes", "label": "Machines at home", "type": "machines", "default": [],
+            {"id": "nodes", "label": "Machines on site", "type": "machines", "default": [],
              "add": "Add machine",
-             "none": "Without a machine at home you get the VPN and the DNS server (Pi-hole), and no place for your files yet.",
+             "none": "Without a machine on site you get the VPN and the DNS server (Pi-hole), and no place for your files yet.",
              "fields": [{"id": "preset", "label": "Preset", "type": "choice", "default": "cloud",
                          "options": [{"value": k, "label": v} for k, v in PRESETS.items()]},
                         {"id": "apps", "label": "Apps", "type": "apps", "preset": "preset", "groups": groups, "starts": starts,
                          "help": "The preset's, and what else it runs. You can change them later too."},
                         {"id": "address", "label": "Static IP address", "default_from": "suggest",
-                         "help": "A static IP address in your home network. The one suggested does not answer right now, "
+                         "help": "A static IP address in your local network. The one suggested does not answer right now, "
                                  "so it looks free. Empty: your router gives it one."},
                         {"id": "name", "label": "Name", "default_from": "fruits", "advanced": True},
                         {"id": "target", "label": "Operating system", "type": "choice", "default": "ucore", "advanced": True,
@@ -849,8 +849,8 @@ def questions(found=None):
          "intro": "Your files need a second place. Every night each machine that keeps files sends what is new there, encrypted.",
          "questions": [
             {"id": "backup", "label": "Where backups go", "type": "choice", "default": "later",
-             "options": [{"value": "machine", "label": "Another machine at home"},
-                         {"value": "outside", "label": "An outside provider (a storage box, a WebDAV folder, a friend's server)"},
+             "options": [{"value": "machine", "label": "Another machine on site"},
+                         {"value": "outside", "label": "An outside provider (a storage box, a WebDAV folder)"},
                          {"value": "later", "label": "Later (until then a broken disk takes your files with it)"}]},
             {"id": "backup_url", "label": "Offsite URL", "required": True, "when": "backup == 'outside'",
              "help": "A Hetzner Storage Box: sftp://u12345.your-storagebox.de:23/kiwi. A Nextcloud: "
@@ -864,7 +864,7 @@ def questions(found=None):
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
                   "this controller is lost.",
          "notes": ["After that you get a list of steps, one machine after the other: the master first (if there is one), "
-                   "then the machines at home, then your phone."],
+                   "then the machines on site, then your phone."],
          "questions": [
             {"id": "admin_account", "label": "Admin account", "default": admin_name(), "advanced": True,
              "help": "Your account in the Accounts app: logs in to the control page, admin in its apps. Empty: none."}]},
@@ -913,8 +913,8 @@ def master_problem(addr):
     try:
         ip = ipaddress.ip_address(addr)
         if any(ip in ipaddress.ip_network(n) for n in _AT_HOME if ip.version == 4) or ip.is_loopback or ip.is_link_local:
-            return ("%s is an address inside a home network: nothing on the Internet can reach it. "
-                    "Give the public IP address your hosting provider shows, or a dynamic DNS name for a master at home." % addr)
+            return ("%s is an address inside a local network: nothing on the Internet can reach it. "
+                    "Give the public IP address your hosting provider shows, or a dynamic DNS name for a master on site." % addr)
     except ValueError:
         if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", addr.lower()):
             return "That is neither an address like 203.0.113.7 nor a name like vpn.example.org."
@@ -943,21 +943,21 @@ def check(a):
             except ValueError:
                 lan = None
             if lan and lan.version == 4 and lan.overlaps(ipaddress.ip_network(mesh)):
-                bad["mesh"] = "%s is your home network's: take another number." % mesh
+                bad["mesh"] = "%s is your local network's: take another number." % mesh
     addr = str(a.get("master_address") or "").strip()
     if a.get("master_where") == "none":     # a network without a master (yet): docs/design/no-master.md
         if not [n for n in a.get("nodes") or [] if n.get("address")]:
-            bad["nodes"] = ("Without a master, the network is the machines at home: add one, with its address. "
+            bad["nodes"] = ("Without a master, the network is the machines on site: add one, with its address. "
                             "Its services answer there.")
         for i, n in enumerate(a.get("nodes") or []):
             if not n.get("address"):
-                bad["nodes.%d.address" % i] = "Without a master, each machine needs its static IP address at home."
+                bad["nodes.%d.address" % i] = "Without a master, each machine needs its static IP address on site."
             apps = [x for x in apps_of(n) or [] if x in NEED_MASTER]
             if apps:
                 bad["nodes.%d.apps" % i] = "%s need%s the VPN, which comes with a master: untick %s for now." % (
                     " and ".join([", ".join(apps[:-1])] * (len(apps) > 1) + apps[-1:]), "s" if len(apps) == 1 else "", "it" if len(apps) == 1 else "them")
             elif apps_of(n) is None and n.get("preset") in GATEWAYS:
-                bad["nodes.%d.preset" % i] = ("A gateway node leads your home into the VPN and out through it: it comes "
+                bad["nodes.%d.preset" % i] = ("A gateway node leads the site into the VPN and out through it: it comes "
                                               "with a master. Take Files and passwords for now.")
     elif master_problem(addr):
         bad["master_address"] = master_problem(addr)
@@ -983,7 +983,7 @@ def check(a):
                     raise ValueError
             except ValueError:
                 bad["exit_endpoint"] = "The Endpoint line under [Peer] is needed as an address and port, like 185.65.135.1:51820."
-    names = []          # (without a master its name is no machine's: a machine at home may have it)
+    names = []          # (without a master its name is no machine's: a machine on site may have it)
     if a.get("master_where") != "none":
         names.append(a.get("master_name") or "")
         if not _name_ok(names[0]):
@@ -993,7 +993,7 @@ def check(a):
         net = ipaddress.ip_network(str(a.get("lan_subnet") or ""))
     except ValueError:
         if a.get("nodes"):
-            bad["lan_subnet"] = "Your home network is needed for a machine at home, like 192.168.1.0/24."
+            bad["lan_subnet"] = "Your local network is needed for a machine on site, like 192.168.1.0/24."
     if a.get("lan_gateway"):
         try:
             ipaddress.ip_address(str(a["lan_gateway"]))
@@ -1021,7 +1021,7 @@ def check(a):
             known = {x["name"] for g in apps_catalogue()[0] for x in g["apps"]} | {"vpn-client"}
             odd = [x for x in apps_of(n) if x not in known]
             if odd:
-                bad["nodes.%d.apps" % i] = "%s is no app a machine at home can run here." % ", ".join(odd)
+                bad["nodes.%d.apps" % i] = "%s is no app a machine on site can run here." % ", ".join(odd)
             elif not apps_of(n):
                 bad["nodes.%d.apps" % i] = "Tick one app at least, or take the preset VPN only."
         if n.get("address"):
@@ -1029,7 +1029,7 @@ def check(a):
                 iface = ipaddress.ip_interface(str(n["address"]) if "/" in str(n["address"]) or net is None
                                                else "%s/%d" % (n["address"], net.prefixlen))
                 if net is not None and iface.ip not in net:
-                    bad["nodes.%d.address" % i] = "%s is not in your home network %s." % (iface.ip, net)
+                    bad["nodes.%d.address" % i] = "%s is not in your local network %s." % (iface.ip, net)
                 elif str(iface.ip) == str(a.get("lan_gateway") or ""):
                     bad["nodes.%d.address" % i] = "%s is the default gateway." % iface.ip
                 elif str(iface.ip) in seen:
@@ -1047,9 +1047,9 @@ def check(a):
     elif backup != "later" and a.get("master_where") == "none":
         bad["backup"] = "Backups go over the VPN: they come with a master. Take Later for now."
     elif backup != "later" and not a.get("nodes"):
-        bad["backup"] = "There is no machine at home yet, so nothing to back up. Take Later for now."
+        bad["backup"] = "There is no machine on site yet, so nothing to back up. Take Later for now."
     elif backup == "machine" and len(a.get("nodes") or []) < 2:
-        bad["backup"] = "That needs a second machine at home. Take an outside provider, or Later."
+        bad["backup"] = "That needs a second machine on site. Take an outside provider, or Later."
     if backup == "outside":
         if not re.fullmatch(r"(https|sftp)://[^\s/]+(/\S*)?", str(a.get("backup_url") or "").strip()):
             bad["backup_url"] = "It starts with sftp:// or https://, like sftp://u12345.your-storagebox.de:23/kiwi."
@@ -1062,7 +1062,7 @@ def check(a):
         bad["master_disk"] = "auto, or a device like /dev/vda."
     if a.get("this_address") and [str(n.get("address") or "").split("/")[0] for n in a.get("nodes") or []].count(
             str(a["this_address"])) != 1:
-        bad["nodes"] = "This machine is the first one at home, at %s: it cannot be left out." % a["this_address"]
+        bad["nodes"] = "This machine is the first one on site, at %s: it cannot be left out." % a["this_address"]
     return bad
 
 
@@ -1081,7 +1081,7 @@ def preset_modules(preset):
 
 
 def _back_up(a, hosts, domain):
-    """The answer about backups, as apps of the machines at home: every one gets `backup` (a gateway has settings of
+    """The answer about backups, as apps of the machines on site: every one gets `backup` (a gateway has settings of
     its own, and a Tang server its keys), with a restore test every week. With another machine: the files go to one
     that keeps no files, else to the next that does, and that one's own go to the first with files. With an outside
     provider: one machine is the backup server of all, its own too, and its offsite copy goes there. (A backup server
@@ -1191,7 +1191,7 @@ def make(answers, fleet_dir):
         prefix = ipaddress.ip_network(str(a.get("lan_subnet") or "")).prefixlen
     except ValueError:
         prefix = 24
-    ring_host = None    # the first machine at home with a fixed address: it serves the ring `home`
+    ring_host = None    # the first machine on site with a fixed address: it serves the ring `home`
     served = {}         # {Tang server at home: its machine} (AT_HOME)
     # A ring on the master for that first machine (`away`), only when the answers ask for it
     # (`master_ring: true`): a master is usually rented, and it then holds a key to the home. The first
@@ -1259,7 +1259,7 @@ def make(answers, fleet_dir):
         # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
         # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
         hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
-    if ring_host and master_ring:   # the ring `away` the first machine at home opens with (docs/design/encryption.md)
+    if ring_host and master_ring:   # the ring `away` the first machine on site opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}
     _back_up(a, hosts, domain)
@@ -1399,7 +1399,7 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
 
     for step in questions(found):
         if step["id"] == "backups" and not answers.get("nodes"):
-            answers["backup"] = "later"         # no machine at home: nothing to back up yet
+            answers["backup"] = "later"         # no machine on site: nothing to back up yet
             continue
         show("\n== %s ==" % step["step"])
         show(_wrap(step["intro"]))

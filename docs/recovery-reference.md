@@ -122,7 +122,7 @@ password (remote unlock, [Security](security.md)).
 
 ## The master is lost
 
-**Automatic.** The machines at home keep running and keep their data. Until
+**Automatic.** The machines on site keep running and keep their data. Until
 the master is back, nothing reaches them from outside, and your devices have
 no VPN. A master that runs in memory gets its role back automatically after a
 reboot, when a control node or a timer on your controller watches it

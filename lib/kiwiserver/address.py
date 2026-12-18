@@ -78,7 +78,7 @@ def settle(host, tgt, say=util.say, warn=util.warn, wait=WAIT, sleep=time.sleep)
         warn("%s has %s and the fleet file says %s. %s" % (host.name, ", ".join(has) or "no address", address,
                                                              why[0].upper() + why[1:] if why else ""))
         return tgt
-    say("%s: its address at home becomes %s (it has %s)" % (host.name, address, ", ".join(has)))
+    say("%s: its LAN address becomes %s (it has %s)" % (host.name, address, ", ".join(has)))
     cmd = "/usr/local/bin/kiwi-stack address %s" % " ".join(shlex.quote(x) for x in [address, gateway] + dns)
     remote.run(tgt, "systemctl reset-failed kiwi-address 2>/dev/null; systemd-run --collect --quiet --unit=kiwi-address %s" % cmd)
     port = remote.port_of(tgt)

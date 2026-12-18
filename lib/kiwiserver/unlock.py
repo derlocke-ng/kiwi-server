@@ -971,7 +971,7 @@ def authorized_line(host):
 
 
 # ---- the unlock kit: what a controller's phone needs to open a waiting machine by itself (docs/design/unlock-kit.md) ----
-# The owner, 13 Dec 2026: the one machine at home, also the control node, waited at boot and neither the page nor Kiwi
+# The owner, 13 Dec 2026: the one machine on site, also the control node, waited at boot and neither the page nor Kiwi
 # could send its LUKS password ("android can do ssh too you know"). A controller's phone keeps an SSH key of its own
 # in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
 CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store

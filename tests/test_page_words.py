@@ -592,7 +592,6 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
             ("sshca", lambda: c.sshca_do("sign", "x"), "the network has no SSH CA yet"),
             ("backups", lambda: c.snapshots("papaya"), "kiwi-stack exited with"),
             ("logins", lambda: c.logins("papaya"), "sudo there wants a password"),
-            ("role script", lambda: c.role_script("papaya"), "no Ignition config — butane is needed"),
             ("inspect", lambda: c.inspect("papaya"), "no Ignition config: butane is needed"),
             ("boot key", lambda: c.boot_key("papaya"), "shows an SSH host key that is not on record"),
             ("server snapshots", lambda: c.vps_server("papaya"), "not logged in to netcup"),

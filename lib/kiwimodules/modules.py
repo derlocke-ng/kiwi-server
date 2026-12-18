@@ -396,6 +396,12 @@ class ModuleSet:
         that was not asked for is added; a cycle or an unknown name is an error.
         `without`: requirements that are not added (vpn-client on a machine with no VPN)."""
         order, seen, visiting = [], set(), set()
+        asked = [str(x) for x in names]
+        # The mesh app is the machine's VPN on each master in use (docs/design/two-masters.md): an app that wants the
+        # VPN (requires vpn-client) has it through mesh, and only an app that sends its traffic out through the VPN
+        # client (exit: downloader, btcpay) still brings gluetun. With both, gluetun ran beside kiwi-mesh-a with the
+        # same WireGuard key and the master's peer flapped between them (kiwi2's nashi, 18 Dec 2026).
+        mesh = "mesh" in asked
 
         def visit(n, chain):
             if chain and n in without and n not in seen and n not in [str(x) for x in names]:
@@ -412,6 +418,8 @@ class ModuleSet:
             m = self.get(n)
             visiting.add(n)
             for d in m.requires:
+                if mesh and d == "vpn-client" and not m.exit and d not in asked:
+                    continue
                 visit(d, chain + [n])
             visiting.discard(n)
             seen.add(n)

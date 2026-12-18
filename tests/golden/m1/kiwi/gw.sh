@@ -25,7 +25,35 @@ if [[ -z $PUB_IFACE ]]; then
 fi
 [[ -n $PUB_IFACE ]] || { echo "[kiwi-gw] no LAN interface found"; exit 1; }
 
+# The masters' WireGuard endpoints: a LAN host with a tunnel of its own (a desktop whose kill switch keeps its tunnel on
+# this LAN, kiwi-killswitch 0.3.2) sends to them. Table 128 put that into this machine's VPN, and the LAN-to-LAN drop
+# below stopped what came back out: the host's tunnel never came up (kiwi2's mango, 18 Dec 2026). Only UDP to each
+# endpoint's port leaves straight through the LAN's router; everything else keeps to the VPN.
+ENDPOINT_PREF=32700
+endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine knows: its VPN client's config, the mesh's peers
+    {
+        sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/user/docker/kn-vpn-client/wg0*.conf 2>/dev/null
+    } | sed -n 's/^\([0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}\):\([0-9]\{1,5\}\)$/\1 \3/p' | sort -u
+}
+endpoints_del() {
+    while ip rule del pref "$ENDPOINT_PREF" 2>/dev/null; do :; done
+    local r
+    while read -r r; do
+        # shellcheck disable=SC2086   # a rule as iptables -S prints it, word by word
+        iptables -D $r 2>/dev/null || true
+    done < <(iptables -S FORWARD 2>/dev/null | sed -n 's/^-A \(.* --comment kiwi-gw-endpoint .*\)$/\1/p')
+}
+endpoints_add() {   # (after the LAN-to-LAN drop: -I puts each in front of it)
+    local ip port
+    while read -r ip port; do
+        ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main 2>/dev/null || true
+        iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port" -m comment --comment kiwi-gw-endpoint \
+            -j ACCEPT || true
+    done < <(endpoints)
+}
+
 rules_del() {
+    endpoints_del
     iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || true
     iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -j DROP 2>/dev/null || true   # the rule of earlier versions
     iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null || true
@@ -99,6 +127,9 @@ case "${1:-start}" in
             ip route show table 128 2>/dev/null | grep -q "^throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET" 2>/dev/null || true
             if ! iptables -C FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null; then
                 iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP && echo "[kiwi-gw] the rule that keeps LAN clients inside the VPN was gone: put back"
+                endpoints_del; endpoints_add                # (in front of it again)
+            elif [[ -n $(endpoints) ]] && ! ip rule show pref "$ENDPOINT_PREF" | grep -q .; then
+                endpoints_del; endpoints_add                # (a new endpoint, a rule the network manager dropped)
             fi
         done
         exit 0 ;;
@@ -154,6 +185,7 @@ iptables -I FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate N
 # this, a lost rule above (table 128) turned the gateway into a plain router and every
 # client's traffic left by the home's own connection, with nothing to see.
 iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP
+endpoints_add
 # This node's own names resolve to its mesh address, which lives inside the VPN client
 # and only takes connections from the tunnel: a LAN client goes straight to the proxy.
 if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then

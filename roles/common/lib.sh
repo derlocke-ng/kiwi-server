@@ -1909,6 +1909,106 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
     fi
 }
 
+# ---- known noise in the log ----------------------------------------------------------------------------------------
+# Two programs fill a machine's log with lines that mean nothing for the network. The owner (18 Dec 2026): "silence both,
+# but make that visible, so that in case that's fixed we don't suppress anything else with that". So each is silenced
+# only while the program itself still says it, tested on the program at every apply (never by its version), and the
+# silence goes as soon as it no longer does. Nothing broader: no filter of the journal, no rate limit, no other unit.
+# What is silenced is listed in KS_SILENCED, a line each: NAME SINCE MESSAGE (kiwi-server's status reports the list, a
+# machine's Details in the app and on the page shows it). What someone else silenced is left alone, and not listed.
+KS_SILENCED=${KS_SILENCED:-/etc/kiwi-server/silenced}
+KS_SSH_GENERATOR=${KS_SSH_GENERATOR:-/usr/lib/systemd/system-generators/systemd-ssh-generator}
+KS_GENERATORS_ETC=${KS_GENERATORS_ETC:-/etc/systemd/system-generators}
+KS_SEDISPATCH_CONF=${KS_SEDISPATCH_CONF:-/etc/audit/plugins.d/sedispatch.conf}
+KS_SILENCE=()
+
+ks_silenced_had() { # NAME   — on the list: this tool silenced it before
+    [[ -f $KS_SILENCED ]] && awk -v n="$1" '$1 == n {f = 1} END {exit !f}' "$KS_SILENCED"
+}
+
+ks_silence_ssh_generator() {
+    # systemd 257 (Debian 13) in a virtual machine without AF_VSOCK: at every reload of systemd (every apply reloads)
+    # its generator for SSH over AF_VSOCK logs "Failed to query local AF_VSOCK CID: Cannot assign requested address"
+    # and fails (65 times in one boot of a kiwi2 machine). The network uses neither SSH over AF_VSOCK nor the other
+    # sockets of that generator. A link of its name to /dev/null in /etc masks it (systemd.generator(7)). Whether it
+    # still says it: the generator itself, run into three empty folders, its words on stderr at systemd's default level
+    local name=systemd-ssh-generator mask=$KS_GENERATORS_ETC/systemd-ssh-generator tmp said="" ours=0
+    if [[ -x $KS_SSH_GENERATOR ]] && tmp=$(mktemp -d 2>/dev/null); then
+        env -u JOURNAL_STREAM -u SYSTEMD_EXEC_PID SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_COLOR=0 \
+            timeout 20 "$KS_SSH_GENERATOR" "$tmp/normal" "$tmp/early" "$tmp/late" </dev/null >/dev/null 2>"$tmp/said" || true
+        said=$(grep -m 1 'AF_VSOCK CID' "$tmp/said" 2>/dev/null | tr -cd '[:print:]' | cut -c1-200 || true)
+        rm -rf "$tmp"
+    fi
+    if ks_silenced_had "$name"; then ours=1; fi
+    if [[ -n $said ]]; then
+        if [[ ! -e $mask && ! -L $mask ]]; then
+            if mkdir -p "$KS_GENERATORS_ETC" && ln -s /dev/null "$mask"; then
+                ours=1
+                ks_say "log: $name masked: it says \"$said\" at every reload of systemd"
+            else
+                ks_warn "log: $name could not be masked"
+            fi
+        fi
+        if (( ours )) && [[ $(readlink "$mask" 2>/dev/null || true) == /dev/null ]]; then KS_SILENCE+=("$name $said"); fi
+    elif (( ours )); then
+        # fixed (or gone): its mask goes, so that nothing else it might say is kept out of the log
+        if [[ $(readlink "$mask" 2>/dev/null || true) == /dev/null ]]; then rm -f "$mask"; fi
+        ks_say "log: $name no longer says \"Failed to query local AF_VSOCK CID\": its mask is gone"
+    fi
+}
+
+ks_silence_setroubleshoot() {
+    # uCore ships setroubleshoot-server. Its audit plugin, sedispatch, hands each SELinux denial to setroubleshootd, which
+    # writes its analysis into the log; on uCore it fails at that ("failed to load catchall_boolean plugin: No module
+    # named 'six'", 15,000 lines a day on one machine, 28 Nov 2026). The plugin is switched off with its own switch
+    # (active = no): setroubleshootd then never starts for a denial, and the denials stay in the audit log. A mask of
+    # setroubleshootd.service would not do: the plugin still asks D-Bus to start it, and dbus-broker logs each time that
+    # the unit is masked. Off while setroubleshoot is installed; once it is gone, the file it left goes, and the line
+    local name=setroubleshoot conf=$KS_SEDISPATCH_CONF bin="" ours=0 mode owner
+    local what="SELinux is preventing ... (one analysis per denial; the denials stay in the audit log)"
+    if [[ -f $conf ]]; then
+        bin=$(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' "$conf" | head -n 1 || true)
+    fi
+    if ks_silenced_had "$name"; then ours=1; fi
+    if [[ -n $bin && -x $bin ]]; then
+        if grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes' "$conf"; then
+            mode=$(stat -c %a "$conf"); owner=$(stat -c %U:%G "$conf")
+            if sed -E 's/^([[:space:]]*active[[:space:]]*=[[:space:]]*)[Yy][Ee][Ss]/\1no/' "$conf" | ks_write "$conf" "$mode" "$owner"; then
+                if command -v restorecon >/dev/null 2>&1; then restorecon "$conf" 2>/dev/null || true; fi
+                # auditd reads its plugins again on SIGHUP, and stops one that is switched off
+                auditctl --signal reload >/dev/null 2>&1 || pkill -HUP -x auditd 2>/dev/null || true
+                ours=1
+                ks_say "log: setroubleshoot's audit plugin (sedispatch) off: no analysis of each SELinux denial in the log, the denials stay in the audit log"
+            else
+                ks_warn "log: setroubleshoot's audit plugin could not be switched off"
+            fi
+        fi
+        if (( ours )); then KS_SILENCE+=("$name $what"); fi
+    elif (( ours )); then
+        if [[ -f $conf ]] && grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*no' "$conf"; then rm -f "$conf"; fi
+        ks_say "log: setroubleshoot is gone: nothing of it is silenced any more"
+    fi
+}
+
+ks_silence() { # the known noise of this machine's log: silenced while it is there, listed in KS_SILENCED
+    local line name since out=""
+    KS_SILENCE=()
+    ks_silence_ssh_generator
+    ks_silence_setroubleshoot
+    for line in "${KS_SILENCE[@]+"${KS_SILENCE[@]}"}"; do
+        name=${line%% *}
+        since=$(awk -v n="$name" '$1 == n {print $2; exit}' "$KS_SILENCED" 2>/dev/null || true)
+        [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || since=$(date -u +%F)
+        out+="$name $since ${line#* }"$'\n'
+    done
+    if [[ -n $out ]]; then
+        printf '# NAME SINCE MESSAGE: kept out of the log by kiwi-stack, tested again at each apply\n%s' "$out" |
+            ks_write "$KS_SILENCED" 0644
+    elif [[ -f $KS_SILENCED ]]; then
+        rm -f "$KS_SILENCED"
+    fi
+}
+
 ks_stack_units() { # the service that brings the stack up, and the two maintenance timers
     local vpn_restart=${KS_ROLE_DAILY_VPN_RESTART:-} weekly=${KS_ROLE_WEEKLY_UPDATE:-} rt_unit="" rt_requires=""
     if [[ $KS_STACK_RUNTIME == docker ]]; then rt_unit="docker.service"; rt_requires="Requires=docker.service"; fi
@@ -2156,6 +2256,7 @@ ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a r
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
     ks_trust_ca
+    ks_silence || ks_warn "log: the known noise could not be checked"
     ks_stack_apply
     trap - ERR
     rm -f "$KS_FAILED"
@@ -2217,6 +2318,8 @@ ks_main() {
     # a failed step names itself and leaves role.failed; a success removes it
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
+    # first: the reloads of systemd this apply makes are quiet already (a full apply and one of the stack alike)
+    ks_silence || ks_warn "log: the known noise could not be checked"
     local a stack_only=0
     for a in "$@"; do [[ $a == --stack-only ]] && stack_only=1; done
     if (( stack_only )) && (( ${KS_STACK:-0} )) && ks_stack_parts; then

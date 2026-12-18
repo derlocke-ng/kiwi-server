@@ -2927,6 +2927,7 @@ def make_app(control: Control):
         except ValueError:
             pass
     LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report")
+    # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
     LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
 
     def from_lan(request):
@@ -8854,6 +8855,50 @@ def make_app(control: Control):
     def bearer(request):
         auth = request.headers.get("authorization") or ""
         return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+
+    def waiting_now():
+        """The machines that wait for their unlock now, with since when (control.waiting_since)."""
+        from . import machtable
+        net = page_net()[0]
+        names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
+        return [{"name": n, "since": s} for n, s in sorted(control.waiting_since(names).items())]
+
+    @app.post("/api/watch")
+    async def api_watch_make(request: Request):
+        """{} -> {token}: a watch token for the controller asking, read-only: GET /api/watch with it (Authorization:
+        Bearer TOKEN) and nothing else. It replaces this controller's one before; it ends when the controller is
+        removed or its key changes, and with DELETE /api/watch. Shown once; only its sum is kept."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            tok = control.watch_token(who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return JSONResponse({"token": tok}, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/watch")
+    async def api_watch_drop(request: Request):
+        """The controller's watch token withdrawn: {dropped: true|false}."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"dropped": control.watch_drop(who)}
+
+    @app.get("/api/watch")
+    async def api_watch(request: Request):
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}]}: the machines that wait for
+        their unlock now, `since` when this node first saw that wait (a notification once per name and since). 401: the
+        token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN."""
+        auth = request.headers.get("authorization") or ""
+        who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            waiting = await run_in_threadpool(waiting_now)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return JSONResponse({"waiting": waiting}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/control/where")
     def control_where(request: Request):

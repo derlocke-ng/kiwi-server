@@ -130,6 +130,7 @@ def _jinja():
         return _ENV
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters["wg_key"] = wg_key
+    env.filters["parallel"] = parallel
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -157,6 +158,45 @@ def _expression(env, text):
             _EXPRESSIONS.clear()
         e = _EXPRESSIONS[text] = env.compile_expression(text)
     return e
+
+
+def mesh_subnets(spec, ordered):
+    """The VPN subnets this machine is reached from: the network's, and with the mesh app the second master's in use
+    (docs/design/two-masters.md). An allow line that names the first names each (kiwi2, 18 Dec 2026: the control page
+    answered 403 to everyone who came through the second master)."""
+    first = str(spec.mesh_subnet or "").strip()
+    out = [first] if first else []
+    mesh = spec.module_config.get("mesh") or {}
+    if "mesh" in ordered and mesh.get("mesh_b"):
+        a, b = str(mesh.get("mesh_a") or first).strip(), str(mesh["mesh_b"]).strip()
+        out = [x for x in dict.fromkeys([a or first, b]) if x]
+    return out
+
+
+def parallel(value, subnets):
+    """An address or range of the first VPN subnet, and the same place in each other one (the groups are kept parallel
+    on both masters: 10.10.5.0/24 and 10.11.5.0/24). Anything else stays as it is: [value]."""
+    v = str(value)
+    subs = [s for s in (subnets or []) if s]
+    if len(subs) < 2:
+        return [v]
+    addr, slash, bits = v.partition("/")
+    try:
+        ip = ipaddress.ip_address(addr)
+        first = ipaddress.ip_network(subs[0], strict=False)
+    except ValueError:
+        return [v]
+    if ip not in first:
+        return [v]
+    out = [v]
+    for s in subs[1:]:
+        try:
+            to = ipaddress.ip_network(s, strict=False)
+        except ValueError:
+            continue
+        moved = str(to.network_address + (int(ip) - int(first.network_address)))
+        out.append(moved + (slash + bits if slash else ""))
+    return out
 
 
 def master_ips(spec, ordered):
@@ -689,6 +729,7 @@ class Renderer:
             "master_ip": spec.master_ip, "mesh_subnet": spec.mesh_subnet, "domain": spec.domain,
             # every master's address this machine reaches, the first master's first: the DNS part asks them in order
             "master_ips": master_ips(spec, ordered),
+            "mesh_subnets": mesh_subnets(spec, ordered),
             "runtime": spec.runtime,
             # the mesh is behind the WireGuard server on a master, behind the VPN client on a node;
             # a machine off the mesh (vpn: false) has none, even with a commercial VPN as its exit

@@ -3374,6 +3374,7 @@ class ActivityDialog(Area):
              "service": "Restarted, stopped or started a container, or chose its image, on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
+             "old-data": "Removed the old data of a moved app from",
              "rotate-ring": "Rotated the keys of a Tang server"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
 

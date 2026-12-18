@@ -226,6 +226,9 @@ DEFAULTS = {
         "master": {"after": 15, "do": "tell"},
         "node": {"after": 60, "do": "tell"},
         "unlock": True,
+        # days the old data of a moved app stays on the machine it left; then the control node removes it (partmove.py,
+        # the owner, 18 Dec 2026). 0: kept
+        "old_data_days": 30,
     },
     # per part, what happens to it when its machine stops: {part: {lost, need}} (policy.py)
     "parts": {},
@@ -807,6 +810,10 @@ class Fleet:
             self.errors.append("backup.keep must be a positive integer")
         from . import privacy as privacymod
         self.errors += privacymod.problems(self.defaults_raw)
+        days = (self.defaults.get("recovery") or {}).get("old_data_days")
+        if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 3650):
+            self.errors.append("recovery.old_data_days is a number of days, 0 to 3650; 0 keeps a moved app's old data (got %r)"
+                               % (days,))
         lan = (self.defaults.get("lan") or {}).get("groups") or {}
         if not isinstance(lan, dict):
             self.errors.append("lan.groups: a name per group, each with a subnet")

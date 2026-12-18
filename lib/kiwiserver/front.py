@@ -281,7 +281,8 @@ READS = {
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
 ASKS = {"add", "remove", "apply", "update", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
-        "enroll", "backup", "wake", "ring", "notify", "bundle"}
+        "enroll", "backup", "wake", "ring", "notify", "bundle",
+        "old-data"}         # (the control node's job: a moved app's old data off the machine it left)
 
 
 def reads(cmd, given, dests):

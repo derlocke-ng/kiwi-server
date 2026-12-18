@@ -30,7 +30,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, iso as isomod, selfupdate, store as storemod, thin, util
+from . import VERSION, iso as isomod, partmove, selfupdate, store as storemod, thin, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -81,6 +81,8 @@ ACTIONS = {
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
+    "old-data": ("old-data", True),     # what a move left on the machine it left, removed: hosts [it], module: the part;
+                                        # the record on stdin (old_data_tick, partmove.py)
     "desk-joined": ("client", True),    # a desktop installed over the VPN is in: its one-time VPN key goes: hosts [it]
     "desk-build": ("client", True),     # a person's computer's install media (desk_media): hosts [it], module: its system
     "erase": ("accounts", False),       # a person in every part that knows them (erase.py): at: the account's name, module: the parts chosen
@@ -94,6 +96,7 @@ ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
+           "old-data",
            "netboot", "mtu-write",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -411,6 +414,7 @@ class Control:
         self._arming = threading.Lock()       # see arm_auto
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
+        self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
@@ -1952,6 +1956,163 @@ class Control:
         self.audit("control", "the backup servers' prune", hosts=due)
         return jid
 
+    # ---- what a move left behind (partmove.py): kept recovery.old_data_days, said, then removed ------------------
+    OLD_DATA_LOOK = 600         # seconds between two looks at the records
+    OLD_DATA_RETRY = 3600       # a removal that could not be done: tried again an hour later, doubled, a day at most
+
+    def _moved_path(self):
+        return os.path.join(self.dir, "moved.json")
+
+    def moved(self):
+        """What moves left on the machines they left, by PART@MACHINE: {part, from, to, at, paths, volumes,
+        containers, outside, told, job, tries, next, said}. Names and paths only, no secret."""
+        try:
+            got = json.loads(util.read_text(self._moved_path()))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _moved_change(self, key, rec=None, **changes):
+        """A record put (`rec`), changed (`changes`; one that is gone stays gone) or dropped (neither)."""
+        with self._moved_lock:
+            held = self.moved()
+            if rec is not None:
+                held[key] = rec
+            elif changes:
+                if key not in held:
+                    return None
+                held[key] = dict(held[key], **changes)
+            elif held.pop(key, None) is None:
+                return None
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            util.write_text(self._moved_path(), json.dumps(held, sort_keys=True, indent=1) + "\n", 0o600)
+            return held.get(key)
+
+    def _job_line(self, meta, start):
+        """The last line of a job's log that begins with `start`, as its JSON; None. (A move's log holds its applies
+        after the line: read whole, a line at a time.)"""
+        found = ""
+        try:
+            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+                for line in fh:
+                    if line.startswith(start):
+                        found = line
+        except OSError:
+            return None
+        return partmove.last_line(found, start)
+
+    @staticmethod
+    def _old_what(part):
+        return "%s's old %s" % (part, "store" if part == partmove.STORE else "data")
+
+    def _note_moved(self, meta):
+        """A move ended (also one whose applies after it failed: the part runs on its new machine): what it left on
+        the machine it left, as its line says (partmove.MOVED), kept with the time. A record of the part on the
+        machine it went to ends: the part is there again, and the data there is its own. The record, or None."""
+        got = self._job_line(meta, partmove.MOVED)
+        if not got:
+            return None
+        part, src, dst = (str(got.get(k) or "") for k in ("moved", "from", "to"))
+        if not (MODULE.match(part) and HOST.match(src) and HOST.match(dst)) or [src, dst] != list(meta.get("hosts") or []):
+            return None
+        back = self.moved().get("%s@%s" % (part, dst))
+        if back is not None:
+            self._moved_change("%s@%s" % (part, dst))
+            if back.get("told"):
+                self.audit("control", "%s is on %s again: its data there stays" % (part, dst), hosts=[dst])
+        rec = {"part": part, "from": src, "to": dst, "at": self.clock(), "job": "",
+               "paths": [str(x) for x in got.get("paths") or []], "volumes": [str(x) for x in got.get("volumes") or []],
+               "containers": [str(x) for x in got.get("containers") or []],
+               "outside": [[str(x[0]), str(x[1])] for x in got.get("outside") or [] if isinstance(x, list) and len(x) == 2]}
+        return self._moved_change("%s@%s" % (part, src), rec)
+
+    def old_data_tick(self, now=None):
+        """What moves left behind, when its days are up (recovery.old_data_days; 0 keeps it): said on the timeline
+        partmove.LEAD before (partmove.old_data_step), then removed by an old-data job on that machine, which checks
+        again there. A record whose machine left the network, or that runs the part again, ends, said. A removal that
+        could not be done is tried again later (_old_data_ended). The jobs started."""
+        from . import config
+        if self.locked() or self.restored() is not None:
+            return []
+        now = self.clock() if now is None else now
+        if now - getattr(self, "_old_data_looked", -1e12) < self.OLD_DATA_LOOK:
+            return []
+        self._old_data_looked = now
+        held = self.moved()
+        if not held:
+            return []
+        fleet = config.Fleet.load(self.fleet_path)
+        days = partmove.old_data_days(fleet)
+        started = []
+        for key, rec in sorted(held.items()):
+            part, machine = str(rec.get("part") or ""), str(rec.get("from") or "")
+            what = self._old_what(part)
+            host = fleet.hosts.get(machine)
+            if host is None:
+                self._moved_change(key)
+                self.audit("control", "%s on %s is not removed: %s is no longer in the network" % (what, machine, machine))
+                continue
+            if part in partmove._listed(host):
+                self._moved_change(key)
+                if rec.get("told"):
+                    self.audit("control", "%s is on %s again: its data there stays" % (part, machine), hosts=[machine])
+                continue
+            step, goes = partmove.old_data_step(rec, days, now)
+            if step == "tell":
+                self._moved_change(key, told=now)
+                self.audit("control", "%s on %s goes in %s" % (what, machine, util.count(max(1, round((goes - now) / 86400.0)), "day")),
+                           hosts=[machine])
+                continue
+            if step != "remove" or now < float(rec.get("next") or 0):
+                continue
+            if rec.get("job") and (self.job(rec["job"]) or {}).get("state") in ("waiting", "running"):
+                continue
+            jid = self.job_id()
+            self._moved_change(key, job=jid, next=now + self.OLD_DATA_RETRY)      # (before it can end)
+            try:
+                self.start("old-data", [machine], user="control", module=part, job=jid,
+                           secret=json.dumps({k: rec.get(k) or [] for k in ("paths", "volumes", "containers")}))
+            except KiwiError as e:
+                util.warn("control: %s on %s: %s" % (what, machine, e))
+                continue
+            started.append(jid)
+        return started
+
+    def _old_data_ended(self, meta):
+        """An old-data job ended, as its last line says (partmove.SAID). Done: the record ends (the job's line on the
+        timeline says it), what stayed is said. The part there again: the record ends. The machine did not answer, or
+        the part's containers are still there: tried again later, an hour, doubled, a day at most; said once a reason,
+        never dropped by itself."""
+        machine, part = (meta.get("hosts") or [""])[0], meta.get("module") or ""
+        key = "%s@%s" % (part, machine)
+        rec = self.moved().get(key)
+        if rec is None or rec.get("job") not in ("", None, meta["id"]):
+            return None
+        got = self._job_line(meta, partmove.SAID) or {}
+        if got.get("old-data") != part or got.get("machine") != machine:
+            got = {}
+        what = self._old_what(part)
+        if got.get("back"):
+            self._moved_change(key)
+            return "back"
+        if got and not (got.get("down") or got.get("stop") or got.get("runs")):
+            self._moved_change(key)
+            stays = [x for x in (got.get("kept") or []) + (rec.get("outside") or []) if isinstance(x, list) and len(x) == 2]
+            if stays:
+                self.audit("control", "%s on %s: %s stay%s (%s): delete by hand" % (
+                    what, machine, ", ".join(str(x[0]) for x in stays), "s" if len(stays) == 1 else "",
+                    "; ".join(dict.fromkeys(str(x[1]) for x in stays))), hosts=[machine])
+            return "gone"
+        why = ("%s does not answer" % machine if got.get("down") else
+               "%s still has its containers there" % part if got.get("runs") else
+               str(got.get("stop") or "") or "its job ended without saying why")
+        tries = int(rec.get("tries") or 0) + 1
+        self._moved_change(key, tries=tries, said=why, job="",
+                           next=self.clock() + min(86400, self.OLD_DATA_RETRY * 2 ** min(tries - 1, 5)))
+        if rec.get("said") != why:
+            self.audit("control", "%s on %s is not removed yet: %s; tried again later" % (what, machine, why), hosts=[machine])
+        return "later"
+
     RELEASE_EVERY = 6 * 3600        # how often the control node asks for the newest kiwi-server release
 
     def release_state(self):
@@ -2692,6 +2853,10 @@ class Control:
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
             return list(self.kiwi) + ["switch", self.fleet_path, module, hosts[0], "--yes"]
+        if action == "old-data":            # module: the part; hosts: the machine it left
+            if len(hosts) != 1 or not MODULE.match(module or ""):
+                raise KiwiError("which app, on which machine?")
+            return list(self.kiwi) + ["old-data", self.fleet_path, hosts[0], module]
         if action == "rotate-ring":         # module: the ring; hosts: left out (gone for good)
             if not MODULE.match(module or ""):
                 raise KiwiError("which Tang server?")
@@ -2903,7 +3068,7 @@ class Control:
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
                 "state": "waiting", "started": None, "ended": None, "rc": None}
-        if action == "netboot":         # reinstall (restart: now) or cancel: what its state and History say
+        if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
         self._write(meta)
         if action in CHANGES:
@@ -2912,7 +3077,7 @@ class Control:
                 more = {"netboot": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
-            if action in ("move", "move-gone", "switch"):
+            if action in ("move", "move-gone", "switch", "old-data"):
                 more = {"part": module.strip()}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
@@ -2948,7 +3113,8 @@ class Control:
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
     SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build",
-                    "vps-snapshot", "prune")     # prune: its backup servers only (restic locks the repository itself)
+                    "vps-snapshot", "prune",     # prune: its backup servers only (restic locks the repository itself)
+                    "old-data")                  # old-data: folders of its one machine that nothing there uses any more
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more
@@ -3044,6 +3210,11 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
+                if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
+                    try:
+                        (self._note_moved if meta["action"] == "move" else self._old_data_ended)(meta)
+                    except (OSError, ValueError) as e:
+                        util.warn("control: the record of a moved app's old data was not written: %s" % e)
                 # the hand-over before its end is written too: who sees the job ended sees the hand-over as it follows
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
@@ -3071,7 +3242,8 @@ class Control:
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
-                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}))
+                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
+                           **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
         except (OSError, ValueError):
@@ -3780,7 +3952,9 @@ class Control:
                    # what its commands say is read on the page and in Kiwi: words and buttons, never a command to type
                    # (util.from_an_app, NamedError's page; on the node KIWI_CONTROL_HOST says it too, not on a page served
                    # elsewhere)
-                   KIWI_FROM_APP="1")
+                   KIWI_FROM_APP="1",
+                   # a move keeps the record of what it leaves behind here (partmove.py), and says so
+                   KIWI_CONTROL_JOB="1")
         env.pop(util.NAMES_ASKED, None)     # its jobs' output is read as it was said (a command asks for names itself)
         return env
 
@@ -7048,6 +7222,10 @@ class Control:
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the install media's one-time VPN keys: %s" % e)
+                try:                            # what a move left on the machine it left, when its days are up
+                    self.old_data_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the old data of moved apps: %s" % e)
                 if now - last_status < self.status_minutes * 60 and self.went_silent():
                     # a machine's agent stopped reporting: the look, and what the fleet allows done
                     # about a machine that is gone, come now and not at the next ten minutes (the

@@ -446,9 +446,20 @@ backup app (the data travels through the backups), a master and a node (they kee
 data under different names), two machines with different stack folders, an app the target
 cannot run.
 
-The app's data stays on the old machine's disk, unused. Delete it there when the app runs
-well in its new place. If the move stops half way, it says how to go on by hand; the step that
-restores the data is
+The app's old data stays on the old machine's disk, unused, for 30 days. Then the control
+node removes it there. That is the folders and volumes that the app's backup covers, and its
+database dumps. The audit log says three days before when it goes. The control node removes a
+folder only when none of the app's containers is left on that machine, no container uses the
+folder, and the folder lies inside the machine's stack folder. A folder outside the stack folder
+stays, and the audit log names it, so that you can delete it by hand. A machine that does not
+answer is tried again later, first after an hour and then at most once a day. Moving the backup
+server (the backup-server app) leaves its store behind, with the snapshots from before the move.
+That store is removed in the same way. You set the number of days with `recovery.old_data_days`
+in the defaults of the fleet file, or on the page under *Defaults*, *Machine gone*, *Moved app
+data*. With 0 the data stays. Without a control node nothing is removed, and you delete the data
+by hand when the app runs well in its new place.
+
+If the move stops half way, it says how to go on by hand; the step that restores the data is
 
 ```bash
 kiwi-server backups ~/kiwi/fleet.yaml lychee git --restore --from medlar

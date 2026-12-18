@@ -91,6 +91,11 @@ class TestStandby(unittest.TestCase):
             self.assertEqual((rc != 0, said), (True, []), bad)
             self.assertIn("kiwi-standby:", err)
 
+    def test_a_standby_that_ends_leaves_no_failed_service(self):
+        subprocess.run(["bash", "-n", "-c", ps.REMOVE_PULL], check=True)
+        stop, gone, reset = (ps.REMOVE_PULL.index(x) for x in ("stop kiwi-standby.service", "rm -rf ", "reset-failed kiwi-standby.service"))
+        self.assertTrue(stop < gone < reset)
+
     def test_the_fetcher_marks_a_part_only_when_all_of_it_came(self):
         d = os.path.join(self.tmp, "standby")
         os.makedirs(d)

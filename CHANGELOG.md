@@ -12,7 +12,7 @@ Ten findings of an outside review of the code, each reproduced or checked first,
 
 ## 2.405.0 — Nextcloud switches over; Auto-connect
 
-- **Warm standby:** Nextcloud switches over to its warm standby with nothing lost (it was refused before). It keeps its database on a machine that never ran it, after a switchover, a move or a restore; its containers start once instead of twice; both machines' agents wait while an app changes machines.
+- **Warm standby:** Nextcloud switches over to its warm standby with nothing lost (it was refused before). It keeps its database on a machine that never ran it, after a switchover; its containers start once instead of twice; both machines' agents wait while an app changes machines.
 - **Auto-connect:** with two masters, a managed desktop's VPN stays on a master that answers, and trusts the home network only after a check. Needs kiwi-killswitch 0.4.1. On by default; a switch in the desktop's settings.
 - **Games:** the game page shows each server's password. An Abiotic Factor server without one gets its own.
 - **Backups:** an offsite copy on WebDAV tried end to end, and the 3-2-1 rule in the docs.

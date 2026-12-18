@@ -413,6 +413,7 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
+        self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
@@ -6279,6 +6280,7 @@ class Control:
             fh.write(body)
         os.replace(tmp, path)
         self._host_key_seen(name, body)
+        self._names_seen(name, engine)
         before = self._boots.get(name)
         self._boots[name] = boot
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
@@ -6303,6 +6305,22 @@ class Control:
         except (KiwiError, OSError, ValueError):
             return
         self._host_keys_asked[name] = key
+        self._pieces_stamp = None
+        self.publish()
+
+    def _names_seen(self, name, engine):
+        """A machine that answers for names says it holds a zone now, or no longer (its first one taken; one installed anew):
+        its pieces are made again, its Pi-hole answering from the zone or from the records in them (zone.view; backlog 4,
+        18 Dec 2026). Not at its first report since this node started: the pieces made then read the reports as they are."""
+        from . import pieces
+        held = bool((engine or {}).get("names"))
+        was = self._names_held.get(name)
+        self._names_held[name] = held
+        if was is None or was == held:
+            return
+        zone = pieces.read_names(self.pieces_dir)
+        if not zone or name not in zone["takers"]:
+            return
         self._pieces_stamp = None
         self.publish()
 
@@ -7372,7 +7390,9 @@ class Control:
                 # never holds the looks, the runbook and the notifications (the review of 13 Dec 2026)
                 if self.watch_seconds and self.has_ram_masters() and self.lock.acquire(blocking=False):
                     try:
-                        subprocess.run(self.argv("watch"), capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir)
+                        # (with its agents' reports: a RAM master whose Pi-hole answers from the zone gets it with its role)
+                        subprocess.run(self.argv("watch"), capture_output=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                       env=dict(os.environ, KIWI_AGENT_REPORTS=self.reports_dir))
                     finally:
                         self.lock.release()
             except Exception as e:              # a look that fails must not end the timers

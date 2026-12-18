@@ -5,10 +5,12 @@ network, so one changed name or address means new pieces for nearly every machin
 step the names are one file, the **zone**: the network's DNS records, made on the control node
 and fetched only by the machines that answer for names, the masters and each site's gateway.
 Every other machine asks them. The owner's answers of 8 December 2026 are worked in; it waits for his
-word. Built so far, changing nothing on any machine: the control node makes the zone
-(`lib/kiwiserver/zone.py`, which describes its format) and offers it to the masters and gateways; their
-agents take it and keep it, and `kiwi-stack names` works out a server's view of it once the machine's
-pieces say so (`STACK_NAMES_VIEW`, which nothing sets yet). No machine uses it yet.
+word. Built so far: the control node makes the zone (`lib/kiwiserver/zone.py`, which describes
+its format) and offers it to the masters and gateways; their agents take it and keep it. Since
+18 December (backlog 4) the servers have moved: once a server's agent says it holds a zone, its
+render leaves the records out of its Pi-hole's names files and sets `STACK_NAMES_VIEW`, and
+kiwi-stack writes its view (at the apply, before the files, and at every report of the agent). The
+other machines still have every name in their hosts files: they move next.
 
 ## Why it is copied today
 
@@ -142,7 +144,9 @@ Where a resolver can keep old answers when no server answers (systemd-resolved's
 1. The control node makes the zone beside today's copies. No machine changes.
 2. A server moves when its agent reports that it takes the zone. Its render then leaves the
    records out of its names file, and kiwi-stack writes the view instead. A server has one or the
-   other, never both: during a change dnsmasq would give both addresses.
+   other, never both: during a change dnsmasq would give both addresses. An apply over SSH sends
+   the zone before the role (a RAM master has none after a boot), a switch sends the zone made
+   then, and a gateway with two masters answers in the range of the first one that answers a ping.
 3. A machine moves its resolver (the systemd-resolved settings above), and its hosts block shrinks
    to points 3 and 4. A machine that has moved no longer counts the records as read, so a changed
    name makes no new pieces for it.

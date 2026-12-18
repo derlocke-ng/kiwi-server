@@ -789,6 +789,9 @@ class TestStarter(Base):
         self.assertEqual(mango["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "control", "tang"])
         # encrypted, as every machine: the first one serves the ring at home, the others open with it
         self.assertEqual(mango["node"]["tang"], {"rings": {"home": "7500"}})
+        # Kiwi and Kiwi Server reach the control node from home by their token while the VPN is away (backlog 116)
+        self.assertEqual(mango["node"]["control"], {"controller_lans": [TestSetup.ANSWERS["lan_subnet"]]})
+        self.assertNotIn("control", quince["node"])
         # that first one opens with the key for its screen: a master holds no key to the home unless its
         # owner asks for that (the owner, 19 Nov and 2 Dec 2026; the first run gave every master the ring away)
         self.assertNotIn("unlock", mango)

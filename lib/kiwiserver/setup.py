@@ -1266,6 +1266,11 @@ def make(answers, fleet_dir):
     for h in hosts.values():        # (ticked, and given anyway: once)
         if h["role"] == "node" and h["node"].get("modules"):
             h["node"]["modules"] = list(dict.fromkeys(h["node"]["modules"]))
+        # the control node at home: Kiwi and Kiwi Server reach it from the home network by their token while the VPN is
+        # away (never the page's login; backlog 116, the owner's yes 18 Dec 2026)
+        if h["role"] == "node" and "control" in (h["node"].get("modules") or []) and a.get("lan_subnet") \
+                and not (h["node"].get("control") or {}).get("controller_lans"):
+            h["node"].setdefault("control", {})["controller_lans"] = [str(ipaddress.ip_network(str(a["lan_subnet"]), strict=False))]
     return {"defaults": defaults, "hosts": hosts}, made
 
 

@@ -675,11 +675,15 @@ def mesh_settings(mesh):
               "devices": {"subnet": p + "3.0/24", "reach": ["all"], "admin": True},
               "routers": {"subnet": p + "4.0/24", "reach": ["all"]},
               "family": {"subnet": p + "5.0/24", "reach": ["apps"]}}
-    return {"master": {"mesh_subnet": mesh,
+    # the stacks' bridge networks of a new network: 198.18.0.0/15 is for benchmarks (RFC 2544), routed nowhere and used by
+    # no LAN, VPN, Docker or podman; the defaults of before (172.64.0.0/24, 172.128.0.0/24) are public ranges, 172.64/13
+    # Cloudflare's: a machine could not reach real servers there (the owner, 18 Dec 2026: "move them to anything that is
+    # better"). A network made before keeps its own.
+    return {"master": {"mesh_subnet": mesh, "docker_subnet": "198.18.0.0/24",
                        "vpn-server": {"server_ip": p + "0.1", "wg_subnet": p + "0.0/24", "wg_default_address": p + "0.x",
                                       "groups": groups},
                        "tor": {"socks_policy_accept": mesh}},
-            "node": {"mesh_subnet": mesh, "master_ip": p + "0.1"}}
+            "node": {"mesh_subnet": mesh, "master_ip": p + "0.1", "docker_subnet": "198.18.1.0/24"}}
 
 
 def suggest(subnet, n, gateway=""):

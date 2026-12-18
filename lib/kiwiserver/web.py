@@ -9063,7 +9063,7 @@ def make_app(control: Control):
         from fastapi.responses import StreamingResponse
 
         async def stream():
-            last, quiet, waited = None, 0, None
+            last, quiet, waited = None, 0, []
             while not await request.is_disconnected():
                 if quiet >= EVENT_QUIET:
                     if not (user(request) or bearer(request)):

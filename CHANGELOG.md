@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.407.0 — An unreadable key is not a missing one
+
+- **Keys:** a key or password file that cannot be read, or is empty, is never replaced with a new one: the command stops and names the file. With the secret store closed, no SSH key is made beside it.
+- **Rotate keys:** a rotation of the SSH keys or the service secrets that was cut off at its start goes on with the old ones kept. Before, starting it again could delete the only SSH key that opens the machines.
+- **Setup:** a machine set up anew restores its apps from the backup by itself. Its first apply waits for that instead of reporting a failure.
+- **Warm standby:** one that ends leaves no failed service behind.
+
 ## 2.406.0 — No backup and no password lost on the way
 
 Ten findings of an outside review of the code, each reproduced or checked first, each with a test:

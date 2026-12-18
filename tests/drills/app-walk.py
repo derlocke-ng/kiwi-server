@@ -187,7 +187,7 @@ def script(win):
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
             if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
                     or not any(isinstance(x, Gtk.Label) and x.get_label() == "this controller" for x in walk(rows["desktop"])) \
-                    or rows["control"].get_subtitle() != "the control node: your password":
+                    or rows["control"].get_subtitle() != "Control node password":
                 raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
             # Add controller… in the header of Controllers, the invites not used yet a group of their own, each with
             # ⋮ Revoke…; no "Add controller" or "In sync" group any more, and Network data says where it is kept
@@ -260,7 +260,7 @@ def script(win):
                                          "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
                              ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
                               "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
-                              "Full tunnel", "Change to", "Show QR code", "Add smartphone or PC…")}[key]:
+                              "Full tunnel", "Split tunnel", "Show QR code", "Add device…")}[key]:
                     if not any(word in s for s in said):
                         raise RuntimeError("the area %s does not show %r: %s" % (title, word, [s for s in said if s][:16]))
                 if key == "devices":
@@ -426,7 +426,7 @@ def script(win):
                        and (x.get_label() or "").startswith("Apply") and x.get_label() != "Apply profile"]
             suggested = [x.get_label() for x in applies if "suggested-action" in x.get_css_classes()]
             menu = [e[1] for e in win.machine_menu() if e]
-            waits = ("Changes not applied yet", "Not applied yet")     # (what waits is the row's title; its button Apply)
+            waits = ("Not applied", "Not applied yet")     # (what waits is the row's title; its button Apply)
             want = (any(r in waits for r in rows), "Apply again" in rows, suggested)
             if want != ((True, False, ["Apply"]) if changed else (False, False, [])):
                 raise RuntimeError("Apply with %s not applied: Apply %s, Apply again %s, suggested Apply buttons %s"
@@ -660,7 +660,7 @@ def script(win):
     finally:
         win.locked = real_locked
     said = [x for g in groups for x in words(g)]
-    if [g.get_title() for g in groups] != ["SSH CA"] or "Open the secret store" not in said:
+    if [g.get_title() for g in groups] != ["SSH CA"] or "Open store" not in said:
         raise RuntimeError("Controllers with the secret store closed: SSH CA shows %s" % said)
     if not FRESH:           # Ctrl+S saves an area's changes too (it said Saved and left a changed access rule)
         win.select_scope(":access")
@@ -753,7 +753,7 @@ def script(win):
                     ["build", FLEET, node])
     yield from settled(400)
     d = win.get_visible_dialog()
-    if d is None or "build tools" not in (d.get_heading() if hasattr(d, "get_heading") else ""):
+    if d is None or "build tools" not in (d.get_heading() if hasattr(d, "get_heading") else "").lower():
         raise RuntimeError("install media failed for lack of the tools: no offer to build them (%r)" % d)
     close_dialogs(win)
     yield 300
@@ -904,7 +904,7 @@ def script(win):
         at("Machines: a desktop's ⋮")             # the control page's desktop page has the same entries
         more = next((x for x in walk(page) if getattr(x, "ks_for", "") == "desktop-page"), None)
         entries = more.get_popover().fill() if more else []
-        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "Remove…"] \
+        if [e[1] for e in entries if e] != ["Enrolment code…", "Make install media…", "Install settings", "New LUKS password…", "Remove…"] \
                 or entries[-2] is not None:         # (Remove… last, after a line)
             raise RuntimeError("a desktop's ⋮ offers %s" % [e and e[1] for e in entries])
         entries[2][3]()

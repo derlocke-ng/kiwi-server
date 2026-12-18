@@ -3,7 +3,7 @@
 The app **Local AI** answers your questions on your own machine. What you type never leaves your network. It also works as the engine for tools
 such as OpenCode.
 
-## What you need
+## Requirements
 
 | You have | It runs |
 |---|---|

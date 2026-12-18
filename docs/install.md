@@ -40,7 +40,7 @@ It holds the app and the command, with everything both need but the programs tha
 podman with the build tools). Your network's control node makes install media instead, and the app fetches them. The Flatpak may read and write your home folder, where
 your networks lie, and use your SSH agent and the keyring. The open secret store stays in the sandbox's memory and is gone when the app ends.
 
-## What it needs
+## Requirements
 
 - `python3` with PyYAML and Jinja2 (`pip install --user jinja2` if the OS
   image lacks it)

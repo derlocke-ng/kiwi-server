@@ -1764,11 +1764,28 @@ ks_time_unit() { # the running service that keeps this machine's clock right: it
     return 0
 }
 
+ks_time_chrony() {
+    # Where the network's time comes from (no time server of the network above it: a master, one that serves the time
+    # itself), Debian's systemd-timesyncd gives way to chrony: only chrony asks servers that prove who they are (NTS,
+    # ks_time_servers). The package takes timesyncd's place; a timesyncd switched off on purpose is left alone
+    local servers=("${KS_STACK_NTP[@]+"${KS_STACK_NTP[@]}"}")
+    [[ ${#servers[@]} -eq 0 ]] && ks_is_debian || return 0
+    systemctl is-active -q systemd-timesyncd.service 2>/dev/null || return 0
+    ! systemctl cat chrony.service >/dev/null 2>&1 || return 0
+    # (in a subshell: an apt that does not work ends the role otherwise, and the clock is kept as it was)
+    if (ks_apt chrony) && ks_enable --now chrony.service; then
+        ks_say "time: chrony instead of systemd-timesyncd, for time servers that prove who they are (NTS)"
+    else
+        ks_warn "time: chrony could not be installed: systemd-timesyncd keeps the clock, without NTS"
+    fi
+}
+
 ks_time_service() {
     # Every machine keeps its time. A Debian or Armbian adopted as it runs may have nothing that does (a server was
     # 23 minutes ahead after half a year, 15 Dec 2026), and the steps below only told a service that was there whom
     # to ask. One that is there and off is switched on; a masked one was switched off on purpose and stays so.
     local u state
+    ks_time_chrony
     [[ -z $(ks_time_unit) ]] || return 0
     for u in chronyd.service chrony.service systemd-timesyncd.service; do
         systemctl cat "$u" >/dev/null 2>&1 || continue
@@ -1831,6 +1848,9 @@ ks_time_sync_at_boot() {
     systemctl reset-failed "$wait" 2>/dev/null || true
 }
 
+# public time servers with NTS: Germany's national metrology institute (PTB) and Sweden's internet exchange (Netnod)
+KS_NTS_SERVERS=(ptbtime1.ptb.de ptbtime2.ptb.de nts.netnod.se)
+
 ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (its site's, else the master's)
     # The network's own Pi-hole answers time questions (the dns module); the public pool stays behind
     # it. timesyncd takes its fallbacks only when no server is named, so the pool is named after ours.
@@ -1845,6 +1865,11 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
         systemctl cat "$unit" >/dev/null 2>&1 || unit=chrony.service
         if [[ ${#servers[@]} -gt 0 ]]; then
             lines=$(printf '%s\n' "$begin (the network's time servers first, the pool below stays)"; printf 'server %s iburst prefer\n' "${servers[@]}"; printf '%s\n' "$end")
+        else
+            # none of the network's above it (a master, a machine that serves the time itself): the network's time
+            # comes from here, so from servers that prove who they are (NTS). chrony prefers them; where their port
+            # (4460/tcp) is closed, the pool below keeps the clock as before
+            lines=$(printf '%s\n' "$begin (time servers that prove who they are first, NTS; the pool below stays)"; printf 'server %s iburst nts\n' "${KS_NTS_SERVERS[@]}"; printf '%s\n' "$end")
         fi
         old=$(sed -n "/^$begin/,/^$end/p" "$f")
         if [[ $old != "$lines" ]]; then
@@ -1876,6 +1901,8 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
     if [[ -n $changed ]]; then
         if [[ ${#servers[@]} -gt 0 ]]; then
             ks_say "time: asks ${servers[*]} first ($changed), the public pool behind it"
+        elif [[ $changed == chrony ]]; then
+            ks_say "time: asks ${KS_NTS_SERVERS[*]} first, which prove who they are (NTS), the public pool behind it"
         else
             ks_say "time: the public pool only ($changed)"
         fi

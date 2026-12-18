@@ -24,6 +24,12 @@ class FakeFleet:
         self.raw = {"clients": clients}
         self.hosts = {h: object() for h in hosts}
 
+    def name_mark(self, kind, name):
+        return ()
+
+    def pins(self):
+        return {}
+
     def derive_secret(self, *parts, length=32):
         return ("".join(parts).replace("-", "") + "x" * length)[:length]
 
@@ -82,6 +88,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/authselect", self.t + "/sys/authselect")
                        .replace("/etc/sudoers.d", self.t + "/sys/sudoers.d")
                        .replace("/etc/polkit-1", self.t + "/sys/polkit-1")
+                       .replace("/etc/fapolicyd", self.t + "/sys/fapolicyd")
                        .replace("/etc/dconf", self.t + "/sys/dconf")
                        .replace("/etc/kiwi-killswitch", self.t + "/sys/kiwi-killswitch")
                        .replace("/app/etc/firefox", "/app-firefox")
@@ -89,6 +96,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
+                       .replace("/run/kiwi-disk", self.t + "/run/kiwi-disk")
                        .replace("/etc/NetworkManager", self.t + "/sys/NetworkManager")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))
         w("boot_id", "boot-1\n")
@@ -406,6 +414,84 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("opens by the network's rings", self.read("logged"))
         self.assertNotIn("sudo kiwi-client-agent bind", self.read("logged"))  # nobody is asked to
 
+    def cryptsetup_stub(self, *keys):
+        """cryptsetup on /dev/vda3: the passphrases its disk takes, one a line in the file `keys`; `cryptsetup` says what ran."""
+        self.w("keys", "".join(k + "\n" for k in keys))
+        self.w("bin/cryptsetup", 'echo "$1" >> %(t)s/cryptsetup\n'
+               'case "$1" in open) grep -qxF "$(cat "$4")" %(t)s/keys ;;\n'
+               '  luksAddKey) [ -e %(t)s/add-fails ] && { echo "No space left" >&2; exit 1; }; grep -qxF "$(cat "$4")" %(t)s/keys || exit 2;'
+               ' { cat "$6"; echo; } >> %(t)s/keys ;;\n'
+               '  luksRemoveKey) grep -vxF "$(cat "$4")" %(t)s/keys > %(t)s/keys.new; mv %(t)s/keys.new %(t)s/keys ;; esac\n'
+               % {"t": self.t}, 0o755)
+
+    def with_disk_password(self, key):
+        import hashlib
+        body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+
+    def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
+        """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
+        its disk has, checks it, and takes the old one off; its Clevis key stays. Its report says which one it has."""
+        self.clevis_stub()
+        self.cryptsetup_stub("old-password-23", "clevis-key")
+        self.w("state/disk.key", "old-password-23")
+        self.with_disk_password("new-password-45")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        self.assertEqual(self.read("state/disk.sum").strip(), clientagent.disk_sum("new-password-45"))
+        self.assertIn("its disk has its new LUKS password", self.read("logged"))
+        self.assertFalse([f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("kiwi-disk.")])    # no copy left
+        ran = self.read("cryptsetup")
+        self.run_agent()                                                    # the same again: nothing more is done
+        self.assertEqual(self.read("cryptsetup"), ran)
+
+    def test_the_sum_of_its_disk_password_is_known_before_its_report(self):
+        """A new agent's first report said nothing of its disk, and the page took the network's new password for the one
+        that opens it (kiwi2, 17 Dec 2026): the sum is made before the report, once; "unknown" when its password does not open it."""
+        self.cryptsetup_stub("its-password-23")
+        self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
+        self.w("state/disk.key", "its-password-23")
+        self.answer("nothing new")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.sum").strip(), clientagent.disk_sum("its-password-23"))
+        self.assertEqual(self.read("cryptsetup").count("open"), 1)
+        self.run_agent()
+        self.assertEqual(self.read("cryptsetup").count("open"), 1)          # asked once
+        os.remove(os.path.join(self.t, "state", "disk.sum"))
+        self.w("state/disk.key", "not-its-password")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.sum").strip(), "unknown")
+        self.assertNotIn("disk", clientagent.parse("disk unknown\n"))
+
+    def test_a_disk_that_does_not_take_the_new_password_keeps_the_old_one(self):
+        self.clevis_stub()
+        self.cryptsetup_stub("old-password-23", "clevis-key")
+        self.w("state/disk.key", "old-password-23")
+        self.w("add-fails", "")
+        self.with_disk_password("new-password-45")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "old-password-23"])
+        self.assertEqual(self.read("state/disk.key"), "old-password-23")            # tried again with the next report
+        self.assertIn("did not take its new LUKS password: No space left", self.read("logged"))
+        self.assertEqual(self.read("state/profile.sum"), "")                    # its profile is fetched again with the next report
+        self.run_agent()
+        self.assertEqual(self.read("logged").count("did not take"), 1)           # and said once
+        self.assertEqual(self.read("cryptsetup").count("luksAddKey"), 2)
+        os.remove(os.path.join(self.t, "add-fails"))                        # cut off after adding it: it has both
+        self.w("keys", "old-password-23\nnew-password-45\nclevis-key\n")
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        # a disk that takes neither: both left, said
+        self.cryptsetup_stub("someone-elses", "clevis-key")
+        self.with_disk_password("third-password-67")
+        self.run_agent()
+        self.assertEqual(self.read("state/disk.key"), "new-password-45")
+        self.assertIn("takes neither", self.read("logged"))
+
     def test_a_disk_waits_for_its_next_start_when_clevis_comes_with_it(self):
         """Bluefin: clevis is layered first and counts from the next start; the bind is not tried again
         before it, and then without anyone."""
@@ -633,6 +719,66 @@ class TestClientProfileAndOrders(unittest.TestCase):
         if r is not None:
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_managed_computer_has_roles(self):
+        """Backlog 186 (the owner, 17 Dec 2026): its people no terminal and no programs or scripts of their own, tech a
+        terminal, their scripts and KVM, admins everything. fapolicyd's rules by group (supplementary groups count: tried
+        on office-1), the read-only image (an overlay) watched, KVM by polkit; all of it gone with the profile's lock."""
+        self.managed_stubs()
+        os.makedirs(os.path.join(self.t, "sys", "fapolicyd"), exist_ok=True)
+        self.w("sys/fapolicyd/fapolicyd.conf", "permissive = 0\nwatch_fs = ext4,xfs,tmpfs\n")
+        self.w("bin/fapolicyd", "exit 0\n", 0o755)
+        self.w("bin/fagenrules", 'echo "fagenrules $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/findmnt", "echo overlay\n", 0o755)
+        self.w("bin/getent", 'case "$2" in computers) echo computers:x:2001: ;; staff) echo staff:x:2002: ;; tech) echo tech:x:2003: ;;'
+               ' admins) echo admins:x:2004: ;; wheel) echo wheel:x:10: ;; *) exec /usr/bin/getent "$@" ;; esac\n', 0o755)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\ncase "$*" in "is-active -q fapolicyd") exit 3 ;; esac\n' % self.t, 0o755)
+        self.run_managed()
+        rules = self.read("sys/fapolicyd/rules.d/05-kiwi-roles.rules").splitlines()
+        self.assertEqual(rules[1], "allow perm=any uid=0 : all")
+        self.assertEqual(rules[2:4], ["allow perm=any gid=10 : all", "allow perm=any gid=2004 : all"])        # wheel, admins
+        self.assertIn("allow perm=any gid=2003 : ftype=text/x-shellscript", rules)                            # tech
+        for gid in (2001, 2002):                                                                             # its people
+            self.assertIn("deny_audit perm=any gid=%d : ftype=text/x-shellscript trust=0" % gid, rules)
+        self.assertLess(rules.index("allow perm=any gid=2003 : ftype=text/x-shellscript"),
+                        rules.index("deny_audit perm=any gid=2001 : ftype=text/x-shellscript trust=0"))        # tech are people too
+        self.assertLess(rules.index("allow perm=any all : dir=/var/usrlocal/"), len(rules))                    # (the agent lives there)
+        self.assertIn("allow perm=any all : dir=%s/sys/flatpak/" % self.t, rules)          # (/var/lib/flatpak, as the test has it)
+        self.assertEqual(self.read("sys/fapolicyd/fapolicyd.conf").splitlines()[1], "watch_fs = ext4,xfs,tmpfs,overlay")
+        said = self.read("said")
+        self.assertIn("fagenrules", said)
+        self.assertIn("systemctl enable -q fapolicyd", said)
+        self.assertTrue(os.path.exists(os.path.join(self.t, "state", "fapolicyd.on")))
+        # a group the accounts make later (tech, with 2.391.0): its rules from the next report on, the profile unchanged
+        self.w("bin/getent", 'case "$2" in computers) echo computers:x:2001: ;; staff) echo staff:x:2002: ;; tech) echo tech:x:2003: ;;'
+               ' admins) echo admins:x:2004: ;; wheel) echo wheel:x:10: ;; ops) echo ops:x:2009: ;; *) exec /usr/bin/getent "$@" ;; esac\n', 0o755)
+        self.w("state/roles.in", self.read("state/roles.in").replace("admin_groups admins", "admin_groups admins,ops"))
+        # fapolicyd runs now: the new rules are loaded in place, without a restart (agent 30: a restart denies for a moment)
+        self.w("bin/systemctl", 'echo "systemctl $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/fapolicyd-cli", 'echo "fapolicyd-cli $*" >> %s/said\n' % self.t, 0o755)
+        restarts = self.read("said").count("restart fapolicyd")
+        self.run_agent()
+        self.assertIn("allow perm=any gid=2009 : all", self.read("sys/fapolicyd/rules.d/05-kiwi-roles.rules").splitlines())
+        self.assertIn("fapolicyd-cli --reload-rules", self.read("said"))
+        self.assertEqual(self.read("said").count("restart fapolicyd"), restarts)
+        n = self.read("said").count("fagenrules")
+        self.run_agent()                                            # nothing new: not written again
+        self.assertEqual(self.read("said").count("fagenrules"), n)
+        kvm = self.read("sys/polkit-1/rules.d/49-kiwi-kvm.rules")
+        self.assertIn('subject.isInGroup("tech")', kvm)
+        self.assertIn('"org.libvirt.unix.manage"', kvm)
+        self.assertIn("its roles hold", self.read("logged"))
+        # the profile's lock off: the rules go, fapolicyd as before
+        os.remove(os.path.join(self.t, "state", "profile.sum"))
+        body = self.read("profile").replace("lock_software yes", "lock_software no")
+        import hashlib
+        self.w("profile", body)
+        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body.encode()))
+        self.answer("profile " + hashlib.sha256(body.encode()).hexdigest())
+        self.run_agent()
+        self.assertFalse(os.path.exists(os.path.join(self.t, "sys", "fapolicyd", "rules.d", "05-kiwi-roles.rules")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "sys", "polkit-1", "rules.d", "49-kiwi-kvm.rules")))
+        self.assertIn("systemctl disable --now -q fapolicyd", self.read("said"))
+
     def test_a_managed_computers_desktop_is_set_and_locked(self):
         import base64
         self.managed_stubs()
@@ -718,8 +864,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def test_managed_of_reads_the_block(self):
         self.assertIsNone(clientagent.managed_of({}, "https://id.x"))
         self.assertEqual(clientagent.managed_of({"kind": "managed"}, "https://id.x"),
-                         {"accounts": "https://id.x", "login": ["computers"], "admins": ["admins"], "apps": [], "lock": True,
-                          "dconf": None})
+                         {"accounts": "https://id.x", "login": ["computers"], "admins": ["admins"], "tech": ["tech"], "apps": [],
+                          "lock": True, "dconf": None})
         with self.assertRaisesRegex(KiwiError, "not a Flatpak app id"):
             clientagent.managed_of({"kind": "managed", "apps": ["firefox; rm -rf /"]}, "https://id.x")
         self.assertEqual(clientagent.managed_of({"kind": "managed", "login_groups": "staff"}, "https://id.x")["login"], ["staff"])

@@ -694,8 +694,9 @@ def done_lines(body):
 
 
 def key(fleet, host):
-    """The machine's own key for its reports: from the seed, by its name."""
-    return fleet.derive_secret(host.hostname, "agent", "key")
+    """The machine's own key for its reports and its pieces: from the seed, by its name, and another one for each machine
+    that gets the name of a removed one (config.Fleet.name_mark)."""
+    return fleet.derive_secret(host.hostname, "agent", "key", *fleet.name_mark("machine", host.hostname))
 
 
 def signature(key_text, name, when, boot, body):

@@ -681,6 +681,11 @@ class Renderer:
         Only there: over the mesh every byte would cross the master. Then, for every machine with a stack, masters
         too: the network's copy of Docker Hub's core images (IMAGE_MIRROR), before Docker Hub itself."""
         self.scan()
+        # its installer too (install media, netboot): the package proxy of its site's cache, used when it answers then
+        own = static_lan(host)
+        apt = next((c for c in self._caches if c[3] and c[4] == site_of(host) and (not own or c[0].ip in own.network)), None) \
+            if role.node_type != "master" and host.target == "debian" else None
+        host.install_cache = "http://%s:3142" % apt[0].ip if apt else None
         if not role.stack:
             return
         rs = host.role_settings
@@ -1714,7 +1719,6 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     pins_path = fleet.resolve_path("secrets/pins.json")
     day = time.strftime("%Y-%m-%d")
-    aside = False
     if os.path.isfile(pins_path):
         pins = json.loads(util.read_text(pins_path))
         mine = [k for k in pins if k.startswith(h.hostname + "/")]
@@ -1722,26 +1726,28 @@ def cmd_remove(args):
             for k in mine:
                 pins["removed/%s/%s" % (day, k)] = pins.pop(k)
             util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
-            aside = True
             util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                      "later under its name does not get them" % (len(mine), name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     moved = luks.set_aside(fleet, name, day)
     if moved:
-        aside = True
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): the disk still unlocks with "
                  "them until it is wiped" % (day, ", ".join(moved)))
-    if aside:
-        store.Store.for_fleet(fleet.path).sync()                # into secrets.age at once
+    # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
+    fleet.name_is_free("machine", h.hostname)
+    store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
+    setupmod.remove_host(fleet.path, name)
+    # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
+    # of that name counted as set up)
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost"):
-            (state.get(key) or {}).pop(name, None)
+                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases"):
+            if isinstance(state.get(key), dict):
+                state[key].pop(name, None)
     try:
         change_state(fleet, forget)
     except OSError:
         pass
-    setupmod.remove_host(fleet.path, name)
     # its SSH host keys too: the next machine may get its VPN address or its name
     others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
     remote.forget([a for a in remote.addresses(h) if a not in others])
@@ -3897,11 +3903,23 @@ def literal_module_secrets(fleet, ms):
     return out
 
 
-def secrets_keep(path, st):
+def secrets_keep(path, st, here=False):
     """Every module password written in the fleet file, into the secret store (its pins,
     hostname/module/key, which the renderer reads before it generates one) and out of the file:
-    the same value on every machine, and no password left in the file. Only with the store open."""
+    the same value on every machine, and no password left in the file. Only with the store open.
+    With a control node it is done there (POST /api/secrets/keep), the copy here follows; `here`: on the node itself.
+    Returns what moved: ["MACHINE: module.key" | "every machine: notify.channel.key"]."""
     from . import form as formmod
+    fleet_dir = os.path.dirname(os.path.abspath(path))
+    if not here and to_control_node(fleet_dir):
+        from . import controlsync
+
+        def said(moved):
+            for m in moved:
+                util.say("%s is in the secret store on the control node now, out of its fleet data" % m, "kept-in-store")
+            if not moved:
+                util.say("no module password is written for a machine there: nothing to move")
+        return controlsync.on_node(fleet_dir, os.path.basename(path), lambda: controlsync.secrets_keep_api(fleet_dir), said)
     if not st.is_open():
         raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
             "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
@@ -3916,7 +3934,7 @@ def secrets_keep(path, st):
     notes = literal_notify_secrets(fleet)
     if not mine and not notes:
         util.say("no module password is written for a machine in %s: nothing to move" % os.path.basename(path))
-        return
+        return []
     pins_path = fleet.resolve_path("secrets/pins.json")
     pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
     text = util.read_text(os.path.realpath(path))
@@ -3938,29 +3956,46 @@ def secrets_keep(path, st):
                  % (channel, key), "kept-in-store")
     util.say("the same passwords as before: kiwi-server secrets show %s MACHINE SETTING prints one; an apply changes "
              "nothing on the machines" % os.path.basename(path))
+    return ["%s: %s.%s" % (h.name, m, key) for h, m, key, _v, _w in mine] + \
+        ["every machine: notify.%s.%s" % (channel, key) for channel, key, _v in notes]
 
 
 def secrets_forget(path, st, host, setting):
     """A password kept in the secret store (`secrets keep`, the page's or the app's field) taken out
     again: the machine gets a generated one with its next apply, or the one written in the fleet
-    file. HOST "defaults" with notify.mail.password or notify.ntfy.token."""
-    if not st.is_open():
-        raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
-            "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
-            util.STORE_CLOSED if st.exists() else util.NO_STORE)
+    file. HOST "defaults" with notify.mail.password or notify.ntfy.token. With a control node it is forgotten there
+    (POST /api/settings, the setting cleared as its page clears it), and the copy here follows (engine step 4)."""
     fleet = config.Fleet.load(path)
     parts = str(setting or "").split(".")
     if host == "defaults":
         if len(parts) != 3 or parts[0] != "notify" or tuple(parts[1:]) not in NOTIFY_SECRETS:
             raise KiwiError("Defaults: notify.mail.password or notify.ntfy.token")
-        key = "notify/%s/%s" % (parts[1], parts[2])
+        key, field = "notify/%s/%s" % (parts[1], parts[2]), setting
     else:
         h = fleet.hosts.get(host or "")
         if h is None:
             raise KiwiError("no such machine: %s" % host)
         if len(parts) != 2:
             raise KiwiError("a module's setting, like vpn-server.wg_password")
-        key = "%s/%s/%s" % (h.hostname, parts[0], parts[1])
+        key, field = "%s/%s/%s" % (h.hostname, parts[0], parts[1]), "%s.%s" % (h.role, setting)
+    if to_control_node(fleet.dir):
+        from . import controlsync
+        body = {"host": "" if host == "defaults" else host, "values": {}, "clear": [field]}
+
+        def said(got):
+            if got["saved"]:
+                util.say("%s %s: out of the secret store on the control node; with the next apply the machine gets the one "
+                         "written for it, or a generated one" % (host, setting))
+        got = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.settings_api(fleet.dir, [body]), said)
+        if got["error"]:
+            raise KiwiError(got["error"])
+        if not got["saved"]:
+            raise KiwiError("%s %s is not kept in the secret store" % (host, setting))
+        return
+    if not st.is_open():
+        raise util.Worded("the secret store is %s: kiwi-server secrets %s %s first" % (
+            "closed" if st.exists() else "not set up", "open" if st.exists() else "init", path),
+            util.STORE_CLOSED if st.exists() else util.NO_STORE)
     pins_path = fleet.resolve_path("secrets/pins.json")
     pins = json.loads(util.read_text(pins_path)) if os.path.isfile(pins_path) else {}
     if key not in pins:
@@ -5390,6 +5425,15 @@ def cmd_control(args):
         if not out:
             util.say("no controller invite is out")
         return
+    if args.action == "admins":         # Controllers' Admins on the control node; --emergency on|off: the network password's use
+        got = controlsync.admins_api(fleet_dir, getattr(args, "emergency", None), key)
+        if args.porcelain:
+            print(json.dumps({"admins": got}))
+            return
+        for p in got.get("people") or []:
+            print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
+        print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        return
     if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
         out = controlsync.controllers_api(fleet_dir, args.remove, key)
         if args.porcelain:
@@ -5754,6 +5798,14 @@ def cmd_accounts(args):
         return accounts_erase(args, fleet, roles, h, what, rest)
     if what == "export" and not args.jabber:
         return accounts_export(args, fleet, roles, h, rest)
+    if what == "import" and not args.jabber:
+        if len(rest) != 1:
+            raise KiwiError("accounts import NETWORK FILE.csv: one file")
+        with open(rest[0], encoding="utf-8-sig") as f:
+            people = import_rows(f.read())
+        out = remote.run(remote.reach(h, args.ssh), import_script(people), timeout=60 + 5 * len(people)).decode(errors="replace")
+        print(json.dumps({"people": import_answer(people, out)}))
+        return
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
@@ -5822,6 +5874,93 @@ def cmd_accounts(args):
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     print(out)
+
+
+IMPORT_MOST = 150             # (one run of about 5 s each: within the control node's 15 minutes)
+IMPORT_COLUMNS = {"name": ("name", "username", "user", "login", "account"),
+                  "display": ("display name", "display_name", "displayname", "full name", "fullname"),
+                  "groups": ("groups", "group")}
+IMPORT_OWN = re.compile(r"(idm|system|domain)_")          # Kanidm's own groups: never through a file
+
+
+def import_rows(text):
+    """The people of a CSV file (`accounts NETWORK import FILE`): a first line naming the columns, `name`, and
+    `display name` and `groups` where wanted (groups split by , ; or spaces; a file Excel saved with ; works too).
+    Every line is checked before anything is made: one wrong line, nothing made."""
+    import csv
+    import io
+    lines = text.lstrip("\ufeff").splitlines()
+    head = lines[0] if lines else ""
+    sep = ";" if head.count(";") > head.count(",") else "\t" if "\t" in head else ","
+    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=sep))
+    names = [c.strip().lower() for c in (rows[0] if rows else [])]
+    col = {k: next((names.index(n) for n in v if n in names), None) for k, v in IMPORT_COLUMNS.items()}
+    if col["name"] is None:
+        raise KiwiError("Nothing imported: the first line names the columns (name, display name, groups)")
+    people, bad, seen = [], [], set()
+    for n, r in enumerate(rows[1:], 2):
+        def cell(k):
+            return r[col[k]].strip() if col[k] is not None and col[k] < len(r) else ""
+        if not any(c.strip() for c in r):
+            continue
+        name, display = cell("name").lower(), cell("display") or cell("name").lower()
+        groups = [g for g in re.split(r"[;,\s]+", cell("groups").lower()) if g]
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", name):
+            bad.append("line %d: name %r (2-32 lowercase letters, digits, - and _)" % (n, name))
+        elif name in seen:
+            bad.append("line %d: %s twice" % (n, name))
+        elif len(display) > 100 or any(ord(c) < 32 for c in display):
+            bad.append("line %d: display name" % n)
+        else:
+            wrong = [g + (" (Kanidm's own)" if IMPORT_OWN.match(g) else "") for g in groups
+                     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", g) or IMPORT_OWN.match(g)]
+            if wrong:
+                bad.append("line %d: group %s" % (n, ", ".join(wrong)))
+        seen.add(name)
+        people.append({"name": name, "display": display, "groups": list(dict.fromkeys(groups))})
+    if bad:
+        raise KiwiError("Nothing imported. %s%s" % ("; ".join(bad[:8]), " and %d more" % (len(bad) - 8) if len(bad) > 8 else ""))
+    if not people:
+        raise KiwiError("Nothing imported: no rows under the column names")
+    if len(people) > IMPORT_MOST:
+        raise KiwiError("Nothing imported: %d rows, at most %d per file" % (len(people), IMPORT_MOST))
+    return people
+
+
+def import_script(people):
+    """One run on the accounts machine for the whole file: each person made (or there already), then their groups."""
+    q = shlex.quote
+    out = ["S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)"]
+    for p in people:
+        n = p["name"]
+        out.append('o=$(sh "$S" create %s %s 2>/dev/null); case $? in 0) echo "$o" ;; 3) echo %s ;; *) echo %s ;; esac' % (
+            q(n), q(p["display"]), q(json.dumps({"name": n, "exists": True})), q(json.dumps({"name": n, "error": "not made"}))))
+        for g in p["groups"]:
+            out.append('sh "$S" member %s %s on >/dev/null 2>&1 || echo %s' % (q(g), q(n), q(json.dumps({"name": n, "group": g, "error": "not set"}))))
+    return "\n".join(out) + "\n"
+
+
+def import_answer(people, out):
+    """Per person: made (its link, once) or there already, its groups, what failed."""
+    got = {p["name"]: {"name": p["name"], "groups": p["groups"]} for p in people}
+    for line in out.splitlines():
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        who = got.get(x.get("name")) if isinstance(x, dict) else None
+        if who is None:
+            continue
+        if x.get("group"):
+            who.setdefault("failed", []).append(x["group"])
+            who["groups"] = [g for g in who["groups"] if g != x["group"]]
+        elif x.get("link"):
+            who["link"] = x["link"]
+        elif x.get("exists"):
+            who["exists"] = True
+        elif x.get("error"):
+            who["error"] = x["error"]
+    return list(got.values())
 
 
 def accounts_erase(args, fleet, roles, acc, what, rest):
@@ -6130,7 +6269,7 @@ def cmd_status(args):
                                                   % asleepmod.window(h)[1]], "facts": {}}
             if h.cfg.get("on_demand"):          # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
-                        "problems": [], "notes": ["off: it runs only when someone starts it (on_demand; Wake starts it)"],
+                        "problems": [], "notes": ["off: on demand"],
                         "facts": {}}
             at = unlock.waiting_at(h)
             stranger = None if at else unlock.boot_key_unknown(h)
@@ -7011,6 +7150,8 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets another report key
+        store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too
             rc = main(["enroll", args.fleet, name, "--remove"])
@@ -7661,12 +7802,24 @@ def cmd_rotate(args):
         if left:
             raise SystemExit(1)
         return
-    if args.action == "luks":       # a machine's LUKS password: somebody was told it
+    if args.action == "luks":       # a machine's or a desktop's LUKS password: somebody was told it
         if not args.hosts:
             raise util.Worded("which machine? kiwi-server rotate %s luks <machine>" % args.fleet,
                               "which machine? New LUKS password is in a machine's menu")
-        hosts = fleet.select(args.hosts)
-        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts], ""):
+        from . import clientagent
+        desks = clientagent.names(fleet)
+        names = [n for n in args.hosts if n not in fleet.hosts and n in desks]
+        hosts = fleet.select([n for n in args.hosts if n not in names]) if len(names) < len(args.hosts) else []
+        if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
+            return
+        for n in names:         # a desktop: the next one is made here, its agent gives it to its disk (agent 27)
+            if not clientagent.disk_by_network(desks[n]):
+                raise KiwiError("%s: its person keeps its LUKS password (install: disk_key: own)" % n)
+            clientagent.disk_renew(fleet, n)
+            util.say("%s: a new LUKS password; its disk takes it at its next report" % n)
+        if names:
+            share(args.fleet, "push")
+        if not hosts:
             return
         remote.configure(fleet.resolve_path("secrets/known_hosts"), fleet_identities(fleet))
         st, left = store.Store.for_fleet(fleet.path), []
@@ -9641,7 +9794,12 @@ def cmd_unlock(args):
         # research of 13 Dec 2026)
         if args.ring or not unlock.password_over_ssh(h):
             raise
-        util.warn("%s: no Tang server could open it (%s): its LUKS password instead" % (h.name, str(e).splitlines()[-1][:160]))
+        if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
+            util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)
+        else:
+            why = str(e).splitlines()[-1]
+            util.warn("%s: no Tang server could open it (%s): its LUKS password instead"
+                      % (h.name, why if len(why) <= 200 else why[:200].rsplit(" ", 1)[0] + " …"))
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout)
 
 
@@ -10430,8 +10588,7 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="the machine's LUKS password and its set-up only: makes no install media and installs nothing at a hosting provider "
-                        "(what Kiwi Server's Set it up does; --yes alone would erase a rented server that is unreachable)")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set it up); --yes alone erases an unreachable rented server")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
@@ -10445,8 +10602,7 @@ def build_parser():
                            help="the role and its secrets on the install media too, for a machine that cannot be reached "
                                 "over SSH; --offline is its old name")
             s.add_argument("--on-node", action="store_true",
-                           help="the network's control node makes them and they are fetched here (by itself where this computer has no "
-                                "programs for install media)")
+                           help="built on the control node and fetched here (the default where this computer lacks the media tools)")
             s.add_argument("--starter", action="store_true",
                            help="the starter stick instead: no fleet file, no secret; installs itself and shows the first-run setup")
             s.add_argument("--output", metavar="FILE", help="--starter: where the ISO goes (default ./kiwi-starter.iso)")
@@ -10468,8 +10624,7 @@ def build_parser():
                    help="open, close: the secret store (old names: unlock, lock); rekey: to hybrid keys (old name: move-pq)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("--hybrid-keys", "--combined-keys", dest="combined_keys", action="store_true",
-                   help="init: hybrid keys, classical and post-quantum combined (X25519 with ML-KEM-768), the default where "
-                        "age is 1.3 or later; --combined-keys is its old name")
+                   help="init: hybrid keys (X25519 + ML-KEM-768), the default with age 1.3 or later; --combined-keys is its old name")
     s.add_argument("--classic-keys", dest="classic_keys", action="store_true",
                    help="init: classic keys (X25519) only, for controllers with an older age")
     s.add_argument("--hybrid", action="store_true", help="rekey: to hybrid keys (the only kind it rekeys to)")
@@ -10504,7 +10659,7 @@ def build_parser():
     s = sub("notify", cmd_notify); s.add_argument("fleet", metavar="network")
     s.add_argument("--test", action="store_true", help="send one test notification on every channel that is set")
     s.add_argument("--status", metavar="FILE", help="what `status --porcelain` said, instead of asking the machines again")
-    s.add_argument("--events", metavar="FILE", help="what the control node did by itself in this status check (its recover.json)")
+    s.add_argument("--events", metavar="FILE", help="the control node's automatic actions in this status check (its recover.json)")
     s.add_argument("--state", metavar="FILE", help="where the problems are kept (default: .kiwi-health.json beside the fleet file)")
     s.add_argument("--no-send", action="store_true", help="keep the state, send nothing")
     s = sub("openwrt", cmd_openwrt); s.add_argument("fleet", metavar="network")
@@ -10526,11 +10681,9 @@ def build_parser():
     s.add_argument("--at-once", type=int, metavar="N",
                    help="at most N machines at the same time (default: all that may go together)")
     s.add_argument("--reboot", action="store_true",
-                   help="with --careful: a machine whose OS update waits for a reboot is rebooted, and the next "
-                        "one waits until it is back (its disk unlocked, its Tang servers answering, its services OK)")
+                   help="with --careful: reboot a machine whose OS update waits for it; the next waits until it is back (disk unlocked, Tang answering, services OK)")
     s.add_argument("--careful", action="store_true",
-                   help="one machine after the other, the least important first; after each its services are asked, and the "
-                        "first that fails stops it. For a change nobody tried yet")
+                   help="one machine at a time, least important first; checks its services after each, stops at the first failure. For untried changes")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s.add_argument("--no-run", action="store_true", help="only put the script in place")
     s.add_argument("--new-host-key", action="store_true",
@@ -10550,7 +10703,7 @@ def build_parser():
     s.add_argument("--full", action="store_true", help="add --vpn: full tunnel, everything through the VPN (without: split tunnel, only the network)")
     s.add_argument("--managed", action="store_true", help="add: a managed desktop: its people log in with the network's "
                                                          "accounts, without admin rights (docs/design/clients.md)")
-    s.add_argument("--group", help="add --vpn: its VPN group, which decides what it may reach (a pentest system: one of its own)")
+    s.add_argument("--group", help="add --vpn: its VPN group, which sets its access (a pentest system: a group of its own)")
     s.add_argument("--system", choices=["silverblue", "bluefin", "bluefin-dx", "phoenix", "phoenix-dx", "phoenix-nvidia", "phoenix-dx-nvidia",
                                          "phoenix-t14amd", "phoenix-dx-t14amd"],
                    help="iso: what is installed (bluefin; phoenix: Bluefin with a Clevis binding: its Tang servers unlock its disk)")
@@ -10573,7 +10726,7 @@ def build_parser():
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
-                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "settings"],
+                                      "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
@@ -10584,12 +10737,11 @@ def build_parser():
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed")
     s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update; add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
-    s.add_argument("--manage", action="store_true", help="add: it is a controller too, it may manage the network (a phone: "
-                                                         "one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
+    s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")
     s.add_argument("--traffic", choices=["everything", "network"],
-                   help="add: what goes through its VPN: everything (full tunnel) or network (split tunnel); default: full "
-                        "tunnel for a phone or a device, split tunnel for a desktop; a controller phone: the Kiwi app sets it")
+                   help="add: everything (full tunnel) or network (split tunnel); default: full for a phone or device, split for a desktop; Kiwi sets its phone's")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
+    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
@@ -10607,8 +10759,7 @@ def build_parser():
                    help="a file with this controller's controller key (an age secret key), instead of the keyring (join writes it)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the control node")
     s.add_argument("--by-ssh", action="store_true",
-                   help="push, pull: over SSH to the control node's machine as the fleet file names it, not through its "
-                        "control page (a control node whose network data is damaged, or that was installed anew, knows no controller)")
+                   help="push, pull: over SSH to the control node's machine, not its control page (its network data damaged, or it was installed anew)")
     s = sub("accounts", cmd_accounts); s.add_argument("fleet", metavar="network"); s.add_argument("what"); s.add_argument("arg", nargs="*")
     s.add_argument("--to", metavar="MACHINE", help="the machine with the accounts app, when there are several")
     s.add_argument("--jabber", action="store_true", help="XMPP's sign-up page instead: its invite codes and sign-up requests")
@@ -10617,8 +10768,7 @@ def build_parser():
     s.add_argument("--days", type=int, default=14, help="invite: how long the invite code is valid (days)")
     s.add_argument("--note", default="", help="invite: a note, for whom")
     s.add_argument("--only", metavar="APP@MACHINE,…",
-                   help="erase: only these apps (as where lists them), else the ones it ticks by itself; the account always. "
-                        "export: only these, else all")
+                   help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",
@@ -10665,12 +10815,10 @@ def build_parser():
     s = sub("take-in", cmd_take_in); s.add_argument("fleet", metavar="network"); s.add_argument("address", help="the IP address the waiting machine shows")
     for t in (adopt, s):            # adopt --code: the new name of take-in
         t.add_argument("--code", required=t is s, help="the setup code on its screen" + (" (adopts a machine the starter stick runs)" if t is adopt else ""))
-        t.add_argument("--preset", required=t is s, choices=sorted(_setupmod.PRESETS), help="with --code: its preset: %s" %
-                       "; ".join("%s: %s" % kv for kv in sorted(_setupmod.PRESETS.items())))
+        t.add_argument("--preset", required=t is s, choices=sorted(_setupmod.PRESETS), help="with --code: its preset, as the first-run setup offers them")
         t.add_argument("--name", help="with --code: its name in the network (made up when left out)")
         t.add_argument("--default-gateway", "--gateway", dest="gateway", metavar="ADDR",
-                       help="with --code: its default gateway (your router), when no machine of the network names it yet "
-                            "and this computer does not stand in that local network; --gateway is its old name")
+                       help="with --code: its default gateway (your router), if no machine names one and this computer is not on that LAN; --gateway is its old name")
         t.add_argument("--modules", metavar="A,B", help="with --code: its apps, in place of the preset's (Add machine's ticks)")
     s = sub("ram-watch", cmd_watch, aliases=["watch"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
@@ -10728,8 +10876,7 @@ def build_parser():
     s.add_argument("--local", metavar="DIR", help="also (or only) write the network backup here")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s.add_argument("--backup-passphrase-file", "--passphrase-file", dest="passphrase_file", metavar="FILE",
-                   help="the backup passphrase; not needed for a network with a secret store: its recovery key opens the "
-                        "network backup. --passphrase-file is its old name")
+                   help="the backup passphrase; not needed with a secret store (its recovery key opens the backup). --passphrase-file is its old name")
     s = sub("backups", cmd_backups); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("modules", nargs="*", metavar="app", help="only these apps (by module name)")
     s.add_argument("--now", action="store_true", help="back up now")
@@ -10742,8 +10889,7 @@ def build_parser():
                    help="with --restore: the snapshots MACHINE made of these apps (an app that moved here from it); "
                         "--from is its old name")
     s.add_argument("--from-offsite", nargs="*", metavar="NAME",
-                   help="MACHINE is a backup server installed anew: every repository its offsite copy holds "
-                        "(or the ones named, by hostname) and it has not, restored from the offsite copy")
+                   help="MACHINE is a reinstalled backup server: restore every repository it lacks (or the hostnames named) from the offsite copy")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("recovery", recoverymod.cmd); s.add_argument("fleet", metavar="network")
     s.add_argument("--status", metavar="FILE", help="what status --porcelain said last: then it also says how old each machine's last backup is")
@@ -10769,7 +10915,7 @@ def build_parser():
                    "luks MACHINE: a new LUKS password for its disk, the old one out")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
-                   help="skip this machine (off for good, or about to be installed anew); --waive is its old name")
+                   help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
     s.add_argument("--key-type", choices=("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"),
                    help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
@@ -10785,8 +10931,7 @@ def build_parser():
     s.add_argument("--invite", metavar="FILE", help="write this network's link file for a linked network run by someone else")
     s.add_argument("--accept", metavar="FILE", help="take a linked network's link file (and write this network's for them)")
     s.add_argument("--exit", nargs="?", const=True, metavar="GROUPS",
-                   help="exit: the first network goes out to the Internet through the second, over the link; with GROUPS "
-                        "(family,phones): only those VPN groups do, the others by their own master")
+                   help="exit: the first network reaches the Internet through the second, over the link; with GROUPS (family,phones): only those VPN groups")
     s.add_argument("--no-exit", action="store_true", help="the first network goes out to the Internet by its own master again")
     s.add_argument("--ca", metavar="NETWORK", help="print the linked network's CA certificate, for your devices to import, "
                    "when it can sign only the linked network's own names")
@@ -10801,7 +10946,7 @@ def build_parser():
             s.add_argument("what", nargs="*", metavar="APP FROM TO", help="an app to another machine, with its data, secrets and name")
             s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
             s.add_argument("--gone", action="store_true",
-                           help="FROM is unreachable for good: the app is restored from its newest snapshot (what came after it is lost)")
+                           help="FROM is permanently unreachable: the app is restored from its newest snapshot (later changes are lost)")
         s.add_argument("--vpn-subnet", "--mesh", dest="mesh", metavar="SUBNET",
                        help="renumber: the new VPN subnet, like 10.42.0.0/16 (a preview only); --mesh is its old name")
         s.add_argument("--domain", help="renumber: the new domain, like internal (a preview only)")
@@ -10824,8 +10969,7 @@ def build_parser():
     s.add_argument("--book", metavar="DIR", help=argparse.SUPPRESS)        # ...and what waits where, on its disk
     s = sub("container", cmd_service, aliases=["service"]); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("name", help="the container, e.g. kn-nginx")
-    s.add_argument("action", choices=list(SERVICE_ACTIONS), help="go-back: a container its update kept on a new image "
-                   "that is not well, back to the image it had; forget: that note let go, the next update takes the newest image")
+    s.add_argument("action", choices=list(SERVICE_ACTIONS), help="go-back: a container its update kept on a failing new image, back to its previous image; forget: drop that note, the next update takes the newest image")
     s.add_argument("--lines", type=int, default=200, help="logs: how many of the last lines")
     s.add_argument("--raw", action="store_true", help="logs: every line as the machine has it, podman's too")
     s.add_argument("--save", metavar="FILE", help="logs: the full log into this file as well")
@@ -10895,8 +11039,7 @@ def build_parser():
                    help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
     s.add_argument("--tang", action="store_true",
-                   help="give the machines that wait for their LUKS password at boot the Tang servers on site, as a new network has "
-                        "them; a second machine on site gets one for the first")
+                   help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
@@ -10906,8 +11049,7 @@ def build_parser():
     s.add_argument("--accept-boot-key", metavar="SHA256:…",
                    help="that key on record, when it still has this fingerprint: Unlock disk sends it its disk's key again")
     s.add_argument("--boot-keys", action="store_true",
-                   help="write the boot systems' SSH keys as the network has them now (every machine that takes its LUKS "
-                        "password over SSH, or the one named): after a controller phone's key came or went")
+                   help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")
     s.add_argument("--port", type=int, metavar="N", help="the initramfs's SSH port, where something forwards it elsewhere")
     s.add_argument("--timeout", type=int, default=300, metavar="SECONDS", help="how long to wait for its initramfs (default %(default)s)")
@@ -10924,8 +11066,7 @@ def build_parser():
     s.add_argument("--ssh", "--from", dest="ssh", metavar="USER@ADDR",
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
-                   help="fetch the newest network backup from this machine of the network, with the recovery key and the control page's "
-                        "password (203.0.113.40, or 203.0.113.40:2222 where its SSH has another port)")
+                   help="fetch the newest network backup from this machine, with the recovery key and the control page password (203.0.113.40 or 203.0.113.40:2222)")
     s.add_argument("--name", help="which network backup; default the newest")
     s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")

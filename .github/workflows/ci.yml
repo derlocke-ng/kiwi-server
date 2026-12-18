@@ -56,10 +56,17 @@ jobs:
       # network namespace with nothing in it; bwrap may make one only in a privileged container)
       options: --privileged
     steps:
+      - id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      # the packages of the next step, kept for a week: from a slow mirror they took longer than the walk itself (nine minutes of 15, 17 Dec 2026)
+      - uses: actions/cache@v4
+        with:
+          path: /var/cache/libdnf5
+          key: app-dnf-45-${{ steps.week.outputs.week }}
       - name: tools
         # (mutter: the walk's display, a Wayland compositor without a screen; without it GTK's Broadway, whose daemon crashes now and then.
         # bubblewrap and age: the second walk makes its network with this checkout's `init`, cut off from every network)
-        run: dnf install -y -q git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age
+        run: dnf install -y -q --setopt=keepcache=True --setopt=metadata_expire=8d git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age
       - uses: actions/checkout@v4
       - name: the app starts, and every place in it opens without an error
         run: python3 -m unittest -v tests.test_app_starts

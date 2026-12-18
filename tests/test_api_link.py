@@ -127,8 +127,19 @@ class TestLinkApi(StoreBase):
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
         self.c.save_fleet()
+        was, kept = self.c._client_keys()["annas-laptop"], self.c._client_keys()["desk2"]
+        from kiwiserver import clientagent
+        clientagent.keep(self.c.reports_dir, "annas-laptop", b"agent 26\n")
         st, out, _h = self.call("DELETE", "/api/desktops/Annas-Laptop")
         self.assertEqual(st, 200, out)
+        self.assertFalse(os.path.exists(clientagent.report_path(self.c.reports_dir, "annas-laptop")))
+        # her next one, under the same name: the lost one's key reads nothing of it (17 Dec 2026)
+        before = util.read_text(path)
+        util.write_text(path, fleettext.put(before, ["clients"], {"annas-laptop": {}, "desk2": {}}), 0o600)
+        now = self.c._client_keys()
+        self.assertNotEqual(now["annas-laptop"], was)
+        self.assertEqual(now["desk2"], kept)
+        util.write_text(path, before, 0o600)
         self.assertEqual(out["removed"], "annas-laptop")
         self.assertEqual([d["name"] for d in out["desktops"]], ["desk2"])               # as GET /api/desktops lists them
         self.assertEqual(out["desktops"], self.call("GET", "/api/desktops")[1]["clients"])
@@ -189,7 +200,7 @@ class TestLinkApi(StoreBase):
         self.assertEqual({k: out[k] for k in row}, row)                                    # its row, as Linked networks has it
         # in words: no file to edit, no command to type (backlog 97: "share and from in /…/federation.yaml, then apply
         # the master"); the master here was never applied, so it takes the link with its first apply: no Apply offered
-        self.assertEqual((out["said"], out["apply"]), (["kiwi2 is linked. Nothing is shared yet: set what each may reach."], []))
+        self.assertEqual((out["said"], out["apply"]), (["kiwi2 linked: nothing shared. Set access."], []))
         said = "\n".join(out["said"])
         self.assertNotIn(self.c.run, said)                       # the file the command wrote beside it is gone: not named
         self.assertNotIn("--accept", said)
@@ -238,14 +249,14 @@ class TestLinkApi(StoreBase):
             st, out, _h = self.call("POST", "/api/federation/accept", {"card": their_card()})
             self.assertEqual(st, 200, out)
             self.assertEqual(out["apply"], [master])
-            self.assertEqual(out["said"], ["kiwi2 is linked. Nothing is shared yet: set what each may reach.",
-                                           "%s takes it with its next Apply." % master])
+            self.assertEqual(out["said"], ["kiwi2 linked: nothing shared. Set access.",
+                                           "%s: at next apply." % master])
             self.assertIn("apply", controlmod.ACTIONS)          # what POST /api/jobs {action: apply, hosts} starts
             # its link file again: what is shared with it stays, and is said so
             self.assertEqual(self.call("POST", "/api/federation", {"kiwi2": {"share": [node]}})[0], 200)
             st, out, _h = self.call("POST", "/api/federation/accept", {"card": their_card(endpoint="198.51.100.10"), "again": True})
-        self.assertEqual((st, out["said"], out["share"]), (200, ["kiwi2 is linked; what is shared with it stays.",
-                                                                 "%s takes it with its next Apply." % master], [node]), out)
+        self.assertEqual((st, out["said"], out["share"]), (200, ["kiwi2 linked; shares kept.",
+                                                                 "%s: at next apply." % master], [node]), out)
         self.assertEqual(said_cli_only(out["said"]), [])
 
     def test_the_words_of_link_network(self):
@@ -262,13 +273,13 @@ class TestLinkApi(StoreBase):
                  "node's link file: ~/kiwi/node.card.yaml. The other network's admin takes it with: kiwi-server link X --accept y",
                  "node's CA signed what its devices call kiwi2's machines (papaya): ./node.signed-for-kiwi2.yaml. Send it back"]
         said, apply = controlmod.link_said(lines, card, found, info, ("/fleet",))
-        self.assertEqual(said, ["kiwi2 is linked. Nothing is shared yet: set what each may reach.", lines[0],
-                                "sorbet takes it with its next Apply."])
+        self.assertEqual(said, ["kiwi2 linked: nothing shared. Set access.", lines[0],
+                                "sorbet: at next apply."])
         self.assertEqual(apply, ["sorbet"])                     # the master, not its standby nor a node
         self.assertEqual(said_cli_only(said), [])
         # under the name it has here (its folder renamed since), nothing waits: no Apply
         said, apply = controlmod.link_said(lines[1:2], dict(card, name="kiwi-two"), found, dict(info, changed=[]))
-        self.assertEqual((said, apply), (["kiwi2 is linked. Nothing is shared yet: set what each may reach."], []))
+        self.assertEqual((said, apply), (["kiwi2 linked: nothing shared. Set access."], []))
         # the certificates a linked network sent back: its line, as said
         back = "kiwi2's names for papaya are trusted by its devices once papaya are applied"
         self.assertEqual(controlmod.link_said([back], {"federation-signed": 1, "by": "kiwi2"}, found, info), ([back], []))

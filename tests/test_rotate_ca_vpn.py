@@ -368,7 +368,7 @@ class TestRotationRowsOnThePage(WebBase):
         self.assertIn('value="rotate-ca"', body)
         self.assertIn("Rotate CA", body)
         self.assertIn("Ed25519 (no browser)", body)
-        self.assertIn("WireGuard keys of the masters", body)
+        self.assertIn("Master WireGuard keys", body)
         self.assertIn("Announce new key", body)
         write(os.path.join(d, "secrets", "ca", "kiwiCA.cross.pem"), "x")
         util.write_text(os.path.join(d, "secrets", "rotation.json"), json.dumps(

@@ -15,14 +15,17 @@ characters that are on the same keys on German and US keyboards, made with `secr
 to whoever asked for the file and kept nowhere.
 
 Step 1 takes the account (Kanidm) with its groups, the sign-up page's request, and the control
-node's audit lines that name them. The apps' own data (Nextcloud, Immich, ...) come in the next
-steps; until then the README names them as not in it."""
+node's audit lines that name them. Step 3 takes Nextcloud: the user's details, each calendar and
+address book as one file, and their files with older versions and the trash as one tar, streamed
+into its encrypted entry (its file names are inside it, so encrypted too). The other apps (Immich,
+...) come in the next steps; until then the README names them as not in it."""
 import contextlib
 import json
 import os
 import re
 import secrets
 import shlex
+import shutil
 import time
 
 from . import VERSION, erase as erasemod, remote, util
@@ -36,8 +39,47 @@ PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
-LATER = ("cloud", "immich", "paperless", "git", "xmpp", "vault")    # their own data: the next steps
-WHAT = {"accounts": "their account (account.json) and its groups (groups.json)",
+APPS = ("cloud", "immich", "paperless", "git", "xmpp")    # asked on each machine that runs the app
+LATER = ("vault",)                      # not taken here, and the README says what instead
+BY_HAND = {"vault": "encrypted end to end, so only they can export it (in the app: Tools, Export vault); its admin page "
+                    "shows their user and the devices they logged in with"}
+# Nextcloud (the AIO's container): the user's id as occ knows it, then their calendars and address books read through Nextcloud's
+# own code, then the size of each folder of theirs that the files tar takes
+CLOUD = "nextcloud-aio-nextcloud"
+CLOUD_UID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}\Z")
+CLOUD_DIRS = ("files", "files_versions", "files_trashbin")
+CLOUD_DAV = r"""require "/var/www/html/lib/base.php";
+$uid = getenv("KIWI_UID"); $p = "principals/users/" . $uid; $out = ["calendars" => [], "addressbooks" => []];
+$cal = \OC::$server->get(\OCA\DAV\CalDAV\CalDavBackend::class);
+foreach ($cal->getCalendarsForUser($p) as $c) {
+    $o = [];
+    foreach ($cal->getCalendarObjects($c["id"]) as $x) { $d = $cal->getCalendarObject($c["id"], $x["uri"]); if ($d) $o[] = $d["calendardata"]; }
+    $out["calendars"][] = ["name" => (string)($c["{DAV:}displayname"] ?? $c["uri"]), "objects" => $o];
+}
+$cards = \OC::$server->get(\OCA\DAV\CardDAV\CardDavBackend::class);
+foreach ($cards->getAddressBooksForUser($p) as $b) {
+    $o = [];
+    foreach ($cards->getCards($b["id"]) as $x) $o[] = $x["carddata"];
+    $out["addressbooks"][] = ["name" => (string)($b["{DAV:}displayname"] ?? $b["uri"]), "cards" => $o];
+}
+echo "KIWI-DAV ", json_encode($out, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
+"""
+
+
+WHAT = {"xmpp": "for each of their XMPP addresses (account-1, ...): the address (account.json), their contacts (roster.json), "
+                 "their vCard (vcard.json), their rooms (rooms.json), when they were last seen and how many messages wait for "
+                 "them (status.json). Their chat history is not in it: ejabberd has no way to hand out one person's",
+        "git": "their details (user.json) and their repositories with their wikis, and those of the organisations they own "
+                "alone, as Forgejo keeps them (repositories.tar). Their issues and comments in other people's repositories are "
+                "not in it: Forgejo keeps them in its database",
+        "paperless": "their details (user.json), each document's record with its tags, notes, custom fields and text "
+                      "(documents.jsonl), and the documents as they came and as archived (documents.tar)",
+        "immich": "their details (user.json), each photo's and video's record with its EXIF data (assets.jsonl), their "
+                   "albums, people, faces, tags, shared links and partners (*.json), and the originals with their sidecar files "
+                   "(photos.tar)",
+        "cloud": "their details (user.json), each calendar (calendar-1.ics, ...) and address book (contacts-1.vcf, ...), "
+                  "and their files with older versions and the trash (files.tar)",
+        "accounts": "their account (account.json) and its groups (groups.json)",
         "signup": "their request for an account, with the words they gave (requests.json)",
         "audit": "each line that names them (audit.jsonl)"}
 
@@ -76,7 +118,438 @@ def export_script(part, m, name):
             'if up "$c"; then $rt exec -e KIWI_NAME="$name" "$c" python3 -c %s show || exit 1\n'
             'elif $rt container inspect "$c" >/dev/null 2>&1; then echo KIWI-DOWN\n'
             'else echo KIWI-NONE; fi\n' % (erasemod.SIGNUP_OF[part], shlex.quote(erasemod.SIGNUP_PY)))
+    if part == "cloud":
+        # occ's own words for a name it does not know; any other failure is a failure (erase.find_script's)
+        return erasemod.find_script("cloud", m, name)
     raise KiwiError("%s is not exported here" % part)
+
+
+def cloud_script(m, uid):
+    """Their calendars and address books (KIWI-DAV), and the size of each folder of theirs (KIWI-DIR)."""
+    if not CLOUD_UID.match(uid or ""):
+        raise KiwiError("not a Nextcloud user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'c=%s\nuid=%s\n'
+        'up "$c" || { echo KIWI-DOWN; exit 0; }\n'
+        '$rt exec --user 33 -e KIWI_UID="$uid" "$c" php -r %s || exit 1\n'
+        'd=$($rt exec --user 33 "$c" php /var/www/html/occ config:system:get datadirectory) || exit 1\n'
+        '$rt exec --user 33 "$c" sh -c \'cd "$1/$2" 2>/dev/null || exit 0; for x in %s; do '
+        '[ -d "$x" ] && echo "KIWI-DIR $x $(du -sk "$x" | cut -f1)"; done\' sh "$d" "$uid"\n'
+        'echo KIWI-END\n' % (shlex.quote(CLOUD), shlex.quote(uid), shlex.quote(CLOUD_DAV), " ".join(CLOUD_DIRS)))
+
+
+def cloud_files_script(m, uid, dirs):
+    """Their folders as one tar on stdout, from inside the container (its own user, as Nextcloud keeps them)."""
+    if not CLOUD_UID.match(uid or "") or not dirs or any(d not in CLOUD_DIRS for d in dirs):
+        raise KiwiError("not a Nextcloud user's folders: %r %r" % (uid, dirs))
+    return erasemod._head(m, "-") + (
+        'c=%s\nd=$($rt exec --user 33 "$c" php /var/www/html/occ config:system:get datadirectory) || exit 1\n'
+        '$rt exec --user 33 "$c" tar -C "$d/"%s -cf - %s\n' % (shlex.quote(CLOUD), shlex.quote(uid), " ".join(dirs)))
+
+
+def ics(name, objects):
+    """One calendar as one .ics: every event, task and note of it, each time zone once (Nextcloud keeps each object as a
+    calendar of its own)."""
+    zones, items = {}, []
+    for text in objects or []:
+        lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        depth, cur, kind = 0, [], ""
+        for ln in lines:
+            if not ln:
+                continue
+            up = ln.upper()
+            if up.startswith("BEGIN:"):
+                depth += 1
+                if depth == 2:
+                    cur, kind = [], up[6:].strip()
+            if depth >= 2:
+                cur.append(ln)
+            if up.startswith("END:"):
+                if depth == 2:
+                    if kind == "VTIMEZONE":
+                        tzid = next((x.split(":", 1)[1] for x in cur if x.upper().startswith("TZID")), "")
+                        zones.setdefault(tzid, cur)
+                    else:
+                        items.append(cur)
+                depth -= 1
+    title = re.sub(r"[\r\n]+", " ", str(name or "")).replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;")
+    out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Kiwi Network//kiwi-server %s//EN" % VERSION, "X-WR-CALNAME:" + title]
+    for block in list(zones.values()) + items:
+        out += block
+    return ("\r\n".join(out + ["END:VCALENDAR"]) + "\r\n").encode()
+
+
+def vcf(cards):
+    """One address book as one .vcf: its cards one after the other, as vCard files hold several."""
+    return "".join(str(c).replace("\r\n", "\n").strip("\n").replace("\n", "\r\n") + "\r\n" for c in cards or []).encode()
+
+
+def cloud_part(m, name, run, reach, ssh, room):
+    """What Nextcloud keeps of the person: {found, files, what}; its files as one tar written later, straight into the zip
+    (a file that is a function: write() calls it with the entry to write into). `room`: bytes free where the file goes."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, export_script("cloud", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Nextcloud does not run there")
+    info = erasemod._payload(first)
+    if info is None:
+        raise KiwiError("Nextcloud did not answer")
+    if not info:
+        return {"found": False, "files": [], "what": ""}
+    uid = str(info.get("user_id") or name)
+    out = run(tgt, cloud_script(m, uid), timeout=600).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Nextcloud does not run there")
+    dav = next((x[len("KIWI-DAV "):] for x in lines if x.startswith("KIWI-DAV ")), None)
+    if dav is None or "KIWI-END" not in lines:
+        raise KiwiError("Nextcloud did not say what it keeps")
+    try:
+        dav = json.loads(dav)
+    except ValueError:
+        raise KiwiError("Nextcloud's answer could not be read")
+    sizes = {}
+    for x in lines:
+        parts = x.split()
+        if len(parts) == 3 and parts[0] == "KIWI-DIR" and parts[1] in CLOUD_DIRS and parts[2].isdigit():
+            sizes[parts[1]] = int(parts[2]) * 1024        # (du -sk: BusyBox's du has no -b)
+    files = [("user.json", _json(info))]
+    cals = [c for c in dav.get("calendars") or [] if c.get("objects")]
+    books = [b for b in dav.get("addressbooks") or [] if b.get("cards")]
+    files += [("calendar-%d.ics" % (i + 1), ics(c.get("name"), c["objects"])) for i, c in enumerate(cals)]
+    files += [("contacts-%d.vcf" % (i + 1), vcf(b["cards"])) for i, b in enumerate(books)]
+    total = sum(sizes.values())
+    if total and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their files where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    if total:
+        dirs = [d for d in CLOUD_DIRS if d in sizes]
+        script = cloud_files_script(m, uid, dirs)
+        files.append(("files.tar", lambda fh: remote.run_into(tgt, script, fh)))
+    what = [erasemod._plural(len(cals), "calendar"), erasemod._plural(len(books), "address book")]
+    return {"found": True, "files": files, "what": "their details, %s, %s%s" % (
+        what[0], what[1], ", their files (%s)" % erasemod._size(total) if total else ", no files")}
+
+
+# Immich (v3): what the database keeps of the user, each as JSON read with to_jsonb (a column added later comes along), never
+# their password's hash or PIN; the originals and sidecars, by the paths the database names, packed in the server's container
+IMMICH_UID = re.compile(r"^[0-9a-f-]{36}\Z")
+IMMICH_SMALL = (
+    ("user.json", "select (to_jsonb(u) - 'password' - 'pinCode')::text from \"user\" u where u.id = :'uid'"),
+    ("albums.json", "select coalesce(json_agg(to_jsonb(al) || jsonb_build_object('role', au.role, 'assets', (select "
+                    "coalesce(json_agg(aa.\"assetId\"), '[]') from album_asset aa where aa.\"albumId\" = al.id))), '[]')::text "
+                    "from album al join album_user au on au.\"albumId\" = al.id where au.\"userId\" = :'uid'"),
+    ("people.json", "select coalesce(json_agg(to_jsonb(p) - 'thumbnailPath'), '[]')::text from person p where p.\"ownerId\" = :'uid'"),
+    ("faces.json", "select coalesce(json_agg(to_jsonb(f)), '[]')::text from asset_face f where f.\"ownerId\" = :'uid'"),
+    ("tags.json", "select coalesce(json_agg(to_jsonb(t) || jsonb_build_object('assets', (select coalesce(json_agg(ta.\"assetId\"), "
+                  "'[]') from tag_asset ta where ta.\"tagId\" = t.id))), '[]')::text from tag t where t.\"userId\" = :'uid'"),
+    ("shared-links.json", "select coalesce(json_agg(to_jsonb(l) - 'key' - 'password'), '[]')::text from shared_link l "
+                          "where l.\"userId\" = :'uid'"),
+    ("partners.json", "select coalesce(json_agg(to_jsonb(x)), '[]')::text from partner x where x.\"sharedById\" = :'uid' "
+                      "or x.\"sharedWithId\" = :'uid'"),
+)
+IMMICH_SIZE = ("select coalesce(sum(e.\"fileSizeInByte\"), 0) from asset a join asset_exif e on e.\"assetId\" = a.id "
+               "where a.\"ownerId\" = :'uid'")
+IMMICH_ASSETS = ("select (to_jsonb(a) - 'thumbhash' || jsonb_build_object('exif', to_jsonb(e) - 'assetId'))::text from asset a "
+                 "left join asset_exif e on e.\"assetId\" = a.id where a.\"ownerId\" = :'uid' order by a.\"fileCreatedAt\", a.id")
+IMMICH_PATHS = ("select a.\"originalPath\" from asset a where a.\"ownerId\" = :'uid' union all select f.path from asset_file f "
+                "join asset a on a.id = f.\"assetId\" where a.\"ownerId\" = :'uid' and f.type = 'sidecar'")
+
+
+IMMICH_STOP = 'echo "Immich does not run there" >&2; exit 1'    # a stream's answer to a database that does not run
+
+
+def _immich_psql(m, uid, sql, down="echo KIWI-DOWN; exit 0"):
+    """A script that asks Immich's database `sql` with the user's id as :'uid', each row on a line of its own. `down`: what it
+    does when the database does not run (a stream fails instead, IMMICH_STOP: nothing of it may land in the file)."""
+    if not IMMICH_UID.match(uid or ""):
+        raise KiwiError("not an Immich user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-immich-db" || { %s; }\n'
+        '$rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v uid=%s <<\'SQL\'\n%s;\nSQL\n'
+        % (down, shlex.quote(uid), sql))
+
+
+def immich_files_script(m, uid):
+    """Their originals and sidecars as one tar on stdout: the paths from the database, packed in the server's container
+    (where /data is). One that is not there (an external library's) is skipped, not the end of it. The list first, its end
+    checked: dash has no pipefail, and a database that failed half-way made a tar of nothing."""
+    if not IMMICH_UID.match(uid or ""):
+        raise KiwiError("not an Immich user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-immich-db" && up "$p-immich" || { %s; }\n'
+        'paths=$($rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt -v uid=%s <<\'SQL\'\n%s;\nSQL\n'
+        ') || exit 1\n'
+        'printf \'%%s\\n\' "$paths" | $rt exec -i "$p-immich" tar -cf - --ignore-failed-read --verbatim-files-from -T -\n'
+        % (IMMICH_STOP, shlex.quote(uid), IMMICH_PATHS))
+
+
+def immich_part(m, name, run, reach, ssh, room):
+    """What Immich keeps of the person: {found, files, what}; their records and their photos written later, straight into the
+    zip (see cloud_part). The user is the one erase finds: by the whole address the accounts gave them."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, erasemod.find_script("immich", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Immich does not run there")
+    got = erasemod._payload(first)
+    if got is None:
+        raise KiwiError("Immich did not answer")
+    if int(got.get("count") or 0) > 1:
+        raise KiwiError("%d Immich users have the address %s: settle that in Immich first" % (got["count"], erasemod._mail(name, m)))
+    user = got.get("user")
+    if not user:
+        return {"found": False, "files": [], "what": ""}
+    uid = str(user.get("id") or "")
+    files = []
+    for fname, sql in IMMICH_SMALL:
+        out = run(tgt, _immich_psql(m, uid, sql), timeout=600).decode(errors="replace").strip()
+        if out == "KIWI-DOWN":
+            raise KiwiError("Immich's database does not run there")
+        try:
+            files.append((fname, _json(json.loads(out or "null"))))
+        except ValueError:
+            raise KiwiError("Immich's answer about %s could not be read" % fname[:-5])
+    size = run(tgt, _immich_psql(m, uid, IMMICH_SIZE), timeout=240).decode(errors="replace").strip()
+    size = int(size) if size.isdigit() else 0
+    n = int(user.get("assets") or 0)
+    if n and room is not None and size + (64 << 20) > room:
+        raise KiwiError("not enough room for their photos where the export goes: %s needed, %s free"
+                        % (erasemod._size(size), erasemod._size(room)))
+    assets, photos = _immich_psql(m, uid, IMMICH_ASSETS, down=IMMICH_STOP), immich_files_script(m, uid)
+    files.append(("assets.jsonl", lambda fh: remote.run_into(tgt, assets, fh)))
+    if n:
+        files.append(("photos.tar", lambda fh: remote.run_into(tgt, photos, fh)))
+    albums = len(json.loads(dict(files)["albums.json"]))
+    return {"found": True, "files": files, "what": "their details, %s and video%s (%s), %s" % (
+        erasemod._plural(n, "photo"), "" if n == 1 else "s", erasemod._size(size), erasemod._plural(albums, "album"))}
+
+
+# Paperless: Django set up directly (manage.py shell prints a line of its own, which would land in a streamed file); the user
+# by the id erase found; their documents with what Paperless keeps about each, never a password
+PAPERLESS_SETUP = ("import json, os, sys\nsys.path.insert(0, '/usr/src/paperless/src')\n"
+                   "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'paperless.settings')\nimport django\ndjango.setup()\n"
+                   "from django.contrib.auth.models import User\nfrom documents.models import Document\n"
+                   "u = User.objects.get(id=int(os.environ['KIWI_UID']))\n"
+                   "docs = getattr(Document, 'global_objects', Document.objects).filter(owner=u).order_by('id')\n")
+PAPERLESS_USER = PAPERLESS_SETUP + (
+    "total = 0\nfor d in docs:\n    for p in (d.source_path, d.archive_path if d.has_archive_version else None):\n"
+    "        try:\n            total += os.path.getsize(p) if p else 0\n        except OSError:\n            pass\n"
+    "print('KIWI-USER ' + json.dumps({'username': u.username, 'email': u.email, 'first_name': u.first_name, 'last_name': u.last_name,"
+    " 'date_joined': str(u.date_joined), 'last_login': str(u.last_login) if u.last_login else None,"
+    " 'groups': sorted(g.name for g in u.groups.all())}))\nprint('KIWI-SIZE %d %d' % (docs.count(), total))\n")
+PAPERLESS_DOCS = PAPERLESS_SETUP + (
+    "def s(x):\n    return str(x) if x is not None else None\n"
+    "for d in docs.select_related('correspondent', 'document_type', 'storage_path').prefetch_related('tags'):\n"
+    "    notes = [{'note': n.note, 'created': s(n.created)} for n in d.notes.all()] if hasattr(d, 'notes') else []\n"
+    "    fields = [{'field': c.field.name, 'value': s(c.value)} for c in d.custom_fields.all()] if hasattr(d, 'custom_fields') else []\n"
+    "    print(json.dumps({'id': d.id, 'title': d.title, 'created': s(d.created), 'added': s(d.added), 'modified': s(d.modified),"
+    " 'correspondent': d.correspondent.name if d.correspondent else None, 'document_type': d.document_type.name if d.document_type"
+    " else None, 'tags': sorted(t.name for t in d.tags.all()), 'archive_serial_number': d.archive_serial_number,"
+    " 'original_filename': d.original_filename, 'mime_type': d.mime_type, 'notes': notes, 'custom_fields': fields,"
+    " 'deleted_at': s(getattr(d, 'deleted_at', None)), 'files': [os.path.relpath(p, '/usr/src/paperless') for p in"
+    " (d.source_path, d.archive_path if d.has_archive_version else None) if p], 'content': d.content}, ensure_ascii=False))\n")
+PAPERLESS_PATHS = PAPERLESS_SETUP + (
+    "for d in docs:\n    print(d.source_path)\n    if d.has_archive_version:\n        print(d.archive_path)\n")
+PAPERLESS_STOP = 'echo "Paperless does not run there" >&2; exit 1'
+
+
+def _paperless(m, uid, code, down="echo KIWI-DOWN; exit 0"):
+    """A script that runs `code` in Paperless's container with the user's id as KIWI_UID."""
+    if not re.match(r"^[0-9]{1,12}\Z", str(uid)):
+        raise KiwiError("not a Paperless user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-paperless" || { %s; }\n'
+        '$rt exec -e KIWI_UID=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 -c %s\n'
+        % (down, shlex.quote(str(uid)), shlex.quote(code)))
+
+
+def paperless_files_script(m, uid):
+    """Their documents as they came and as archived, one tar on stdout (the list first, its end checked)."""
+    if not re.match(r"^[0-9]{1,12}\Z", str(uid)):
+        raise KiwiError("not a Paperless user: %r" % uid)
+    return erasemod._head(m, "-") + (
+        'up "$p-paperless" || { %s; }\n'
+        'paths=$($rt exec -e KIWI_UID=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 -c %s) || exit 1\n'
+        'printf \'%%s\\n\' "$paths" | $rt exec -i --user paperless "$p-paperless" tar -cf - --ignore-failed-read '
+        '--verbatim-files-from -T -\n' % (PAPERLESS_STOP, shlex.quote(str(uid)), shlex.quote(PAPERLESS_PATHS)))
+
+
+def paperless_part(m, name, run, reach, ssh, room):
+    """What Paperless keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    tgt = reach(m["host"], ssh)
+    first = run(tgt, erasemod.find_script("paperless", m, name), timeout=240).decode(errors="replace")
+    if "KIWI-DOWN" in first.splitlines():
+        raise KiwiError("Paperless does not run there")
+    got = erasemod._payload(first)
+    if got is None:
+        raise KiwiError("Paperless did not answer")
+    if got.get("several"):
+        raise KiwiError("%d Paperless users fit %s: settle that in Paperless first" % (got["several"], name))
+    if not got:
+        return {"found": False, "files": [], "what": ""}
+    uid = int(got["id"])
+    out = run(tgt, _paperless(m, uid, PAPERLESS_USER), timeout=600).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Paperless does not run there")
+    user = next((x[len("KIWI-USER "):] for x in lines if x.startswith("KIWI-USER ")), None)
+    size = next((x.split()[1:] for x in lines if x.startswith("KIWI-SIZE ")), None)
+    if user is None or not size or len(size) != 2 or not all(v.isdigit() for v in size):
+        raise KiwiError("Paperless did not say what it keeps")
+    n, total = int(size[0]), int(size[1])
+    if n and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their documents where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    docs, tar = _paperless(m, uid, PAPERLESS_DOCS, down=PAPERLESS_STOP), paperless_files_script(m, uid)
+    files = [("user.json", _json(json.loads(user)))]
+    if n:
+        files += [("documents.jsonl", lambda fh: remote.run_into(tgt, docs, fh)),
+                  ("documents.tar", lambda fh: remote.run_into(tgt, tar, fh))]
+    return {"found": True, "files": files, "what": "their details, %s (%s)" % (erasemod._plural(n, "document"), erasemod._size(total))}
+
+
+# Forgejo: the user erase finds; their repositories (and their organisations' that they own alone) as Forgejo keeps them, bare,
+# from its repository root, never another owner's folder
+FORGEJO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}\Z")
+# (into Forgejo's repository root, from its app.ini where the image says it is; then each owner's folder, its name as Forgejo keeps it: lower case)
+FORGEJO_ROOT = ('root=$(sed -n "/^\\[repository\\]/,/^\\[/s/^ROOT *= *//p" "${GITEA_APP_INI:-/etc/gitea/app.ini}" '
+                '2>/dev/null | head -1); '
+                'cd "${root:-/var/lib/gitea/git/repositories}" || exit 1; '
+                'set -- $(for o in "$@"; do o=$(printf "%s" "$o" | tr "[:upper:]" "[:lower:]"); [ -d "$o" ] && echo "$o"; done); ')
+
+
+def _forgejo_owners(user, orgs):
+    owners = [user] + list(orgs)
+    if not all(FORGEJO_NAME.match(x or "") for x in owners):
+        raise KiwiError("not a Forgejo user: %r" % owners)
+    return owners
+
+
+def forgejo_size_script(m, user, orgs):
+    """The size of the folder of each owner (them, their organisations) in kilobytes: KIWI-DIR OWNER KB, then KIWI-END."""
+    owners = _forgejo_owners(user, orgs)
+    return erasemod._head(m, "-") + (
+        'up "$p-git" || { echo KIWI-DOWN; exit 0; }\n'
+        '$rt exec "$p-git" sh -c %s kiwi %s || exit 1\necho KIWI-END\n'
+        % (shlex.quote(FORGEJO_ROOT + 'for d in "$@"; do echo "KIWI-DIR $d $(du -sk "$d" | cut -f1)"; done'),
+           " ".join(shlex.quote(o) for o in owners)))
+
+
+def forgejo_files_script(m, user, orgs):
+    """Their owners' folders of bare repositories as one tar on stdout, and nothing else on it."""
+    owners = _forgejo_owners(user, orgs)
+    return erasemod._head(m, "-") + (
+        'up "$p-git" || { echo "Forgejo does not run there" >&2; exit 1; }\n'
+        '$rt exec "$p-git" sh -c %s kiwi %s\n'
+        % (shlex.quote(FORGEJO_ROOT + '[ $# -gt 0 ] || exit 0; tar -cf - "$@"'), " ".join(shlex.quote(o) for o in owners)))
+
+
+def forgejo_part(m, name, run, reach, ssh, room):
+    """What Forgejo keeps of the person: {found, files, what} (see cloud_part). The user is the one erase finds."""
+    tgt = reach(m["host"], ssh)
+    out = run(tgt, erasemod.find_script("git", m, name), timeout=240).decode(errors="replace")
+    lines = out.splitlines()
+    if "KIWI-DOWN" in lines:
+        raise KiwiError("Forgejo does not run there")
+    if "KIWI-END" not in lines:
+        raise KiwiError("Forgejo did not answer")
+    row = next((x.split()[1:] for x in lines if x.startswith("KIWI-USER ")), None)
+    if not row:
+        return {"found": False, "files": [], "what": ""}
+    user, mail = (row + [""])[:2]
+    orgs = sorted({x.split()[1] for x in lines if x.startswith("KIWI-ORG ") and len(x.split()) == 2})
+    said = run(tgt, forgejo_size_script(m, user, orgs), timeout=600).decode(errors="replace").splitlines()
+    if "KIWI-DOWN" in said or "KIWI-END" not in said:
+        raise KiwiError("Forgejo did not say what it keeps")
+    sizes = {}
+    for x in said:
+        parts = x.split()
+        if len(parts) == 3 and parts[0] == "KIWI-DIR" and parts[2].isdigit():
+            sizes[parts[1]] = int(parts[2]) * 1024
+    total = sum(sizes.values())
+    if total and room is not None and total + (64 << 20) > room:
+        raise KiwiError("not enough room for their repositories where the export goes: %s needed, %s free"
+                        % (erasemod._size(total), erasemod._size(room)))
+    files = [("user.json", _json({"username": user, "email": mail, "organisations_owned_alone": orgs}))]
+    if total:
+        script = forgejo_files_script(m, user, orgs)
+        files.append(("repositories.tar", lambda fh: remote.run_into(tgt, script, fh)))
+    return {"found": True, "files": files, "what": "their details and their repositories (%s)%s" % (
+        erasemod._size(total), ", with those of %s" % ", ".join(orgs) if orgs else "")}
+
+
+# XMPP (ejabberd): each service that knows them (erase finds them: the one in the VPN, the public one); its commands run as
+# ejabberd with the account and the host as arguments. A vCard field without a value answers with an error's words: none
+XMPP_INNER = r"""u=$0; vh=$1
+echo KIWI-ROSTER; ejabberdctl get_roster "$u" "$vh" || exit 1; echo KIWI-END-ROSTER
+for f in FN NICKNAME BDAY URL DESC TITLE ROLE; do printf 'KIWI-VCARD %s\t%s\n' "$f" "$(ejabberdctl get_vcard "$u" "$vh" "$f" 2>/dev/null | tr '\n' ' ')"; done
+for f in "N FAMILY" "N GIVEN" "EMAIL USERID" "TEL NUMBER" "ORG ORGNAME" "ADR LOCALITY" "ADR CTRY"; do
+    printf 'KIWI-VCARD %s\t%s\n' "$f" "$(ejabberdctl get_vcard2_multi "$u" "$vh" $f 2>/dev/null | tr '\n' ' ')"; done
+echo KIWI-ROOMS; ejabberdctl get_user_rooms "$u" "$vh" 2>/dev/null; echo KIWI-END-ROOMS
+printf 'KIWI-LAST %s\n' "$(ejabberdctl get_last "$u" "$vh" 2>/dev/null | head -1)"
+printf 'KIWI-OFFLINE %s\n' "$(ejabberdctl get_offline_count "$u" "$vh" 2>/dev/null | head -1)"
+echo KIWI-END
+"""
+XMPP_HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}\Z")
+
+
+def _xmpp_rows(lines, begin, end):
+    got, on = [], False
+    for x in lines:
+        if x == begin:
+            on = True
+        elif x == end:
+            on = False
+        elif on and x.strip():
+            got.append(x)
+    return got
+
+
+def xmpp_part(m, name, run, reach, ssh, room):
+    """What the XMPP services keep of the person: {found, files, what}; all of it small, in memory."""
+    tgt = reach(m["host"], ssh)
+    lines = run(tgt, erasemod.find_script("xmpp", m, name), timeout=240).decode(errors="replace").splitlines()
+    if "KIWI-END" not in lines:
+        raise KiwiError("XMPP did not answer")
+    stopped = [x.split()[1] for x in lines if x.startswith("KIWI-STOPPED ") and len(x.split()) == 2]
+    if stopped:
+        raise KiwiError("%s %s stopped: whether it knows them is not known" % (", ".join(stopped), "is" if len(stopped) == 1 else "are"))
+    found = [x.split()[1:] for x in lines if x.startswith("KIWI-AT ") and len(x.split()) == 3]
+    if not found:
+        return {"found": False, "files": [], "what": ""}
+    files, contacts = [], 0
+    for n, (c, vh) in enumerate(found, 1):
+        if c not in ("%s-xmpp" % m["prefix"], "%s-xmpp-public" % m["prefix"]) or not XMPP_HOST.match(vh):
+            raise KiwiError("not an XMPP service of this network: %r %r" % (c, vh))
+        script = erasemod._head(m, name) + ('$rt exec %s su ejabberd -s /bin/sh -c %s "$name" %s\n'
+                                            % (shlex.quote(c), shlex.quote(XMPP_INNER), shlex.quote(vh)))
+        out = run(tgt, script, timeout=240).decode(errors="replace").splitlines()
+        if "KIWI-END" not in out:
+            raise KiwiError("%s did not say what it keeps" % c)
+        roster = []
+        for x in _xmpp_rows(out, "KIWI-ROSTER", "KIWI-END-ROSTER"):
+            f = (x.split("\t") + [""] * 5)[:5]
+            roster.append({"address": f[0], "name": f[1], "subscription": f[2], "ask": f[3] if f[3] != "undefined" else "",
+                           "groups": [g for g in f[4].split(";") if g]})
+        vcard = {}
+        for x in out:
+            if x.startswith("KIWI-VCARD ") and "\t" in x:
+                field, value = x[len("KIWI-VCARD "):].split("\t", 1)
+                value = value.strip()
+                if value and not value.startswith("error_") and "exception" not in value:
+                    vcard[field] = value
+        last = next((x[len("KIWI-LAST "):] for x in out if x.startswith("KIWI-LAST ")), "").split("\t")
+        waiting = next((x[len("KIWI-OFFLINE "):].strip() for x in out if x.startswith("KIWI-OFFLINE ")), "")
+        where = "account-%d/" % n
+        files += [(where + "account.json", _json({"address": "%s@%s" % (name, vh),
+                                                   "service": "public" if c.endswith("-public") else "in the VPN"})),
+                  (where + "roster.json", _json(roster)), (where + "vcard.json", _json(vcard)),
+                  (where + "rooms.json", _json(_xmpp_rows(out, "KIWI-ROOMS", "KIWI-END-ROOMS"))),
+                  (where + "status.json", _json({"last_seen": last[0] if last else "", "last_status": last[1] if len(last) > 1 else "",
+                                                 "waiting_messages": int(waiting) if waiting.isdigit() else None}))]
+        contacts += len(roster)
+    return {"found": True, "files": files, "what": "%d address%s, %s" % (len(found), "" if len(found) == 1 else "es",
+                                                                    erasemod._plural(contacts, "contact"))}
 
 
 def _json(data):
@@ -158,7 +631,7 @@ def audit_lines(path, name):
 
 
 # ---- the network -------------------------------------------------------------------------------------
-def collect(machines, accounts, name, only=None, audit=None, run=None, reach=None, ssh=None, say=util.say):
+def collect(machines, accounts, name, only=None, audit=None, run=None, reach=None, ssh=None, say=util.say, room=None):
     """What the parts keep of the person with this account name, in memory. `machines`, `accounts`: erase.machine() of
     each, and the one with the accounts app (None: none). `audit`: (the control node's name, the path of its audit log,
     or None where this is not the control node), None in a network without one. `only`: the keys to take
@@ -168,6 +641,7 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
         raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
     run, reach = run or remote.run, reach or remote.reach
     todo = [(p, accounts) for p in ASKED] if accounts is not None else []
+    todo += [(p, m) for m in machines for p in APPS if p in (m["host"].modules or [])]
     if audit is not None:
         todo.append((AUDIT, {"name": audit[0]}))
     keys = ["%s@%s" % (p, m["name"]) for p, m in todo]
@@ -195,8 +669,19 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
                        files=[("audit.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode())] if lines else [])
         else:
             try:
-                out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
-                row.update(read_part(part, out, name))
+                if part == "cloud":
+                    row.update(cloud_part(m, name, run, reach, ssh, room))
+                elif part == "immich":
+                    row.update(immich_part(m, name, run, reach, ssh, room))
+                elif part == "paperless":
+                    row.update(paperless_part(m, name, run, reach, ssh, room))
+                elif part == "git":
+                    row.update(forgejo_part(m, name, run, reach, ssh, room))
+                elif part == "xmpp":
+                    row.update(xmpp_part(m, name, run, reach, ssh, room))
+                else:
+                    out = run(reach(m["host"], ssh), export_script(part, m, name), timeout=240).decode(errors="replace")
+                    row.update(read_part(part, out, name))
             except KiwiError as e:
                 row["error"] = str(e)[:300]
                 say("%s: not taken: %s" % (where, row["error"]))
@@ -240,6 +725,9 @@ def readme(got, when):
         text.append("- %s on %s: %s." % (p["label"], p["machine"], why))
     later = {}
     for x in got["later"]:
+        if x["part"] in BY_HAND:
+            text.append("- %s on %s: %s." % (x["label"], x["machine"], BY_HAND[x["part"]]))
+            continue
         later.setdefault(x["machine"], []).append(x["label"])
     for machine, labels in sorted(later.items()):
         text.append("- %s on %s: this export does not take them yet." % (", ".join(labels), machine))
@@ -270,7 +758,11 @@ def write(path, got, password_, when=None):
                 for arc, data in files:
                     info = z.zipinfo_cls("%s/%s" % (top, arc), date_time=stamp)
                     info.compress_type, info.external_attr = pyzipper.ZIP_DEFLATED, 0o600 << 16
-                    z.writestr(info, data)
+                    if callable(data):          # a part's large file (cloud_part): written into its entry as it comes
+                        with z.open(info, "w", force_zip64=True) as entry:
+                            data(entry)
+                    else:
+                        z.writestr(info, data)
         if os.path.lexists(path):
             raise KiwiError("%s is there already" % path)
         util.settle(tmp, path)
@@ -287,7 +779,9 @@ def export(machines, accounts, name, path, password_, only=None, audit=None, run
     pyzipper_module()
     if not PASSWORD.match(password_ or ""):
         raise KiwiError("not a password that kiwi-server makes")
-    got = collect(machines, accounts, name, only=only, audit=audit, run=run, reach=reach, ssh=ssh, say=say)
+    folder_ = os.path.dirname(os.path.abspath(path))
+    room = shutil.disk_usage(folder_).free if os.path.isdir(folder_) else None
+    got = collect(machines, accounts, name, only=only, audit=audit, run=run, reach=reach, ssh=ssh, say=say, room=room)
     done = {"export": name, "exported": [p["key"] for p in got["parts"] if p["files"]],
             "empty": [p["key"] for p in got["parts"] if not p["files"] and not p["error"] and not p["left"]],
             "failed": [p["key"] for p in got["parts"] if p["error"]],

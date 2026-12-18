@@ -226,6 +226,84 @@ class TestLinkInviteOnTheNode(NodeBase):
         self.assertEqual(self.steps, [])
 
 
+class TestSecretsForgetOnTheNode(NodeBase):
+    """`secrets forget NETWORK MACHINE SETTING` with a control node: cleared there as its page clears a kept password
+    (POST /api/settings, the setting by its full name), the copy here follows (engine step 4, backlog 5)."""
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.network("copy")
+        self.sent = []
+
+    def node(self, saved=True):
+        def call(d, bodies, key=None, on_saved=None):
+            self.steps.append("settings")
+            self.sent.extend(json.loads(json.dumps(bodies)))
+            return {"saved": [c for b in bodies for c in b["clear"]] if saved else [], "done": len(bodies), "error": "",
+                    "wrong": {}, "host": ""}
+        return call
+
+    def test_cleared_there(self):
+        before = util.read_text(self.copy)
+        with mock.patch.object(controlsync, "settings_api", self.node()):
+            rc, out, err = self.run_cli("secrets", "forget", self.copy, "gate", "vpn-server.wg_password")
+            self.assertEqual(rc, 0, err)
+            rc, out2, err = self.run_cli("secrets", "forget", self.copy, "defaults", "notify.mail.password")
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(self.sent, [{"host": "gate", "values": {}, "clear": ["master.vpn-server.wg_password"]},
+                                     {"host": "", "values": {}, "clear": ["notify.mail.password"]}])
+        self.assertIn("gate vpn-server.wg_password: out of the secret store on the control node", out + err)
+        self.assertEqual(self.steps, ["push", "settings", "pull", "push", "settings", "pull"])
+        self.assertEqual(util.read_text(self.copy), before)            # (the pull brings what changed there)
+
+    def test_one_not_kept_there_is_said(self):
+        with mock.patch.object(controlsync, "settings_api", self.node(saved=False)):
+            rc, _out, err = self.run_cli("secrets", "forget", self.copy, "papaya", "cloud.admin_password")
+        self.assertEqual(rc, 1)
+        self.assertIn("papaya cloud.admin_password is not kept in the secret store", err)
+
+    def test_wrong_ones_are_said_here_before_anything_is_sent(self):
+        for argv, why in ((("nobody", "vpn-server.wg_password"), "no such machine: nobody"),
+                          (("gate", "wg_password"), "a module's setting"),
+                          (("defaults", "notify.x.y"), "notify.mail.password or notify.ntfy.token")):
+            rc, _out, err = self.run_cli("secrets", "forget", self.copy, *argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertIn(why, err)
+        self.assertEqual(self.steps, [])
+
+
+class TestSecretsKeepOnTheNode(NodeBase):
+    """`secrets keep NETWORK` with a control node: done there (POST /api/secrets/keep), the copy here follows."""
+
+    def test_done_there(self):
+        copy = self.network("copy")
+        before = util.read_text(copy)
+
+        def keep(d, key=None):
+            self.steps.append("keep")
+            return ["gate: vpn-server.wg_password"]
+        with mock.patch.object(controlsync, "secrets_keep_api", keep):
+            rc, out, err = self.run_cli("secrets", "keep", copy)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.steps, ["push", "keep", "pull"])
+        self.assertIn("gate: vpn-server.wg_password is in the secret store on the control node now", out + err)
+        self.assertEqual(util.read_text(copy), before)
+
+    def test_the_api_call(self):
+        calls = []
+
+        class Api:
+            def call(self, method, path, body=None, timeout=None):
+                calls.append((method, path, body))
+                return (200, {"moved": ["papaya: cloud.admin_password"]}) if len(calls) == 1 else (404, {"detail": "Not Found"})
+        with mock.patch.object(controlsync, "api_for", lambda d, key=None, timeout=None: (Api(), "k")):
+            self.assertEqual(controlsync.secrets_keep_api(self.tmp), ["papaya: cloud.admin_password"])
+            with self.assertRaises(KiwiError) as e:
+                controlsync.secrets_keep_api(self.tmp)
+        self.assertIn("older than this kiwi-server", str(e.exception))
+        self.assertEqual(calls[0], ("POST", "/api/secrets/keep", {}))
+
+
 class TestDesktopSet(NodeBase):
     """`desktop set NETWORK NAME KEY=VALUE…`: a desktop's settings and how it is installed, as its Settings on the control
     page; with a control node saved there (PUT /api/desktops/NAME/settings and /install, through the bodies Kiwi Server

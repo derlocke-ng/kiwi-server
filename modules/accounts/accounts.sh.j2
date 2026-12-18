@@ -7,6 +7,7 @@
 #   accounts.sh jabber NAME on|off           whether Jabber takes this account (LDAP)
 #   accounts.sh desktop NAME on|off          whether it may log in to the network's managed computers
 #   accounts.sh member GROUP NAME on|off     whether the account is in a group (made when missing), e.g. games;
+#                                            tech: a terminal and KVM on the managed computers;
 #                                            admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in
 #   accounts.sh members GROUP                who is in it, as JSON
 #   accounts.sh oauth CLIENT NAME ORIGIN CALLBACK [CALLBACK…] [--pkce] [--group GROUP]
@@ -43,7 +44,7 @@ k login >/dev/null 2>&1 || { echo "accounts: the admin could not log in to Kanid
 unset KANIDM_PASSWORD
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins1 computers1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins1 computers1 tech1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -57,9 +58,9 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy allow-primary-cred-fallback jabber true >/dev/null 2>&1
 {% endif %}
     # the network's managed computers (kiwi-server's client agent, kanidm-unixd): `computers` may log in
-    # there, `admins` gets sudo there. Both need Unix attributes; a login there takes the person's
-    # password (a passkey does not reach a login screen)
-    for g in computers admins; do
+    # there, `tech` gets a terminal and KVM there, `admins` gets sudo there. All need Unix attributes; a login
+    # there takes the person's password (a passkey does not reach a login screen)
+    for g in computers tech admins; do
         k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
         k group posix set "$g" >/dev/null 2>&1 || true
     done
@@ -122,8 +123,8 @@ case "${1:-}" in
         name_ok "$2"; name_ok "$3"
         k group get "$2" 2>&1 | grep -q "name: $2" || k group create "$2" >/dev/null 2>&1
         if [ "${4:-on}" = on ]; then k group add-members "$2" "$3" >/dev/null 2>&1
-            # an admin, or someone of the computers: on a managed computer that is a Unix account
-            case $2 in admins|computers) k person posix set "$3" >/dev/null 2>&1 ;; esac
+            # an admin, a tech, or someone of the computers: on a managed computer that is a Unix account
+            case $2 in admins|computers|tech) k person posix set "$3" >/dev/null 2>&1 ;; esac
         else k group remove-members "$2" "$3" >/dev/null 2>&1; fi
         k group get "$2" 2>/dev/null | grep -q "member: $3@" && on=on || on=off
         printf '{"name": "%s", "group": "%s", "member": "%s"}\n' "$3" "$2" "$on" ;;

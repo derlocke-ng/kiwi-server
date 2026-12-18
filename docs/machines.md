@@ -44,7 +44,7 @@ change, and an app may restart.
 
 ## Updates
 
-The system and the apps update by themselves. A machine restarts only in its *maintenance window*, Sunday at 03:30 unless you change it under
+The system and the apps update automatically. A machine restarts only in its *maintenance window*, Sunday at 03:30 unless you change it under
 **Defaults** or in the machine's settings. A machine whose disk is unlocked by another one restarts only while that one answers.
 
 If an app does not run well on its new version, its page says so and offers to go back.

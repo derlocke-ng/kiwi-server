@@ -78,7 +78,7 @@ kiwi-server secrets keep ~/kiwi/fleet.yaml
 It lands in `secrets/pins.json` under `hostname/module/key` and leaves the fleet file. Every
 machine keeps the same password: an apply afterwards changes nothing on them.
 `kiwi-server secrets show` and `logins` still show each one. A password typed on the
-control page or in Kiwi Server goes there by itself when the settings are saved. A password
+control page or in Kiwi Server goes there automatically when the settings are saved. A password
 written in the defaults, for every machine of a role, is not moved: give each machine its
 own, or leave it out to have one generated, which changes it.
 
@@ -89,6 +89,7 @@ apply: the control page's *clear* box, *Forget* in Kiwi Server, or
 kiwi-server secrets forget ~/kiwi/fleet.yaml papaya portainer.admin_password
 ```
 
+With a control node, the command clears it there, as the page does, and this computer's copy follows.
 A password that a database or an account keeps no longer fits after that: change it there too.
 
 ## How settings combine

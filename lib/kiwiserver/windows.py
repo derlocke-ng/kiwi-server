@@ -417,8 +417,10 @@ def of(host):
                                       "after": [], "warnings": [], "rings": {}, "ways": {}, "kept": ""}
 
 
-def from_data(data):
-    """The plan from a fleet file's data as it is written (the settings form's: no Fleet made)."""
+def from_data(data, fleet_dir=None):
+    """The plan from a fleet file's data as it is written (the settings form's: no Fleet made). `fleet_dir`: the network's
+    folder, where the secrets say what the file does not (a Fedora CoreOS or uCore disk encrypted by the starter stick, with
+    no ring, is told by its LUKS password on record: unlock._way)."""
     import types
     from . import config
     from .util import KiwiError
@@ -428,6 +430,9 @@ def from_data(data):
     except KiwiError:
         return {}
     fleet = types.SimpleNamespace(defaults=defaults)
+    if fleet_dir:
+        fleet.dir = fleet_dir
+        fleet.resolve_path = lambda p: config.Fleet.resolve_path(fleet, p)
     hosts = {}
     for name, over in (data.get("hosts") or {}).items():
         try:
@@ -440,7 +445,7 @@ def from_data(data):
         return {}
 
 
-def without_own_time(data, host):
+def without_own_time(data, host, fleet_dir=None):
     """A machine's entry of the plan as it would be without an updates.time of its own (from_data), or None. Moved
     (`after`), the time Defaults have typed on that machine is a choice of its own, kept (form.Kept, backlog 99)."""
     import copy
@@ -448,7 +453,7 @@ def without_own_time(data, host):
     block = (data.get("hosts") or {}).get(host)
     if isinstance(block, dict) and isinstance(block.get("updates"), dict):
         block["updates"].pop("time", None)
-    return from_data(data).get(host)
+    return from_data(data, fleet_dir).get(host)
 
 
 def words(updates):

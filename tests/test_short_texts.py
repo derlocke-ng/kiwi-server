@@ -27,7 +27,96 @@ def too_long(x, where, out, seen):
             too_long(v, where, out, seen)
 
 
+# headlines, buttons, menu entries, row titles: at most three words (the owner, 17 Dec 2026: "short and direct for
+# headlines/buttons ... 1-3 words max"). A name is not a word here: a machine, an app, a person, a number, an address, a
+# unit, a version
+WORDS = 3
+UNITS = {"h", "d", "min", "s", "ms", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "%"}
+
+
+def names():
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "drills", "madeup.py")).read()
+    out = set(re.findall(r'\("([a-z0-9-]+)", "(?:node|master)"', src)) | set(re.findall(r'"name": \["([a-z]+)"\]', src))
+    out |= set(os.listdir(os.path.join(here, "..", "modules")))
+    return out | {"kiwi", "kiwi2", "phoenix", "crumble", "mira", "anna", "bert", "carla", "photos", "id", "desk", "office-1"}
+
+
+def words(text, known):
+    import re
+    toks = [t for t in re.split(r"\s+", text.replace("…", " ").strip()) if t and t not in ("·", "–", "-", "+", "→", "&")]
+    return [t for t in toks if not (t.lower().strip(",.:;()'") in known or t.lower().strip(",.:;()") in UNITS
+                                    or re.search(r"[./:0-9@_]", t.strip(",;()")))]
+
+
+def wordy(x, where, out, seen, known):
+    """Each title or label of a place with more than WORDS words: (where, key, text)."""
+    if isinstance(x, dict):
+        for key in ("title", "label"):
+            v = x.get(key)
+            if isinstance(v, str) and len(words(v, known)) > WORDS and (key, v) not in seen:
+                seen.add((key, v))
+                out.append((where, key, v))
+        for v in x.values():
+            wordy(v, where, out, seen, known)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            wordy(v, where, out, seen, known)
+
+
+# sublines and ⓘ texts: facts in standard terms, not explanations (the owner, 17 Dec 2026: "everything you write sounds
+# like ELI5"). What a person typed (a sign-up request) and addresses are data, not ours
+TONE_LIMITS = {"sub": 50, "line": 50, "desc": 70, "text": 80, "info": 140, "help": 140, "hint": 50}
+BANNED = (r"\bwho (may|can|sees|reaches|opens|connects|is allowed)\b", r"\bwhat (it|they|each|you|its \w+) (may|can|need|reach)",
+          r"\bby (itself|themselves)\b", r"\bhouse key\b", r"\blike a\b", r"\bat a friend'?s\b", r"\bpeople you do not know\b",
+          r"\byou would\b", r"\bplease\b", r"\bsimply\b", r"\bjust\b", r"\beasily\b", r"\bopens? whom\b", r"\bnot well\b",
+          r"\bfor good\b", r"\bin a moment\b", r"\bthe people of the house\b")
+NORMS = r"(?:\s*(?:DSGVO|GDPR|NIS2|BSI|GoBD|DIN SPEC|TR-\d+)[^·]*(?:·|$))+$"       # a compliance row's references: not words
+
+
+def data(place):
+    import madeup
+    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber")}
+    return lambda v: ".onion" in v or any(w and w[:30] in v for w in said)
+
+
+def tone(x, where, out, seen, is_data):
+    import re
+    if isinstance(x, dict):
+        for key, most in TONE_LIMITS.items():
+            v = x.get(key)
+            if not isinstance(v, str) or not v.strip() or (key, v) in seen or is_data(v):
+                continue
+            seen.add((key, v))
+            text = re.sub(NORMS, "", v).strip()
+            why = [b for b in BANNED if re.search(b, text, re.I)]
+            if len(text) > most:
+                why.append("%d > %d" % (len(text), most))
+            if why:
+                out.append((where, key, v, why))
+        for v in x.values():
+            tone(v, where, out, seen, is_data)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            tone(v, where, out, seen, is_data)
+
+
 class ShortTextsTest(unittest.TestCase):
+    def test_sublines_and_info_are_facts_in_standard_terms(self):
+        out, seen = [], set()
+        for place, _sides in test_ui.places():
+            tone(place, place.get("key") or place.get("title") or "?", out, seen, data(place))
+        self.assertEqual(["%s %s: %s %s" % x for x in out], [])
+
+    def test_headlines_and_buttons_are_three_words_at_most(self):
+        out, seen, known = [], set(), names()
+        for place, _sides in test_ui.places():
+            wordy(place, place.get("key") or place.get("title") or "?", out, seen, known)
+        rows = [n for _k, n, _l, _p in areas.ADD] + [n for _k, n, _l, _s in areas.MACHINE_MENU]
+        out += [("menu", "label", n) for n in rows if len(words(n, known)) > WORDS]
+        self.assertEqual(["%s %s: %s" % x for x in out], [])
+
     def test_every_place_keeps_its_texts_short(self):
         out, seen = [], set()
         for place, _sides in test_ui.places():
@@ -69,3 +158,116 @@ class ShortTemplatesTest(unittest.TestCase):
                 if len(words) > 100 and not re.search(r"[{};]\s*\w+:", words):     # (not CSS)
                     long.append("%s: %s" % (name, words[:90]))
         self.assertEqual(long, [])
+
+
+class KiwiServerWordsTest(unittest.TestCase):
+    """Kiwi Server's own widgets (the owner, 17 Dec 2026): a button, a heading, a field's or a row's title in three words at
+    most; what the shared places draw is checked above."""
+    HEAD = {"Gtk.Button": "label", "Adw.ButtonContent": "label", "Adw.EntryRow": "title", "Adw.PasswordEntryRow": "title",
+            "Adw.ActionRow": "title", "Adw.SwitchRow": "title", "Adw.ComboRow": "title", "Adw.PreferencesGroup": "title",
+            "Adw.AlertDialog": "heading", "Adw.StatusPage": "title", "Adw.ExpanderRow": "title", "Adw.SpinRow": "title",
+            "Adw.Dialog": "title", "Adw.WindowTitle": "title", "Gtk.CheckButton": "label", "Adw.ButtonRow": "title",
+            "Adw.NavigationPage": "title", "Gtk.ToggleButton": "label", "Gtk.MenuButton": "label"}
+
+    def test_its_buttons_and_headings_are_three_words_at_most(self):
+        import re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")).read()
+        known, out = names(), []
+        for m in re.finditer(r"\b(%s)\(" % "|".join(re.escape(k) for k in self.HEAD), src):
+            k = re.search(r'\b%s="([^"%%{]+)"' % self.HEAD[m.group(1)], src[m.end(): m.end() + 400])
+            if k and len(words(k.group(1), known)) > WORDS:
+                out.append("%s: %s" % (m.group(1), k.group(1)))
+        self.assertEqual(out, [])
+
+
+class TemplateWordsTest(unittest.TestCase):
+    """The page's own templates still drawn (ShortTemplatesTest.DRAWN): headings and buttons in three words at most, and
+    none of the phrasings of BANNED."""
+
+    def test_headings_buttons_and_phrasings(self):
+        import re
+        from kiwiserver import web
+        src = open(web.__file__).read()
+        known, out = names(), []
+        for name, body in re.findall(r'"([\w.-]+\.html)":\s*"""(.*?)"""', src, re.S) + \
+                re.findall(r'TEMPLATES\["([\w.-]+\.html)"\]\s*=\s*"""(.*?)"""', src, re.S):
+            if name not in ShortTemplatesTest.DRAWN:
+                continue
+            text = re.sub(r"\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\}", " ", body, flags=re.S)
+            for tag in re.findall(r"<(?:h1|h2|h3|button|summary)[^>]*>([^<]+)<", text):
+                if len(words(" ".join(tag.split()), known)) > WORDS:
+                    out.append("%s: %s" % (name, " ".join(tag.split())))
+            plain = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+            out += ["%s: %s" % (name, b) for b in BANNED if re.search(b, plain, re.I)]
+        self.assertEqual(out, [])
+
+
+
+class DocsWordsTest(unittest.TestCase):
+    """The user docs, docs/*.md (not docs/design/): none of the phrasings of BANNED in their text (the owner, 17 Dec 2026:
+    short, direct, industry terms; no narration). Fenced code blocks and inline code are not text; a phrasing that a line
+    break splits still counts."""
+    FENCE = r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$"
+    CODE = r"(`+)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)"
+    maxDiff = None                                                      # (every file and line on failure)
+    # written by a tool from the vendored modules/*/module.yaml: their words are kiwi-modules' and change there
+    GENERATED = {"apps.md": "tools/apps-page.py"}
+
+    @classmethod
+    def text(cls, src):
+        """src with its code blocks and code spans blanked out, each line where it was."""
+        import re
+        blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))             # noqa: E731
+        src = re.sub(cls.FENCE, blank, src, flags=re.S | re.M)
+        return re.sub(cls.CODE, blank, src, flags=re.S)
+
+    def test_no_banned_phrasing_in_the_docs(self):
+        import glob
+        import re
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
+        pages = sorted(glob.glob(os.path.join(here, "*.md")))
+        self.assertTrue(pages)
+        out = []
+        for path in pages:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            tool = self.GENERATED.get(os.path.basename(path))
+            if tool:
+                self.assertIn("<!-- written by %s" % tool, text)
+                continue
+            text = self.text(text)
+            for b in BANNED:
+                for m in re.finditer(b.replace(" ", r"\s+"), text, re.I):
+                    out.append("docs/%s:%d: %s" % (os.path.basename(path), text.count("\n", 0, m.start()) + 1,
+                                                   " ".join(m.group(0).split())))
+        self.assertEqual(sorted(out), [])
+
+
+class CliWordsTest(unittest.TestCase):
+    """kiwi-server's help texts (17 Dec, backlog 185): the same tone rules; an option's help 140 characters at most
+    (an action's list of what it does may be longer)."""
+
+    def test_help_texts(self):
+        import argparse
+        import re
+        from kiwiserver import cli
+
+        def helps(p, path):
+            for act in p._actions:
+                if isinstance(act, argparse._SubParsersAction):
+                    for ch in act._choices_actions:
+                        yield path + [ch.dest], ch.help
+                    for name, sub in act.choices.items():
+                        yield from helps(sub, path + [name])
+                elif act.help and act.help != argparse.SUPPRESS:
+                    yield path + ["/".join(act.option_strings) or act.dest], act.help
+        bad = []
+        for where, h in helps(cli.build_parser(), []):
+            if not isinstance(h, str):
+                continue
+            why = [b for b in BANNED if re.search(b, h, re.I)]
+            if len(h) > TONE_LIMITS["help"] and where[-1].startswith("-"):
+                why.append("%d > %d" % (len(h), TONE_LIMITS["help"]))
+            if why:
+                bad.append("%s: %s %s" % (" ".join(where), why, h))
+        self.assertEqual(bad, [])

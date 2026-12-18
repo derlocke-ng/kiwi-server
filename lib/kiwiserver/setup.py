@@ -36,7 +36,8 @@ PRESETS = {         # what a machine on site does, in the words the wizard shows
 
 
 
-GATEWAYS = ("gateway", "cloud-gateway")      # the presets that lead a home into the VPN: they need a master
+GATEWAYS = ("gateway", "cloud-gateway")
+FILES_PRESETS = ("cloud", "cloud-gateway")    # the first of these gets the Accounts app (with_accounts)      # the presets that lead a home into the VPN: they need a master
 # apps that keep nobody's files: a machine with another one is what the first run backs up
 PLUMBING = ("vpn-client", "vpn-server", "dns", "dhcp-relay", "reverse-proxy", "gateway", "mesh", "vip", "cache", "netboot",
             "tang", "tor", "turn", "onion", "control", "fail2ban", "authenticator", "portainer", "backup", "backup-server")
@@ -703,7 +704,9 @@ def apps_catalogue():
             for n, m in ((n, ms.get(n)) for n in ms.names())]
     groups = [{"category": g, "apps": [x for x in xs if x["name"] not in ASKED]} for g, xs in addflow.parts(mods)]
     starts = addflow.starts([{"name": "node", "presets": rolesmod.discover()["node"].presets}])
-    return [g for g in groups if g["apps"]], [{"preset": k, "title": PRESETS.get(k, t), "apps": ms_} for k, t, ms_ in starts]
+    return [g for g in groups if g["apps"]], [{"preset": k, "title": PRESETS.get(k, t),
+                                               "apps": list(ms_) + (["accounts"] if k in FILES_PRESETS and "accounts" not in ms_ else [])}
+                                              for k, t, ms_ in starts]
 
 
 def apps_of(n):
@@ -777,6 +780,9 @@ def questions(found=None):
          "intro": "The master is the machine reachable from the Internet that every other machine connects to over the VPN. Where does it run?",
          "questions": [
             {"id": "master_where", "label": "Where it runs", "type": "choice", "default": next(iter(providers.PROVIDERS)),
+             **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
+                         "reached through a forwarded port): give it under At home."}
+                if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
              "options": [{"value": p.id, "label": "A rented server at %s (Kiwi Server installs it for you)" % p.name}
                          for p in providers.PROVIDERS.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
@@ -859,8 +865,36 @@ def questions(found=None):
                   "this controller is lost.",
          "notes": ["After that you get a list of steps, one machine after the other: the master first (if there is one), "
                    "then the machines on site, then your phone."],
-         "questions": []},
+         "questions": [
+            {"id": "admin_account", "label": "Admin account", "default": admin_name(), "advanced": True,
+             "help": "Your account in the Accounts app: logs in to the control page, admin in its apps. Empty: none."}]},
     ]
+
+
+def admin_name():
+    """The first admin's account name, from this computer's user name: lowercase letters, digits, - and _."""
+    import getpass
+    try:
+        n = re.sub(r"[^a-z0-9_-]", "", getpass.getuser().lower())
+    except (KeyError, OSError):
+        n = ""
+    return n if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n) and n not in ("root", "core", "kiwi", "admin") else ""
+
+
+def with_accounts(nodes, on=True):
+    """The Accounts app on the first machine that keeps files (backlog 187, the owner 17 Dec 2026: the default for
+    organisations), so admins log in by their own account from the start. One per network: a second one ticked is
+    dropped. A machine whose apps were ticked without it keeps them so: taken off on purpose."""
+    out = [dict(n) for n in nodes]
+    have = [i for i, n in enumerate(out) if "accounts" in machine_modules(n)]
+    for i in have[1:]:
+        out[i]["apps"] = [x for x in machine_modules(out[i]) if x not in ("accounts", "vpn-client")]
+    if have or not on:
+        return out
+    first = next((i for i, n in enumerate(out) if apps_of(n) is None and _keeps_files(n)), None)
+    if first is not None:
+        out[first]["apps"] = [x for x in machine_modules(out[first]) if x != "vpn-client"] + ["accounts"]
+    return out
 
 
 # addresses that only exist inside a home or a provider's network: no master can be reached there
@@ -1085,6 +1119,16 @@ def make(answers, fleet_dir):
     a.setdefault("master_name", random.choice(MASTERS))
     domain = _answers_valid(a)
     made = []
+    a["nodes"] = with_accounts(a.get("nodes") or [], a.get("accounts", True) is not False)
+    first_admin = str(a.get("admin_account") or "").strip().lower()
+    if first_admin and any("accounts" in machine_modules(n) for n in a["nodes"]):
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", first_admin):
+            raise KiwiError("admin account: lowercase letters, digits, - and _, starting with a letter")
+        # (the control node makes it once the Accounts app answers: control.first_admin_tick)
+        pending = os.path.join(fleet_dir, "secrets", "accounts", "first-admin")
+        os.makedirs(os.path.dirname(pending), mode=0o700, exist_ok=True)
+        util.write_text(pending, first_admin + "\n", 0o600)
+        made.append(pending)
     if a.get("admin_key", "generate") == "generate":
         key = os.path.join(fleet_dir, "secrets", "admin_ed25519")
         if not os.path.isfile(key):

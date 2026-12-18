@@ -340,10 +340,10 @@ def link_said(lines, card, partners, info, places=()):
             and not (network and x.startswith("%s is a linked network of " % network))]
     if not network:                     # the certificates a linked network sent back: said as they are
         return kept, []
-    first = ("%s is linked; what is shared with it stays." % network if (partners.get(network) or {}).get("share")
-             else "%s is linked. Nothing is shared yet: set what each may reach." % network)
+    first = ("%s linked; shares kept." % network if (partners.get(network) or {}).get("share")
+             else "%s linked: nothing shared. Set access." % network)
     apply = linked_apply(info, {})
-    last = ["%s takes it with its next Apply." % " and ".join(apply)] if apply else []
+    last = ["%s: at next apply." % " and ".join(apply)] if apply else []
     return [first] + kept + last, apply
 
 
@@ -392,6 +392,7 @@ class Control:
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
+        self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
@@ -400,6 +401,7 @@ class Control:
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
         self.failures = {}                    # address -> [times] of failed logins
+        self.login_why = ""                   # why a right password did not log in (the network password for emergencies only)
         self._moves_lock = threading.RLock()  # a computer's move begun, asked about, given up: one at a time
         self._session_key = pysecrets.token_bytes(32)   # sessions end with the process, as the open store does
         self._identity = None                 # the key the password made, while the store is open
@@ -2102,6 +2104,7 @@ class Control:
             return None
         self.store.recover_move()           # a move cut off: finished or undone before the salt is read
         identity = self._password_key(password)
+        was_locked = self.locked()
         try:
             if self.locked():
                 with self.lock:
@@ -2112,6 +2115,11 @@ class Control:
         except KiwiError:
             recent.append(now)
             self.audit(who, "login failed", address=address)
+            return None
+        if not was_locked and who == "admin" and self.password_emergency() and self.accounts_answer():
+            # (backlog 184: admins log in with their account; the password while the store is closed or the accounts are down)
+            self.audit(who, "login refused: network password is for emergencies", address=address)
+            self.login_why = "Emergency only: log in with your account."
             return None
         self._identity = identity
         self._held_closed = False
@@ -2957,6 +2965,7 @@ class Control:
                 if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
+                        self._forget_reports(meta["hosts"])
                         self.forget_waiting(*meta["hosts"])
                     except (OSError, ValueError) as e:
                         util.warn("control: the last status check still names %s: %s" % (", ".join(meta["hosts"]), e))
@@ -3365,7 +3374,7 @@ class Control:
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
-                               timeout=300 if words[:1] == ["where"] else 180)
+                               timeout=900 if words[:1] == ["import"] else 300 if words[:1] == ["where"] else 180)
         except subprocess.TimeoutExpired:
             raise KiwiError("the machines did not answer in time")
         if r.returncode:
@@ -3379,6 +3388,21 @@ class Control:
             return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
             raise KiwiError("the accounts' answer could not be read")
+
+    def accounts_import(self, text, user="admin"):
+        """People from a CSV file (Accounts' Import): made, put in their groups; their links shown once."""
+        if len(text) > 200000:
+            raise KiwiError("the file is too big (200 KB at most)")
+        d = tempfile.mkdtemp(prefix="kiwi-import-")
+        try:
+            path = os.path.join(d, "people.csv")
+            util.write_text(path, text, 0o600)
+            people = (self.accounts("import", path, user=user) or {}).get("people") or []
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        made = [p["name"] for p in people if p.get("link")]
+        self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
+        return people
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
@@ -3613,6 +3637,19 @@ class Control:
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
                 "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False]}
 
+    def secrets_keep(self, user="admin"):
+        """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data
+        (POST /api/secrets/keep; a computer's `secrets keep` with a control node). What moved."""
+        from . import cli
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        with self.lock:
+            moved = cli.secrets_keep(self.fleet_path, self.store, here=True)
+            self.save_fleet()
+        if moved:
+            self.audit(user, "secrets kept in the store", name=", ".join(moved)[:300])
+        return moved
+
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
         it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed."""
@@ -3716,6 +3753,102 @@ class Control:
         hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
         return "https://control.%s/login/back" % hn if hn else ""
 
+    def admins(self):
+        """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
+        whether account login is on, and whether the network password is for emergencies only."""
+        if self.locked():
+            return {"state": "locked"}
+        if not self.has_accounts():
+            return {"state": "none", "emergency_only": self.password_emergency()}
+        from . import ui as uimod
+        try:
+            people = uimod.account_people(self.accounts_read("list"))
+        except KiwiError as e:
+            return {"state": "down", "why": str(e).splitlines()[-1][:80], "emergency_only": self.password_emergency()}
+        last = self.last_logins()
+        admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
+        first = self.first_admin()
+        for p in admins:            # (first-run's admin: its password link until its first login)
+            if first and p["name"] == first["name"]:
+                p["link"] = first["link"]
+        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
+                "emergency_only": self.password_emergency(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or ""}
+
+    def first_admin(self):
+        """First-run's admin account and its password link ({name, link}), kept until its first login or a day."""
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, "first-admin.json")))
+        except (OSError, ValueError):
+            return None
+        return got if got.get("link") and float(got.get("until") or 0) > self.clock() else None
+
+    def first_admin_tick(self):
+        """First-run's admin account (backlog 187): once the Accounts app is set up, the account is made, put in admins,
+        the control page's account login connected, and its password link kept for Controllers → Admins."""
+        pending = os.path.join(self.fleet_dir, "secrets", "accounts", "first-admin")
+        if self.locked() or not os.path.isfile(pending):
+            return
+        hosts = (self.fleet_info() or {}).get("hosts") or []
+        if not any("accounts" in (h.get("modules") or []) and h.get("phase") == "applied" for h in hosts):
+            return
+        name = util.read_text(pending).strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+            os.remove(pending)
+            return
+        try:
+            made = self.accounts("create", name, user="control") or {}
+        except KiwiError as e:
+            if "exist" not in str(e).lower():
+                raise
+            made = self.accounts("link", name, user="control") or {}
+        self.accounts("member", "admins", name, "on", user="control")
+        me = os.environ.get("KIWI_CONTROL_HOST") or ""
+        if me and not self.admin_client():
+            self.accounts("connect", me, "control-page", user="control")
+        if made.get("link"):
+            util.write_text(os.path.join(self.dir, "first-admin.json"),
+                            json.dumps({"name": name, "link": made["link"], "until": self.clock() + 86400}) + "\n", 0o600)
+        os.remove(pending)
+        self.audit("control", "first admin account", name=name)
+
+    def last_logins(self, lines=5000):
+        """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
+        out = {}
+        for e in self.audit_tail(lines)[::-1]:
+            who = str(e.get("user") or "")
+            if e.get("what") == "login" and who.startswith("account:"):
+                t = str(e.get("time") or "")
+                try:
+                    out[who[8:]] = time.strftime("%d %b %H:%M", time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))
+                except ValueError:
+                    out[who[8:]] = t[:16]
+        return out
+
+    def accounts_answer(self):
+        """Whether an admin could log in with their account now: account login on and the accounts answering."""
+        c = self.admin_client()
+        if not c or not self.admin_back():
+            return False
+        from . import play as playmod
+        try:
+            playmod.discover(c["issuer"], self.play_ca())
+            return True
+        except Exception:           # noqa: BLE001 -- down, unreachable, refusing: the password is the way in
+            return False
+
+    def set_password_emergency(self, on, user="admin"):
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        util.write_text(os.path.join(self.dir, "password.json"), json.dumps({"emergency_only": bool(on)}) + "\n", 0o600)
+        self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
+
+    def password_emergency(self):
+        """Whether the network password logs in only while the store is closed or the accounts are down."""
+        try:
+            return bool(json.loads(util.read_text(os.path.join(self.dir, "password.json"))).get("emergency_only"))
+        except (OSError, ValueError, AttributeError):
+            return False
+
     def login_person(self, person, address="?"):
         """A session for an admin who signed in with their account (its group checked by the accounts): the audit log
         names them, account:<name>. Only while the store is open."""
@@ -3723,6 +3856,9 @@ class Control:
             return None
         who = "account:" + person
         self.audit(who, "login", address=address)
+        first = self.first_admin()
+        if first and first["name"] == person:           # its password is set: the link goes
+            os.remove(os.path.join(self.dir, "first-admin.json"))
         return self._token(who, int(self.clock()))
 
     def play_ca(self):
@@ -3977,13 +4113,28 @@ class Control:
         return luks.shown_key(h) or None
 
     def desk_password(self, name):
-        """A desktop's LUKS password, when the network keeps it; None when its person does."""
+        """A desktop's LUKS password, when the network keeps it: the one that opens its disk as far as the network knows
+        (desk_luks); None when its person keeps it."""
+        got = self.desk_luks(name)
+        return got[0] if got else None
+
+    def desk_luks(self, name):
+        """(the LUKS password that opens a desktop's disk as far as the network knows, whether its disk has the network's
+        one: False while a new one waits for its agent), or None when its person keeps it."""
         from . import clientagent, config
         fleet = config.Fleet.load(self.fleet_path)
         block = clientagent.names(fleet).get(name)
         if block is None or not clientagent.disk_by_network(block):
             return None
-        return clientagent.disk_password(fleet, name)
+        return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+
+    def _desk_facts(self, name):
+        """The facts of a desktop's last report ({} without one)."""
+        from . import clientagent
+        try:
+            return clientagent.parse(util.read_text(clientagent.report_path(self.reports_dir, name)))
+        except OSError:
+            return {}
 
     def drop_media(self, name, user="admin"):
         if self.media(name):
@@ -4193,7 +4344,7 @@ class Control:
         schema = self.schema()
         doc = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path)))
         doc.block(host)             # says so when there is no such machine
-        groups = form.groups(schema, schema.get("targets") or {}, doc, host)
+        groups = form.groups(schema, schema.get("targets") or {}, doc, host, self.fleet_dir)
         kept = self._kept(host)
         for g in groups:            # a password kept in the secret store (`secrets keep`) is set too
             for f in g["fields"]:
@@ -4330,7 +4481,7 @@ class Control:
                     wrong = [e for e in wrong if e not in was]
                     if wrong:
                         schema = self.schema()
-                        found = form.groups(schema, schema.get("targets") or {}, form.Doc.parse(before), host)
+                        found = form.groups(schema, schema.get("targets") or {}, form.Doc.parse(before), host, self.fleet_dir)
                         refused = KiwiError(form.plain(wrong[0], found, host) + (
                             "" if len(wrong) == 1 else " (and %d more)" % (len(wrong) - 1)))
                         refused.field = form.named(wrong[0], found, host)      # (a controller shows it on that field)
@@ -4363,6 +4514,19 @@ class Control:
         kept = [e for e in gone if e.get("host") not in set(names)]
         if len(kept) != len(gone):
             self._put(os.path.join(self.run, "recover.json"), json.dumps(kept))
+
+    def _forget_reports(self, names, desktops=False):
+        """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
+        from . import clientagent
+        for n in names:
+            paths = [clientagent.report_path(self.reports_dir, n), clientagent.clock_path(self.reports_dir, n)] if desktops \
+                else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
+            for path in paths:
+                if os.path.exists(path):
+                    os.remove(path)
+            if not desktops:
+                for kept in (self._boots, self._reported_at, self._engine_said, self._host_keys_asked, self._noted):
+                    kept.pop(n, None)
 
     def _write(self, meta):
         """A job's state into its file; kept in memory when the RAM disk refuses it, so that its thread goes on to its
@@ -4742,12 +4906,31 @@ class Control:
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
                 self._pieces_stamp = stamp
+                self._know_names()
             finally:
                 self._pieces_making.release()
         if wait:
             run(True)
         else:
             threading.Thread(target=run, args=(False,), daemon=True).start()
+
+    # the container's own hosts file; None where this is no control node's container (a computer's file is its owner's)
+    hosts_file = "/etc/hosts" if os.environ.get("KIWI_CONTROL_HOST") and os.environ.get("KIWI_PROXY") else None
+
+    def _know_names(self):
+        """This container learns the names of machines added since it started (zone.for_hosts)."""
+        from . import pieces, zone
+        data = pieces.read_zone(self.pieces_dir) if self.hosts_file else None
+        if not data:
+            return
+        try:
+            was = util.read_text(self.hosts_file)
+            text = zone.for_hosts(data.decode(), was, util.proxies())
+            if text != was:
+                with open(self.hosts_file, "w") as fh:       # in place: the file is mounted into the container
+                    fh.write(text)
+        except (OSError, ValueError, IndexError) as e:
+            util.warn("control: this container's hosts file was not brought up to date: %s" % e)
 
     def engine(self):
         """{machine: how it stands to its pieces} for the machines that keep themselves current
@@ -5082,9 +5265,12 @@ class Control:
                 hosts.append((h.name, node.get("modules") or [], str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
                               str((node.get("vip") or {}).get("address") or "").split("/")[0]))
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways)
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
-        got = self._read_once("client-profile:" + name, make)
+        # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
+        agent = str(self._desk_facts(name).get("agent") or "")
+        agent = int(agent) if agent.isdigit() else None
+        got = self._read_once("client-profile:" + name, make, also=(agent,))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
@@ -5208,6 +5394,7 @@ class Control:
                 self.save_fleet()
         if r.returncode != 0:
             raise util.failed(r.stderr or r.stdout, "the desktop was not removed")
+        self._forget_reports([name], desktops=True)
         self.audit(user, "removed the desktop %s" % name)
 
     def set_computer_kind(self, name, managed, user="admin"):
@@ -5971,10 +6158,18 @@ class Control:
         seen = os.path.join(self.run, "status.json")
         if self.locked() or not os.path.isfile(seen):
             return self.gone()
-        with self.lock:
+        if not self.lock.acquire(blocking=False):
+            # a job holds machines: this waited for it, and kept the watch waiting with it. An update that restarted a
+            # machine waits for its disk, which this would open: kiwi2, 17 Dec 2026, crumble-b at its LUKS prompt for 11
+            # minutes. Those machines get Unlock disk, which runs beside jobs; the rest waits for the next round
+            self._open_beside_jobs()
+            return self.gone()
+        try:
             r = subprocess.run(list(self.kiwi) + ["gone", self.fleet_path, "--porcelain", "--status", seen,
                                                    "--reports", self.reports_dir],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+        finally:
+            self.lock.release()
         try:
             events = json.loads((r.stdout.strip().splitlines() or [""])[-1])["events"]
         except (ValueError, KeyError, TypeError):
@@ -5988,6 +6183,33 @@ class Control:
             elif e.get("kind") == "unlocked" and e["text"].endswith("it starts now"):
                 self.audit("control", "forwarded a Tang server to %s: its disk was waiting for unlock at boot" % e["host"], host=e["host"])
         return events
+
+    def _open_beside_jobs(self):
+        """Unlock disk for each machine that said it restarts (coming_back) and whose disk this node opens unasked (its
+        LUKS password over SSH, or the Tang server forwarded to it: unlock.opened_unasked, as careful.kept_from_restart
+        lets an update restart it): once per restart. The job waits up to five minutes for its boot system."""
+        from . import config, unlock
+        coming = self.coming_back()
+        if not coming:
+            return []
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError):
+            return []
+        started = []
+        for name in coming:
+            h = fleet.hosts.get(name)
+            try:
+                opens = h is not None and unlock.opened_unasked(h) and (
+                    unlock.ssh_only(h) or (unlock.wanted(h) and bool(unlock.forwarded(h))))
+                said = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+            except (KiwiError, OSError, KeyError, TypeError, AttributeError):
+                continue
+            if not opens or self._opened_beside.get(name) == said:
+                continue
+            self._opened_beside[name] = said
+            started.append(self.start("unlock", [name], user="control"))
+        return started
 
     def tell(self):
         """After a look: every service asked for a page, what is wrong kept with its time, and a
@@ -6701,6 +6923,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # first-run's admin account, once the Accounts app is set up
+                    self.first_admin_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the first admin account: %s" % e)
                 try:                            # the one-time VPN key of install media that nobody used
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

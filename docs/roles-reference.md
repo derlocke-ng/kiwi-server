@@ -69,7 +69,7 @@ data is on the rented server.
 Calls in the hub's chat need a TURN server where two people's Internet connections allow
 no direct path (two phones on mobile data). Add `turn` to the master's apps:
 it only relays the browsers' encrypted media and keeps nothing, and the hub on
-the node is told its address and login by itself.
+the node is given its address and login automatically.
 
 ## A node's service, open to the Internet
 
@@ -107,8 +107,8 @@ web traffic are passed on when the module says so (XMPP's 5222, 5223 and 5269).
 
 ## A cache for the LAN
 
-Add `cache` to one node's apps and the machines on its LAN fetch container
-images and Debian packages from it instead of the internet, by themselves;
+Add `cache` to one node's apps and the machines on its LAN automatically fetch container
+images and Debian packages from it instead of the internet;
 with the cache off they go to the source. That covers their updates too: a uCore
 machine's new OS image comes through it, as podman's images and apt's packages
 do. `cache: { data_dir: /mnt/data/cache }` puts it on a big disk.
@@ -118,6 +118,9 @@ controller on that LAN, or the control node, takes the Fedora CoreOS ISO and Deb
 netinst from `cache.<hostname>/files/` first. Each is checked as before, the CoreOS
 image by Fedora's signature, the netinst by the checksum Debian's own server gives,
 and a cache that does not answer within three seconds means the image's own server.
+A Debian install at the cache's site (install media or netboot) fetches its packages through it
+when the cache answers at the installer's start, and from the mirror otherwise. The installed
+system keeps no fixed proxy: it asks the cache each time, as above.
 Design: [Local first](design/local-first.md).
 
 ## Game servers
@@ -181,7 +184,7 @@ document it and are not tried.
 - **Abiotic Factor always has a password.** Without `password:` its container image
   sets the word `password`; players type that. It also does not end when it
   is asked to: a stop waits its 90 seconds and then ends it, and its world is
-  the one it last saved by itself (it saves every five minutes).
+  its last autosave (every five minutes).
 - **A server that is idle while nobody plays**: `sleep: 30` stops it after 30
   minutes (5 or more) in which no player sent it anything, and frees the memory.
   The first player who tries to join wakes it; they get in a minute or two later
@@ -279,7 +282,7 @@ addresses are not the network's accounts (the accounts app), and nothing links t
 
 Add `paste` to a machine's apps: a page to put a text or a file on and pass
 its link along (PrivateBin). A paste is encrypted in the browser; the server
-keeps what it cannot read, and the link carries the key.
+stores only ciphertext, and the link carries the key.
 
 - **On the VPN**: `https://paste.<machine>`.
 - **For the Internet**: `paste: { paste_domain: paste.example.org }` with
@@ -489,8 +492,8 @@ was is kept beside it as `opencode.json.before-kiwi`. What it writes:
 - Timeouts of one hour. A full context takes minutes to read before the first word comes.
 - `top_k` 20 with every request (`--top-k`). Without it Studio lets some models choose among
   all their words, which is a third slower.
-- The network's CA, so that OpenCode trusts `https://ai.<hostname>`. The Flatpak gets it by
-  itself; for the `opencode` command, the output names the variable to set.
+- The network's CA, so that OpenCode trusts `https://ai.<hostname>`. The Flatpak gets it
+  automatically; for the `opencode` command, the output names the variable to set.
 
 OpenCode reads the API key from the file `~/.config/kiwi/<machine>-ai.key`. This is a copy
 outside the secret store, because OpenCode needs the key also while the secret store is

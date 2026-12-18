@@ -538,6 +538,20 @@ def controllers_api(fleet_dir, remove=None, key=None):
     return out.get("controllers") or []
 
 
+def admins_api(fleet_dir, emergency=None, key=None):
+    """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
+    the network password is set to emergencies only, or back to the daily login, first."""
+    api, _key = api_for(fleet_dir, key)
+    if emergency in ("on", "off"):
+        status, out = api.call("POST", "/api/controllers/password", {"emergency_only": emergency == "on"})
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    status, out = api.call("GET", "/api/controllers")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out.get("admins") or {"state": "none"}
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""
@@ -647,6 +661,18 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
         if on_saved:
             on_saved(done + 1, list(saved))
     return {"saved": saved, "done": len(bodies), "error": "", "wrong": {}, "host": ""}
+
+
+def secrets_keep_api(fleet_dir, key=None):
+    """`secrets keep` on the control node (POST /api/secrets/keep): the module passwords written in its fleet data into
+    its secret store. What moved there: ["MACHINE: module.key", …]."""
+    api, _key = api_for(fleet_dir, key, timeout=120)
+    status, out = api.call("POST", "/api/secrets/keep", {})
+    if status in (404, 405) and not (out or {}).get("error"):
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date")
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return [str(x) for x in (out or {}).get("moved") or []]
 
 
 def parse_invite(link):

@@ -1447,6 +1447,11 @@ def _forward(host, servers, ring=None):
     return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
 
 
+class NotForwarded(KiwiError):
+    """None of a machine's Tang servers is forwarded to it (unlock.via): this computer cannot bring one to its boot
+    system. Usual for a machine whose Tang servers are elsewhere, or whose own one is switched off on purpose."""
+
+
 def forwarded_ring(host, ring=None):
     """(ring, port inside the initramfs) of a ring reached through a forwarded port."""
     via = host.cfg["unlock"].get("via") or {}
@@ -1454,7 +1459,7 @@ def forwarded_ring(host, ring=None):
     if ring and ring not in choices:
         raise KiwiError("%s: unlock.via does not forward the Tang server %s to 127.0.0.1" % (host.name, ring))
     if not choices:
-        raise KiwiError("%s: this controller cannot unlock it (none of its Tang servers is forwarded, unlock.via): %s"
+        raise NotForwarded("%s: this controller cannot unlock it (none of its Tang servers is forwarded, unlock.via): %s"
                         % (host.name, locked_advice(host, host.fleet.path)))
     name = ring or choices[0]
     return name, urllib.parse.urlsplit(str(via[name])).port
@@ -1465,9 +1470,28 @@ def _initramfs_ssh_argv(host, address, options=(), command=()):
     counts. Before the first apply nothing can have vouched for the host key, and what goes
     over that session is a key that dies at that apply."""
     strict = "accept-new" if luks.at_first_boot(host) else "yes"
+    opts = list(options or ["-p", str(ssh_port(host))])
+    port = opts[opts.index("-p") + 1] if "-p" in opts[:-1] else str(ssh_port(host))
     return (["ssh", "-o", "UserKnownHostsFile=%s" % _known_hosts(host), "-o", "StrictHostKeyChecking=%s" % strict,
-             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + remote.ssh_opts(identities=False)
-            + list(options or ["-p", str(ssh_port(host))]) + ["root@%s" % address] + list(command))
+             "-o", "IdentitiesOnly=yes", "-i", _unlock_key(host.fleet)] + _alias(host, address, port) + remote.ssh_opts(identities=False)
+            + opts + ["root@%s" % address] + list(command))
+
+
+def _alias(host, address, port):
+    """An address of its own given (`unlock --address`: a machine behind another site's NAT, reached through a jump host):
+    its boot key is on record under its name, so ssh checks it there. Before, it was "not on record" (nashi, 17 Dec 2026)."""
+    own = remote.addresses(host)
+    if address in own:
+        return []
+    try:
+        known = {line.split(" ", 1)[0] for line in util.read_text(_known_hosts(host)).splitlines() if line.strip()}
+    except OSError:
+        return []
+    for name in own:
+        tag = name if str(port) == "22" else "[%s]:%s" % (name, port)
+        if any(tag in entry.split(",") for entry in known):
+            return ["-o", "HostKeyAlias=%s" % tag]
+    return []
 
 
 def waiting_at(host, runner=subprocess.run):
@@ -1587,6 +1611,14 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     addresses = [address] if address else remote.addresses(host)
     sshport = port or ssh_port(host)
     deadline, last = clock() + timeout, ""
+    # on the control node, for a machine at another site: its boot system has no VPN, so nothing at this site reaches it
+    # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026)
+    fleet = getattr(host, "fleet", None)
+    me = (fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") if fleet is not None and not address
+          and not os.environ.get("KIWI_SSH_JUMP") else None)
+    elsewhere = me is not None and me.name != host.name and _site(me) != _site(host)
+    if elsewhere:
+        deadline = min(deadline, clock() + 30)
     while clock() < deadline:
         for a in addresses:
             if not remote._answers(a, sshport):
@@ -1613,6 +1645,9 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
         sleep(3)
+    if elsewhere:
+        raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
+                              "its site, via a Tang server, or at its console." % (host.name, _site(host)))
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
 
 
@@ -1800,12 +1835,12 @@ def line(r):
     if way == "in RAM":
         return "Runs in memory: nothing to unlock"
     if not r["rings"]:
-        return "Unlocked by you: Unlock disk, or its LUKS password at boot"
+        return "Manual: Unlock disk or LUKS password"
     if not r.get("auto", True):
-        return "Unlocked by you (automated unlocking off): " + (
-            "Unlock disk, or its LUKS password at boot" if r.get("over_ssh", True) else "its LUKS password at its screen")
+        return "Manual: " + (
+            "Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
     if r.get("switch") and not r.get("switch_on", True):
-        return "Unlocked by you (automated unlocking off): Unlock disk, or its LUKS password at boot"
+        return "Manual: Unlock disk or LUKS password"
     who = []
     for x in r["rings"]:
         w = "this controller" if x["server"] == "operator" else (x["server"] or "nobody")
@@ -1817,7 +1852,7 @@ def line(r):
     if any(x["path"] != "the LAN" for x in r["rings"]):
         s += ", through a tunnel"
     if r.get("switch"):
-        s += " (automated unlocking on)"
+        s += " (auto)"
     return s
 
 
@@ -1837,12 +1872,11 @@ def summary(rows):
     said = []
     if first:
         said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            "; %s unlock%s by %s then" % (names(follow) + ("itself" if len(follow) == 1 else "themselves",)) if follow else "")))
+            "; then %s auto-unlock%s" % names(follow) if follow else "")))
     if stuck:
-        said.append("%s wait%s for you: no machine that could unlock %s is up" % (names(stuck) + ("it" if len(stuck) == 1 else "them",)))
+        said.append("%s wait%s: no unlocking machine up" % names(stuck))
     if you:
-        said.append("%s wait%s for you to unlock %s (Unlock disk, or the LUKS password at the console)"
-                    % (names(you) + ("it" if len(you) == 1 else "them",)))
+        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you))
     if empty:
         who = sorted({r.get("refill") or "" for r in empty})
         said.append("%s run%s in memory and start%s empty: %s" % (

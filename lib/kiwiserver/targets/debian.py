@@ -30,6 +30,11 @@ def preseed(host, version, poweroff=None):
     (netboot: never, nobody has a stick to take out)."""
     c = host.cfg
     d = c["debian"]
+    # the site's package cache, when it answers for this mirror at partitioning (the network is up then, the base
+    # system not fetched yet); else straight to the mirror (local-first.md, backlog 43)
+    cache = getattr(host, "install_cache", None)
+    probe = ("P=%s; if http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release; then debconf-set mirror/http/proxy $P/; fi; "
+             % (cache, d["mirror"], d["directory"], d["release"])) if cache and not d.get("proxy") else ""
     a = host.admin
     u = host.updates()
     net = host.static_network()
@@ -91,11 +96,13 @@ def preseed(host, version, poweroff=None):
         # disk: auto. The one disk that holds no mounted file system (the install media does) and is not
         # on USB (a backup disk left plugged in): with none or several the installer asks at the console
         # first of all the guard: this install media installed the machine already? Then nothing is erased
-        ("d-i partman/early_command string sh %s/guard.sh; D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
+        ("d-i partman/early_command string sh %s/guard.sh; " % CDROM_DIR + probe +
+         "D=$(for d in $(list-devices disk); do grep -q \"^$d\" /proc/mounts || "
          "readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); "
-         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\"" % CDROM_DIR
+         "[ \"$(echo $D | wc -w)\" = 1 ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\""
          if c.get("disk") == "auto" else
-         "d-i partman/early_command string sh %s/guard.sh\nd-i partman-auto/disk string %s" % (CDROM_DIR, c.get("disk") or "/dev/sda")),
+         "d-i partman/early_command string sh %s/guard.sh%s\nd-i partman-auto/disk string %s" % (
+             CDROM_DIR, ("; " + probe.rstrip("; ")) if probe else "", c.get("disk") or "/dev/sda")),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
         "d-i partman-lvm/device_remove_lvm boolean true",
@@ -186,6 +193,12 @@ def late_script(host):
         "cp $S/sshd-kiwi.conf $T/etc/ssh/sshd_config.d/50-kiwi.conf",
         "cp $S/sudoers-kiwi $T/etc/sudoers.d/kiwi-admin",
         "chmod 0440 $T/etc/sudoers.d/kiwi-admin",
+    ]
+    if getattr(host, "install_cache", None) and not host.cfg["debian"].get("proxy"):
+        # the installer's own way through the cache stays out of the system: its role asks the cache each time
+        # and goes direct while it is off (ks_apt_proxy); a fixed proxy here would stop apt then
+        L += ["if [ -f $T/etc/apt/apt.conf ]; then sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf; fi"]
+    L += [
         "if [ -s $S/motd ]; then cp $S/motd $T/etc/motd; fi",
         "if [ -s $S/authorized_keys ]; then",
         "    mkdir -p $T/home/$U/.ssh",

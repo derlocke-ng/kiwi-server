@@ -1,6 +1,63 @@
 # Changelog
 
-## Unreleased
+## 2.392.0 — CSV import, installs through the cache
+
+- **Import CSV** under Accounts ⋮, on the control page and in Kiwi Server, and as `kiwi-server accounts NETWORK import FILE`: columns name, display name, groups; each new person's reset link shown once; one wrong line imports nothing. A CSV from Active Directory: PowerShell recipe in the docs.
+- **Debian installs** at a site with the package cache take their packages through it while it answers, else straight from the mirror.
+- **Machine agent 30:** new role rules load into the running fapolicyd, without a restart.
+- Shorter texts in the CLI help and the docs, kept so by CI.
+
+## 2.391.0 — desktop roles
+
+- **Desktop roles** on a managed desktop: people (the login groups) have no terminal and run no programs or scripts of their own, **Tech** (a new switch on each account) gets a terminal, their scripts and KVM, admins everything. The machine agent (29) sets it with fapolicyd by group and polkit; the phoenix image brings fapolicyd. No sudo for anyone but admins, as before.
+- **First run for organisations:** the Accounts app on the first machine that keeps files, and your own admin account, made once that machine is set up (Controllers → Admins, Set password).
+- Account login for the control page connects the control page again (it connected Forgejo: "does not run git").
+
+## 2.390.0 — admins by name
+
+- **Admins:** each admin logs in to the control page with their own account and its second factor; Controllers lists them with their last login (Add admin, Remove), and the audit log names them. **Network password · Emergency only**: then it logs in only while the secret store is closed or the accounts are down. Kiwi Server shows the same (`kiwi-server control admins`).
+- **Shorter words everywhere:** headlines and buttons in three words at most, sublines and ⓘ texts as facts; tests keep it so, in the page, Kiwi Server and the page templates.
+- Unlock disk for a machine at another site says after 30 s that its boot system is unreachable from the control node, and what unlocks it; `unlock --address` takes a boot key on record under the machine's name.
+
+## 2.389.1 — the right LUKS password at once
+
+- **The page shows the right LUKS password right after New LUKS password**: a desktop's machine agent (28) works out which password its disk takes before its first report. With 2.389.0 a freshly updated agent said nothing of it in that report, and the page showed the new password while the disk still took the old one (found on a managed desktop on the test network).
+
+## 2.389.0 — a desktop's own LUKS password
+
+- **A desktop gets its own LUKS password**: a desktop added under the name of a removed one no longer gets that one's password (it came from the name alone). **New LUKS password…** is in a desktop's ⋮ too (`kiwi-server rotate NETWORK luks DESKTOP`): its machine agent (27) adds the new one with the one its disk has, checks it and takes the old one off; the Clevis binding stays. Until its next report its page shows the password that still opens it.
+- Opening a machine whose Tang servers this computer cannot reach (its NBDE switch off, or Tang servers at another site) says so in one plain line instead of a warning cut off in mid-word. The NBDE switch on a Debian control node is proven on kiwi2 (`tests/drills/nbde-switch.py`).
+
+## 2.388.0 — a person's data from Forgejo and XMPP
+
+- **Download their data takes Forgejo and XMPP too**: their repositories with their wikis, and those of the organisations they own alone (`repositories.tar`, streamed into the encrypted file); for each XMPP address, their contacts, vCard, rooms, when they were last seen and how many messages wait. Not in it, and the README says so: their Forgejo issues and comments in other people's repositories, and their chat history. Tried against a real Forgejo 17 and the module's ejabberd.
+- For the passwords app the README now says how its data comes out: it is encrypted end to end, so only the person can export it (in the app: Tools, Export vault).
+
+## 2.387.0 — a person's data from Nextcloud, Immich and Paperless
+
+- **Download their data takes the apps' data** (`kiwi-server accounts NETWORK export NAME`): besides their account, sign-up request and audit lines, now their Nextcloud (details, each calendar as an .ics, each address book as a .vcf, their files with older versions and trash), their Immich (each photo's and video's record with EXIF, albums, people, faces, tags, shared links, partners, the originals with their sidecars) and their Paperless (each document's record with tags, notes and text, the documents as they came and as archived). Large files go straight from the machine into the AES-256 zip, so their names are encrypted too and nothing large sits in memory; the room is checked first. Tried against a real Nextcloud, Immich and Paperless.
+- **Restart now and Try again say why** an order for a machine's agent could not be given, on the machine's page and in Kiwi (as `error` in the page's data).
+
+## 2.386.0 — an update no longer waits at a disk the control node opens
+
+- **An update no longer waits at a disk the control node opens.** *Update network* restarts a machine for its system update when the control node opens its disk by itself (its LUKS password over SSH, or a Tang server forwarded to it). The control node's watch, which opens it, waited for the update's lock, and the update waited for the machine: kiwi2's second master sat at its LUKS prompt for 11 minutes on 17 Dec. The watch no longer waits for a job: such a machine gets *Unlock disk* beside the update, once per restart.
+
+## 2.385.0 — Debian time servers with NTS, newer Forgejo and registry
+
+- **Debian time servers with NTS** (kiwi-stack 0.9.73): a Debian or Armbian master, or a machine that serves the time itself, gets chrony in place of systemd-timesyncd, so it asks PTB and Netnod with NTS as Fedora CoreOS and uCore do. Machines that ask the network's time servers keep what they have.
+- **The right update window in a machine's settings:** where a Tang server's machine is a Fedora CoreOS or uCore whose disk only its LUKS password opens, the settings form named the wrong maintenance window; it now looks at the password on record.
+- **First run on a starter that cannot find its own address:** the master question says up front that *No master yet* needs this machine's static IP address.
+- kiwi-modules 0.194.0: **Forgejo 17** for the git module (tried on 15's data), **registry 3.1.4** for the LAN cache (serves what 2.8.3 cached), **Python 3.15** for the link DNS.
+- A drill for a machine removed while it runs and a new one of its name (tests/drills/same-name.py).
+
+## 2.384.0 — a removed machine's key opens nothing of the next one, time that proves itself
+
+- **A removed machine or desktop holds nothing of the next one of its name.** The key with which a machine reports and fetches its settings and secrets came from its name alone: a machine removed, and still running, could read its successor's. Each removal now leaves a fresh mark for the name, from which the next one's key is made. A last report of the removed machine also no longer counts the new one as set up.
+- **The control node knows machines added after it started by name.** It brings its own hosts file up to date from the network's zone; the Accounts page reached a newly added accounts server only after a restart.
+- **The network's time from servers that prove who they are** (kiwi-stack 0.9.72): a master, and a machine that serves the time itself, ask PTB and Netnod first with NTS, where chrony runs. The public pool stays behind them.
+- kiwi-modules 0.193.0: **BTCPay Server 2.5.0**, **Tika 3.4.0**, and a gateway switched back from `mesh` takes out the mesh rules.
+
+## 2.383.0 — Install media that take no room, open ports, a new LUKS password
 
 - **A control node makes the install media of uCore and Fedora CoreOS in a second and keeps them in 200 KB.** It kept the whole image of 939 MB in
   its memory, so one with 2 GB had room for one machine at a time. Now only what is the machine's own lies there; the rest is read from

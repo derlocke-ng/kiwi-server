@@ -56,11 +56,11 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     # backups and restore
     data = [b for b in facts.get("backups") or [] if b.get("parts")]
     unbacked = [b["machine"] for b in data if not (b.get("backed") and b.get("servers"))]
-    add("backups", "Backups of all data", "open" if unbacked else "ok",
+    add("backups", "Full backups", "open" if unbacked else "ok",
         "No backup: %s" % _names(unbacked) if unbacked else "%d machines with data" % len(data),
         [("DSGVO", "Art. 32 (1c)"), ("NIS2", "§30 (3)"), ("BSI", "CON.3"), (CRC, "Nr. 11, 12")], go="/backups")
     together = [b["machine"] for b in data if b.get("backed") and b.get("together")]
-    add("offsite", "A copy at another place", "partly" if together else "ok",
+    add("offsite", "Offsite copy", "partly" if together else "ok",
         "Same site only: %s" % _names(together) if together else "Another site or offsite",
         [("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
         "A fire or a theft takes the backup with the machine when both are at one site.", "/backups")
@@ -89,7 +89,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         "SSH: mlkem768x25519. TLS: X25519MLKEM768. WireGuard: a preshared key on every peer.")
     # the network's edge
     master = any(getattr(h, "role", "") == "master" for h in hosts.values())
-    add("vpn", "From outside only encrypted", "ok" if master else "partly",
+    add("vpn", "Encrypted transport", "ok" if master else "partly",
         "WireGuard, and SSH with keys" if master else "No master: on site only",
         [("BSI", "NET.3.3"), (CRC, "Nr. 24, 26")],
         "Devices and machines reach the network over the VPN, its admins too.", "/devices")
@@ -97,20 +97,20 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     # owner, 16 Dec 2026: "aren't our iptables and our vpn setup a firewall? and don't we have access groups"). A machine's
     # own comes on top: uCore has firewalld, every other system the network's rules (baseline.py)
     rules = facts.get("groups") or []
-    add("firewall", "A firewall for the network", "ok" if master and rules else "partly",
-        "%d groups, each with what it may reach" % len(rules) if master and rules else
+    add("firewall", "Network firewall", "ok" if master and rules else "partly",
+        "%d VPN groups with rules" % len(rules) if master and rules else
         "No groups: every device reaches everything" if master else "No master: the site's router only",
         [("BSI", "NET.3.2"), ("NIS2", "§30 (9)"), (CRC, "Nr. 21, 22")],
         "Only the master is open to the Internet. It and the machines drop what Access rules do not allow.", "/access")
     bare = [n for n, h in hosts.items() if baseline.applies(h) and not baseline.firewall_on(h)]
-    add("hostfw", "A firewall on each machine too", "partly" if bare else "ok",
+    add("hostfw", "Host firewalls", "partly" if bare else "ok",
         "None of its own: %s" % _names(sorted(bare)) if bare else "Only the ports their apps need",
         [("BSI", "SYS.1.1")],
         "A second layer behind the network's. Without it, the ports of the machine's apps and SSH are what listens.", "/machines")
     # access
     groups = facts.get("groups") or []
     open_admin = facts.get("admin_from_mesh")
-    add("access", "Admin services for admins", "partly" if open_admin else "ok",
+    add("access", "Admin-only services", "partly" if open_admin else "ok",
         "Also for devices in no group" if open_admin else "Only groups with admin",
         [("NIS2", "§30 (9)"), ("DSGVO", "Art. 32"), ("BSI", "ORP.4"), (CRC, "Nr. 8")],
         "%d VPN groups with their own rules." % len(groups), "/access")
@@ -149,7 +149,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     tax = facts.get("tax") or []
     company = [a["machine"] for a in tax if a.get("part") == "cloud" and not _set(hosts, a["machine"], "cloud").get("company")]
     if tax:
-        add("company", "Files kept for GoBD", "partly" if company else "ok",
+        add("company", "GoBD retention", "partly" if company else "ok",
             "Nextcloud not in company mode" if company else "Versions and deletions kept",
             [("GoBD", "Rz. 110")], "cloud.company: audit log on, versions and trash kept ten years.")
     stores = facts.get("stores") or []
@@ -161,8 +161,8 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         "in Paperless.", "/backups")
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
-    add("updates", "Updates in a window", "partly" if manual else "ok",
-        "Off: %s" % _names(manual) if manual else "Every machine, by itself",
+    add("updates", "Update windows", "partly" if manual else "ok",
+        "Off: %s" % _names(manual) if manual else "All machines, automatic",
         [("NIS2", "§30 (5)"), ("BSI", "OPS.1.1.3"), ("CRA", ""), (CRC, "Nr. 15")], go="/settings")
     add("incident", "Incident report", "ok", "From the audit log, any period",
         [("NIS2", "§32"), ("DSGVO", "Art. 33")], "Compliance, ⋮, Incident report: a draft with the deadlines and the fields "

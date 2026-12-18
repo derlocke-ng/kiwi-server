@@ -483,9 +483,10 @@ def form(p, ctx):
     b = p.get("submit") or {"label": "Save", "style": "suggested"}
     method, action = ("get", a["get"]) if "get" in a else ("post", a["post"])
     # a text a file holds (another network's link file): Kiwi Server's Open…, read into the field here, in the browser
-    opens = "".join(' <label class="adw-btn pill">Open…<input type="file" accept=".yaml,.yml,.txt,text/plain" hidden '
+    opens = "".join(' <label class="adw-btn pill">Open…<input type="file" accept="%s" hidden '
                     'onchange="var f=this.files[0],t=this.form.elements[%s];if(f)f.text().then(function(x){t.value=x})"></label>'
-                    % esc(_js(f["name"])) for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
+                    % (esc(f.get("accept") or ".yaml,.yml,.txt,text/plain"), esc(_js(f["name"])))
+                    for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
     return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s">%s%s%s<div class="boxed-list">%s</div>'
             '<div><button class="adw-btn pill%s">%s</button>%s</div></form></section>' % (
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), ctx.tok if method == "post" else "",

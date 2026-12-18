@@ -361,7 +361,7 @@ def porcelain(name, found, target, updates, how):
 
 def say_found(name, found, target, updates, how):
     if not found:
-        util.say("%s: fwupd offers no firmware update now" % name)
+        util.say("%s: no firmware update" % name)
         return
-    util.say("%s: fwupd offers %s: %s" % (name, util.count(len(found), "firmware update"), listed(found)))
+    util.say("%s: %s: %s" % (name, util.count(len(found), "firmware update"), listed(found)))
     util.say(restart(target, updates, how)[0] if any(u["restart"] for u in found) else "None of them needs a reboot.")

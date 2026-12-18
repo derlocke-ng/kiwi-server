@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
-VERBS = {"status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
+VERBS = {"login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
@@ -106,12 +106,18 @@ def _own(e):
             "hosts": []}
 
 
+def person(who):
+    """Who did it, as the audit log shows it: an admin by their account's name, the page's password as such (backlog 184)."""
+    who = str(who or "")
+    return who[8:] if who.startswith("account:") else "network password" if who == "admin" else who
+
+
 def _logged(e):
     """A line of the control node's log: who did what there."""
     a = e.get("what") or ""
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
-    who = e.get("user") or ""
+    who = person(e.get("user"))
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
     what = VERBS.get(a, a)
@@ -156,7 +162,7 @@ def _job(j):
         a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
-    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": j.get("user") or "",
+    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": person(j.get("user")),
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
             "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}
 

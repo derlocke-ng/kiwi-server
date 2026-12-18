@@ -128,3 +128,27 @@ def keep(fleet, roles, ms, folder, renderer=None, at=None):
         util.warn("the network's names (its zone) were not made: %s" % e)
         return None
     return piecesmod.keep_names(folder, text, who, time.time() if at is None else at)
+
+
+HOSTS_MARK = "# the network's names that came after this container started (kiwi-server)"
+
+
+def for_hosts(zone, hosts, own=()):
+    """A hosts file with the zone's names in it. podman and Docker copy the host's file when a container starts, so the
+    control node did not know a machine added later (16 Dec 2026: the Accounts page could not reach its server until the
+    next restart). A name that has an address of the zone there keeps it (the LAN's, where the machine is on it), and so
+    does one at `own` addresses (the container's own web server). A missing one gets the VPN address, an outdated one too."""
+    rows = [ln.split("\t") for ln in zone.splitlines()]
+    want = {r[1]: r[2:3] + r[5:] for r in rows if len(r) > 5 and r[0] == "A" and r[5] != NONE}
+    lines = hosts.splitlines()
+    if HOSTS_MARK in lines:
+        lines = lines[:lines.index(HOSTS_MARK)]
+    kept, known = [], set()
+    for ln in lines:
+        parts = ln.split("#", 1)[0].split()
+        stale = [n for n in parts[1:] if n in want and parts[0] not in want[n] and parts[0] not in own]
+        known.update(n for n in parts[1:] if n not in stale)
+        left = [n for n in parts[1:] if n not in stale]
+        kept.append(ln if not stale else "\t".join([parts[0], " ".join(left)]) if left else None)
+    new = ["%s\t%s" % (addrs[1], n) for n, addrs in sorted(want.items()) if n not in known]
+    return "\n".join([ln for ln in kept if ln is not None] + ([HOSTS_MARK] + new if new else [])) + "\n"

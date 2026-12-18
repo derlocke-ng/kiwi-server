@@ -5,7 +5,7 @@ is off; on a plain disk whoever takes it reads them (the owner, 7 December 2026:
 enforced"). So before a role script, or install media that carry the role, go to a machine, its disk
 is looked at: on the machine where it can be asked, else as the network writes it. A plain disk is
 refused, unless a person accepted it for that machine: its setting `quiet` leaves out the warning
-`disk-plain` ("The disk is not encrypted"), which the page and the app offer where they show it.
+`disk-plain` ("Disk not encrypted"), which the page and the app offer where they show it.
 """
 from . import remote
 from .util import KiwiError

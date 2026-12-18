@@ -502,7 +502,7 @@ class TestThePage(StoreBase):
     def test_install_media_made_here_and_fetched_from_here(self):
         st, body, _h = self.get("/hosts/n/install-media")
         self.assertEqual(st, 200)
-        self.assertIn("Make its install media…", body)
+        self.assertIn("Make install media…", body)
         self.assertIn("/dev/sda is wiped when it starts from them", body)
         self.assertIn('name="action" value="build"', body)
         st, body, _h = self.get("/hosts/b/install-media")          # no disk: no installer

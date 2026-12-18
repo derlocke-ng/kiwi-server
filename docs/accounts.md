@@ -18,9 +18,31 @@ which unlocks their passwords and never leaves their device.
 |---|---|
 | **Invite code…** | Give the code to a person. They open the sign-up page and have their account at once |
 | **New account…** | You make the account and pass on a link. The person sets their password with it, within a day |
-| **They ask** | Anyone who reaches the sign-up page can ask for an account. The request waits under *Waiting for you* until you press **Accept** or **Deny** |
+| **They ask** | Any visitor of the sign-up page can request an account. The request waits under *Waiting for you* until you press **Accept** or **Deny** |
 
 The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only, unless you give the app a public name.
+
+### From a CSV file
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml import people.csv
+```
+
+- **Columns:** `name`, optional `display name` and `groups` (split by spaces, commas or semicolons, for example `computers tech`). A CSV that Excel saved with semicolons works.
+- **New people:** made, with a reset link each, printed once, valid for a day.
+- **Existing people:** keep their account and get the groups.
+- **Checks:** one wrong line and nothing is made. At most 150 people per file. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are refused.
+- **API:** `POST /api/accounts` with `{"op": "import", "csv": "…"}` on the control node.
+
+From Active Directory, a CSV for this import (Windows PowerShell with the AD module; not tried on Windows here):
+
+```powershell
+Get-ADUser -Filter 'Enabled -eq $true' -Properties DisplayName |
+  Select-Object @{n='name';e={$_.SamAccountName.ToLower().Replace('.','-')}}, @{n='display name';e={$_.DisplayName}}, @{n='groups';e={'computers'}} |
+  Export-Csv people.csv -NoTypeInformation -Encoding UTF8
+```
+
+There is no live sync from Active Directory: Kanidm's LDAP sync needs RFC 4533 content sync (OpenLDAP, 389 Directory Server), which AD does not offer.
 
 ## Help someone who cannot log in
 

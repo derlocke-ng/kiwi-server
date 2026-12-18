@@ -51,7 +51,7 @@ MACHINES = [
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
-     [{"level": "warn", "text": "Its last backup is 3 days old.", "key": "backup-old",
+     [{"level": "warn", "text": "backup 3 days old", "key": "backup-old",
        "hint": "Backups: Back up now at this machine, and check whether its backup server answers.",
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
@@ -60,14 +60,14 @@ MACHINES = [
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",
-     [{"level": "warn", "text": "the disk is not encrypted: whoever takes it can read everything on it", "key": "disk-plain",
+     [{"level": "warn", "text": "disk not encrypted: readable by whoever has it", "key": "disk-plain",
        "hint": "Rebuild it with encryption when it suits you, or mute this warning in its settings."}],
      facts(0.05, 4, (2, 0.7), [("/var", 29, 9)], 5, 8 * 3600)),
     # off on purpose (on_demand): `status` says asleep, with no problem. The app had no word for
     # that state and its look at every machine stopped on it (1 Dec 2026)
     ("guava", "node", ["vpn-client", "reverse-proxy", "ai"], ["ai"], "asleep", [], {}),
 ]
-ASLEEP = "off: it runs only when someone starts it (on_demand; Wake starts it)"       # as cli.py's status says it
+ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
 
 
@@ -277,7 +277,7 @@ def answers():
             w["facts"] = dict(w["facts"], fwupd=True, firmware_restart="window", firmware=[
                 {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
                  "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
-            w["notes"] = w["notes"] + ["fwupd offers 1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
+            w["notes"] = w["notes"] + ["1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
     # what their updates found (kiwi-stack's notes, facts.went_back_of), one of each kind: lychee's Portainer went back to
     # its earlier image; quince's Vaultwarden is not well on its new one and reports unhealthy (one row: backlog 109);
     # lime's Tang server starts its earlier image at its next start. Their problems as the real look says them
@@ -518,6 +518,12 @@ def accounts(*argv, user="admin"):
         return {"code": "kiwi-6350-7b83-4a21"}
     if what in ("create", "link"):
         return {"name": argv[1], "link": "https://id.papaya.example/ui/reset?token=made-up-token"}
+    if what == "import":                    # the CSV as the real one reads it; anna, bert and carla are there already
+        from kiwiserver import cli
+        with open(argv[1], encoding="utf-8-sig") as f:
+            people = cli.import_rows(f.read())
+        return {"people": [dict(p, exists=True) if p["name"] in ("anna", "bert", "carla") else
+                           dict(p, link="https://id.papaya.example/ui/reset?token=made-up-%s" % p["name"]) for p in people]}
     return {"state": "done"}
 
 

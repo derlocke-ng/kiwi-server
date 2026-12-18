@@ -1,6 +1,6 @@
 # Building blocks
 
-What a network is made of, what runs by itself, and who can reach what.
+Components, automation and access control.
 [Example setups](examples.md) shows how the parts come together.
 
 ## The parts
@@ -18,7 +18,7 @@ What a network is made of, what runs by itself, and who can reach what.
 | linked network | another Kiwi network that shares chosen services with yours | a WireGuard tunnel between the masters on UDP 51822, DNS forwarded between the Pi-holes | its shared services cannot be reached; a network that uses it as its exit has no Internet |
 | onion service | one service with a `.onion` address for people outside the VPN | Tor (the `onion` app) in the VPN client's network namespace | the onion address does not answer; a machine installed anew keeps the same address |
 
-## What runs by itself
+## Automation
 
 | What | How | When |
 |---|---|---|
@@ -33,7 +33,7 @@ What a network is made of, what runs by itself, and who can reach what.
 | A machine installed anew | it finds itself in its backups at its first set-up and restores every app | once, before it backs up again |
 | A gateway node's routing | checked and put back | twice a minute |
 
-## Who can reach what
+## Access control
 
 | Who | Reaches | Enforced by |
 |---|---|---|

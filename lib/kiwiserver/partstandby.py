@@ -198,9 +198,11 @@ systemctl enable -q %(unit)s.timer
 systemctl restart %(unit)s.timer
 systemctl start --no-block %(unit)s.service
 '''
-REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/null || true; rm -rf %s %s/pull.conf %s/key %s/known_hosts "
-               "/etc/systemd/system/%s.service /etc/systemd/system/%s.timer; systemctl daemon-reload"
-               % (PULL_PATH, UNIT, PULL_PATH, DIR, DIR, DIR, UNIT, UNIT))
+# (a fetch cut off by the end of the standby stayed listed as a failed service without a unit: kiwi2, 18 Dec 2026)
+REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl stop %s.service 2>/dev/null || true; "
+               "rm -rf %s %s/pull.conf %s/key %s/known_hosts /etc/systemd/system/%s.service /etc/systemd/system/%s.timer; "
+               "systemctl daemon-reload; systemctl reset-failed %s.service 2>/dev/null || true"
+               % (PULL_PATH, UNIT, UNIT, PULL_PATH, DIR, DIR, DIR, UNIT, UNIT, UNIT))
 
 
 def kept(host):

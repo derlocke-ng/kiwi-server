@@ -7,6 +7,9 @@
 #   offsite-check.sh disaster    the store lost: its repositories moved aside, brought back from the copy,
 #                                and compared with what was moved aside, file by file (sha256); the
 #                                moved-aside store is put back in place if anything differs
+#   offsite-check.sh halfway     the same loss, and the first try to bring it back is cut off after one repository: the next
+#                                one goes on with the rest, also after a night's copy in between
+#   offsite-check.sh emptied R   repository R's folder here is empty when the nightly copy runs: the place keeps R
 #   offsite-check.sh cleanup     the moved-aside store of a passed run removed
 #
 # Prints PASS/FAIL lines; exit 1 on a FAIL.
@@ -54,10 +57,54 @@ disaster)
         echo "the store from before waits in $aside: offsite-check.sh cleanup removes it"
     fi
     ;;
+halfway)    # a store installed anew whose first try gets only some of its repositories
+    [ -d "$aside" ] && { echo "an earlier run's store is still aside: $aside (cleanup first)" >&2; exit 2; }
+    d="$docker_dir/kn-backup-server"
+    n=$(find "$store" -mindepth 2 -maxdepth 2 -name config | wc -l)
+    [ "$n" -ge 2 ] || { echo "two repositories at least, here are $n" >&2; exit 2; }
+    systemctl stop kn-backup-server.service
+    mv "$store" "$aside" && install -d -o "$(stat -c %u "$aside")" -g "$(stat -c %g "$aside")" -m 0755 "$store"
+    rm -f "$d"/offsite-first "$d"/offsite-last "$d"/offsite-pending
+    "$off" first > /run/kiwi-drill-first.log 2>&1 & p=$!
+    for _ in $(seq 1 1200); do      # one is whole and the next one comes: its transfer is killed
+        kill -0 "$p" 2>/dev/null || break
+        if [ "$(find "$store" -mindepth 2 -maxdepth 2 -name config -not -path '*/.*' | wc -l)" -ge 1 ] && ls -d "$store"/.*.incoming >/dev/null 2>&1; then
+            c=$("$rt" ps --format '{{.ID}} {{.Image}}' | awk '/rclone/ {print $1; exit}')
+            [ -n "$c" ] && "$rt" kill "$c" >/dev/null 2>&1 && break
+        fi
+        sleep 0.5
+    done
+    if wait "$p"; then fail "a try cut off half way called itself done"; else pass "a try cut off half way is no success: $(tail -1 /run/kiwi-drill-first.log)"; fi
+    [ ! -e "$d/offsite-first" ] && [ -s "$d/offsite-pending" ] && pass "what is still to come is written down" || fail "nothing says what is still to come"
+    systemctl start kn-backup-offsite.service && pass "a night's copy in between" || fail "the night's copy in between failed"
+    if "$off" first > /run/kiwi-drill-first.log 2>&1; then pass "the next try brought the rest"; else fail "the next try: $(tail -2 /run/kiwi-drill-first.log)"; fi
+    [ -e "$d/offsite-first" ] && [ ! -e "$d/offsite-pending" ] && pass "and then it is done" || fail "it is not marked as done"
+    systemctl start kn-backup-server.service; rm -f /run/kiwi-drill-first.log
+    for r in "$aside"/*/; do        # (its own backup starts right after: more files are fine, missing or other ones are not)
+        r=$(basename "$r")
+        left=$(comm -23 <(sums "$aside/$r" | sort) <(sums "$store/$r" 2>/dev/null | sort) | wc -l)
+        [ "$left" = 0 ] && pass "$r: every file as before" || fail "$r: $left files missing or different"
+    done
+    [ $bad = 0 ] && echo "the store from before waits in $aside: offsite-check.sh cleanup removes it" || echo "the store from before is in $aside"
+    ;;
+emptied)    # REPOSITORY: its folder here is empty, and the nightly copy runs: the place keeps it
+    r=${2:?a repository of the store}; keep="$docker_dir/kn-backup-server/data.drill-emptied"; back="$docker_dir/kn-backup-server/data.drill-back"
+    [ -f "$store/$r/config" ] && [ ! -e "$keep" ] || { echo "no repository $r here, or an earlier run is in the way" >&2; exit 2; }
+    systemctl stop kn-backup-server.service
+    systemctl start kn-backup-offsite.service || fail "the copy before"
+    mkdir "$keep" && mv "$store/$r" "$keep/" && install -d -o "$(stat -c %u "$keep/$r")" -g "$(stat -c %g "$keep/$r")" -m 0700 "$store/$r"
+    systemctl start kn-backup-offsite.service && pass "the nightly copy ran with $r empty here" || fail "the nightly copy"
+    journalctl -u kn-backup-offsite -n 40 --no-pager -o cat | grep -q "$r: the folder here holds no repository" && pass "and said so" || fail "and did not say so"
+    rm -rf "$back"; "$off" restore "$r" "$back" >/dev/null 2>&1
+    left=$(comm -23 <(sums "$keep/$r" | sort) <(sums "$back" 2>/dev/null | sort) | wc -l)
+    [ "$left" = 0 ] && pass "the other place still holds every file of $r" || fail "the other place lost $left files of $r"
+    rmdir "$store/$r" && mv "$keep/$r" "$store/" && rmdir "$keep"; rm -rf "$back"
+    systemctl start kn-backup-server.service
+    ;;
 cleanup)
     [ -d "$aside" ] && rm -rf "$aside" && echo "removed $aside" || echo "nothing aside"
     ;;
 *)
-    sed -n '2,12p' "$0"; exit 2 ;;
+    sed -n '2,15p' "$0"; exit 2 ;;
 esac
 exit $bad

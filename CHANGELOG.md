@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.398.0 — Everything onto a second master
+
+- **A second master in use:** `kiwi-server masters FLEET NAME --places` (and the control node) gives every machine, desktop and device its place there, with the key it has.
+
 ## 2.397.0 — A second master in use; Firefox policy on managed desktops
 
 - **A standby master made a second master in use:** `kiwi-server masters FLEET NAME --in-use` (and the control node's API) gives it its own VPN subnet and VPN server; it lists what to do next.

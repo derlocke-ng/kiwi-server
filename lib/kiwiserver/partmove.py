@@ -14,17 +14,27 @@ What it does, in this order:
 4. The new machine is applied, and gets the part's data from the old machine's backups
    (`kiwi-stack restore --from`, kiwi-modules 0.104): the old machine's way into them goes
    over for that one run.
-5. The old machine is applied (the part is gone there; its data stays on its disk until someone
-   deletes it), then every machine the change reaches (the ones that answer for names).
+5. The old machine is applied (the part is gone there; its data stays on its disk for a while), then
+   every machine the change reaches (the ones that answer for names).
 6. The new machine starts a backup: from then on the part is in the new machine's own store.
+
+The data the part left behind goes later (the owner, 18 Dec 2026: "30 days is fine (make that a setable
+option nonetheless)"): the move, as a job of the control node, ends with a line that names it (MOVED);
+the control node keeps it as a record, says three days before that it goes, and then removes it on
+that machine with `kiwi-server old-data` (REMOVE), only what the record names and only once the part
+runs there no more. recovery.old_data_days in the defaults, 30 unless set; 0 keeps it. The backup
+server's store does not move with it (it keeps no backup of itself): it is left behind and goes the
+same way.
 """
 import copy
 import json
 import os
+import re
+import time
 
 import yaml
 
-from . import config, names as namesmod, util
+from . import config, names as namesmod, partstandby, util
 from .util import KiwiError
 
 PINS = "secrets/pins.json"
@@ -96,9 +106,10 @@ def changed_data(raw, part, src, dst, name_setting=None, name_value=None, open_t
     return data
 
 
-def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, standby=False, gone=False):
+def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, standby=False, gone=False, old_days=None):
     """{part, from, to, name, carry, pins, steps, stops, notes, data}: what a move would do.
-    `gone`: the machine it leaves is dead; the part comes from its newest backup.
+    `gone`: the machine it leaves is dead; the part comes from its newest backup. `old_days`: the
+    control node removes the data it leaves after that many days (0: kept); None: nobody does.
     `stops` non-empty: it cannot be done as things are. `data`: the fleet file's data after it.
     `render(fleet, host)`: renders a machine as an apply would and raises KiwiError on what an
     apply would refuse; with it the plan tries both machines as they would be after the move
@@ -201,7 +212,10 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
             out["data"] = data
     stops.extend(found)
     out["closes"] = closes
-    if not backup:
+    if part == STORE and not standby:
+        # (its own folder is the store: nothing backs it up, so nothing carries it)
+        notes.append("%s's store does not move: %s starts an empty one" % (part, dst_name))
+    elif not backup:
         notes.append("%s keeps no data of its own to carry: only its settings and secrets move" % part)
     elif standby and "backup" not in _listed(dst):
         # a switchover needs no backup app to carry the data (the replica does), but afterwards nothing backs the app
@@ -214,9 +228,11 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     if gone:
         notes.append("should %s be reachable again, it still runs its old copy of %s until it is applied: apply it, or "
                      "install it anew" % (src_name, part))
-    else:
+    elif old_days is None or standby or not (backup or part == STORE):
         notes.append("%s's data stays on %s's disk after the move, unused: delete it there when the app runs well on %s"
                      % (part, src_name, dst_name))
+    else:
+        notes.append(old_note(part, src_name, old_days))
     if nb and is_public(out["name"], src):
         notes.append("%s is a public name: it answers from %s once the master is applied too (the move does that) and "
                      "%s has its certificate from Let's Encrypt, a minute or two" % (out["name"], dst_name, dst_name))
@@ -347,3 +363,228 @@ def write_fleet(fleet, data):
     # through util: on a control node the fleet file is a link into RAM, and a file put in the link's place (or a
     # .new beside it) would rest on its disk in plain text (found 13 Dec 2026)
     util.write_text(fleet.path, head + text, 0o600)
+
+
+# ---- the old data a move leaves behind (the owner, 18 Dec 2026) -----------------------------------------------
+
+OLD_DAYS = 30               # recovery.old_data_days when the fleet file does not say
+LEAD = 3 * 86400            # the timeline says this long before that it goes
+JOB_ENV = "KIWI_CONTROL_JOB"    # set for the control node's jobs: it keeps the record of what a move left behind
+MOVED = '{"moved": '        # how the move's line about it begins (the control node reads it from the job's log)
+SAID = '{"old-data": '      # ...and the removal's line about what it did
+STORE = "backup-server"     # its folder is the store: nothing backs it up, so a move leaves it behind
+STACK_ENV = "/etc/kiwi-server/stack.env"
+HOMES = ("/home", "/var/home", "/root", "/var/roothome")
+_PATH = re.compile(r"^/[A-Za-z0-9._@+/-]*$")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+WHY = {"outside": "outside the stack folder", "link": "a symbolic link", "home": "a home folder",
+       "stack": "the stack's own folder", "busy": "a container uses it", "plain": "not a plain name"}
+
+
+def old_data_days(fleet):
+    """recovery.old_data_days: the days the old data of a moved part stays on the machine it left; 0 keeps it."""
+    v = (fleet.defaults.get("recovery") or {}).get("old_data_days")
+    return OLD_DAYS if v is None else int(v)
+
+
+def setting_words():
+    return "Moved app data in Defaults" if util.from_an_app() else "recovery.old_data_days"
+
+
+def _when(days, now=None):
+    t = time.localtime((time.time() if now is None else now) + days * 86400)
+    return "%d %s" % (t.tm_mday, time.strftime("%b %Y", t))
+
+
+def old_note(part, src_name, days, now=None):
+    """The move's note on what it leaves on `src_name`: when it goes, and what changes that."""
+    what = "%s's old %s" % (part, "store, with the snapshots from before the move," if part == STORE else "data")
+    if not days:
+        return "%s stays on %s's disk (%s: 0)" % (what, src_name, setting_words())
+    return "%s on %s goes in %s, on %s; %s changes that" % (what, src_name, util.count(days, "day"), _when(days, now),
+                                                            setting_words())
+
+
+def plain_name(name):
+    """A container's or a volume's name as the stack gives them: nothing a shell or a path reads otherwise."""
+    return isinstance(name, str) and bool(_NAME.match(name))
+
+
+def unsafe(path, docker_dir):
+    """Why `path` is no place to remove a moved part's data from, or "": it lies under the stack's folder (never
+    the folder itself, nor / or a home), written plainly, and of the stack's own kiwi/ folder only a database's
+    dumps. REMOVE asks the same again on the machine, with the links there resolved."""
+    base = os.path.normpath(str(docker_dir or "/"))
+    if base == "/" or base in HOMES or re.match(r"^(/var)?/home/[^/]+$", base) or not base.startswith("/"):
+        return "the stack folder %s is no place for it" % (docker_dir or "/")
+    if not isinstance(path, str) or not _PATH.match(path) or os.path.normpath(path) != path:
+        return WHY["plain"]
+    if not path.startswith(base + "/"):
+        return WHY["outside"]
+    own = base + "/kiwi"
+    if (path == own or path.startswith(own + "/")) and not re.match(re.escape(own) + r"/backup/dumps/[^/]+(/|$)", path):
+        return WHY["stack"]
+    return ""
+
+
+def store_of(host, bundle, docker_dir):
+    """The backup server's store on `host`: its data_dir, else its folder in the stack (the module's data_path)."""
+    s = (getattr(host, "module_settings", None) or {}).get(STORE) or {}
+    return str(s.get("data_dir") or "%s/%s-backup-server/data" % (str(docker_dir).rstrip("/"), bundle.prefix))
+
+
+def old_data(bundle, part, docker_dir, store=""):
+    """What a move of `part` leaves on the machine it leaves: what that machine's backup script names as the part's
+    data (what the move carries over, partstandby.folders), its database's dumps, and `store` (the backup server's
+    store, which no move carries). {"paths", "volumes", "outside": [[path, why]]}: unsafe() keeps a path out, said."""
+    found = [store] if store else []
+    f = partstandby.folders(bundle, part) or {}
+    found += list(f.get("frozen") or []) + list(f.get("bulk") or [])
+    entry = (getattr(bundle, "files", None) or {}).get("kiwi/backup.sh")
+    text = entry[0] if isinstance(entry, (tuple, list)) else entry or ""
+    text = text.decode(errors="replace") if isinstance(text, bytes) else text
+    m = re.search(r'^FROZEN\[%s\]="([^"]*)"$' % re.escape(part), text, re.M)
+    found += [x.split(":", 1)[0].rstrip("/") for x in (m.group(1).split() if m else []) if "/kiwi/backup/dumps/" in x]
+    paths, outside = [], []
+    for p in dict.fromkeys(found):
+        why = unsafe(p, docker_dir)
+        (outside.append([p, why]) if why else paths.append(p))
+    return {"paths": paths, "volumes": [v for v in f.get("volumes") or [] if plain_name(v)], "outside": outside}
+
+
+def last_line(text, start):
+    """The last line of `text` that begins with `start`, as the JSON it is; None without one."""
+    for line in reversed((text or "").splitlines()):
+        if line.startswith(start):
+            try:
+                got = json.loads(line)
+            except ValueError:
+                return None
+            return got if isinstance(got, dict) else None
+    return None
+
+
+def old_data_step(rec, days, now):
+    """What the control node's sweep does with a record of old data now: ("keep", None) with 0 days or before its
+    time; ("tell", goes) to say on the timeline when it goes (LEAD before, at once when the setting is shorter or
+    the node was away: it never goes sooner than it said); ("remove", goes) when it goes."""
+    if not days:
+        return "keep", None
+    due = float(rec.get("at") or 0) + days * 86400
+    lead = min(LEAD, days * 86400)
+    told = rec.get("told")
+    if told is not None and due - lead > float(told) + 3600:     # the setting was raised since: said again then
+        told = None
+    if told is None:
+        return ("keep", None) if now < due - lead else ("tell", max(due, now + lead))
+    goes = max(due, float(told) + lead)
+    return ("remove" if now >= goes else "keep"), goes
+
+
+def removal_input(paths, volumes, containers):
+    """What REMOVE reads on standard input: one thing a line."""
+    return "".join("%s %s\n" % (kind, x) for kind, xs in (("path", paths), ("volume", volumes), ("container", containers))
+                   for x in xs).encode()
+
+
+def read_removal(text, out):
+    """REMOVE's lines into `out` (removed, absent, kept [[what, why]], runs, stop)."""
+    done = False
+    for line in (text or "").splitlines():
+        w = line.split()
+        if not w:
+            continue
+        if w[0] == "kiwi-done":
+            done = True
+        elif w[0] == "kiwi-stop":
+            out["stop"] = " ".join(w[1:])[:200] or "it stopped"
+        elif w[0] == "kiwi-runs" and len(w) > 1:
+            out["runs"].append(w[1])
+        elif w[0] in ("kiwi-removed", "kiwi-absent") and len(w) > 2:
+            out["removed" if w[0] == "kiwi-removed" else "absent"].append(w[2])
+        elif w[0] in ("kiwi-kept", "kiwi-failed") and len(w) > 2:
+            out["kept"].append([w[2], "it could not be removed" if w[0] == "kiwi-failed" else WHY.get(w[3] if len(w) > 3 else "", "kept")])
+    if not done and not out["stop"] and not out["runs"]:
+        out["stop"] = "it stopped before its end"
+    return out
+
+
+def removal_script(env=STACK_ENV):
+    return REMOVE.replace("@ENV@", "'%s'" % env.replace("'", ""))
+
+
+# Runs as root through `sh -c` (remote.run): POSIX sh, no bash.
+REMOVE = r'''# kiwi-server: the old data of an app that moved away, off this machine (partmove.py). Only what the control
+# node's record names (standard input: "path P", "volume V", "container C", one a line), only while none of the app's
+# containers is here any more, and only what lies under the stack's folder and no container uses: never /, a home,
+# or the stack's own kiwi/ folder (a database's dumps in it are the app's). One line a thing.
+set -f
+paths='' vols='' cons=''
+while IFS= read -r line; do
+    case $line in
+        "path "*) paths="$paths ${line#path }" ;;
+        "volume "*) vols="$vols ${line#volume }" ;;
+        "container "*) cons="$cons ${line#container }" ;;
+    esac
+done
+env=@ENV@
+[ -r "$env" ] || { echo "kiwi-stop this machine has no stack"; exit 0; }
+. "$env"
+rt=${STACK_RUNTIME:-podman}
+case $rt in podman|docker) ;; *) echo "kiwi-stop its container runtime is unknown"; exit 0 ;; esac
+command -v "$rt" >/dev/null 2>&1 || { echo "kiwi-stop $rt is not on this machine"; exit 0; }
+base=$(realpath -e -- "${STACK_DIR:-/nonexistent}" 2>/dev/null) || { echo "kiwi-stop its stack folder is not there"; exit 0; }
+case $base in
+    /|/home|/var/home|/root|/var/roothome|/usr|/usr/*|/etc|/etc/*|/boot|/boot/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*)
+        echo "kiwi-stop its stack folder $base is no place for it"; exit 0 ;;
+esac
+homes=$(getent passwd 2>/dev/null | cut -d: -f6 | while IFS= read -r h; do [ -n "$h" ] && realpath -m -- "$h"; done)
+[ -n "$homes" ] || { echo "kiwi-stop its users' home folders could not be read"; exit 0; }
+if printf '%s\n' "$homes" | grep -Fxq -- "$base"; then echo "kiwi-stop its stack folder $base is a home folder"; exit 0; fi
+ran=''
+for c in $cons; do
+    case $c in *[!A-Za-z0-9_.-]*|-*) continue ;; esac
+    if "$rt" container inspect "$c" >/dev/null 2>&1 || systemctl cat "$c.service" >/dev/null 2>&1; then
+        echo "kiwi-runs $c"; ran=1
+    fi
+done
+[ -z "$ran" ] || exit 0
+ids=$("$rt" ps -aq 2>/dev/null) || { echo "kiwi-stop $rt does not answer"; exit 0; }
+used=''
+if [ -n "$ids" ]; then
+    used=$("$rt" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null) || {
+        echo "kiwi-stop $rt does not answer"; exit 0; }
+fi
+busy() {    # a container uses $1, something in it, or a folder around it (but /, the stack folder, its kiwi/)
+    printf '%s\n' "$used" | while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        s=$(realpath -m -- "$s")
+        case $s/ in "$1"/*) echo y; break ;; esac
+        if [ "$s" = / ] || [ "$s" = "$base" ] || [ "$s" = "$base/kiwi" ]; then continue; fi
+        case $1/ in "$s"/*) echo y; break ;; esac
+    done
+}
+for p in $paths; do
+    case $p in /*) ;; *) echo "kiwi-kept path $p plain"; continue ;; esac
+    case $p in *[!A-Za-z0-9._@+/-]*|*/../*|*/..|*/./*|*/.|*//*) echo "kiwi-kept path $p plain"; continue ;; esac
+    if [ -L "$p" ]; then echo "kiwi-kept path $p link"; continue; fi
+    r=$(realpath -m -- "$p")
+    case $r in "$base"/?*) ;; *) echo "kiwi-kept path $p outside"; continue ;; esac
+    case $r in "$base"/kiwi|"$base"/kiwi/*)
+        case $r in "$base"/kiwi/backup/dumps/?*) ;; *) echo "kiwi-kept path $p stack"; continue ;; esac ;;
+    esac
+    if [ -n "$(printf '%s\n' "$homes" | while IFS= read -r h; do case $h/ in "$r"/*) echo y ;; esac; done)" ]; then
+        echo "kiwi-kept path $p home"; continue
+    fi
+    if [ -n "$(busy "$r")" ]; then echo "kiwi-kept path $p busy"; continue; fi
+    if [ ! -e "$r" ]; then echo "kiwi-absent path $p"; continue; fi
+    if rm -rf --one-file-system -- "$r"; then echo "kiwi-removed path $p"; else echo "kiwi-failed path $p"; fi
+done
+for v in $vols; do
+    case $v in *[!A-Za-z0-9_.-]*|-*) echo "kiwi-kept volume $v plain"; continue ;; esac
+    if ! "$rt" volume inspect "$v" >/dev/null 2>&1; then echo "kiwi-absent volume $v"; continue; fi
+    if [ -n "$("$rt" ps -aq --filter "volume=$v" 2>/dev/null)" ]; then echo "kiwi-kept volume $v busy"; continue; fi
+    if "$rt" volume rm "$v" >/dev/null 2>&1; then echo "kiwi-removed volume $v"; else echo "kiwi-failed volume $v"; fi
+done
+echo kiwi-done
+'''

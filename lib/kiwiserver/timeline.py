@@ -23,6 +23,7 @@ VERBS = {"login": "Login", "login failed": "Login failed", "opened the secret st
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
+         "old-data": "Removed old data",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "window": "Opened an unlock window:", "ring-off": "Turned automated unlocking off:",
          "nbde-tang": "Set up automated unlocking",
@@ -34,7 +35,7 @@ VERBS = {"login": "Login", "login failed": "Login failed", "opened the secret st
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
-          "switch": "Switchover failed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
+          "switch": "Switchover failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
           "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "unlock": "Unlock failed", "reboot": "Reboot failed",
           "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
@@ -53,12 +54,14 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ring-off": "Turning automated unlocking off:", "ring-on": "Turning automated unlocking on:",
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
+        "old-data": "Removing old data",
         "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old snapshots on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
         "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "remove": "change",
+           "old-data": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",

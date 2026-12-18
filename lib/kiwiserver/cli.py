@@ -9062,8 +9062,12 @@ def move_part(args, part, src_name, dst_name):
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     gone = bool(getattr(args, "gone", False))
+    # the control node keeps a record of the data the move leaves behind and removes it after old_days: as its job,
+    # or when this copy belongs to one (the move goes there)
+    on_control = os.environ.get(partmove.JOB_ENV) == "1"
+    old_days = partmove.old_data_days(fleet) if on_control or to_control_node(fleet.dir) else None
     p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=fleet_state(fleet).get("applied") or {},
-                      render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), gone=gone)
+                      render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), gone=gone, old_days=old_days)
     reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
     if gone and not p["stops"] and reports:
         # one SSH try that fails is no proof (a cut between here and there): its agent's last report says more
@@ -9105,6 +9109,14 @@ def move_part(args, part, src_name, dst_name):
     # resolved alone, a machine with a public name was refused for want of its master)
     _script, bundle = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).script(src)
     services = sorted(c for c, mod in (getattr(bundle, "service_modules", {}) or {}).items() if mod == part)
+    old = None              # what the move leaves on src, for the control node's record
+    if on_control and not gone and (p["carry"] or part == partmove.STORE):
+        try:
+            docker_dir = rolesmod.stack_spec(src, roles[src.role]).docker_dir
+            old = partmove.old_data(bundle, part, docker_dir,
+                                    partmove.store_of(src, bundle, docker_dir) if part == partmove.STORE else "")
+        except (KiwiError, KeyError, AttributeError) as e:
+            util.warn("%s: where %s's data lies there was not found: it stays there (%s)" % (src_name, part, e))
     s_tgt, d_tgt = remote.reach(src, None), remote.reach(dst, None)
     if gone:
         services = []           # nothing to stop or start there again: it is gone
@@ -9172,6 +9184,11 @@ def move_part(args, part, src_name, dst_name):
                           "%s. %s the network is as before%s" % (util.in_words(why), runs, "" if not back else
                                                                  ". %s still has the app's leftovers: its Apply takes them off"
                                                                  % dst_name))
+    # it runs on dst now: what it left on src, for the control node's record (it reads this line from the job's log)
+    recorded = old is not None and bool(old["paths"] or old["volumes"] or old["outside"])
+    if recorded:
+        print(json.dumps({"moved": part, "from": src_name, "to": dst_name, "paths": old["paths"], "volumes": old["volumes"],
+                          "containers": services, "outside": old["outside"]}), flush=True)
     # 5. the old machine, and everyone the change reaches (a machine that is gone: not it)
     if gone:
         fleet2, roles2, ms2 = load(args)
@@ -9196,6 +9213,10 @@ def move_part(args, part, src_name, dst_name):
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
                      part, dst_name, ", as %s" % p["name"] if p["name"] else "", src_name, src_name,
                      typed_path(fleet.path), src_name))
+        return
+    if recorded:
+        util.say("%s runs on %s now%s. %s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else "",
+                                              partmove.old_note(part, src_name, old_days)))
         return
     util.say("%s runs on %s now%s. Its data is still on %s's disk, unused: delete it there when all is well"
              % (part, dst_name, ", as %s" % p["name"] if p["name"] else "", src_name))
@@ -9453,6 +9474,65 @@ def cmd_move(args):
         movemod.say(p)
     if p["problems"]:
         raise SystemExit(1)
+
+
+def cmd_old_data(args):
+    """The old data of an app that moved away, off the machine it left (partmove.py): the control node's job, when its
+    record says the time has come. Only what the record names (JSON on standard input: paths, volumes, containers),
+    only while the fleet file has the app elsewhere and none of its containers is there any more, and only what lies
+    under the machine's stack folder; the machine asks that again itself (partmove.REMOVE). Its last line says what
+    it did, as JSON, for the control node."""
+    from . import partmove
+    part, name = args.part, args.host
+    try:
+        rec = json.loads(sys.stdin.read() or "null")
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict):
+        raise KiwiError("which data? The control node gives its record of it on standard input")
+    fleet, roles, ms = load(args)
+    out = {"old-data": part, "machine": name, "removed": [], "absent": [], "kept": [], "runs": [], "back": False,
+           "down": "", "stop": ""}
+
+    def end(failed):
+        print(json.dumps(out), flush=True)
+        if failed:
+            raise SystemExit(1)
+    host = fleet.hosts.get(name)
+    if host is None:
+        out["stop"] = "%s is no longer in the network" % name
+        util.warn("%s's old data: %s" % (part, out["stop"]))
+        return end(True)
+    if part in partmove._listed(host) or any(p == part and m == name for _a, p, m in partstandby.links(fleet)):
+        out["back"] = True              # it runs there again, or its warm standby is there: that is its data now
+        util.say("%s: %s runs there again or is kept ready there: its data there stays" % (name, part))
+        return end(False)
+    role = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).prepare(host)
+    docker_dir = rolesmod.stack_spec(host, role).docker_dir
+    paths = []
+    for path in rec.get("paths") or []:
+        why = partmove.unsafe(path, docker_dir)
+        (out["kept"].append([str(path), why]) if why else paths.append(path))
+    volumes = [v for v in rec.get("volumes") or [] if partmove.plain_name(v)]
+    containers = [c for c in rec.get("containers") or [] if partmove.plain_name(c)]
+    try:
+        said = remote.run(remote.reach(host, None), partmove.removal_script(),
+                          partmove.removal_input(paths, volumes, containers)).decode(errors="replace")
+    except KiwiError as e:
+        out["down"] = (str(e).strip().splitlines() or ["it does not answer"])[-1][:200]
+        util.warn("%s does not answer: %s's old data there stays until the next try (%s)" % (name, part, out["down"]))
+        return end(True)
+    partmove.read_removal(said, out)
+    if out["runs"]:
+        util.warn("%s: %s still has its containers there (%s): nothing removed; its next apply takes them off"
+                  % (name, part, ", ".join(out["runs"])))
+    elif out["stop"]:
+        util.warn("%s: nothing removed: %s" % (name, out["stop"]))
+    for what in out["removed"]:
+        util.say("%s: %s's old data removed: %s" % (name, part, what))
+    for what, why in out["kept"]:
+        util.say("%s: %s stays (%s)" % (name, what, why))
+    return end(bool(out["runs"] or out["stop"]))
 
 
 def cmd_wake(args):
@@ -10950,6 +11030,9 @@ def build_parser():
         s.add_argument("--vpn-subnet", "--mesh", dest="mesh", metavar="SUBNET",
                        help="renumber: the new VPN subnet, like 10.42.0.0/16 (a preview only); --mesh is its old name")
         s.add_argument("--domain", help="renumber: the new domain, like internal (a preview only)")
+    # the control node's job: a moved app's old data off the machine it left, its record on stdin (partmove.py)
+    s = sub("old-data", cmd_old_data); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s.add_argument("part", metavar="app")
     s = sub("wake", cmd_wake); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--mac", help="its network interface's MAC address, where no apply learned it (aa:bb:cc:dd:ee:ff)")
     s.add_argument("--address", help="its static IP address on the LAN, where the fleet file has none")
@@ -11116,7 +11199,7 @@ def save_store(args):
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
-INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version"}
+INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version", "old-data"}
 # the names commands had before the word list of 8 Dec 2026: they keep working, the help names the new ones
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}
 

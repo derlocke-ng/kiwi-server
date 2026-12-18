@@ -113,6 +113,8 @@ BASE_GROUPS = [
              help="How long a node must be gone before that happens"),
         dict(path=("recovery", "unlock"), type="bool", label="Remote unlock", scope="defaults", default=True,
              help="On: the control node unlocks it after a restart (Tang forward or LUKS password). Off: Unlock disk."),
+        dict(path=("recovery", "old_data_days"), type="int", label="Moved app data (d)", scope="defaults", default=30,
+             help="Days a moved app's old data stays on the machine it left before the control node removes it; 0 keeps it."),
     ]),
     ("NBDE", [
         dict(path=("unlock", "rings"), type="list", label="Clevis binding", default=[],

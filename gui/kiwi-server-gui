@@ -3376,7 +3376,7 @@ class ActivityDialog(Area):
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
              "old-data": "Removed the old data of a moved app from",
-             "rotate-ring": "Rotated the keys of a Tang server"}
+             "rotate-ring": "Rotated the keys of a Tang server", "ai-load": "Loaded a model on"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
 
     def __init__(self, win, host=None):
@@ -11259,6 +11259,8 @@ class Window(Adw.ApplicationWindow):
             # its VPN group: a page of its own in Devices; its Move (there, and on a desktop's Settings)
             "device-group": lambda: self.area_do("devices", lambda a: a.group_page(host)),
             "vpn-group": lambda typed: self.vpn_group(host, typed),
+            # its local AI's Model row: the model chosen, loaded now and kept as ai.model (backlog 41, 18 Dec 2026)
+            "ai-load": lambda typed: self.ai_load(host, typed),
             "desk-order": lambda: self.desk_order([host], rest.split(":")[0]),
             "desk-code": (lambda: self.desk_join()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.join_command(host))),
@@ -11307,6 +11309,17 @@ class Window(Adw.ApplicationWindow):
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
         return table.get(verb)
+
+    def ai_load(self, host, typed):
+        """Its Model row's Load: the model chosen loaded now and kept as ai.model, which its machine loads after every
+        start; the control node does it where there is one, as the control page's Load (backlog 41, 18 Dec 2026)."""
+        model = str((typed or {}).get("at") or "")
+        if model:
+            path = self.doc.path
+            if not self.doc.dirty:          # the fleet file has the new ai.model (here, or from the control node)
+                self._after_spawn = lambda: self.open_path(path, sync=False)
+            self.spawn(["ai", "load", path, host, model, "--save"],
+                       "%s: loading %s…" % (host, model.split("/")[-1].replace(":", " ")))
 
     def nbde(self, state, host):
         """Automated unlocking of one machine whose Tang servers unlock others too, through the control node."""
@@ -13491,10 +13504,13 @@ class Window(Adw.ApplicationWindow):
         """An apply this computer would run itself, as a job on the control node instead, when this copy
         belongs to one and the preference says so: one admin, the node; its log comes here the same.
         None: run it here (a first apply over SSH, no control node, or the preference off)."""
-        if not args or args[0] not in ("apply", "move", "switch") or "--ssh" in args or not gui_conf().get("apply_on_node", True):
+        if not args or args[0] not in ("apply", "move", "switch", "ai") or "--ssh" in args or not gui_conf().get("apply_on_node", True):
             return None
         if not os.path.isfile(os.path.join(os.path.dirname(self.doc.path or ""), "control", "remote")):
             return None
+        if args[0] == "ai":         # ["ai", "load", fleet, host, model, "--save"]: the node loads it and keeps it (its Load)
+            return (["control", "run", self.doc.path, "ai-load", args[3], "--at", args[4]]
+                    if len(args) == 6 and args[1] == "load" and args[5] == "--save" else None)
         if args[0] == "move":       # ["move", fleet, part, from, to, "--yes"(, "--gone")]: the node moves it, and keeps what it changes
             if len(args) == 7 and args[6] == "--gone":      # (from a machine that is lost: from its newest backup)
                 return ["control", "run", self.doc.path, "move-gone", args[3], args[4], "--part", args[2]]

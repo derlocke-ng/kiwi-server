@@ -31,7 +31,8 @@ hf-repo = {{ m }}
 ; llama.cpp lists it as {{ listed }}; asked for by this name too
 alias = {{ m }}
 {% endif %}
-{% if loop.first %}
+{# ai.model, else the first: loaded at the start (a file the same as before when ai.model is not set) #}
+{% if m == (model or models[0]) %}
 load-on-startup = true
 {% endif %}
 {% endfor %}

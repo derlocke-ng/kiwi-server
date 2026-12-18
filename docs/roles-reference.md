@@ -484,6 +484,29 @@ needs more memory of the graphics card. Without a name, `ai load` loads the mode
 last, with the same context. A model that is loaded already stays loaded, because a load takes
 about a minute and Studio forgets the chats it had in memory.
 
+**Keep a model loaded after every start.** The setting `model` names the model that the
+machine loads after each start of Studio, without a command, written as Studio lists it
+(`user/model:QUANT`). `studio_context` (131072) is the context it gets.
+
+```yaml
+    ai: { gpu: amd, listen: [lan, vpn], model: "peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP:UD-Q4_K_S", studio_context: 262144 }
+```
+
+- The machine needs Studio's API key for this. After `ai key` the key is in the secret store,
+  and the machine gets it with its next apply. You can also enter it in the machine's
+  settings as *Studio's API key*.
+- With the key, the unit `kn-ai-model.service` asks Studio every 30 seconds which models it
+  has. The machine reports this list, so the control page can show it. After each start of
+  Studio's container it loads `model`, once. If you load another model on Studio's own page
+  afterwards, that model stays loaded until the next start.
+- On the machine's page, the *Services* tab has a *Local AI* group: choose a *Model* and press
+  *Load*. The control node loads it at once and saves it as `model`. Kiwi Server has the same
+  group. On the command line, `ai load … --save` does the same.
+- If the load after a start fails, for example because the model does not fit on the graphics
+  card, the *Local AI* group says why.
+
+This was tested against a stand-in for Studio, not yet on a real machine.
+
 **Set up OpenCode.** `ai connect --apply` loads the model in the same way and then sets up
 every OpenCode on the controller you run it on: the Flatpak and the `opencode` command. It adds
 the AI to OpenCode's `opencode.json` and keeps everything else in that file; the file as it
@@ -536,8 +559,9 @@ lychee:
   container); `amd` means the same with this engine. `none` uses the processor alone. `nvidia`
   takes the CUDA image.
 - `models`: the models by their names on Hugging Face, `user/model:quant`, as GGUF files. The
-  first one is loaded when the container starts. Another is loaded by the request that names
-  it, and one model is in memory at a time. A model is downloaded at its first use.
+  first one is loaded when the container starts, or the one that `model` names (it has to be
+  one of `models`). Another is loaded by the request that names it, and one model is in memory
+  at a time. A model is downloaded at its first use. *Load* on the machine's page sets `model`.
 - `idle_minutes` (10): a model that nobody asked for this long leaves the memory. The next
   request loads it again, which takes a few seconds. `0` keeps it loaded.
 - `card_free_mb` (1024): how much of the graphics card llama.cpp leaves to other programs.

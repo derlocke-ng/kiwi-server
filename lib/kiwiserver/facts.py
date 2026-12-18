@@ -191,6 +191,10 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         [ -f "$c" ] || continue
         kv certificate "$(basename "$(dirname "$c")") $(date -d "$(openssl x509 -enddate -noout -in "$c" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)"
     done
+    # the local AI with Unsloth Studio: the models it has, and what its machine's load after a start did, as
+    # kn-ai-model.service last asked it (the ai app; backlog 41, 18 Dec 2026). Names only, no key
+    if [ -s /run/kiwi-server/ai/models.json ]; then kv ai_models "$(head -c 30000 /run/kiwi-server/ai/models.json | tr -d '\n')"; fi
+    if [ -s /run/kiwi-server/ai/said ]; then kv ai_said "$(head -n 1 /run/kiwi-server/ai/said | cut -c1-240 | tr -cd '[:print:]')"; fi
     # the hidden services, as the onion part's self-check last asked them through Tor
     if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-onion/var/kiwi-check" ]; then
         while read -r line; do kv onion_check "$line"; done < "${STACK_DIR}/${STACK_PREFIX:-km}-onion/var/kiwi-check"
@@ -451,6 +455,34 @@ def went_back_of(value):
     return out
 
 
+AI_MOST = 60       # models of a local AI shown at most (each quant of one counts once)
+_AI_QUANT = re.compile(r"[A-Za-z0-9._-]{1,60}")
+
+
+def ai_of(models, said, now=0):
+    """The local AI as its machine says it (kn-ai-model.service, the ai app with Unsloth Studio): {models: Studio's
+    /v1/models as ai.listing gives it (id, quants, quant, loaded, context), said: what its load after a start did
+    ({age, ok, text}) or None}. What Studio wrote is checked: a name that is no model's name is left out (backlog 41,
+    18 Dec 2026)."""
+    from . import ai
+    entries = []
+    try:
+        data = (json.loads(models) or {}).get("data") if models else None
+    except (ValueError, AttributeError):
+        data = None
+    for e in ai.listing(data if isinstance(data, list) else [])[:AI_MOST]:
+        if not ai.MODEL.match(e["id"].split(":")[0]):
+            continue
+        quants = [q for q in e["quants"] if _AI_QUANT.fullmatch(q)]
+        entries.append({"id": e["id"], "quants": quants, "quant": e["quant"] if e["quant"] in quants else (quants[0] if quants else ""),
+                        "loaded": bool(e["loaded"]), "context": e["context"] if isinstance(e["context"], int) else None})
+    out = {"models": entries, "listed": data is not None, "said": None}
+    p = (said or "").split(" ", 2)
+    if len(p) == 3 and p[0].isdigit() and p[1] in ("loaded", "failed", "refused"):
+        out["said"] = {"age": max(0, now - int(p[0])) if now else None, "ok": p[1] == "loaded", "what": p[1], "text": p[2].strip()[:200]}
+    return out
+
+
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
@@ -666,6 +698,8 @@ def parse(data, local_now=None):
         out["tang_keys"] = tang_keys
     if silenced:
         out["silenced"] = silenced
+    if raw.get("ai_models") or raw.get("ai_said"):     # its local AI's models and its load after a start (backlog 41)
+        out["ai"] = ai_of(raw.get("ai_models"), raw.get("ai_said"), remote_now)
     return out
 
 

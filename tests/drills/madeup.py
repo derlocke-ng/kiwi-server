@@ -318,6 +318,17 @@ def answers():
                "reach": ["cloud.papaya", "git.medlar"]}]
     sources = [{"name": "kiwi-modules-personal", "url": "https://github.com/someone/kiwi-modules-personal",
                 "commit": "d8464b8b8ffbe0ba9848fe1e2009c0e6f252204f", "tag": "v0.1.0", "modules": ["smartfritz"]}]
+    # guava's local AI, Unsloth Studio (the Model row on its Services tab; backlog 41): the model it loads after a start.
+    # KIWI_PREVIEW_AI=1: guava is on, and Studio lists its models (a model with two quants, one of them loaded)
+    for h, w in zip(hosts, said):
+        if h["name"] == "guava":
+            h["ai"] = {"engine": "studio", "model": AI_MODELS[0][0] + ":" + AI_MODELS[0][1][0], "context": 262144, "key": True, "models": []}
+            if os.environ.get("KIWI_PREVIEW_AI"):
+                f = facts(0.6, 24, (64, 31.5), [("/var", 480, 212)], 3, up=2 * 3600)
+                f = dict(f, encryption="bound", services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 2 hours",
+                                                           "image": "", "health": "", "stack": True} for m in h["modules"]],
+                         ai=ai_listing())
+                w.update(ok=True, state="ok", notes=[], facts=f)
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
     masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "sorbet.example"}]
@@ -343,6 +354,23 @@ def answers():
              "changed": [], "newer_release": ["kumquat", "lime"],
              "linked": linked, "masters": masters},
             {"hosts": said})
+
+
+# what guava's Studio has (made up, after the owner's lemonaide): (model, its quants), the first quant of the first loaded
+AI_MODELS = (("peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP", ["UD-Q4_K_S", "UD-Q2_K_XL"]), ("unsloth/Qwen3-8B-GGUF", ["UD-Q4_K_XL"]),
+             ("ggml-org/gemma-3-4b-it-GGUF", ["Q4_K_M"]))
+
+
+def ai_listing():
+    """guava's Studio as its machine reports it (facts.ai_of over Studio's /v1/models): one model loaded."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import facts as factsmod
+    data = []
+    for i, (mid, quants) in enumerate(AI_MODELS):
+        on = i == 0
+        data.append(dict({"id": mid, "quant": quants[0], "loaded": on}, **({"context_length": 262144} if on else {})))
+        data += [{"id": "%s:%s" % (mid, q), "quant": q, "loaded": on and q == quants[0]} for q in quants] if len(quants) > 1 else []
+    return factsmod.ai_of(json.dumps({"data": data}), "")
 
 
 _SITES = []

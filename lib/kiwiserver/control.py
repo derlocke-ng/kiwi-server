@@ -89,6 +89,8 @@ ACTIONS = {
     "export": ("accounts", False),      # a person's data as an AES-256 zip in control/exports/ (export.py): at, module as erase's;
                                         # its password on stdin (export)
     "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
+    "ai-load": ("ai", True),            # its local AI loads a model now and keeps it as ai.model: hosts [it]; at: the model
+                                        # as it lists it (ai load --save; backlog 41, 18 Dec 2026)
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
@@ -97,7 +99,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
-           "netboot", "mtu-write",
+           "netboot", "mtu-write", "ai-load",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -3037,6 +3039,13 @@ class Control:
             if module not in ("", "restart"):
                 raise KiwiError("netboot: restart, cancel or nothing")
             return argv + ["--yes"] + (["--restart"] if module == "restart" else [])
+        if action == "ai-load":             # the model the page chose, loaded now and kept as ai.model (backlog 41)
+            from .ai import MODEL
+            if len(hosts) != 1:
+                raise KiwiError("which machine?")
+            if not MODEL.match(at or ""):
+                raise KiwiError("which model? As the machine lists it: user/model or user/model:QUANT")
+            return list(self.kiwi) + ["ai", "load", self.fleet_path, hosts[0], at, "--save"]
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -3135,6 +3144,8 @@ class Control:
         self._write(meta)
         if action in CHANGES:
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
+            if action == "ai-load":         # which model (a name, no secret)
+                more = {"part": "ai: %s" % at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "service":

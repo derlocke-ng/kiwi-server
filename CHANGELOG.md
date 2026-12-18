@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.405.0 — Nextcloud switches over; Auto-connect
+
+- **Warm standby:** Nextcloud switches over to its warm standby with nothing lost (it was refused before). It keeps its database on a machine that never ran it, after a switchover, a move or a restore; its containers start once instead of twice; both machines' agents wait while an app changes machines.
+- **Auto-connect:** with two masters, a managed desktop's VPN stays on a master that answers, and trusts the home network only after a check. Needs kiwi-killswitch 0.4.1. On by default; a switch in the desktop's settings.
+- **Games:** the game page shows each server's password. An Abiotic Factor server without one gets its own.
+- **Backups:** an offsite copy on WebDAV tried end to end, and the 3-2-1 rule in the docs.
+
 ## 2.404.0 — Unlock from outside
 
 - **Unlock from outside:** a machine waiting for its LUKS password at boot can be unlocked from Kiwi and the control page from anywhere, not only on its home network. Each master relays the machine's boot SSH through the VPN to the machines allowed to unlock it; only their keys get in, only while the machine waits.

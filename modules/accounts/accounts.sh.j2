@@ -1,6 +1,7 @@
 #!/bin/sh
 # The network's accounts on {{ hostname }} (Kanidm), for kiwi-server and its sign-up page:
-#   accounts.sh create NAME [DISPLAY NAME] [MAIL]   a new account; prints the link that sets its password
+#   accounts.sh create NAME [DISPLAY NAME] [MAIL] [--no-link]   a new account; prints the link that sets its password
+#                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
 #   accounts.sh delete NAME
@@ -100,7 +101,8 @@ case "${1:-}" in
         k person create "$2" "${3:-$2}" >/dev/null 2>&1 || { echo "accounts: $2 exists already" >&2; exit 3; }
         # an address nobody reads: apps like Forgejo want one, and the network sends no mail
         k person update "$2" --mail "${4:-$2@{{ id_host }}}" >/dev/null 2>&1 || true
-        t=$(token "$2"); printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
+        if [ "${5:-}" = --no-link ]; then printf '{"name": "%s", "link": ""}\n' "$2"
+        else t=$(token "$2"); printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t"; fi ;;
     reset)
         name_ok "$2"; t=$(token "$2")
         [ -n "$t" ] || { echo "accounts: no account $2" >&2; exit 3; }

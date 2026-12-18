@@ -5929,9 +5929,11 @@ def cmd_accounts(args):
             prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
-        # (group GROUP add|remove takes up to a hundred names at once; the others three words at most)
+        # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
+        # three at most)
+        most = 102 if what == "group" else 4 if what == "create" else 3
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); "
-               "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + (rest[:102] if what == "group" else rest[:3])))
+               "sudo sh \"$S\" %s" % " ".join(shlex.quote(x) for x in [name] + rest[:most]))
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()

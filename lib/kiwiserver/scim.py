@@ -527,7 +527,9 @@ class Scim:
         on = boolean(body["active"]) if body.get("active") is not None else True
         if name in self.people():
             raise ScimError(409, "userName %s is taken" % name, "uniqueness")
-        self._call(self.run, "create", name, display, mail or "")      # (its reset link is not passed on: Reset link on the page)
+        # no reset link: one nobody reads stayed valid for a day (accounts 1.4.2; an older one makes it as before).
+        # The person's own link: Reset link on the page.
+        self._call(self.run, "create", name, display, mail or "", "--no-link")
         if not on:
             self._call(self.run, "disable", name)
         return user_of(self.person(name), base, self.clock())

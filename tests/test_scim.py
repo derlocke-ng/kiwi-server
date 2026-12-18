@@ -192,7 +192,7 @@ class UsersTest(ScimBase):
         self.assertEqual(status, 201, u)
         self.assertEqual((u["id"], u["userName"], u["displayName"], u["active"]), ("carla", "carla", "Carla Weiss", True))
         self.assertEqual(u["emails"][0]["value"], "carla.weiss@corp.example")
-        self.assertEqual(self.acc.calls, [("create", "carla", "Carla Weiss", "carla.weiss@corp.example")])
+        self.assertEqual(self.acc.calls, [("create", "carla", "Carla Weiss", "carla.weiss@corp.example", "--no-link")])     # (no reset link nobody reads)
         self.assertNotIn("SECRET", json.dumps(u))                                    # (the reset link is not passed on)
         # the same again: 409, as Entra's validator expects
         self.assertScimError(self.ask("POST", "Users", body), 409, "uniqueness", "carla")
@@ -205,7 +205,7 @@ class UsersTest(ScimBase):
                 "locale": "en-US", "externalId": "00ujl29u0le5T6Aj10h7", "groups": [], "password": "1mz050nq", "active": False}
         status, u = self.ask("POST", "Users", body)
         self.assertEqual((status, u["displayName"], u["active"]), (201, "Dora Lind", False))
-        self.assertEqual(self.acc.calls, [("create", "dora", "Dora Lind", "dora@corp.example"), ("disable", "dora")])
+        self.assertEqual(self.acc.calls, [("create", "dora", "Dora Lind", "dora@corp.example", "--no-link"), ("disable", "dora")])
         self.assertNotIn("1mz050nq", json.dumps(self.acc.calls))
 
     def test_a_user_name_that_is_no_account_name_is_refused(self):
@@ -431,6 +431,14 @@ class AccountsCommandTest(unittest.TestCase):
         self.assertIn('sudo sh "$S" group staff add p0 p1', ran[0])
         self.assertTrue(ran[0].endswith(" p99"))                       # (a hundred names at most a call)
         self.assertTrue(ran[1].endswith("""sudo sh "$S" update anna 'Anna '"'"'B'"'"' Berg' ''"""), ran[1])
+        args.what, args.arg = "create", ["carla", "Carla", "", "--no-link", "extra"]
+        with mock.patch.object(cli, "load", lambda a: (Fleet(), {"node": Role()}, None)), \
+                mock.patch.object(cli.rolesmod, "resolve_settings", lambda *a: None), \
+                mock.patch.object(cli.remote, "reach", lambda h, ssh: "kiwi@papaya"), \
+                mock.patch.object(cli.remote, "run", lambda tgt, cmd, **kw: ran.append(cmd) or b'{"name": "carla", "link": ""}'), \
+                mock.patch("builtins.print"):
+            cli.cmd_accounts(args)
+        self.assertTrue(ran[2].endswith("""sudo sh "$S" create carla Carla '' --no-link"""), ran[2])     # (SCIM's: no reset link)
 
 
 class TokenTest(unittest.TestCase):

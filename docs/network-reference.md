@@ -289,6 +289,16 @@ Without `site` every machine is at `home`. It matters when the other site's LAN 
 the same numbers as the home's (two routers of one make give out the same addresses):
 without it, home would send the machine's name to an address in its own LAN.
 
+When a machine reports from another site than its fleet file says, the control node keeps
+that site in the network's state (`.kiwi-state.json`, `reported`). Four things then go by
+the site the machine reports from: Wake-on-LAN (a machine at that site sends the signal),
+unlocking its disk over the LAN, the runbook's `site:` lines with the check whether a whole
+site is unreachable, and the backup checks (a copy elsewhere, a backup over the LAN). Its
+disk's binding to a Tang server takes the new site at its next apply; until then the master
+also forwards the Tang port its old binding names. The moving address, the cache and the
+time servers keep going by the site in the fleet file. After a day, the machine's page
+shows *Reports from office*, and *Take office* writes that site into its settings.
+
 Nothing at home reaches a machine there before it is on the VPN, so its first setup
 cannot come over SSH from home. Either a controller at its site does it (`apply … --ssh`),
 or the machine joins the VPN automatically first (*Install over VPN* in its settings):

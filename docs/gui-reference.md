@@ -149,7 +149,9 @@ the machine.
 A site is where a machine reports from: what sees the same router stands at
 the same place, and a place is called what most of its machines have as their
 site in their settings. A machine carried elsewhere is listed there, marked
-*moved here*; one that reports nothing yet is listed where its settings say.
+*moved here*; one that reports nothing yet is listed where its settings say. After a day
+at another site, its page shows *Reports from office*, and *Take office* saves that site in
+its settings.
 Under each site's machines are the desktops that stand there, each as
 *Desktop* or *Managed desktop* (a desktop whose settings the network locks),
 Reporting, Away or Not enrolled, with its operating system; one at a place no

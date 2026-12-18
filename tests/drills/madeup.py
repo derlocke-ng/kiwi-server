@@ -295,9 +295,12 @@ def answers():
                                  for x in f["services"]]
             w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p.get("target") == name]
             w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
-    # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked
+    # kumquat stands at a friend's (another site); sorbet has a standby; a second network is linked. lychee has
+    # reported from there for two days (the control node's `reported`, in `list`): its page offers Take friend
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"
+        if h["name"] == "lychee":
+            h["reported"] = {"site": "friend", "since": int(time.time()) - 2 * 86400}
     hosts.append(dict(next(h for h in hosts if h["name"] == "sorbet"), name="sorbet-b", standby_of="sorbet", address="192.168.1.70"))
     said.append(dict(next(w for w in said if w["host"] == "sorbet"), host="sorbet-b", target="core@192.168.1.70"))
     master = next(w for w in said if w["host"] == "sorbet")

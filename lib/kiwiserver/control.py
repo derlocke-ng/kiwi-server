@@ -6142,6 +6142,11 @@ class Control:
                     self.fleet_info(fresh=True)
             except (OSError, ValueError):
                 pass
+            try:                            # where each reports from: kept, and in the listing when it changed
+                if self.note_sites(data):
+                    self.fleet_info(fresh=True)
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: where the machines report from was not kept: %s" % e)
             try:                            # a machine that is back gets the apply that waited for it
                 self._apply_who_is_back({h.get("host"): h for h in data.get("hosts") or []})
             except (OSError, ValueError) as e:
@@ -6151,6 +6156,37 @@ class Control:
             # over only once what it found is written: a page that says "checking" until then never
             # shows the look before as the new one
             self.looking = False
+
+    def note_sites(self, data=None):
+        """After a look: where each machine reports from (machtable.reported, from where() and each machine's facts),
+        kept in the fleet's state (`reported`: {machine: {site, since}}), the one place cli.site_of reads it from: for
+        Wake-on-LAN, LAN unlock, the runbook's site lines and the backup checks. On disk, as the fleet's state is: the
+        last look is in RAM, and "since" counts across a restart. True when it changed."""
+        from . import fleetstate, machtable
+        try:                                # the listing as the last full look left it: no `list` run for this
+            info = json.loads(util.read_text(os.path.join(self.run, "fleet.json")))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(info, dict):
+            return False
+        said = {h.get("host"): h for h in (data if data is not None else self.status() or {}).get("hosts") or []}
+        ms = [{"name": h["name"], "role": h.get("role") or "", "standby_of": h.get("standby_of") or "",
+               "site": h.get("site") or "home", "facts": (said.get(h["name"]) or {}).get("facts") or {}}
+              for h in info.get("hosts") or [] if h.get("name")]
+        if not ms:
+            return False
+
+        def note(state):
+            was = state.get("reported") if isinstance(state.get("reported"), dict) else {}
+            now = machtable.reported(ms, was, self.clock())
+            if now == was:
+                return False
+            if now:
+                state["reported"] = now
+            else:
+                state.pop("reported", None)
+            return True
+        return bool(fleetstate.change(self.fleet_dir, note))
 
     def recover(self):
         """After a look: what the fleet's `recovery:` allows done about a machine that is gone

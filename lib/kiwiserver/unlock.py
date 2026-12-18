@@ -544,9 +544,11 @@ def _lan(host):
         return None
 
 
-def _site(host):
-    """Where a machine stands (`network.site`): a LAN with the same numbers at another site is not this one."""
-    return str(((getattr(host, "cfg", None) or {}).get("network") or {}).get("site") or "home")
+def _site(host, written=False):
+    """Where a machine stands (cli.site_of: where it reports from, else `network.site`): a LAN with the same numbers at
+    another site is not this one. `written`: its settings' site only."""
+    from .cli import site_of
+    return site_of(host, written)
 
 
 def url(client, ring, server, port):
@@ -578,17 +580,32 @@ def relay_port(ring):
     return RELAY_BASE + zlib.crc32(str(ring).encode()) % RELAY_SPAN
 
 
-def one_lan(client, server):
-    """Does the machine reach the ring's machine on their LAN at boot (fixed addresses, one site)?"""
+def one_lan(client, server, written=False):
+    """Does the machine reach the ring's machine on their LAN at boot (fixed addresses, one site)? By where each reports
+    from; `written`: by their settings' sites, as a binding made before a move was seen has it."""
     mine, theirs = _lan(client), _lan(server)
-    return bool(mine and theirs and theirs.ip in mine.network and _site(client) == _site(server))
+    return bool(mine and theirs and theirs.ip in mine.network and _site(client, written) == _site(server, written))
+
+
+def _bound_before_move(client, server, moved, applied):
+    """Its disk's binding is older than the move of it or of the ring's machine (`moved`: cli.reported_sites, `applied`:
+    the fleet's state): it names the ring as their settings' sites had it until its next apply."""
+    since = max([int((moved.get(x.name) or {}).get("since") or 0) for x in (client, server) if getattr(x, "name", None)] or [0])
+    at = applied.get(client.name)
+    return not since or not isinstance(at, (int, float)) or at < since
 
 
 def relays(fleet, servers, mesh_ip):
     """The rings machines reach at boot only through the master (another site, no shared LAN):
-    {ring: {port, to, clients}}. The master passes the port on over the mesh to the ring's
+    {ring: {port, to, clients, kept}}. The master passes the port on over the mesh to the ring's
     machine and keeps no key (docs/security.md); a machine that names the way itself
-    (unlock.via) is left out. `mesh_ip(host)`: a machine's address on the mesh."""
+    (unlock.via) is left out. `mesh_ip(host)`: a machine's address on the mesh. The sites are
+    where the machines report from (site_of): a client's binding takes that at its next apply.
+    Until then the binding it has may name the forward its settings' site needed: the port is
+    offered too (`kept`, no client of it)."""
+    from .cli import fleet_state, reported_sites
+    moved = reported_sites(fleet)
+    applied = (fleet_state(fleet).get("applied") or {}) if moved else {}
     out = {}
     for h in fleet.hosts.values():
         if h.standby_of:
@@ -598,13 +615,16 @@ def relays(fleet, servers, mesh_ip):
             if via.get(ring) or ring not in servers:
                 continue
             server, port = servers[ring]
-            if isinstance(server, OperatorRing) or server is h or _on_master(server) or one_lan(h, server):
+            if isinstance(server, OperatorRing) or server is h or _on_master(server):
+                continue
+            kept = one_lan(h, server)
+            if kept and (not moved or one_lan(h, server, written=True) or not _bound_before_move(h, server, moved, applied)):
                 continue
             ip = mesh_ip(server)
             if not ip:
                 continue
-            e = out.setdefault(ring, {"port": relay_port(ring), "to": "%s:%d" % (ip, int(port)), "clients": []})
-            e["clients"].append(h)
+            e = out.setdefault(ring, {"port": relay_port(ring), "to": "%s:%d" % (ip, int(port)), "clients": [], "kept": []})
+            e["kept" if kept else "clients"].append(h)
     taken = {}
     for ring, e in sorted(out.items()):
         if e["port"] in taken:

@@ -90,9 +90,36 @@ def static_lan(host):
         return None
 
 
-def site_of(host):
-    """Where a machine stands (`network.site`, "home" unless said): LANs are one only within a site."""
-    return str((host.cfg.get("network") or {}).get("site") or "home")
+REPORTED = "reported"      # the fleet's state: {machine: {site, since}}, kept by the control node (Control.note_sites)
+
+
+def reported_sites(fleet):
+    """{machine: {site, since}}: the machines that report from another site than their settings say, `since` the first
+    look that found them there (proposal of 13 Dec 2026, backlog 12). The control node works it out after each look
+    (machtable.reported) and keeps it in the fleet's state, so its copies have it too. Read once per fleet."""
+    got = getattr(fleet, "_reported_sites", None) if fleet is not None else {}
+    if isinstance(got, dict):
+        return got
+    d = getattr(fleet, "dir", None)
+    raw = statemod.read(d).get(REPORTED) if isinstance(d, str) and d else None
+    got = {str(n): e for n, e in raw.items() if isinstance(e, dict) and isinstance(e.get("site"), str) and e["site"]} \
+        if isinstance(raw, dict) else {}
+    try:
+        fleet._reported_sites = got
+    except AttributeError:
+        pass
+    return got
+
+
+def site_of(host, written=False):
+    """Where a machine stands: the site it reports from (reported_sites) when there is one, else `network.site` ("home"
+    unless said). Masters keep their written site (a hoster). LANs are one only within a site. `written`: the settings'
+    site only, for what says what a site has (its moving address, its cache, its clocks) and not where a machine is."""
+    mine = str(((getattr(host, "cfg", None) or {}).get("network") or {}).get("site") or "home")
+    if written or getattr(host, "standby_of", None) or getattr(host, "role", "") == "master":
+        return mine
+    got = reported_sites(getattr(host, "fleet", None)).get(getattr(host, "name", None))
+    return str(got["site"]) if isinstance(got, dict) else mine
 
 
 def host_aliases(host):
@@ -424,7 +451,7 @@ class Renderer:
         for h in sorted(self.fleet.hosts.values(), key=lambda x: x.name):
             if h.standby_of or "vip" not in (((h.role_settings_raw or {}).get("modules")) or []):
                 continue
-            if site_of(h) != site_of(host) or addr_of(h) != mine:
+            if site_of(h, written=True) != site_of(host, written=True) or addr_of(h) != mine:
                 continue
             net = h.cfg.get("network") or {}
             lan = str(net.get("address") or "").split("/")[0] if not net.get("dhcp", True) else ""
@@ -606,12 +633,14 @@ class Renderer:
                                       "ice_credential": str(t.get("password") or "")}
                 lan = static_lan(h)
                 if lan and role.node_type != "master":      # a master's stack lives on the mesh, not its LAN
+                    # (where it reports from: a node on the LAN of a machine that moved there answers with its LAN address,
+                    # its backups go over that LAN and not the mesh; lan_addresses)
                     node_lan.append((spec.vpn_ip, lan.ip, site_of(h)))
                     if "cache" in h.modules:
                         c = h.module_settings["cache"]
-                        self._caches.append((lan, h.hostname, list(c.get("registries") or []), bool(c.get("apt")), site_of(h)))
+                        self._caches.append((lan, h.hostname, list(c.get("registries") or []), bool(c.get("apt")), site_of(h, written=True)))
                     if "dns" in h.modules and (h.module_settings.get("dns") or {}).get("ntp", True):
-                        self._clocks.append((lan, h.name, site_of(h)))
+                        self._clocks.append((lan, h.name, site_of(h, written=True)))
                 if role.node_type == "master" and not h.standby_of and "dns" in h.modules \
                         and (h.module_settings.get("dns") or {}).get("ntp", True):
                     self._master_clock = True
@@ -683,7 +712,7 @@ class Renderer:
         self.scan()
         # its installer too (install media, netboot): the package proxy of its site's cache, used when it answers then
         own = static_lan(host)
-        apt = next((c for c in self._caches if c[3] and c[4] == site_of(host) and (not own or c[0].ip in own.network)), None) \
+        apt = next((c for c in self._caches if c[3] and c[4] == site_of(host, written=True) and (not own or c[0].ip in own.network)), None) \
             if role.node_type != "master" and host.target == "debian" else None
         host.install_cache = "http://%s:3142" % apt[0].ip if apt else None
         if not role.stack:
@@ -693,7 +722,7 @@ class Renderer:
             return
         mirrors = {}
         own = static_lan(host)
-        cache = next((c for c in self._caches if own and c[0].ip in own.network and c[4] == site_of(host)), None) \
+        cache = next((c for c in self._caches if own and c[0].ip in own.network and c[4] == site_of(host, written=True)), None) \
             if own and role.node_type != "master" else None
         if cache:
             lan, name, registries, apt, _site = cache
@@ -715,7 +744,7 @@ class Renderer:
         if mine:
             return []
         own = static_lan(host)
-        here = site_of(host)
+        here = site_of(host, written=True)
         near = [str(lan.ip) for lan, name, site in self._clocks if own and lan.ip in own.network and site == here and name != host.name]
         if near:
             return near[:2]
@@ -727,7 +756,8 @@ class Renderer:
         """{mesh address: LAN address} of the fleet's nodes on this node's own LAN.
         Its Pi-hole and hosts file answer with those, so machines on one switch
         reach each other across it and not through the master. A master's Pi-hole
-        answers mesh clients, who are anywhere: it keeps the mesh addresses."""
+        answers mesh clients, who are anywhere: it keeps the mesh addresses. By where each
+        reports from (site_of): a backup goes over the LAN where it stands, not the mesh."""
         self.scan()
         own = static_lan(host)
         if not own or role.node_type == "master":
@@ -1825,7 +1855,9 @@ def cmd_list(args):
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
-                     "site": site_of(h),
+                     "site": site_of(h, written=True),       # (its settings'; where it reports from: `reported`)
+                     # another site than its settings say, where it reports from, and since when: {site, since} or None
+                     "reported": reported_sites(fleet).get(h.name) if site_of(h) != site_of(h, written=True) else None,
                      # a master: where its devices connect to (their Endpoint), so a device is shown at its site
                      "wg_host": str(((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or "")
                      if "vpn-server" in (h.modules or []) else "",

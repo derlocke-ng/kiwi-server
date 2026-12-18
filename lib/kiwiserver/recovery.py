@@ -370,8 +370,8 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
 
 
 def _place(h, roles):
-    """Where a machine stands, for "elsewhere": a master at a hoster is not at home; else its
-    network.site (home by default)."""
+    """Where a machine stands, for "elsewhere": a master at a hoster is not at home; else the site it
+    reports from, or its network.site (home by default; cli.site_of)."""
     role = roles.get(h.role)
     if role is not None and role.node_type == "master" and not (h.role_settings or {}).get("at_home"):
         return "hoster"

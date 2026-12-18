@@ -138,8 +138,17 @@ def _facts(h):
     return {"updates": dict(u), "own": own, "tz": str(cfg.get("timezone") or "UTC"), "ram": str(cfg.get("target")) == "coreos-ram",
             "rings": rings, "need": need, "switch": switch, "serves": serves, "via": via, "openers": openers,
             "opener": opens_way, "lan": "" if net.get("dhcp", True) else str(net.get("address") or ""),
-            "site": str(net.get("site") or "home"), "master": master, "standby": bool(getattr(h, "standby_of", None)),
+            "site": _site(h, net), "master": master, "standby": bool(getattr(h, "standby_of", None)),
             "public": str(vs.get("wg_host") or "").lower() if master else "", "control": "control" in mods}
+
+
+def _site(h, net):
+    """Its site as unlock.one_lan has it: where it reports from (cli.site_of), else its settings'."""
+    from . import unlock
+    try:
+        return unlock._site(h)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return str(net.get("site") or "home")
 
 
 def _one_lan(a, b):

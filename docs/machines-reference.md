@@ -541,7 +541,8 @@ hosts:
   on the LAN, so nothing has to be typed. Before the first apply: `network.mac`.
 - `kiwi-server wake fleet.yaml fig` has another machine of its LAN send the signal:
   one at the same site with an address in the same subnet, or the one named with
-  `--via`. On the control page and in Kiwi Server, a machine with `wol: true` that is
+  `--via`. The site is the one the machine reports from, once the control node has seen
+  it there. On the control page and in Kiwi Server, a machine with `wol: true` that is
   unreachable has **Wake it**.
 
 The signal goes to the machine's IP address through a neighbour entry that names its MAC

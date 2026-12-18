@@ -9212,6 +9212,43 @@ class Window(Adw.ApplicationWindow):
         """The machine's own problem behind a line: {level, text, key, hint}, or {}."""
         return next((p for p in (self.live.get(host) or {}).get("problems") or [] if p.get("text") == text), {})
 
+    def take_site(self, host, site):
+        """The site a machine reports from into its settings (network.site: its page's Take SITE), saved as any setting:
+        on the control node where the network has one, else into the fleet file."""
+        if not site or host not in self.doc.hosts():
+            return
+        if self.doc.dirty:
+            self.toast("Save your other changes first")
+            return
+        if self.writing():
+            self.toast("The fleet file is being changed (%s). Try again when that is done." % self.writing())
+            return
+        if self.saving:
+            self.toast("Saving on the control node…")
+            return
+        if str(self.doc.get(host, ("network", "site")) or "") == site:
+            return
+        self.doc.set(host, ("network", "site"), site)
+        self.undo_discard = None
+        said = "%s: its site is %s now" % (host, site)
+        where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
+        if where == "node" and not done and done is not SAVED_THERE:
+            return
+        if where == "file":
+            try:
+                self.doc.save()
+            except OSError as e:
+                self.alert("Save failed", str(e))
+                return
+        st = self.status.get(host)
+        if st is not None:          # (its row says the new site until the next listing)
+            st["site"], st["reported"] = site, None
+        self.mark_dirty()
+        self.render_current()
+        if where == "file":
+            self.toast(said, "ok")
+            self.sync(after_save=True)
+
     def leave_out(self, host, key):
         """A warning this machine does not show any more (its setting `quiet`): it stays as a note.
         Gone from the screen at once; the next look at the machines says the same by itself."""
@@ -11059,6 +11096,7 @@ class Window(Adw.ApplicationWindow):
                 ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
+            "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),

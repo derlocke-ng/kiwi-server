@@ -681,7 +681,7 @@ def mesh_settings(mesh):
     # better"). A network made before keeps its own.
     return {"master": {"mesh_subnet": mesh, "docker_subnet": "198.18.0.0/24",
                        "vpn-server": {"server_ip": p + "0.1", "wg_subnet": p + "0.0/24", "wg_default_address": p + "0.x",
-                                      "groups": groups},
+                                      "groups": groups, "wg_easy": False},
                        "tor": {"socks_policy_accept": mesh}},
             "node": {"mesh_subnet": mesh, "master_ip": p + "0.1", "docker_subnet": "198.18.1.0/24"}}
 

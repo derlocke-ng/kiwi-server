@@ -22,6 +22,7 @@ embedded files (the rendered stack among them), the common library
 (roles/common/lib.sh), the role body, and a footer that runs it. Secrets are
 inside it, so it is written mode 0600.
 """
+import base64
 import collections
 import hashlib
 import json
@@ -601,6 +602,43 @@ _DATA_KEPT = 4096
 _data_lock = threading.Lock()
 
 
+# A plain WireGuard master's wg0.conf (vpn-server's server_config): its peers reach the master at once, by a push of
+# the conf and by its pieces (wgplain.push_all), so they are no change to apply. Without them in the prints, adding or
+# removing a device left the master listed as changed every time (backlog 181).
+_SERVER_CONF = re.compile(r"^[^/]+-vpn-server/wg0\.conf$")
+_SERVER_CONF_LINE = re.compile(r"^(KS_FILES\[stack/[^/\]]+-vpn-server/wg0\.conf\]=)'([A-Za-z0-9+/=]*)'$", re.M)
+
+
+def peerless(conf):
+    """A WireGuard config without its [Peer] sections (and the comment line wgplain writes above each)."""
+    text = conf.decode(errors="replace") if isinstance(conf, bytes) else str(conf)
+    out, skip = [], False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            skip = s.lower() == "[peer]"
+            if skip and out and out[-1].startswith("# "):
+                out.pop()
+            if skip:
+                continue
+        if not skip:
+            out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def without_peers(text):
+    """A role script's text with its master's wg0.conf peerless: what its fingerprint is taken of (cli._fingerprint)."""
+    def one(m):
+        try:
+            conf = base64.b64decode(m.group(2))
+        except (ValueError, TypeError):
+            return m.group(0)
+        return "%s'%s'" % (m.group(1), base64.b64encode(peerless(conf).encode()).decode())
+    return _SERVER_CONF_LINE.sub(one, text)
+
+
 def data_print_of(script):
     """The data print of a role script render_script made in this run, "" for another: a fingerprint of
     what the network says in it, taken from the parts it was made of (its settings, files, data disks and
@@ -711,7 +749,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         lines.append("KS_FILES[kiwi-stack-lib]=%s" % _q(util.b64(lib_text)))
         for rel, (content, _mode) in sorted(bundle.files.items()):
             lines.append("KS_FILES[stack/%s]=%s" % (rel, _q(util.b64(content))))
-            file("stack/" + rel, content)
+            file("stack/" + rel, peerless(content) if _SERVER_CONF.match(rel) else content)
         for name, text in sorted(bundle.units.items()):
             lines.append("KS_FILES[unit/%s]=%s" % (name, _q(util.b64(text))))
             file("unit/" + name, text)

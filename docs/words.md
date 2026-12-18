@@ -96,7 +96,7 @@ the docs write them as the code has them.
 | Auto-connect | Kiwi turning the phone's VPN on automatically away from a site | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
-| VPN server | the master's WireGuard server (wg-easy) | [wg-easy](https://github.com/wg-easy/wg-easy) |
+| VPN server | the master's WireGuard server: plain WireGuard; wg-easy in networks made before 18 Dec 2026 | [wg-easy](https://github.com/wg-easy/wg-easy) |
 | VPN client | a node's tunnel to a VPN provider (gluetun) | [gluetun](https://github.com/qdm12/gluetun) |
 | VPN connection | a desktop's NetworkManager VPN profile | [NetworkManager](https://networkmanager.dev/docs/) |
 | linked network | another Kiwi network linked to this one | |

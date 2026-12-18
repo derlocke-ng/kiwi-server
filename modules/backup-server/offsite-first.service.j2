@@ -4,7 +4,9 @@ Documentation=https://github.com/derlocke-ng/kiwi-server
 After=network-online.target kiwi-stack.service
 Wants=network-online.target
 ConditionPathExists=!{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-first
-ConditionPathExists=!{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-last
+# a store that brought its copy up to date is no new one, unless some of its repositories are still to come (|: one is enough)
+ConditionPathExists=|!{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-last
+ConditionPathExists=|{{ docker_dir }}/{{ container_prefix }}-backup-server/offsite-pending
 
 [Service]
 # exec, not oneshot: boot does not wait for it

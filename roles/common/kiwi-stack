@@ -1054,6 +1054,9 @@ update_docker() {
         # an image name a note holds back points at the image it had again, also after a pull cut short
         if (( rc == 0 )) && [[ ! -e $POSTPONED ]]; then keep_back complete; else keep_back; fi
         if (( rc )); then UPDATE_RC=$rc; return 0; fi      # (a pull that failed starts nothing, as before)
+        # nor does one a registry was away for: some images may have come, and `up` started those beside the old others
+        # while it said that the running containers stay (a review, 18 Dec 2026)
+        [[ ! -e $POSTPONED ]] || return 0
         update_done
     else
         rm -f "$POSTPONED" "$NOT_UPDATED"

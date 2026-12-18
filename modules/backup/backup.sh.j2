@@ -263,13 +263,55 @@ backup() { # to each server in turn: one that fails costs only its own copy
 # 2: the server did not answer (not the same: a rebuilt machine marked itself restored when its
 # server was away, and backed up its empty state over its history; the research of 13 Dec 2026).
 snapshot_at() { # MODULE KIND EPOCH
-    local json t id e best='' best_e=0
+    local all id e best='' best_e=0
+    all=$(listed "$1" "$2") || return 2
+    while read -r e id; do
+        [[ -n $id ]] || continue
+        if (( e <= $3 && e > best_e )); then best=$id; best_e=$e; fi
+    done <<<"$all"
+    [[ -n $best ]] && echo "$best_e $best"
+}
+
+AFTER=0     # (restore --after: what was made before this moment, in nanoseconds, does not count)
+listed() { # MODULE KIND: its snapshots on $TARGET, "NANOSECONDS SHORT-ID" a line. 2: the server did not answer
+    local json t id e
     json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$REPO_HOST" --tag "$1,$2" --json) || return 2
     while read -r t id; do
         e=$(date -d "$t" +%s%N 2>/dev/null) || continue
-        if (( e <= $3 && e > best_e )); then best=$id; best_e=$e; fi
+        (( e < AFTER )) || echo "$e $id"
     done < <(grep -o '"time": *"[^"]*"\|"short_id": *"[^"]*"' <<<"$json" | sed 's/^"[a-z_]*": *"//; s/"$//' | paste - -)
-    [[ -n $best ]] && echo "$best_e $best"
+    return 0
+}
+
+# A module with a database and files of its own: both from one run. A run stores the database first and the files right
+# after, so a run that got both is a frozen snapshot followed by a bulk one before the next frozen one. Taken each by
+# itself, a run whose files did not get through gave a database that names files the older copy has not (a review, 18 Dec
+# 2026).
+whole_run() { # MODULE EPOCH: "NANOSECONDS FROZEN-ID BULK-ID" of the newest one on $TARGET, ended by EPOCH
+    local f b e kind id open='' open_e=0 best=''
+    f=$(listed "$1" frozen) || return 2
+    b=$(listed "$1" bulk) || return 2
+    while read -r e kind id; do
+        if [[ $kind == frozen ]]; then open=$id; open_e=$e
+        elif [[ -n $open ]]; then
+            (( e > $2 )) || best="$open_e $open $id"
+            open=''
+        fi
+    done < <({ sed -n 's/ / frozen /p' <<<"$f"; sed -n 's/ / bulk /p' <<<"$b"; } | sort -n)
+    [[ -n $best ]] && echo "$best"
+}
+
+freshest_run() { # MODULE EPOCH: "TARGET FROZEN-ID BULK-ID" of the newest whole run on any server (1: none; 2: one is away)
+    local t found best='' best_e=0 rc away=''
+    for t in "${TARGETS[@]}"; do
+        TARGET=$t
+        found=$(whole_run "$1" "$2"); rc=$?
+        if (( rc == 2 )); then away=1; continue; fi
+        (( rc == 0 )) || continue
+        if (( ${found%% *} > best_e )); then best_e=${found%% *}; best="$t ${found#* }"; fi
+    done
+    [[ -z $away ]] || return 2
+    [[ -n $best ]] && echo "$best"
 }
 
 freshest() { # MODULE KIND EPOCH: "TARGET SHORT-ID" of the freshest copy on any server, or nothing
@@ -349,16 +391,21 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT
     restic "${mounts[@]}" -- restore "$5" --target /restore --delete "${labels[@]}" "${EXCLUDES[@]}"
 }
 
-service() { # stop|start SERVICE...
-    local verb=$1 s
+service() { # stop|start SERVICE...   stop: 1 when one of them still runs
+    local verb=$1 s rc=0
     shift
     for s; do
 {% if runtime == 'podman' %}
         systemctl "$verb" "$s.service"
+        [[ $verb == stop ]] || continue
+        case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
 {% else %}
         docker "$verb" "$s" >/dev/null
+        [[ $verb == stop ]] || continue
+        [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
 {% endif %}
     done
+    return "$rc"
 }
 
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
@@ -373,17 +420,25 @@ stack_up() {
 }
 
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact=''
+    local m list kind at when rc=0 exact='' run
     declare -A SNAP=()
+    AFTER=0
+    if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
+        [[ ${2:-} =~ ^[0-9]{9,11}$ ]] || { echo "usage: kiwi-stack restore --from MACHINE --after SECONDS MODULE..." >&2; return 1; }
+        AFTER=${2}000000000
+        shift 2
+    fi
     if [[ ${1:-} == --at ]]; then
         [[ -n ${2:-} ]] || { echo "usage: kiwi-stack restore [--at TIME] MODULE..." >&2; return 1; }
         at=$(date -d "$2" +%s%N 2>/dev/null) || { echo "backup: $2 is not a time date(1) understands" >&2; return 1; }
         exact=1
         shift 2
     else
-        at=$(date +%s%N)
+        # the newest there is. A day on top: the machine that made it may have another time than this one, and a move took
+        # yesterday's backup instead of the one just made (the same review)
+        at=$(( $(date +%s%N) + 86400000000000 ))
     fi
-    when=$(date -d "@$(( at / 1000000000 ))" '+%F %T %Z')
+    when=$(date -d "@$(( at / 1000000000 ))" '+%F %T %Z'); [[ -n $exact ]] || when=now
     (( $# )) || { echo "usage: kiwi-stack restore [--at TIME] MODULE...   (${MODULES[*]})" >&2; return 1; }
     for m; do
         [[ -v "BULK[$m]" ]] || { echo "backup: no module $m here (${MODULES[*]})" >&2; return 1; }
@@ -394,6 +449,23 @@ restore() { # [--at TIME] MODULE...
     # the next try asks again)
     local got found
     for m; do
+        if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
+            run=$(freshest_run "$m" "$at"); found=$?
+            if (( found == 2 )); then
+                echo "backup: $m: the backup server ${AWAY[*]:-} did not answer: nothing was restored, the restore is tried again" >&2
+                return 1
+            fi
+            if (( found == 0 )); then
+                SNAP[$m,frozen]="${run%% *} $(cut -d' ' -f2 <<<"$run")"
+                SNAP[$m,bulk]="${run%% *} ${run##* }"
+                got=$(freshest_of "$m" frozen "$at") || got=''
+                [[ -z $got || ${got#* } == "${SNAP[$m,frozen]#* }" ]] \
+                    || echo "backup: $m: a newer run is not whole (its database, not its files): the last whole one is taken"
+                echo "backup: $m: database ${SNAP[$m,frozen]#* } and files ${SNAP[$m,bulk]#* } of one run from $(name "${run%% *}"), the freshest from $when or before"
+                continue
+            fi
+            echo "backup: $m: no run from $when or before holds both its database and its files: the newest of each is taken" >&2
+        fi
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && list=${FROZEN[$m]} || list=${BULK[$m]}
             [[ -n $list ]] || continue
@@ -415,10 +487,23 @@ restore() { # [--at TIME] MODULE...
             echo "backup: $m ($kind): snapshot ${SNAP[$m,$kind]#* } from $(name "${SNAP[$m,$kind]%% *}"), the freshest from $when or before"
         done
     done
+    if (( AFTER )); then
+        for m; do
+            [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] && continue
+            echo "backup: $m: the backup made after it stopped is not there: nothing was restored" >&2
+            return 1
+        done
+    fi
     for m; do
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
         read -ra list <<<"${SERVICES[$m]}"
-        service stop "${list[@]}"
+        # nothing is put under a container that still writes there (a review, 18 Dec 2026)
+        if ! service stop "${list[@]}"; then
+            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
+            service start "${list[@]}"
+            rc=1
+            continue
+        fi
         if [[ -v "SNAP[$m,frozen]" ]]; then
             put_back "$m" frozen "${FROZEN[$m]}" ${SNAP[$m,frozen]} || { echo "backup: $m: its frozen part did not come back" >&2; rc=1; }
         fi
@@ -502,6 +587,7 @@ held() { # true while this machine must not back up; says why on stderr
     # have them back yet (the bring-back from the offsite copy). A first backup now would start an empty history
     # that the bring-back then skips (the recovery audit, 9 Dec 2026, G2): it waits, and restores once they are back.
     if [[ $HAD_BACKUPS == yes ]]; then
+        WAITING=1           # (there is nothing to restore yet: restore_all would call that done, and the empty apps the newest backup)
         echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
@@ -824,7 +910,7 @@ case "${1:-}" in
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held"; touch "$DIR/new-history"; fi
                 if held; then
-                    [[ $AUTO_RESTORE == yes ]] || exit 1
+                    [[ $AUTO_RESTORE == yes && -z ${WAITING:-} ]] || exit 1
                     echo "backup: this machine was rebuilt: restoring every module before its first backup"
                     restore_all || { echo "backup: the restore did not finish: nothing is backed up until it has" >&2; exit 1; }
                 fi

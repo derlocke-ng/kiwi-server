@@ -5062,7 +5062,9 @@ def cmd_apply(args):
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             if not args.no_run:
-                luks.swap(h, tgt)       # before the role script: its secrets must not land on a disk the old key opens
+                st = store.Store.for_fleet(args.fleet)
+                # before the role script: its secrets must not land on a disk the old key opens
+                luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 if h.target == "armbian" and h.cfg["armbian"].get("encrypt"):
                     unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
             script = scripts[h.name]
@@ -7762,16 +7764,17 @@ def parse_snapshots(text):
     return servers
 
 
-def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None):
+def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None):
     """`parts` on `dst` from the copies `src` made of them (a part that moved, partmove.py): `src`'s
     way into its backups goes to `dst` on standard input for this one run and is not kept there.
-    Returns what the machine said."""
+    `after` (seconds, by `src`'s clock): only what was made since then, or nothing at all (a move: its last
+    backup; by the clock of `dst` yesterday's could win, a review of 18 Dec 2026). Returns what the machine said."""
     from . import partmove
     Renderer(fleet, roles, out_dir or fleet.resolve_path("output"), None, ms).script(src)     # (as an apply renders it)
     if "backup" not in (src.modules or []):
         raise KiwiError("%s runs no backup app: there are no snapshots of it to take from" % src.name)
     env = partmove.way_in(src.module_settings.get("backup"), src)
-    when = " --at %s" % shlex.quote(at) if at else ""
+    when = (" --after %d" % after if after else "") + (" --at %s" % shlex.quote(at) if at else "")
     script = "kiwi-stack restore --from %s%s %s" % (shlex.quote(src.hostname), when, " ".join(shlex.quote(m) for m in parts))
     # everything it says, and its exit status in the last line: when it fails, the reason is in the
     # lines before the last one (restic's own), which a plain run would drop
@@ -9437,7 +9440,10 @@ def _move_part(args, part, src_name, dst_name, held=None):
     stop_app(src_name, s_tgt, part, services)
     if not gone:
         util.say("%s: %s stopped%s" % (src_name, part, " (%s)" % ", ".join(services) if services else ""))
+    since = None
     if p["carry"] and not gone:
+        now = remote.run(s_tgt, "date +%s").decode(errors="replace").strip()     # (its own clock: the snapshots have that time)
+        since = int(now) if now.isdigit() else None
         util.say("%s: one last backup" % src_name)
         rc = remote.run_stream(s_tgt, "kiwi-stack backup")
         if rc != 0:
@@ -9475,7 +9481,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             fleet2, roles2, ms2 = load(args)
             util.say("%s: %s's data from %s's backups" % (dst_name, part, src_name))
             sys.stdout.write(restore_from(fleet2, roles2, ms2, fleet2.hosts[dst_name], fleet2.hosts[src_name], [part],
-                                          tgt=d_tgt, out_dir=out_dir))
+                                          tgt=d_tgt, out_dir=out_dir, after=since))
     except KiwiError as e:
         why = "%s's data did not come over: %s" % (part, e)
     if why:

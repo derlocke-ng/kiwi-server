@@ -5721,6 +5721,11 @@ class TestSetup(Base):
         finally:
             remote.run = keep
         self.assertEqual(ran[0][:2], ("core@fig", 'kiwi-stack restore --from quince.home paste 2>&1; echo "kiwi-rc=$?"'))
+        # a move: only the backup made after the app stopped, by the old machine's clock
+        del ran[:]
+        with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: (ran.append((tgt, script, data)), b"ok\nkiwi-rc=0\n")[1]):
+            cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", after=1797600000)
+        self.assertIn("restore --from quince.home --after 1797600000 paste", ran[0][1])
         self.assertEqual(ran[0][2].decode(), way)                                   # on standard input, not in the command
         self.assertIn("put on fig", said)
         remote.run = lambda tgt, script, data=None, **kw: b"restic: lsetxattr: operation not supported\nbackup: paste: its files did not come back\nkiwi-rc=1\n"
@@ -12395,6 +12400,50 @@ class TestManage(Base):
         self.assertEqual(oct(os.stat(self.luks_file("key")).st_mode & 0o777), "0o600")
         self.assertFalse(os.path.exists(self.luks_file("once")))
         self.assertFalse(os.path.exists(self.luks_file("next")))
+
+    def test_the_new_key_of_the_first_apply_outlives_a_power_cut_here(self):
+        """The open store lies in RAM: cut off after the machine took its new key, its only key was gone with it (a review,
+        18 Dec 2026). It is in the store's file before the machine hears of it; the next run goes on with the same one."""
+        f = self.luks_host()
+        h = next(iter(f.hosts.values()))
+        write(luks.once_file(h), "one-time\n")
+        folder = os.path.dirname(luks.key_file(h))
+        saved = os.path.join(self.tmp, "saved")                     # what the store's file holds
+        sent = []
+
+        def keep():
+            shutil.rmtree(saved, ignore_errors=True)
+            shutil.copytree(folder, saved)
+
+        def run(tgt, script, data=None, **kw):
+            if script != luks.SWAP_SCRIPT:
+                return b""
+            once, new = data.decode().split("\n")[:2]
+            sent.append(new)
+            names = {n: util.read_text(os.path.join(saved, n)).strip() for n in os.listdir(saved)} if os.path.isdir(saved) else {}
+            self.assertIn(new, names.values())
+            self.assertIn(once, names.values())
+            if len(sent) == 1:
+                raise KeyboardInterrupt                             # the machine has it; here the power goes
+            return b"already /dev/vda5\n"
+        with mock.patch.object(remote, "run", run):
+            with self.assertRaises(KeyboardInterrupt):
+                luks.swap(h, "core@a", keep=keep)
+            shutil.rmtree(folder)                                   # what was in RAM only
+            shutil.copytree(saved, folder)
+            luks.swap(h, "core@a", keep=keep)
+        self.assertEqual(sent[0], sent[1])
+        self.assertEqual(util.read_text(luks.key_file(h)).strip(), sent[0])
+        self.assertEqual(util.read_text(os.path.join(saved, os.path.basename(luks.key_file(h)))).strip(), sent[0])
+
+        def full():
+            raise KiwiError("no space left")
+        sent.append("x")
+        write(luks.once_file(h), "one-time\n")
+        asked = []
+        with mock.patch.object(remote, "run", lambda *a, **k: asked.append(a) or b"swapped /dev/vda5\n"), self.assertRaises(KiwiError):
+            luks.swap(h, "core@a", keep=full)
+        self.assertEqual(asked, [])                                 # not saved here: the machine is not touched
 
     def test_a_master_gets_a_new_volume_key_before_the_role(self):
         rc, out, err, calls = self.luks_apply(self.luks_host(role="master"))

@@ -130,19 +130,27 @@ case "${1:-}" in
              bring_back "${names[@]}"; exit $? ;;
     first)   # a machine lost with its store: installed anew, the store is empty and the copy holds every backup. Nobody
              # knew the command above (the lab, 16 Dec 2026). A store with a repository of its own is not asked
-             [[ -e $dir/offsite-first || -e $dir/offsite-last ]] && exit 0
+             # What is still to come is written down before the first one comes: a try that got only some goes on with
+             # the rest (it took the store for one of its own then, and never asked again; a review, 18 Dec 2026)
+             pending=$dir/offsite-pending
+             [[ -e $dir/offsite-first || ( -e $dir/offsite-last && ! -s $pending ) ]] && exit 0
              exec 8>"$lock"; flock 8
-             if ! compgen -G "$data/*/config" >/dev/null; then
+             names=()
+             if [[ -s $pending ]]; then
+                 mapfile -t names < "$pending"
+             elif ! compgen -G "$data/*/config" >/dev/null; then
                  rclone mkdir kiwi: || true
                  there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read: tried again in ten minutes"; exit 1; }
                  mapfile -t names < <(sed 's|/$||; /^$/d' <<< "$there")
-                 if (( ${#names[@]} )); then
-                     echo "this store is new, and the copy at the other place holds ${names[*]}: they come back"
-                     bring_back "${names[@]}" || exit 1
-                     echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
-                     flock -u 8
-                     systemctl start --no-block "$own" 2>/dev/null || true
-                 fi
+                 (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && mv "$pending.new" "$pending"; } || exit 1
+             fi
+             if (( ${#names[@]} )); then
+                 echo "this store is new, and the copy at the other place holds ${names[*]}: they come back"
+                 bring_back "${names[@]}" || exit 1
+                 echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
+                 : > "$dir/offsite-first"; rm -f "$pending"
+                 flock -u 8
+                 systemctl start --no-block "$own" 2>/dev/null || true
              fi
              : > "$dir/offsite-first"
              exit 0 ;;
@@ -158,7 +166,7 @@ started=$(date +%s)
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
-missing=(); other=()
+missing=(); other=(); half=()
 # the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
 # taken for a place that cannot be read: no first copy was ever made there)
 rclone mkdir kiwi: || true
@@ -168,6 +176,10 @@ if there=$(rclone lsf --dirs-only kiwi:); then
         [[ -n $n ]] || continue
         if [[ ! -d $data/$n ]]; then
             missing+=("$n")
+        elif [[ ! -f $data/$n/config ]]; then
+            # a folder without a repository (a try to bring it back left it, or somebody emptied it): brought up to date,
+            # the copy lost this machine's only backups (a review, 18 Dec 2026)
+            half+=("$n"); missing+=("$n"); skip+=(--exclude "/$n/**")
         elif [[ -f $data/$n/config ]] && [[ "$(rclone cat "kiwi:$n/config" 2>/dev/null | sha256sum)" != "$(sha256sum < "$data/$n/config")" ]]; then
             other+=("$n"); skip+=(--exclude "/$n/**")
         fi
@@ -176,6 +188,7 @@ else
     echo "what the copy at the other place holds could not be read: it is tried again tomorrow"
     exit 1
 fi
+[[ -n "${half[*]}" ]] && echo "${half[*]}: the folder here holds no repository, the copy keeps its own: backup-offsite.sh bring-back fetches it"
 [[ -n "${other[*]}" ]] && echo "not brought to the copy: ${other[*]} here is another repository than the copy's of that name" \
     "(the copy keeps its own, with its history: backup-offsite.sh restore NAME DIR fetches it)"
 # first what is new (the packs), then the rest with what was pruned: a copy cut off half way still

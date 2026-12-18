@@ -360,8 +360,7 @@ dump=
 [ -z "$rt" ] || dump=$($rt exec km-vpn-server wg show wg0 dump 2>/dev/null) || dump=
 # nothing known just now (its VPN server starts): the gate stays as it was
 [ -n "$dump" ] || exit 0
-now=$(date +%s)
-since=$(( now - @CUTOFF@ ))
+since=$(expr "$(date +%s)" - @CUTOFF@)          # (expr: older shellcheck read an arithmetic expansion here as a command)
 tab=$(printf '\t')
 tmp=$(mktemp $d/authorized_keys.XXXXXX)
 while IFS=$tab read -r _name peers ips names line; do

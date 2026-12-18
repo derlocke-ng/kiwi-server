@@ -156,7 +156,7 @@ def _named(word):
 
 
 def _site(h, roles):
-    """Where a machine stands: "hoster" for a master at a hoster, else its network.site."""
+    """Where a machine stands: "hoster" for a master at a hoster, else where it reports from, or its network.site."""
     return recovery._place(h, roles)
 
 

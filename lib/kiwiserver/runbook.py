@@ -70,8 +70,9 @@ def fits(line, host, part=None):
         return True
     if kind == "role":
         return host.role == name
-    if kind == "site":
-        return str(((host.cfg or {}).get("network") or {}).get("site") or "home") == name
+    if kind == "site":          # where it reports from (cli.site_of): the lines of the site it stands at
+        from .cli import site_of
+        return site_of(host) == name
     if kind == "part":
         return part == name if part is not None else name in (host.modules or [])
     return host.name == who

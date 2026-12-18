@@ -1449,6 +1449,24 @@ class SharedPageTest(unittest.TestCase):
         self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
         self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
         self.assertIn("Saved.", case.ask(where)[1])
+        # lychee has reported from the friend's for two days (the made-up `reported`): one quiet row, and its Take posts
+        # the site into its settings, through the same form's handler (backlog 12)
+        with open(case.f.path) as fh:
+            fleet = yaml.safe_load(fh)
+        fleet["hosts"]["lychee"] = {}
+        with open(case.f.path, "w") as fh:
+            yaml.safe_dump(fleet, fh)
+        body = case.ask("/hosts/lychee")[1]
+        self.assertIn("Reports from friend", body)
+        take = body[body.index("Reports from friend"):]
+        take = take[:take.index("Take friend")]
+        self.assertIn('action="/hosts/lychee/settings"', take)
+        self.assertIn('name="f:network.site" value="friend"', take)
+        saved.clear()
+        with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
+            code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
+        self.assertEqual((code, where), (303, "/hosts/lychee/settings?saved=1"))
+        self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
         case.c._accounts_kept = {}                              # (Controllers asked the stand-in before, which is no accounts app)

@@ -219,10 +219,10 @@ def witness(fleet, machine, standby, is_master=None):
     machine's site (it sees the same network and cannot be reached from the Internet), by name;
     the master where there is none. None: no third machine at all."""
     from .cli import site_of
-    site = site_of(fleet.hosts[machine])
+    site = site_of(fleet.hosts[machine], written=True)
     master = is_master or (lambda h: False)
     near = sorted(h.name for h in fleet.hosts.values()
-                  if h.name not in (machine, standby) and not master(h) and site_of(h) == site)
+                  if h.name not in (machine, standby) and not master(h) and site_of(h, written=True) == site)
     if near:
         return near[0]
     far = sorted(h.name for h in fleet.hosts.values() if h.name not in (machine, standby) and master(h))

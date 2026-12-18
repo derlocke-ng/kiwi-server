@@ -120,16 +120,18 @@ def target(fleet, host, mac=None, address=None):
 
 
 def wakers(fleet, host, net, via=None):
-    """The machines that may send it: --via, else those at its site with an address in its LAN."""
+    """The machines that may send it: --via, else those at its site with an address in its LAN. Its site and theirs:
+    where each reports from (cli.site_of), so a machine carried to another site is woken there."""
+    from .cli import site_of
     if via:
         if via not in fleet.hosts:
             raise KiwiError("no machine called %s" % via)
         return [fleet.hosts[via]]
-    site = str(host.cfg["network"].get("site") or "home")
+    site = site_of(host)
     seen = known(fleet)
     out = []
     for h in fleet.hosts.values():
-        if h.name == host.name or h.standby_of or str(h.cfg["network"].get("site") or "home") != site:
+        if h.name == host.name or h.standby_of or site_of(h) != site:
             continue
         a = (str(h.cfg["network"].get("address") or "") if not h.cfg["network"].get("dhcp", True) else "") \
             or (seen.get(h.name) or {}).get("address") or ""

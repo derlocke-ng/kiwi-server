@@ -340,6 +340,31 @@ def where(machines, desks=()):
     return machines, list(desks)
 
 
+def reported(machines, kept=None, now=0):
+    """What the control node keeps of where the machines report from (the fleet's state, `reported`; cli.site_of reads
+    it): {machine: {site, since}} for each machine that reports from another site than its settings say (where()),
+    `since` the first look that found it there. `kept`: the map so far. A machine that reports no place now (off,
+    asleep, no agent) keeps what was found last, unless its settings say that site by now; one that reports from its
+    own site again has none, a master never. `machines`: {name, role, standby_of, site (its settings'), facts}."""
+    kept = kept if isinstance(kept, dict) else {}
+    ms = [dict(m) for m in machines if m.get("name")]
+    where(ms)
+    out = {}
+    for m in ms:
+        name, before = m["name"], kept.get(m["name"])
+        before = before if isinstance(before, dict) and isinstance(before.get("site"), str) else None
+        if is_master(m):
+            continue
+        facts = m.get("facts") if isinstance(m.get("facts"), dict) else {}
+        if not facts.get("place"):
+            if before and before["site"] != m["written_site"]:
+                out[name] = before
+        elif m["moved"]:
+            out[name] = before if before and before["site"] == m["site"] and before.get("since") else \
+                {"site": m["site"], "since": int(now)}
+    return out
+
+
 def part_chips(modules, room=34):
     """The parts a row of the Parts column shows, each a small chip with its module's name, the
     telling ones first, as many as fit in about `room` characters: ([names], how many more)."""

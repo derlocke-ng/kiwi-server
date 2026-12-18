@@ -226,6 +226,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
     return {"name": name, "role": listed.get("role") or "bare", "standby_of": listed.get("standby_of") or "",
             "hostname": listed.get("hostname") or "", "modules": listed.get("modules") or [], "phase": phase,
             "site": listed.get("site") or "home", "vpn_ip": listed.get("vpn_ip") or "", "applied": applied,
+            # another site than its settings say, where it reports from, and since when ({site, since}: `list`'s reported)
+            "reported": listed.get("reported") if isinstance(listed.get("reported"), dict) else None,
             "address": listed.get("address") or "",
             "state": state, "ok": ok, "stage": said.get("stage") or "",
             # (as the Machines table takes it: machtable works out "new" and "unlock" itself)
@@ -712,6 +714,20 @@ def netboot_banner(m, now=None):
     return None
 
 
+MOVED_AFTER = 86400         # seconds a machine reports from another site before its page says so
+
+
+def site_row(m, now=None):
+    """A machine that has reported from another site than its settings say for more than a day: one quiet row, and
+    Take SITE writes that site into its settings (network.site). Never a problem: it is listed there already."""
+    r, now = m.get("reported") or {}, now or time.time()
+    site, since = str(r.get("site") or ""), r.get("since")
+    if not site or site == m["site"] or not isinstance(since, (int, float)) or now - since < MOVED_AFTER:
+        return None
+    return row("Reports from %s" % site, "Settings say %s" % m["site"], lines=0,
+               buttons=[button("Take %s" % site, "take-site:%s:%s" % (site, m["name"]), "flat")])
+
+
 def note_row(text):
     """A line said elsewhere (a machine's notes from `status`, its runbook's sentences) as a row: its first words the
     title, the rest under it and behind the ⓘ."""
@@ -754,6 +770,9 @@ def machine_overview(m):
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
     if notes:
         parts.append(group("Details", [note_row(t) for t in notes]))
+    moved = site_row(m)
+    if moved:
+        parts.append(group("", [moved]))
     if f:
         tiles = [{"value": short(f["uptime"]), "label": "uptime"}] if f.get("uptime") else []
         if f.get("load") and f.get("cpus"):

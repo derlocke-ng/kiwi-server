@@ -3994,7 +3994,9 @@ class Control:
                 "ready": [m["name"] for m in kit["machines"] if m["ready"]],
                 "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
-                "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False]}
+                "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False],
+                # boot systems reached from outside their LAN too, through a master on the VPN (backlog 209, 18 Dec 2026)
+                "away": [m["name"] for m in kit["machines"] if m.get("tunnels")]}
 
     def secrets_keep(self, user="admin"):
         """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data

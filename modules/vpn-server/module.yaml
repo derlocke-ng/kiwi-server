@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (wg-easy)
   summary: "The VPN your devices connect to"
-  version: 1.6.2
+  version: 1.7.0
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
   category: core
   node_types: [master]
@@ -147,6 +147,13 @@ settings:
     help: "Name=port of the tang app's Tang servers here (kiwi-server fills it in): published at the public IP address, and only the addresses the network's machines last connected from get through, as with unlock_relay."
     default: {}
     key_pattern: '[a-z0-9-]+'
+    pattern: '[0-9]+'
+  - key: unlock_tunnels
+    type: list
+    group: Advanced
+    label: Unlock tunnels
+    help: "The ports where machines waiting at boot offer their boot system's SSH through this master (kiwi-server fills them in): reached at the server's VPN address, from the control node and the admin groups (and the plain VPN subnet with admin_from_mesh). The master passes the bytes on; the SSH inside is the boot system's own. Empty: off."
+    default: []
     pattern: '[0-9]+'
   - key: relay_names
     type: list

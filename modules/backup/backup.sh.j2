@@ -87,6 +87,31 @@ dump() { # NAME CONTAINER COMMAND...
 # major version, which cannot read the database's own files, takes it with psql. Plain, a day's dump
 # differs from the day before's in what changed, and restic stores only that. As the image's own
 # user (its POSTGRES_USER), the variables read in the container.
+# What a module does after it came back and runs again (its `after_restore:`), one command a line.
+after_restore() { # MODULE
+    case $1 in
+{% for s in backup_sources if s.after_restore %}
+        {{ s.name }})
+{% for c in s.after_restore %}
+            {{ c }} || echo "backup: $1: after the restore: {{ c.split()[0] }} did not work" >&2
+{% endfor %}
+            ;;
+{% endfor %}
+        *) : ;;
+    esac
+}
+
+# Nextcloud takes in the files of a copy that its database does not know yet (uploaded while the copy was made: the
+# database's dump came first): once it answers again, a files scan of every user's files (backlog 210, 18 Dec 2026).
+nc_scan() { # CONTAINER
+    local i
+    for i in $(seq 1 60); do
+        {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep -q 'installed: true' && break
+        sleep 5
+    done
+    {{ runtime }} exec -u www-data "$1" php occ files:scan --all >/dev/null 2>&1
+}
+
 dump_postgres() { # CONTAINER
     # shellcheck disable=SC2016
     dump pg_dumpall.sql "$1" sh -c 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"; exec pg_dumpall --clean --if-exists --username="${POSTGRES_USER:-postgres}"'
@@ -399,6 +424,7 @@ restore() { # [--at TIME] MODULE...
     done
     stack_up || rc=1
     if (( rc == 0 )); then
+        for m; do after_restore "$m"; done
         rm -f "$DIR/held"
         touch "$DIR/restored"       # what it backs up from now on continues what was restored
     fi

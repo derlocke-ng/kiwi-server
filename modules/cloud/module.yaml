@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.3.0
+  version: 2.3.1
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -140,6 +140,8 @@ backup:
   # and a dump of the database (pg_dumpall), made just before: its own files come back on the same
   # PostgreSQL major version only, the dump on a newer one too (docs/backups.md)
   before: ["dump_postgres nextcloud-aio-database"]
+  # what was uploaded while the copy was made is in its files but not yet in its database: a files scan takes it in
+  after_restore: ["nc_scan nextcloud-aio-nextcloud"]
   paths:
     - "{{ nextcloud_datadir or docker_dir ~ '/knnc-data' }}"
     - { each: shared_folders }

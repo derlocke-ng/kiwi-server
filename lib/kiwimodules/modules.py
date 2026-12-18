@@ -834,6 +834,9 @@ class Renderer:
                 # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
                 "not_over": values(b.get("not_over"), ctx, where),
                 "before": before,
+                # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
+                # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
+                "after_restore": [x for x in values(b.get("after_restore"), ctx, where) if x.strip()],
             })
         return sources
 

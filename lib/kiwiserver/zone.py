@@ -1,11 +1,12 @@
 """The network's names as one file, the zone (docs/design/names.md; engine step 3).
 
 Made on the control node with the pieces (`kiwi-server pieces`), kept beside them (pieces.keep_names) and
-offered to the machines that answer for names (the masters and each site's gateway: takes) with a signed
-line `names SUM AT SIGNATURE`. Their agents keep it (machineagent.SCRIPT's zone_take), and kiwi-stack works out each
-one's own view of it (`kiwi-stack names`). Once a server's agent holds a zone, its render leaves the network's records
-out of its Pi-hole's names files and says how it answers instead (view; backlog 4, 18 Dec 2026). The other machines
-still have the records in their hosts files (step 3's next PR).
+offered to every machine with a stack (fetches) with a signed line `names SUM AT SIGNATURE`. Their agents keep it
+(machineagent.SCRIPT's zone_take). Once a machine's agent holds a zone, its render moves it (backlog 4, 18 Dec 2026):
+a server (a master, a site's gateway: takes) leaves the network's records out of its Pi-hole's names files, and
+kiwi-stack writes its view of the zone there instead (view, `kiwi-stack names`); every machine asks the servers for the
+network's names through systemd-resolved, its containers too, and its hosts file keeps only the control node's names
+and its own (asks, kept).
 
 Tab-separated, so that a machine without Python (CoreOS) reads it with awk -F'\\t':
 
@@ -43,6 +44,14 @@ def takes(host, roles):
     role = roles.get(host.role)
     mods = host.modules or []
     return role is not None and "dns" in mods and (role.node_type == "master" or "gateway" in mods)
+
+
+def fetches(host, roles):
+    """Does this machine's agent fetch the zone: every machine with a stack. A server answers from it (takes, view); for
+    every machine, holding one is the sign that its render may move it (asks). Before backlog 4's PR 6 (18 Dec 2026)
+    only the servers fetched it."""
+    role = roles.get(host.role)
+    return role is not None and bool(role.stack)
 
 
 def holds(name, reports=None):
@@ -87,6 +96,97 @@ def view(r, host, role):
         reached = set()
     pairs = [(m.name, own[m.hostname]) for m in masters if own.get(m.hostname) in reached and _MACHINE.match(m.name)]
     return " ".join(["gateway", site, str(lan.network)] + [x for pair in pairs for x in pair])
+
+
+_DOMAIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
+
+
+def _address(text):
+    """An IP address as text, or "" for anything else."""
+    try:
+        return str(ipaddress.ip_address(str(text or "").strip()))
+    except ValueError:
+        return ""
+
+
+def gateway_of(r, host):
+    """The address at which `host` reaches its site's gateway (a machine with the `gateway` and `dns` parts) on its LAN:
+    the pair's moving address when the gateways have one (docs/design/basics-twice.md), else the first one's fixed LAN
+    address, by name. "" for a machine without a fixed LAN address (it does not know its LAN: as today it takes the
+    mesh addresses), for one whose LAN holds no gateway of its site, and for a gateway itself (its own Pi-hole)."""
+    from . import cli
+    own = cli.static_lan(host)
+    if own is None or takes(host, r.roles):
+        return ""
+    r.scan()                # (every machine prepared: its parts resolved)
+    here, found = cli.site_of(host), []
+    for h in sorted(r.fleet.hosts.values(), key=lambda x: x.name):
+        if h.standby_of or h.name == host.name or h.role not in r.roles or h.name in r.skipped:
+            continue
+        if r.roles[h.role].node_type == "master" or not takes(h, r.roles) or cli.site_of(h) != here:
+            continue
+        lan = cli.static_lan(h)
+        vip = _address(str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]) \
+            if "vip" in (h.modules or []) else ""
+        for addr in (vip, str(lan.ip) if lan is not None else ""):
+            if addr and ipaddress.ip_address(addr) in own.network:
+                found.append((0 if addr == vip else 1, len(found), addr))     # (a moving address first, then by name)
+                break
+    return min(found)[2] if found else ""
+
+
+def asks(r, host, role, spec=None):
+    """KS_STACK_NAMES_ASK for a machine whose agent holds a zone (docs/design/names.md, "What a machine and a part ask"):
+    "DOMAIN PIHOLE GATEWAY [MASTER]...", "-" where it has none: the DNS servers it asks for the network's names, in
+    this order: its own Pi-hole, its site's gateway (gateway_of), the masters it reaches (a master asks its own Pi-hole
+    only). kiwi-stack sets systemd-resolved up with them before its hosts file keeps only the names `kept` says, and its
+    containers ask them too. "" for every other machine, which stays as it was: one without a stack, one whose agent
+    holds no zone (an apply from a computer), one with nobody to ask. `spec`: its StackSpec, when the render has one."""
+    if not role.stack or not holds(host.name):
+        return ""
+    domain = str(getattr(host, "domain", "") or "")
+    if not _DOMAIN.match(domain) or len(domain) > 253:
+        return ""
+    try:
+        spec = spec or rolesmod.stack_spec(host, role, master_ip=r._master_ip)
+        ordered = r.ms.resolve(spec.modules, spec.node_type, spec.without)
+        ips = modmod.Renderer(r.ms).container_ips(spec, ordered)
+        pihole = _address(modmod.Renderer._netns_ip(spec, ips, "dns")) if "dns" in ordered else ""
+        # (a machine off the VPN, vpn: false, reaches no master's address)
+        masters = [] if role.node_type == "master" or not ({"vpn-client", "mesh"} & set(ordered)) else \
+            [m for m in (_address(x) for x in modmod.master_ips(spec, ordered)) if m and m != spec.vpn_ip]
+    except KiwiError:
+        return ""
+    gateway = "" if role.node_type == "master" else gateway_of(r, host)
+    if not (pihole or gateway or masters):
+        return ""
+    return " ".join([domain, pihole or NONE, gateway or NONE] + list(dict.fromkeys(masters)))
+
+
+def asked(line):
+    """(domain, its own Pi-hole, the gateway, [the masters]) of a KS_STACK_NAMES_ASK line (asks); "" where none."""
+    words = (line or "").split()
+    if len(words) < 3:
+        return "", "", "", []
+    return words[0], "" if words[1] == NONE else words[1], "" if words[2] == NONE else words[2], words[3:]
+
+
+def kept(r, host, records, own_ip):
+    """The names a moved machine's hosts file keeps (docs/design/names.md, "What stays written into the machine"): its own
+    (at its own VPN address), and the control node's (at its address, and the name its agent reports to): the agent's
+    way to its pieces and to the zone must not depend on the zone. `records`: [(address, name)] as its render has them."""
+    from . import machineagent
+    import urllib.parse
+    at = {own_ip} if own_ip else set()
+    c = machineagent.control_host(r.fleet)
+    if c is not None:
+        at |= {ip for ip, n in records if n == c.hostname}
+    names = {n for ip, n in records if ip in at}
+    if c is not None:
+        name = urllib.parse.urlsplit(machineagent.url(r.fleet, r.ms) or "").hostname
+        if name:
+            names.add(name)
+    return names
 
 
 def _served_dir():
@@ -189,7 +289,7 @@ def make(fleet, roles, ms, renderer=None):
 
 
 def takers(fleet, roles, ms, renderer=None):
-    """The machines that fetch the zone (takes), by name, sorted. A machine whose settings do not resolve
+    """The machines that fetch the zone (fetches), by name, sorted. A machine whose settings do not resolve
     is not one of them."""
     r = _renderer(fleet, roles, ms, renderer)
     out = []
@@ -201,7 +301,7 @@ def takers(fleet, roles, ms, renderer=None):
                 r.prepare(h)
         except KiwiError:
             continue
-        if takes(h, roles):
+        if fetches(h, roles):
             out.append(h.name)
     return sorted(out)
 
@@ -220,6 +320,14 @@ def keep(fleet, roles, ms, folder, renderer=None, at=None):
 
 
 HOSTS_MARK = "# the network's names that came after this container started (kiwi-server)"
+
+
+def without_copy(hosts):
+    """A hosts file without what for_hosts added to it (a container whose machine asks the network's DNS servers)."""
+    lines = hosts.splitlines()
+    if HOSTS_MARK not in lines:
+        return hosts
+    return "".join(ln + "\n" for ln in lines[:lines.index(HOSTS_MARK)])
 
 
 def for_hosts(zone, hosts, own=()):

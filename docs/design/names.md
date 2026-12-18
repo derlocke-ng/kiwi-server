@@ -6,11 +6,13 @@ step the names are one file, the **zone**: the network's DNS records, made on th
 and fetched only by the machines that answer for names, the masters and each site's gateway.
 Every other machine asks them. The owner's answers of 8 December 2026 are worked in; it waits for his
 word. Built so far: the control node makes the zone (`lib/kiwiserver/zone.py`, which describes
-its format) and offers it to the masters and gateways; their agents take it and keep it. Since
+its format) and offers it to every machine with a stack; their agents take it and keep it. Since
 18 December (backlog 4) the servers have moved: once a server's agent says it holds a zone, its
 render leaves the records out of its Pi-hole's names files and sets `STACK_NAMES_VIEW`, and
 kiwi-stack writes its view (at the apply, before the files, and at every report of the agent). The
-other machines still have every name in their hosts files: they move next.
+other machines move the same way: once a machine's agent holds a zone, its render sets
+`STACK_NAMES_ASK`, kiwi-stack sets systemd-resolved up with it, and its hosts block keeps only
+the control node's names and its own.
 
 ## Why it is copied today
 
@@ -76,8 +78,9 @@ that site ask the masters and get mesh addresses: slower, still reachable.
   network, with one checksum. The control node's answer to a server's report carries a line of
   its own, `names SUM AT SIGNATURE`, signed with that machine's key as the `want` line is. An
   older agent passes over a line it does not know.
-- **Only servers fetch it**: masters and gateways. The agent checks the checksum, keeps the zone
-  on its disk beside the last one, and kiwi-stack writes the view.
+- **Every machine with a stack fetches it.** The agent checks the checksum and keeps the zone on
+  its disk beside the last one. On a server kiwi-stack writes the view; on every machine, holding
+  a zone is the sign that it may move. Until 18 December only the servers fetched it.
 - **A server's agent keeps one request open** for the zone (a long poll). The control node
   answers it when the zone changes, otherwise after a minute. A changed name is then answered
   everywhere within about a minute: seconds to the servers, then the 30 seconds of TTL. A switch
@@ -93,7 +96,22 @@ that site ask the masters and get mesh addresses: slower, still reachable.
   moving address when there are two), then the masters. Other names go as today. On Debian and
   Armbian, which do not install systemd-resolved by default, kiwi-stack installs it (Debian 12
   packages it on its own; decided on 8 December).
-- **A part** asks the stack's Pi-hole, as its containers do today, or the machine's resolver.
+  - Its render says whom (`STACK_NAMES_ASK`: the domain, its own Pi-hole, the gateway, the
+    masters). A master asks its own Pi-hole only. The gateway is asked by a machine with a fixed
+    LAN address in the gateway's LAN at the same site; a machine on DHCP asks the masters, as it
+    takes the mesh addresses today.
+  - Its own Pi-hole is asked only while the stack runs (`/run`, as before), first for every name,
+    then the gateway and the masters, then the public resolvers. The file in `/etc` names the
+    gateway, and the masters where the machine has no Pi-hole of its own.
+  - Where kiwi-stack installs systemd-resolved and it learns no DNS server of the machine's own
+    (Debian with a fixed address), the servers `/etc/resolv.conf` named before keep answering the
+    other names, on the card of the default route.
+  - The resolver is set up before the hosts block shrinks. Where it cannot be, the block stays as
+    it was. A machine whose agent holds no zone, or an apply from a computer, renders as before.
+- **A part** asks the stack's Pi-hole, as its containers do today, or the machine's resolver. On a
+  machine that has moved, its containers ask the same servers as the machine, a public resolver
+  last; they get no copy of the network's names any more. The containers in the VPN client's
+  network (downloads, Tor) ask the VPN client's resolver and keep only what the hosts block keeps.
 - **The master's door for a node open to the Internet** (`exposed`, a public name sent on to a
   node) names the node instead of its address. nginx asks the master's own Pi-hole for it, so a
   node's new address changes nothing on the master.
@@ -149,7 +167,8 @@ Where a resolver can keep old answers when no server answers (systemd-resolved's
    then, and a gateway with two masters answers in the range of the first one that answers a ping.
 3. A machine moves its resolver (the systemd-resolved settings above), and its hosts block shrinks
    to points 3 and 4. A machine that has moved no longer counts the records as read, so a changed
-   name makes no new pieces for it.
+   name makes no new pieces for it (`Renderer.names_print`; a master, a gateway and a machine with
+   the `dns` part still read them all). Built on 18 December.
 4. `apply` keeps working all along. It renders each machine as moved or not, from the same data.
 5. When every machine has moved, the copies go: the record lines of `fleet.hosts.j2`,
    `records_for_master`, the SSH push of `point_moving_name`, the full hosts block.

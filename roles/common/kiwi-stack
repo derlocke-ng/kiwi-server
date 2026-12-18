@@ -222,6 +222,8 @@ fi
 # the network's records out (backlog 4, 18 Dec 2026). The agent runs this with every report: a gateway answers in the
 # range of a master that answers now.
 if [[ ${1:-} == names ]]; then
+    # (every machine's agent holds the zone since backlog 4's PR 6: one that answers no names has nothing to write)
+    if [[ -z ${STACK_NAMES_VIEW:-} && ! -e ${STACK_DIR:-}/${STACK_PREFIX:-}-pihole/names/zone.hosts ]]; then exit 0; fi
     lib=${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}
     [[ -f $lib ]] || { echo "kiwi-stack: $lib is missing — reinstall kiwi-stack" >&2; exit 1; }
     # shellcheck disable=SC1090
@@ -284,6 +286,19 @@ misrouted() {
         fi
     done
 }
+# A machine that asks the network's DNS servers for its names (STACK_NAMES_ASK: "DOMAIN PIHOLE GATEWAY [MASTER]...", the
+# library's ks_names_ask): after its own Pi-hole, its site's gateway and the masters, before the public resolvers, which
+# never answer the network's names (backlog 4, 18 Dec 2026). Each with a space in front; nothing for any other machine
+names_asked() {
+    local -a w=()
+    local x
+    read -r -a w <<<"${STACK_NAMES_ASK:-}" || true
+    (( ${#w[@]} >= 3 )) || return 0
+    for x in "${w[@]:2}"; do
+        if [[ $x != - && $x != "${STACK_DNS_IP:-}" && $x =~ ^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*$ ]]; then printf ' %s' "$x"; fi
+    done
+    return 0
+}
 own_dns() { # on|off
     # The machine asks its own Pi-hole only while the stack runs. Set for good, it had nobody
     # to ask at boot until the stack was up: the time service could not find its servers, and
@@ -294,7 +309,7 @@ own_dns() { # on|off
     # (a name of its own: a file in /etc of the same name would hide this one)
     local f=/run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf want
     if [[ $1 == on ]]; then
-        want=$(printf '%s\n' '[Resolve]' "DNS=$STACK_DNS_IP 1.1.1.1 1.0.0.1" 'Domains=~.')
+        want=$(printf '%s\n' '[Resolve]' "DNS=$STACK_DNS_IP$(names_asked) 1.1.1.1 1.0.0.1" 'Domains=~.')
         [[ -f $f && $(cat "$f") == "$want" ]] && return 0
         mkdir -p /run/systemd/resolved.conf.d
         printf '%s\n' "$want" > "$f"

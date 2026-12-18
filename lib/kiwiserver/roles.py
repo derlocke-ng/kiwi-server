@@ -52,11 +52,23 @@ def names_view_line(bundle):
     return _bash_var("KS_STACK_NAMES_VIEW", view) if view else None
 
 
+def names_ask_line(bundle):
+    """KS_STACK_NAMES_ASK for a stack whose machine asks the network's DNS servers for its names (zone.asks,
+    Renderer.bundle), None for every other: its script and its pieces stay as they were (backlog 4, 18 Dec 2026)."""
+    ask = getattr(bundle, "names_ask", "") if bundle is not None else ""
+    return _bash_var("KS_STACK_NAMES_ASK", ask) if ask else None
+
+
+def names_lines(bundle):
+    """The lines a stack gets about the network's names (names_view_line, names_ask_line): none for most."""
+    return [x for x in (names_view_line(bundle), names_ask_line(bundle)) if x]
+
+
 def stack_manifest(host, profile, version, bundle):
-    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names (names_view_line)."""
+    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names and whom its
+    machine asks for them (names_lines)."""
     text = _manifest.stack_manifest(host, profile, version, bundle)
-    line = names_view_line(bundle)
-    return text + line + "\n" if line else text
+    return text + "".join(x + "\n" for x in names_lines(bundle))
 
 
 def resolve_settings(role, host, modset=None):
@@ -758,9 +770,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             # (one image by two names would be two in the list, and one after `same`)
             data.append(_bash_var("KS_STACK_IMAGES", sorted({same(str(i)) for i in getattr(bundle, "images", [])}))
                         if line.startswith("KS_STACK_IMAGES=") else same(line))
-        if names_view_line(bundle):
-            lines.append(names_view_line(bundle))
-            data.append(lines[-1])
+        for line in names_lines(bundle):
+            lines.append(line)
+            data.append(line)
     if bundle is not None and not folder:
         lines.append("KS_FILES[kiwi-stack]=%s" % _q(util.b64(stack_cli())))
         lines.append("KS_FILES[kiwi-stack-lib]=%s" % _q(util.b64(lib_text)))

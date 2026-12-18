@@ -3679,6 +3679,30 @@ class Control:
         self.fleet_info(fresh=True)
         return out
 
+    def master_places(self, name, user="admin"):
+        """Every machine, desktop and device without a place on the master in use `name` gets one, with the key it has
+        (`kiwi-server masters NAME --places`, backlog 60): {done, failed: [{name, error}]}. The masters' VPN servers
+        get the new peers at once (plain WireGuard) or are asked by their API (wg-easy)."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if not HOST.match(name or ""):
+            raise KiwiError("which master?")
+        with self.lock:
+            r = subprocess.run(list(self.kiwi) + ["masters", self.fleet_path, name, "--places", "--porcelain"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
+                               timeout=1800)
+            self.save_fleet()
+        try:
+            out = json.loads(r.stdout[r.stdout.index("{"):])
+        except ValueError:
+            if r.returncode:
+                raise util.failed(r.stderr or r.stdout, "not done")
+            out = {"done": [], "failed": []}
+        self.audit(user, "places on a second master in use", hosts=[name], done=len(out.get("done") or []),
+                   failed=len(out.get("failed") or []))
+        self.fleet_info(fresh=True)
+        return out
+
     def _onion(self, *argv):
         r = subprocess.run(list(self.kiwi) + ["onion", self.fleet_path] + list(argv), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())

@@ -281,7 +281,7 @@ class TestMasters(Base):
         self.assertIn("crumble-b: a master in use beside crumble now, no longer its standby master", out)
         self.assertIn("VPN subnet 10.11.0.0/16 (crumble: 10.10.0.0/16), VPN address 10.11.0.1, public endpoint 45.0.0.8", out)
         self.assertIn("1. kiwi-server apply %s crumble-b" % util.typed_path(f.path), out)
-        self.assertIn("device add %s NAME --reuse-peer, for papaya (machines)" % util.typed_path(f.path), out)
+        self.assertIn("masters %s crumble-b --places (papaya (machines))" % util.typed_path(f.path), out)
         self.assertIn("papaya: on the VPN of crumble only. Give it the `mesh` app instead of `vpn-client`", out)
         rc, _out, err = self.run_cli("masters", f.path, "crumble-b", "--in-use")
         self.assertEqual(rc, 1)
@@ -333,6 +333,42 @@ class TestMasters(Base):
         self.assertFalse(backup.keep_wireguard(b, "core@b", runner=runner(json.dumps(state).encode())))
         self.assertFalse(os.path.exists(g.resolve_path("secrets/wg-easy/crumble-b.json")))
         self.assertTrue(backup.keep_wireguard(b, "core@b", runner=runner(json.dumps(own).encode())))
+
+    def test_every_machine_device_and_desktop_gets_a_place_on_the_second_master(self):
+        """--places (backlog 60): what was a step after --in-use, done by the control node: each one without a place on
+        the second master gets one there, with the key it has on the first."""
+        from kiwiserver import wgplain
+        text = (FLEET % "").replace("    tor: {socks_policy_accept: 10.10.0.0/16}",
+                                    "      wg_easy: false\n    tor: {socks_policy_accept: 10.10.0.0/16}", 1)
+        f = self.network(text=text)
+        self.assertEqual(masters.in_use(f, "crumble-b")["name"], "crumble-b")
+        f = config.Fleet.load(f.path)
+        for h in f.masters():
+            cli._master_of(f, self.roles, self.ms, h.name)
+        first = f.hosts["crumble"]
+        self.assertTrue(wgplain.plain(first))
+        peers = wgplain.Peers(f, first)
+        peers.create("papaya.kiwi")                                    # (a machine is on it by its hostname)
+        phone = peers.create("anna-phone")
+        os.makedirs(os.path.join(self.tmp, "secrets", "devices"), exist_ok=True)
+        write(os.path.join(self.tmp, "secrets", "devices", "anna-phone.conf"), "[Interface]\nAddress = %s/32\n" % phone["address"])
+        with mock.patch.object(wgplain, "push_all", lambda *a, **k: None), \
+                mock.patch.object(wgplain, "push", lambda *a, **k: False):
+            rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--places", "--porcelain")
+        self.assertEqual(rc, 0, err + out)
+        got = json.loads(out[out.index("{"):])
+        self.assertEqual((sorted(got["done"]), got["failed"]), (["anna-phone", "papaya"], []))
+        second = {c["name"]: c for c in json.loads(util.read_text(wgplain.state_path(f, "crumble-b")))["clients"].values()}
+        first = {c["name"]: c for c in json.loads(util.read_text(wgplain.state_path(f, "crumble")))["clients"].values()}
+        self.assertEqual(sorted(second), sorted(first), (sorted(second), sorted(first)))
+        self.assertEqual(second["anna-phone"]["publicKey"], first["anna-phone"]["publicKey"])     # a phone: one key on both
+        self.assertTrue(all(c["address"].startswith("10.11.") for c in second.values()))  # in the second master's VPN subnet
+        # asked again: nobody is left without a place
+        f = config.Fleet.load(f.path)
+        self.assertEqual(masters.places_wanted(f, f.hosts["crumble-b"]), {"machines": [], "desktops": [], "devices": []})
+        # what is refused
+        rc, _out, err = self.run_cli("masters", f.path, "crumble-b", "--places", "--in-use")
+        self.assertNotEqual(rc, 0)
 
     def test_one_master_and_its_standby_are_as_before(self):
         f = self.network()
@@ -420,6 +456,12 @@ class TestMastersApi(StoreBase):
         self.assertEqual([m["name"] for m in self.c.fleet_info()["masters"]], [first, name])       # the page reads it anew
         st, out = self.call({"name": name, "in_use": True})
         self.assertEqual((st, out["error"]), (400, "%s is a master in use already" % name))
+        # everything onto it: one that cannot get a place (no master reached here) is said, the others go on
+        with mock.patch.object(self.c, "audit", lambda *a, **k: None):
+            st, out = self.call({"name": name, "places": True})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(sorted(out), ["done", "failed"])
+        self.assertEqual(self.call({"name": "lychee", "places": True})[0], 400)
 
 
 if __name__ == "__main__":

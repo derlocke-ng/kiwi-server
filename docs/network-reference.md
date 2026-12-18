@@ -510,12 +510,13 @@ next:
 
 1. Apply the second master. Its VPN server makes keys of its own at the first
    start; the first master's keys are taken off it.
-2. Give every machine, desktop and device a place on its VPN:
-   `kiwi-server device add ~/kiwi/fleet.yaml papaya --reuse-peer`.
+2. Give every machine, desktop and device a place on its VPN, with the key it has:
+   `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
+   own for the second master; a phone keeps its one key.
 3. Give the nodes the `mesh` app instead of `vpn-client`, and apply them.
 4. Scan each phone's QR code again: its config names both masters.
 
-The control node does the same with `POST /api/masters`. Going back from a second
+The control node does the same with `POST /api/masters` (`{name, in_use: true}`, then `{name, places: true}`). Going back from a second
 master in use to a standby master is not built. This is to try out: it has not
 run on real machines yet.
 

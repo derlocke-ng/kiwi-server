@@ -59,3 +59,4 @@ touched either way.
   **Install over VPN** in its settings before you make its install media.
 - When the connection is lost while the login screen is up, the first try may be refused. The second one works.
 - Firefox gets the network's certificates. Other browsers from Flathub have lists of their own and may warn.
+- Firefox sends no telemetry and runs no studies, and takes no extensions but the admins' (Firefox policies; one a person added is removed).

@@ -23,7 +23,7 @@ NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 FRESH = 150         # seconds a report counts as how the computer is now
 SKEW = 300
 LIMIT = 64 * 1024
-VERSION = 30
+VERSION = 31
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 
@@ -209,7 +209,7 @@ if [ "${1:-}" = leave ]; then
     done
     for f in /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/*/stable/policies /etc/firefox/policies; do
         ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
-        rm -f "$f"/kiwi-*.pem; grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
+        rm -f "$f"/kiwi-*.pem; grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer
@@ -551,10 +551,15 @@ disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS p
         fi
     fi
 }
-browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its own beside the system's
+browsers() {    # CA-FILE PROFILE: the network's CA for Firefox, which has a list of its own beside the system's
     # A Flatpak's Firefox reads its policies from the folder of its `systemconfig` extension, /app/etc/firefox for it;
-    # Debian's and Mozilla's own from /etc/firefox. A policies.json that is not ours is left as it is, and said once
-    local ca=$1 way dir in want
+    # Debian's and Mozilla's own from /etc/firefox. A policies.json that is not ours is left as it is, and said once.
+    # A managed computer's Firefox also sends nothing to Mozilla and takes no extensions but the admins' (the owner,
+    # 18 Dec 2026, backlog 37): ExtensionSettings "*" blocked removes the ones its people added.
+    local ca=$1 p=${2:-} way dir in want more=
+    if [ -n "$p" ] && [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then
+        more=", \"DisableTelemetry\": true, \"DisableFirefoxStudies\": true, \"ExtensionSettings\": {\"*\": {\"installation_mode\": \"blocked\", \"blocked_install_message\": \"On this managed computer the network's admins choose the extensions.\"}}"
+    fi
     for way in flatpak system; do
         if [ "$way" = flatpak ]; then
             command -v flatpak >/dev/null 2>&1 || continue
@@ -563,8 +568,9 @@ browsers() {    # CA-FILE: the network's CA for Firefox, which has a list of its
             command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || continue
             dir=/etc/firefox; in=/etc/firefox
         fi
-        want="{\"policies\": {\"Certificates\": {\"Install\": [\"$in/policies/kiwi-$NETWORK.pem\"]}}}"
-        if [ -s "$dir/policies/policies.json" ] && ! grep -q '/policies/kiwi-[a-z0-9-]*\.pem"\]}}}$' "$dir/policies/policies.json"; then
+        want="{\"policies\": {\"Certificates\": {\"Install\": [\"$in/policies/kiwi-$NETWORK.pem\"]}$more}}"
+        # ours: the one that installs the network's CA file (a managed computer's says more after it)
+        if [ -s "$dir/policies/policies.json" ] && ! grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$dir/policies/policies.json"; then
             [ -e "$st/browsers.other" ] || { : > "$st/browsers.other"; say "Firefox has policies of its own here ($dir/policies/policies.json): the network's CA is not added to them"; }
             continue
         fi
@@ -587,7 +593,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
         if [ -n "${f:-}" ] && [ "$(cat "$f" 2>/dev/null)" != "$ca" ]; then
             printf '%%s\n' "$ca" > "$f" && chmod 0644 "$f" && $upd >/dev/null 2>&1 && say "the network's CA is trusted by the system now ($f)"
         fi
-        [ -n "${f:-}" ] && [ -s "$f" ] && browsers "$f"
+        [ -n "${f:-}" ] && [ -s "$f" ] && browsers "$f" "$p"
     fi
     # the CA it checks the control node with: the profile's, which came over a connection that CA's predecessor
     # checked (a rotated CA: both while the rotation is under way, then the new one; agent 19)

@@ -743,6 +743,36 @@ forget_note() {   # NAME (kiwi-stack update --forget): the note goes; the next u
     echo "the note for $1 is gone: the next update takes the newest image for it"
 }
 # (the end of the health part)
+# A machine set up anew fetches its apps from the backup by itself (kn-backup), and that stops them: an apply that looked
+# in that moment failed although all went well (a machine without any of its data, 18 Dec 2026). The backup script writes
+# its PID into RESTORING while it stops and starts apps, and touches RESTORING.ended after it
+restoring() { # true while apps are being restored
+    local pid
+    pid=$(cat "${KS_RESTORING:-/run/kiwi-stack/restoring}" 2>/dev/null) && [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+restored_since() { # SECONDS: a restore ended at that time or later
+    local at
+    at=$(stat -c %Y "${KS_RESTORING:-/run/kiwi-stack/restoring}.ended" 2>/dev/null) && (( at >= $1 ))
+}
+verify_settled() { # verify, looked at again when a restore ran meanwhile
+    local since end
+    since=$(date +%s)
+    end=$(( since + ${KS_RESTORE_WAIT:-900} ))
+    if ! restoring; then
+        if verify; then return 0; fi
+        restoring || restored_since "$since" || return 1
+    fi
+    echo "apps are being restored from the backup: looking again when that is done" >&2
+    while restoring; do
+        if (( $(date +%s) >= end )); then
+            echo "the restore from the backup still runs: kiwi-stack verify says later whether all is up" >&2
+            return 0
+        fi
+        sleep "${KS_RESTORE_POLL:-3}"
+    done
+    verify
+}
+
 verify() {   # [now]: the health checks looked at once and not waited for (status)
     # every service of the stack is running, or the names of those that are not;
     # a unit still (re)starting counts as down — a pull that cannot finish must not pass.
@@ -1105,7 +1135,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
-        verify)  verify ;;
+        verify)  verify_settled ;;
         logs)    if [[ -n ${2:-} ]]; then journalctl -f -u "$2.service"; else mapfile -t u < <(units); journalctl -f "${u[@]/#/-u}"; fi ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
@@ -1121,7 +1151,7 @@ else
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; compose ps; unit_status; verify now || true ;;
-        verify)  verify ;;
+        verify)  verify_settled ;;
         logs)    compose logs --follow "${@:2}" ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;

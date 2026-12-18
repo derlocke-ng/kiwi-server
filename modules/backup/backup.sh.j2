@@ -494,6 +494,9 @@ restore() { # [--at TIME] MODULE...
             return 1
         done
     fi
+    # an apply that looks at the apps now waits for the end instead of failing (kiwi-stack verify)
+    local mark=${KIWI_RESTORING:-/run/kiwi-stack/restoring}
+    mkdir -p "${mark%/*}" 2>/dev/null && echo "$$" > "$mark" || true
     for m; do
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
         read -ra list <<<"${SERVICES[$m]}"
@@ -512,6 +515,7 @@ restore() { # [--at TIME] MODULE...
         fi
         service start "${list[@]}"
     done
+    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     stack_up || rc=1
     if (( rc == 0 )); then
         for m; do after_restore "$m"; done

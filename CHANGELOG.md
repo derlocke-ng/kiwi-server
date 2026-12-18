@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.396.0 — Plain WireGuard for new networks, the kit's About, quiet game servers
+
+- **New networks run plain WireGuard** on their master (no wg-easy); adding or removing a device is no change to apply on the master.
+- **Kiwi Server's About** is the kit's, as in every Kiwi app (developer, kiwi-icons credit).
+- **Game servers:** only people at home or on the VPN wake a sleeping one; the Internet's scanners no longer do.
+- **SCIM:** accounts it makes get no reset link nobody reads; a drill tries it against a network's real accounts app.
+
 ## 2.395.0 — SCIM, quiet logs, gateway tunnels
 
 - **SCIM 2.0** for Entra ID, Okta and HR tools: they create, change and remove people through their own on-premises agent; Accounts ⋮ → SCIM token….

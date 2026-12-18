@@ -58,6 +58,25 @@ class WatchTest(WebBase):
         self.assertIn("watch token withdrawn", whats)
 
 
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class PageNotifiesTest(WebBase):
+    """The control page: a browser notification for each new wait, from the event stream's `waiting` event."""
+
+    def test_the_stream_says_who_waits_and_the_page_notifies(self):
+        import urllib.request
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        status, body = self.ask("/")
+        self.assertIn('es.addEventListener("waiting"', body)
+        self.assertIn('" waits for unlock", {body: "Unlock disk"', body)
+        req = urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie})
+        with mock.patch.object(controlmod.Control, "waiting_since", lambda c, names, now=None: {"quince": 1766000000}):
+            with urllib.request.urlopen(req, timeout=10) as r:
+                got = ""
+                while "event: waiting" not in got or not got.endswith("\n\n"):
+                    got += r.readline().decode()
+        self.assertIn('data: {"waiting": [{"name": "quince", "since": 1766000000}]}', got)
+
+
 class WaitingSinceTest(unittest.TestCase):
     def test_a_wait_keeps_its_start_and_a_new_wait_is_new(self):
         c = controlmod.Control.__new__(controlmod.Control)

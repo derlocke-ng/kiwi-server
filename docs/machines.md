@@ -37,6 +37,10 @@ Last, choose a *preset* and tick the [apps](apps.md) it should run. Home then li
 | *Waiting for unlock* | it restarted, and its disk waits: press **Unlock disk** on its page |
 | *Suspended* | it sleeps until its time, as you set it |
 
+A machine that waits for its unlock is also announced: as a notification of Kiwi on a controller phone, of Kiwi Server on
+a controller computer, and of the browser with the control page open (allowed once, at your first click there). The
+control node cannot announce its own wait.
+
 ## Change what it does
 
 Open the machine, then **Settings**. Tick or untick apps, change a setting, and save. Then press **Apply**: only now does the machine take the

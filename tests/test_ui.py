@@ -269,6 +269,11 @@ def places():
     yield ui.linked_networks(made_up_partners(), made_up_cas(), saved=True, apply=["sorbet", "papaya"]), ("page",)    # (after Save)
     yield ui.accounts(made_up_accounts()), ("app", "page")
     yield ui.accounts({"available": False}), ("app", "page")
+    # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
+    yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
+    yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": {"made": 1766000000, "by": "kiwi-phone"}},
+                        {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta", "value": "tok-xyz",
+                         "note": "The one before no longer works"}), ("app", "page")
     yield ui.audit_log(made_up_log()), ("app", "page")
     yield ui.module_sources(SOURCES, checked=True), ("app", "page")
     yield ui.devices(made_up_devices(made_up_net())), ("app", "page")

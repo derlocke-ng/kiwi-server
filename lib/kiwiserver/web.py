@@ -31,7 +31,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
-from . import facts, store as storemod, thin, titles as titlesmod, windows as windowsmod
+from . import facts, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -6913,6 +6913,37 @@ def make_app(control: Control):
         r.headers["Cache-Control"] = "no-store"
         return r
 
+    def scim_page(request, shown=None, error=""):
+        """SCIM token… (Accounts ⋮): kiwiserver.ui.scim_place; a new token shown once, kept by no browser."""
+        place = uimod.scim_place({"url": scim_url(request), "made": control.scim_state(), "error": error}, shown)
+        r = shared_place(request, "/accounts", place)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.get("/accounts/scim")
+    def account_scim_page(request: Request):
+        if not user(request):
+            return login_page()
+        return scim_page(request)
+
+    @app.post("/accounts/scim")
+    def account_scim_make(request: Request, csrf: str = Form("")):
+        """New token / Make token: the SCIM token, shown this once (it replaces the one before)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        tok = control.scim_token(u)
+        return scim_page(request, {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta",
+                                   "value": tok, "note": "The one before no longer works"})
+
+    @app.post("/accounts/scim/drop")
+    def account_scim_drop(request: Request, csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        control.scim_drop(u)
+        return scim_page(request)
+
     @app.get("/accounts/erase-deleted")
     def account_erase_page(request: Request):
         if not user(request):
@@ -8207,7 +8238,7 @@ def make_app(control: Control):
                 return {"href": "/hosts/%s?show=luks" % rest}
             if verb == "accounts":          # Accounts' pages of their own: New account, an invite code, erase someone
                 return {"href": {"new": "/accounts/new", "invite": "/accounts/invite", "invite-xmpp": "/accounts/invite?xmpp=1",
-                                 "erase": "/accounts/erase-deleted", "import": "/accounts/import"}.get(rest, "/accounts")}
+                                 "erase": "/accounts/erase-deleted", "import": "/accounts/import", "scim": "/accounts/scim"}.get(rest, "/accounts")}
             if verb == "netboot-cancel":
                 return {"post": "/hosts/%s/netboot/cancel" % host}
             if verb == "firmware":
@@ -8288,6 +8319,7 @@ def make_app(control: Control):
                 "invite-revoke": {"post": "/accounts/%srevoke" % xmpp, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % ("jabber-" if rest == "xmpp" else "")},
                 "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
+                "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
                 "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
@@ -8953,6 +8985,74 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         return JSONResponse({"waiting": waiting}, headers={"Cache-Control": "no-store"})
+
+    # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --
+    # (looked up at each call: the public pages' stand-in for the control node has neither)
+    scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv))
+
+    def scim_url(request):
+        """The tenant URL Entra ID and Okta are given: https://control.<host>/scim/v2, by the page's name on the network."""
+        try:
+            name = control.where().get("name") or ""
+        except (KiwiError, OSError, ValueError, AttributeError):
+            name = ""
+        return "https://%s/scim/v2" % (name or request.headers.get("host") or "control")
+
+    def scim_answer(status, body, headers=None):
+        headers = dict({"Cache-Control": "no-store"}, **(headers or {}))
+        if body is None:
+            return Response(status_code=status, headers=headers)
+        return JSONResponse(body, status_code=status, media_type="application/scim+json", headers=headers)
+
+    @app.api_route("/scim/v2", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    @app.api_route("/scim/v2/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def scim(request: Request, rest: str = ""):
+        """SCIM 2.0 with the SCIM token (Authorization: Bearer TOKEN), and nothing else: no controller's token, no login.
+        Users, Groups, ServiceProviderConfig, ResourceTypes, Schemas; answers and errors as application/scim+json."""
+        auth = request.headers.get("authorization") or ""
+        if not (auth[:7].lower() == "bearer " and control.scim_of(auth[7:].strip())):
+            await asyncio.sleep(0.5)
+            return scim_answer(401, scimmod.ScimError(401, "the SCIM token, as Authorization: Bearer TOKEN").body(),
+                               {"WWW-Authenticate": 'Bearer realm="scim"'})
+        if control.locked():
+            return scim_answer(503, scimmod.ScimError(503, "the control node's secret store is closed").body())
+        body = None
+        if request.method in ("POST", "PUT", "PATCH"):
+            raw = await request.body()
+            if len(raw) > 1 << 20:
+                return scim_answer(413, scimmod.ScimError(413, "the request is bigger than 1 MiB").body())
+            try:
+                body = json.loads(raw or b"null")
+            except ValueError:
+                return scim_answer(400, scimmod.ScimError(400, "the body is no JSON", "invalidSyntax").body())
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        base = "%s://%s/scim/v2" % (proto, request.headers.get("host") or request.url.netloc)
+        status, out = await run_in_threadpool(scim_api.handle, request.method, rest, dict(request.query_params), body, base)
+        return scim_answer(status, out)
+
+    @app.get("/api/scim/token")
+    def api_scim_state(request: Request):
+        """{url, made: {made, by} or null}: the tenant URL and whether there is a SCIM token (never the token)."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse({"url": scim_url(request), "made": control.scim_state()}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/scim/token")
+    def api_scim_make(request: Request):
+        """{} -> {token, url}: a new SCIM token for Entra ID, Okta or an HR tool (it replaces the one before). Shown once;
+        only its sum is kept; in the audit log."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return JSONResponse({"token": control.scim_token(who), "url": scim_url(request)}, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/scim/token")
+    def api_scim_drop(request: Request):
+        """The SCIM token withdrawn: {dropped: true|false}."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"dropped": control.scim_drop(who)}
 
     @app.get("/api/control/where")
     def control_where(request: Request):

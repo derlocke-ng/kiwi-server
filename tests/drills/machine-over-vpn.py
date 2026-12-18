@@ -26,7 +26,11 @@ from kiwiserver import controlsync  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
 ap.add_argument("step", choices=["up", "down"])
-for o, d in (("--name", "nashi"), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--mb", "2048"), ("--target", "debian")):
+for o, d in (("--name", "nashi"), ("--vmhost", "sh3"), ("--vmdir", "/mnt/nvme_2tb/share/virt/kiwi-managed"), ("--mb", "2048"), ("--target", "debian"),
+             # another kind of machine on another network of VMHOST: e.g. a gateway on the isolated kiwi-lab LAN behind its
+             # OpenWrt router, at a static address (18 Dec 2026, the kill switch's gateway test)
+             ("--preset", "minimal"), ("--modules", "reverse-proxy,paste"), ("--net", "default"), ("--address", ""),
+             ("--gw", ""), ("--dns", ""), ("--site", "")):
     ap.add_argument(o, default=d)
 a = ap.parse_args()
 fleet_dir = os.path.dirname(os.path.abspath(os.path.expanduser(a.fleet)))
@@ -91,12 +95,17 @@ def machine():
 
 
 def up():
-    s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "minimal", "modules": ["reverse-proxy", "paste"],
+    s, got = api("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": a.preset,
+                                               "modules": [m for m in a.modules.split(",") if m],
                                                "name": a.name, "target": "debian" if a.target == "debian" else "ucore", "address": ""})
     if not check(s == 200 or bool(machine()), "added as a machine: %s" % (got.get("error") or a.name)):
         return
-    s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": {
-        "install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda", "target": a.target}})
+    net = {"network.dhcp": False, "network.address": a.address, "network.gateway": a.gw, "network.dns": [x for x in a.dns.split(",") if x]} \
+        if a.address else {}
+    if a.site:
+        net["network.site"] = a.site
+    s, got = api("POST", "/api/settings", {"host": a.name, "apply": False, "values": dict({
+        "install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda", "target": a.target}, **net)})
     check(s == 200, "installed over the VPN: its settings")
     path = "/api/machines/%s/media" % a.name
     for _ in range(3):                  # (a step each: its place on the VPN, then its media)
@@ -126,8 +135,8 @@ def up():
     host("cd {d} && rm -f {n}.qcow2 && qemu-img create -q -f qcow2 {n}.qcow2 24G && chmod 666 {n}.qcow2 && chmod 644 {n}.iso && "
          "virt-install --connect qemu:///system --name {vm} --memory {mb} --vcpus 2 --cpu host-passthrough --osinfo detect=off,require=off "
          "--boot uefi,hd,cdrom --disk path={d}/{n}.qcow2,bus=virtio --disk path={d}/{n}.iso,device=cdrom,bus=sata,readonly=on "
-         "--network network=default,model=virtio --graphics vnc,listen=127.0.0.1 --video virtio --rng /dev/urandom --noautoconsole --import"
-         .format(d=d, n=a.name, vm=vm, mb=a.mb))
+         "--network network={net},model=virtio --graphics vnc,listen=127.0.0.1 --video virtio --rng /dev/urandom --noautoconsole --import"
+         .format(d=d, n=a.name, vm=vm, mb=a.mb, net=a.net))
     t0, state, said = time.time(), "", ""
     time.sleep(240)
     # it installs itself, restarts, and waits for its LUKS password; then it stands on the VPN with its one-time key

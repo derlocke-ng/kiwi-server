@@ -210,8 +210,9 @@ class DocsWordsTest(unittest.TestCase):
     FENCE = r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$"
     CODE = r"(`+)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)"
     maxDiff = None                                                      # (every file and line on failure)
-    # written by a tool from the vendored modules/*/module.yaml: their words are kiwi-modules' and change there
-    GENERATED = {"apps.md": "tools/apps-page.py"}
+    # a page written by a tool (apps.md from the modules' summaries) is checked as the others: its words change in
+    # kiwi-modules (the cloud's analogy went in 0.196.0, backlog 189)
+    GENERATED = {}
 
     @classmethod
     def text(cls, src):

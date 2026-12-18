@@ -552,6 +552,22 @@ def admins_api(fleet_dir, emergency=None, key=None):
     return out.get("admins") or {"state": "none"}
 
 
+def scim_api(fleet_dir, what=None, key=None):
+    """The control node's SCIM token (GET, POST, DELETE /api/scim/token): {url, made: {made, by} or None}; `what` "new":
+    a new token first, in `token` (shown once, the one before ends); "withdraw": the token there ends first."""
+    api, _key = api_for(fleet_dir, key)
+    method = {"new": "POST", "withdraw": "DELETE"}.get(what or "", "GET")
+    status, out = api.call(method, "/api/scim/token", {} if method == "POST" else None)
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or use its control page (Accounts)")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if method == "GET":
+        return out
+    status, state = api.call("GET", "/api/scim/token")
+    return dict(state if status == 200 and isinstance(state, dict) else {}, **({"token": out["token"]} if out.get("token") else {}))
+
+
 def rotation_api(fleet_dir, key=None):
     """The control node's rotations as its page shows them (GET /api/controllers, `rotation`): {ca: {waits, finishes,
     ...}, wireguard: [{name, waits, switch_waits, ...}]}, names and dates only."""

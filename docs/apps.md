@@ -16,7 +16,7 @@ What you and the people on your network open every day.
 |---|---|---|---|
 | BTCPay Server | Take Bitcoin payments, with a shop page | node | `btcpay` |
 | Documents (Paperless) | Scanned documents, searchable | node | `paperless` |
-| Files (Nextcloud) | Files, calendar and contacts, like a cloud drive | node | `cloud` |
+| Files (Nextcloud) | Files, calendar and contacts (Nextcloud) | node | `cloud` |
 | Files (OpenCloud) | Files and sharing, smaller than Nextcloud | node | `opencloud` |
 | Firefox Sync | Bookmarks, tabs and passwords between your Firefoxes | master, node | `firefox-sync` |
 | Git (Forgejo) | A home for your code, like GitHub | node | `git` |

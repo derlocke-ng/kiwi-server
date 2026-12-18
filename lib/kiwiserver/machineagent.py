@@ -280,10 +280,10 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
 }
 # ---- the network's names (docs/design/names.md, zone.py): the control node's answer to a master or a
 # site's gateway names the zone, the line "names SUM AT SIGNATURE". Fetched as the pieces are, checked against SUM and
-# kept beside the one before ($eng/names: zone.tsv, zone.prev.tsv; root's, no secret in it). kiwi-stack writes this
-# machine's view of it (kiwi-stack names), only when its pieces say so: nothing does yet
+# kept beside the one before ($eng/names: zone.tsv, zone.prev.tsv; root's, no secret in it). Taken before the pieces
+# apply: a Pi-hole that answers from it has it at once (zone_view)
 zone_take() {
-    local kind sum at sign want now said z=$eng/names engine_said=""
+    local kind sum at sign want now z=$eng/names engine_said=""
     while read -r kind sum at sign; do
         [ "$kind" = names ] || continue
         case $sum in ""|*[!0-9a-f]*) continue ;; esac
@@ -303,11 +303,24 @@ zone_take() {
         if [ -s "$z/zone.tsv" ]; then mv -f "$z/zone.tsv" "$z/zone.prev.tsv"; fi
         mv -f "$z/zone.new" "$z/zone.tsv"
         logger -t kiwi-agent "takes the network's names $sum"
-        if [ -x "$stack" ] && ! said=$("$stack" names "$z/zone.tsv" 2>&1); then
-            logger -t kiwi-agent "kiwi-stack did not write this machine's view of the names: $(printf '%s' "$said" | tail -n 1 | cut -c1-160)"
-        fi
         return 0
     done < "$1"
+}
+# This machine's view of the zone (kiwi-stack names: when its pieces say it answers from it), at every report: a new zone,
+# the first pieces that say so, a site's gateway in the range of a master that answers now (backlog 4, 18 Dec 2026).
+# What kiwi-stack says is logged when it is new
+zone_view() {
+    local said z=$eng/names/zone.tsv was
+    [ -x "$stack" ] && [ -s "$z" ] || return 0
+    if said=$("$stack" names "$z" 2>&1); then
+        rm -f "$st/names.said"
+        [ -z "$said" ] || logger -t kiwi-agent "$(printf '%s' "$said" | tail -n 1 | cut -c1-160)"
+        return 0
+    fi
+    said="kiwi-stack did not write this machine's view of the names: $(printf '%s' "$said" | tail -n 1 | cut -c1-160)"
+    was=$(cat "$st/names.said" 2>/dev/null)
+    [ "$said" = "$was" ] || { logger -t kiwi-agent "$said"; printf '%s' "$said" > "$st/names.said"; }
+    return 0
 }
 # ---- its restart for updates (docs/design/unlock.md): a machine whose Tang server the control node forwards at boot restarts
 # in its window only while the control node says it is there for it, the line "opens AT SIGNATURE" (unlock.RINGS_ANSWER reads it)
@@ -554,8 +567,9 @@ if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     orders "$resp"
     engine_ran=""
-    engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_take "$resp"   # a master or a site's gateway: the network's names
+    engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
+    zone_view           # and its view of them, as its pieces say
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it

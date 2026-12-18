@@ -995,6 +995,12 @@ class Renderer:
                     vc["endpoint_named"] = True
         if role.node_type == "master":
             records = records_for_master(self.fleet, host, records)      # its Pi-hole answers in its own range
+        from . import zone as zonemod
+        view = zonemod.view(self, host, role)
+        if view:
+            # its Pi-hole answers the network's names from the zone its agent holds (kiwi-stack's view of it): the records
+            # are not in its names files, or it would answer with both after a change (backlog 4, 18 Dec 2026)
+            host.module_settings["dns"]["fleet_records"] = False
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
                                    lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
@@ -1002,6 +1008,7 @@ class Renderer:
         # (kiwi-modules' renderer, which notes the module each opened port is for: the firewall names it, baseline.py)
         b = baselinemod.Renderer(self.ms).render(spec)
         b.no_resolved_stub = any(bool(self.ms.get(m).host.get("disable_resolved_stub")) for m in b.modules)
+        b.names_view = view         # (KS_STACK_NAMES_VIEW: roles.stack_manifest, render_script)
         return b
 
     def leased_parts(self, host):
@@ -2437,8 +2444,9 @@ def _same_as_told(script, told):
 
 
 # the lines of a role script that only the stack's own steps act on (kiwi-stack --stack-only): its
-# files, its quadlets, the fleet's names in /etc/hosts. Every other line is the machine's own.
-_STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=).*$\n?", re.M)
+# files, its quadlets, the fleet's names in /etc/hosts, how its Pi-hole answers the network's names (zone.view). Every
+# other line is the machine's own.
+_STACK_LINES = re.compile(r"^(KS_FILES\[stack/|KS_FILES\[quadlet/|KS_STACK_HOSTS=|KS_STACK_NAMES_VIEW=).*$\n?", re.M)
 # and the lines of its maintenance window, its OS updates and its security baseline: their own small steps after every
 # apply (roles.window_lines, os_updates_lines, baseline_lines), so a window moved after its Tang servers' machines'
 # (windows.py), updates switched on or off, or `firewall: false`, runs those steps, not the whole role
@@ -4906,13 +4914,22 @@ def cmd_apply(args):
     if any(unlock.wanted(h) for h in hosts):
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         r.scan()            # rings at another site: unlock.via through the master's relay, before binding
-    scripts = {}
+    scripts, views = {}, {}
     for h in hosts:
         try:
-            scripts[h.name] = r.script(h)[0]
+            scripts[h.name], b = r.script(h)
+            views[h.name] = getattr(b, "names_view", "") if b is not None else ""
         except KiwiError as e:
             failed.append(h.name)
             util.error(e, h.name + ": ")
+    # a server whose Pi-hole answers from the zone gets it with its role (zone.PUT): a RAM master after a boot has none
+    from . import zone as zonemod
+    names = None
+    if any(views.values()) and not args.no_run:
+        try:
+            names = zonemod.served(fleet, roles, ms, r)
+        except (KiwiError, OSError, ValueError) as e:     # (their agents fetch it; their Pi-holes answer what they had)
+            util.warn("the network's names (its zone) were not made: %s" % e)
     book = threading.Lock()         # the fleet's own files: one machine's bookkeeping at a time
 
     def one(h, prefix):
@@ -4944,6 +4961,11 @@ def cmd_apply(args):
             if not args.no_run and h.target == "coreos-ram" and ram_t.put_back(h, tgt):
                 util.say("%s: its certificates are back from the network data" % h.name)
             atrestmod.check(h, tgt)     # no secret onto a disk that is not encrypted (docs/security.md, Encrypted disks)
+            if names and views.get(h.name):
+                try:
+                    remote.run(tgt, zonemod.PUT, names)
+                except KiwiError as e:      # its agent fetches it; until then its Pi-hole answers the names it had
+                    util.warn("%s: the network's names did not reach it with its role (%s)" % (h.name, str(e).splitlines()[-1][:100]))
             util.say("%s: sending the role script to %s" % (h.name, tgt))
             remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh", "0700")
             if args.no_run:
@@ -9361,6 +9383,9 @@ MOVING_FILE = "%s-pihole/moving/kiwi.hosts"          # in a machine's stack fold
 RELOAD_NAMES = (". /etc/kiwi-server/stack.env 2>/dev/null; d=%(dir)s; [ -d \"$d\" ] || exit 0; "
                 "cat > \"$d/.kiwi.hosts.new\" && mv \"$d/.kiwi.hosts.new\" \"$d/kiwi.hosts\" && "
                 "${STACK_RUNTIME:-podman} exec %(pihole)s pihole reloaddns >/dev/null 2>&1; echo kiwi-told")
+# and one that answers from the zone (zone.view): the zone made now in its place, its view written at once
+RELOAD_ZONE = ("( %(put)s ) && /usr/local/bin/kiwi-stack names >/dev/null && { . /etc/kiwi-server/stack.env; "
+               "${STACK_RUNTIME:-podman} exec %(pihole)s pihole reloaddns >/dev/null 2>&1; echo kiwi-told; }")
 
 
 def point_moving_name(args, name, skip=()):
@@ -9368,11 +9393,12 @@ def point_moving_name(args, name, skip=()):
     of the names that can move as it has it now (the name at its new machine), and reloads it. In
     seconds, where an apply of each of them takes minutes; their applies follow. A machine that does
     not answer, or has no such file yet (not applied since its first standby), gets it by its apply.
-    Returns the machines told."""
+    One whose Pi-hole answers from the zone gets the zone made now (zone.fresh). Returns the machines told."""
+    from . import zone as zonemod
     fleet, roles, ms = load(args)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
     r.also_moving = {name}
-    told = []
+    told, servers, names = [], [], None
     for h in fleet.hosts.values():
         if h.standby_of or h.role not in roles or h.name in skip:      # (one that does not answer: its apply waits)
             continue
@@ -9381,6 +9407,9 @@ def point_moving_name(args, name, skip=()):
             if not role.stack or "dns" not in (h.modules or []):
                 continue
             _script, b = r.script(h)
+            if getattr(b, "names_view", ""):
+                servers.append((h, b.prefix))
+                continue
             rel = MOVING_FILE % b.prefix
             if rel not in b.files:
                 continue
@@ -9392,6 +9421,15 @@ def point_moving_name(args, name, skip=()):
                 told.append(h.name)
         except (KiwiError, OSError) as e:
             util.warn("%s: %s points at its new machine there with its apply (%s)" % (h.name, name, str(e).splitlines()[-1][:100]))
+    for h, prefix in servers:
+        try:
+            names = names if names is not None else zonemod.fresh(fleet, roles, ms)
+            said = remote.run(remote.reach(h, None), RELOAD_ZONE % {"put": zonemod.PUT, "pihole": "%s-pihole" % prefix},
+                              names).decode(errors="replace")
+            if "kiwi-told" in said:
+                told.append(h.name)
+        except (KiwiError, OSError) as e:       # (its agent fetches the zone at its next report)
+            util.warn("%s: %s points at its new machine there with the network's names (%s)" % (h.name, name, str(e).splitlines()[-1][:100]))
     return told
 
 

@@ -1,7 +1,11 @@
 """The network's names as one file, the zone (lib/kiwiserver/zone.py, docs/design/names.md; engine step 3): what
-is in it for one and for two masters, who takes it, the signed line that offers it, and how a master's or a
-gateway's agent takes it and keeps it. No machine uses the zone yet: kiwi-stack's view of it (`kiwi-stack names`)
-waits for a setting nothing sets yet. view() below is the reference for that view."""
+is in it for one and for two masters, who takes it, the signed line that offers it, how a master's or a gateway's
+agent takes it and keeps it, and how their Pi-holes answer from it once the agent holds one (backlog 4, PR 5: the
+records out of their render, kiwi-stack's view instead). view() below is the reference for that view."""
+import argparse
+import contextlib
+import copy
+import io
 import ipaddress
 import os
 import re
@@ -14,10 +18,11 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_kiwiserver import Base, have, write  # noqa: E402
+from test_kiwiserver import Base, apart, have, write  # noqa: E402
 
-from kiwiserver import cli, config, control as controlmod, machineagent as agent, pieces, util, zone  # noqa: E402
+from kiwiserver import atrest, cli, config, control as controlmod, machineagent as agent, pieces, remote, roles as rolesmod, util, zone  # noqa: E402
 
+LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common", "lib.sh")
 PARTNER = {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9", "mesh": "10.10.0.0/16",
            "domain": "internal", "dns": "10.10.0.1", "share": ["cloud.sh3"], "from": []}
 
@@ -39,8 +44,9 @@ def names_file(bundle):
 
 
 def view(text, me, lan=None, site="home"):
-    """A server's answers from the zone, as PR 4's view will work them out: a master its own column; a gateway the
-    LAN address of a machine at its own site and LAN (not for a mesh-only name), else the first master's column."""
+    """A server's answers from the zone, as kiwi-stack works them out: a master its own column; a gateway the LAN
+    address of a machine at its own site and LAN (not for a mesh-only name), else the column of the master `me` (the
+    first one's for a name that is none). One address for a name: its last line's."""
     head, recs = rows(text)
     col = head[3:].index(me) if me in head[3:] else 0
     out = []
@@ -143,21 +149,20 @@ class TestZone(Base):
         f.hosts["gate-b"].module_settings["vpn-server"]["federation"] = {}
         self.assertEqual(rows(zone.make(f, self.roles, self.ms, r))[1][("TXT", "_kiwi-master.kiwi")], ["-", "-", "-", '"gate.kiwi"', "-"])
 
-    @unittest.skipUnless("\nnames_view() {" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common",
-                                                                  "kiwi-stack")).read() and have("awk"),
-                         "the vendored kiwi-stack has no `kiwi-stack names` yet (its next release), or no awk here")
+    @unittest.skipUnless(have("awk"), "no awk here")
     def test_kiwi_stack_works_out_the_same_view(self):
-        """kiwi-stack's view of the zone (`kiwi-stack names`, awk on the machine) is view()'s: for each master, a
-        standby (its master's), and a gateway at home and one at another site; for one and for two masters."""
-        stack = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common", "kiwi-stack")
-        fn = subprocess.run(["sed", "-n", "/^names_view() {/,/^}/p", stack], capture_output=True, text=True, check=True).stdout
+        """kiwi-stack's view of the zone (its library's ks_names_view, awk on the machine) is view()'s: for each master, a
+        standby (its master's), and a gateway at home and one at another site; for one and for two masters. A name twice
+        in a zone (a machine's and a dns.extra_records line): one address, the last line's (backlog 4, 18 Dec 2026)."""
+        fn = subprocess.run(["sed", "-n", "/^ks_names_view() {/,/^}/p", LIB], capture_output=True, text=True, check=True).stdout
+        self.assertIn("awk", fn)
         path = os.path.join(self.tmp, "zone.tsv")
 
         def awk(text, master="", site="", lan=""):
             write(path, text)
-            out = subprocess.run(["bash", "-c", fn + '\nnames_view "$0" "$1" "$2" "$3"', path, master, site, lan],
+            out = subprocess.run(["bash", "-c", fn + '\nks_names_view "$0" "$1" "$2" "$3"', path, master, site, lan],
                                  capture_output=True, text=True, check=True).stdout
-            return [tuple(x.split(" ")) for x in out.splitlines()]
+            return sorted(tuple(x.split(" ")) for x in out.splitlines())
         for two in (False, True):
             f = self.network(two=two)
             text = zone.make(f, self.roles, self.ms, self.renderer(f))
@@ -165,6 +170,13 @@ class TestZone(Base):
                 self.assertEqual(awk(text, m), view(text, m))
             self.assertEqual(awk(text, site="home", lan="192.168.1.6/24"), view(text, "m1", lan="192.168.1.6/24"))
             self.assertEqual(awk(text, site="office", lan="192.168.2.1/24"), view(text, "x", lan="192.168.2.1/24", site="office"))
+        twice = ("kiwi-zone\t1\tkiwi\tgate\nA\tnas.kiwi\t-\t-\textra\t192.168.1.50\n"
+                 "A\tnas.kiwi\t192.168.1.9\thome\t-\t10.8.0.9\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n")
+        self.assertEqual(awk(twice, "gate"), [("10.8.0.3", "z.kiwi"), ("10.8.0.9", "nas.kiwi")])
+        self.assertEqual(awk(twice, "gate"), view(twice, "gate"))
+        self.assertEqual(awk(twice, site="home", lan="192.168.1.6/24"), [("10.8.0.3", "z.kiwi"), ("192.168.1.9", "nas.kiwi")])
+        with self.assertRaises(subprocess.CalledProcessError):     # another format: no view at all
+            awk("kiwi-zone\t2\tkiwi\tgate\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n", "gate")
 
     def test_the_masters_and_the_gateways_take_it(self):
         f = self.network(two=True)
@@ -259,6 +271,356 @@ class TestZone(Base):
             cli.main(["pieces", f.path, "--out", out])
         self.assertEqual(pieces.read_names(out)["sum"], pieces.checksum(pieces.read_zone(out)))
         self.assertEqual(pieces.read_names(out)["takers"], ["gate", "m1"])
+
+    # ---- the servers answer from the zone (backlog 4, PR 5; 18 Dec 2026) --------------------------------------------
+
+    def holding(self, *names, said=True):
+        """The control node's reports of its agents (KIWI_AGENT_REPORTS): each of `names` holds a zone, or (said=False)
+        reports without one."""
+        reports = os.path.join(self.tmp, "ram", "reports")
+        for n in names:
+            write(os.path.join(reports, n + ".txt"), "facts\nkiwi-engine agent 5\n" + ("kiwi-engine names %s\n" % ("ab" * 32) if said else ""))
+        return mock.patch.dict(os.environ, {zone.REPORTS: reports})
+
+    def rendered(self, f, name):
+        """A machine's role script, its stack and the stack's stack.sh, from a renderer of its own."""
+        h = f.hosts[name]
+        script, b = self.renderer(f).script(h)
+        return script, b, rolesmod.stack_manifest(h, self.roles[h.role], "VERSION", b)
+
+    def changed(self, f, name, **block):
+        """The network `f` with `name`'s fleet-file block changed (written where f's file is)."""
+        data = copy.deepcopy(f.raw)
+        data["hosts"][name].update(block)
+        return self.fleet(data)
+
+    def test_a_server_that_holds_the_zone_answers_from_it(self):
+        """Its render leaves the network's records out of its Pi-hole's names files (moving.hosts too) and says how it
+        answers instead (KS_STACK_NAMES_VIEW, in its role script and its stack.sh); what it answers is what it answered
+        before, a name of dns.extra_records under the network's domain on every server now. The TXT records stay in its
+        render. A machine that answers for no names renders as before; an apply of the change is the stack's alone."""
+        f = self.network()
+        text = zone.make(f, self.roles, self.ms, self.renderer(f))
+        before = {n: self.rendered(f, n) for n in ("gate", "m1", "papaya")}
+        for n, (script, b, sh) in before.items():                       # no reports (an apply from a computer): as before
+            self.assertEqual(b.names_view, "")
+            self.assertNotIn("\nKS_STACK_NAMES_VIEW=", script + sh)
+        with self.holding("gate", "m1", "papaya"):
+            after = {n: self.rendered(f, n) for n in ("gate", "m1", "papaya")}
+        script, b, sh = after["gate"]
+        self.assertEqual(b.names_view, "master gate")
+        self.assertIn("\nKS_STACK_NAMES_VIEW='master gate'\n", script)
+        self.assertTrue(sh.endswith("\nKS_STACK_NAMES_VIEW='master gate'\n"), sh[-200:])
+        self.assertEqual(names_file(b), [])
+        self.assertNotIn(cli.MOVING_FILE % b.prefix, b.files)
+        self.assertIn(cli.MOVING_FILE % b.prefix, before["gate"][1].files)
+        self.assertEqual(sorted(set(names_file(b) + view(text, "gate"))),
+                         sorted(set(names_file(before["gate"][1]) + [("192.168.1.50", "nas.kiwi")])))
+        for _s, x, _sh in (before["gate"], after["gate"]):              # what a linked network asks: still in its render
+            env = x.compose["services"]["%s-pihole" % x.prefix]["environment"]
+            lines = next(e for e in env if e.startswith("FTLCONF_misc_dnsmasq_lines=")).split("=", 1)[1].split(";")
+            self.assertIn("txt-record=_kiwi-master.kiwi,gate.kiwi", lines)
+            self.assertIn("txt-record=10-10-0-0-16._kiwi-share.kiwi,cloud.sh3", lines)
+        # what changed is the stack's: its names files, the view, and the moving names' folder that is no longer there
+        changed = set(script.splitlines()) ^ set(before["gate"][0].splitlines())
+        self.assertEqual({re.sub(r"^(KS_FILES\[[a-z]+/|KS_[A-Z_]+=).*", r"\1", x) for x in changed},
+                         {"KS_FILES[stack/", "KS_FILES[quadlet/", "KS_STACK_NAMES_VIEW=", "KS_STACK_FILES=", "KS_STACK_DIRS=", "KS_STACK_LIVE="})
+        # the site's gateway: the LAN addresses of its site, the first master's range; its own other records stay
+        script, b, sh = after["m1"]
+        self.assertEqual(b.names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
+        self.assertIn("KS_STACK_NAMES_VIEW='gateway home 192.168.1.0/24 gate 10.8.0.1'", sh)
+        self.assertEqual(names_file(b), [("192.168.1.50", "nas.kiwi"), ("192.168.1.51", "printer.lan")])
+        self.assertEqual(sorted(set(names_file(b) + view(text, "m1", lan="192.168.1.6/24"))), names_file(before["m1"][1]))
+        self.assertEqual(after["papaya"], (before["papaya"][0], after["papaya"][1], before["papaya"][2]))
+        self.assertEqual(after["papaya"][1].names_view, "")
+
+    def test_a_server_keeps_its_records_until_its_agent_holds_a_zone(self):
+        f = self.network()
+
+        def views(f, *names):
+            return [self.rendered(f, n)[1].names_view for n in names]
+        with self.holding("gate", "m1", said=False):            # reports, without a zone (yet)
+            self.assertEqual(views(f, "gate", "m1"), ["", ""])
+        with self.holding("gate"):                              # m1 has not reported
+            self.assertEqual(views(f, "gate", "m1"), ["master gate", ""])
+        with self.holding("gate", "m1"):
+            # a Pi-hole without the network's records (dns.fleet_records off): nothing answers them there, as before
+            node = dict(f.raw["hosts"]["m1"]["node"])
+            node["dns"] = dict(node["dns"], fleet_records=False)
+            g = self.changed(f, "m1", node=node)
+            self.assertEqual(views(g, "m1"), [""])
+            self.assertEqual(names_file(self.rendered(g, "m1")[1]), [("192.168.1.50", "nas.kiwi"), ("192.168.1.51", "printer.lan")])
+            # a gateway without a fixed LAN address, or at a site stack.env would not take: the records
+            self.assertEqual(views(self.changed(f, "m1", network={"dhcp": True}), "m1"), [""])
+            self.assertEqual(views(self.changed(f, "m1", network={"address": "192.168.1.6/24", "site": "my_site"}), "m1"), [""])
+            self.assertEqual(views(self.changed(f, "m1", network={"address": "192.168.1.6/24", "site": "office"}), "m1"),
+                             ["gateway office 192.168.1.0/24 gate 10.8.0.1"])
+
+    def mesh_gateway(self):
+        """Two masters in use, and the site's gateway m1 with the mesh app: a place on each master."""
+        for stem, addr in (("m1.kiwi", "10.8.0.6"), ("m1.kiwi@gate-b", "10.9.0.6")):
+            write(os.path.join(self.tmp, "secrets", stem + ".conf"),
+                  "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\nAllowedIPs = 0.0.0.0/0\n"
+                  "Endpoint = vpn.example.org:51820\n" % (addr, addr))
+        f = self.network(two=True)
+        return self.changed(f, "m1", node={"modules": ["mesh", "dns", "gateway"], "pub_iface": "eth0", "dns": {"pihole_password": "p"}})
+
+    def test_with_two_masters_each_answers_in_its_range_and_a_gateway_in_one_that_answers(self):
+        """docs/design/two-masters.md: each master's Pi-hole answers in its own VPN subnet. A gateway with the mesh app
+        reaches both: its view names both masters and their own addresses, and kiwi-stack answers in the range of the
+        first that answers now (test_kiwi_stack_answers_in_the_range_of_a_master_that_answers). With vpn-client it
+        reaches the first one only."""
+        f = self.network(two=True)
+        with self.holding("gate", "gate-b", "m1"):
+            self.assertEqual(self.rendered(f, "gate")[1].names_view, "master gate")
+            script, b, sh = self.rendered(f, "gate-b")
+            self.assertEqual(b.names_view, "master gate-b")
+            self.assertEqual(names_file(b), [])
+            self.assertEqual(self.rendered(f, "m1")[1].names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
+            g = self.mesh_gateway()
+            self.assertEqual(self.rendered(g, "m1")[1].names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1 gate-b 10.9.0.1")
+        text = zone.make(g, self.roles, self.ms, self.renderer(g))
+        self.assertEqual(rows(text)[1][("A", "gate-b.kiwi")][3:], ["10.9.0.1", "10.9.0.1"])    # (its own address, in both)
+        self.assertEqual(rows(text)[1][("A", "papaya.kiwi")][3:], ["10.8.0.30", "10.9.0.30"])
+
+    def test_the_control_node_makes_the_pieces_again_when_a_server_takes_its_first_zone(self):
+        f = self.network()
+        c = self.control(f)
+        zone.keep(f, self.roles, self.ms, c.pieces_dir)
+        with mock.patch.object(c, "publish") as published:
+            c._names_seen("m1", {"names": None})        # its first report since the node started: its pieces read it
+            c._names_seen("m1", {"names": None})
+            self.assertEqual(published.call_count, 0)
+            c._pieces_stamp = "made"
+            c._names_seen("m1", {"names": "ab" * 32})   # it took its first zone
+            self.assertEqual((published.call_count, c._pieces_stamp), (1, None))
+            c._names_seen("m1", {"names": "cd" * 32})   # another zone: the same pieces
+            self.assertEqual(published.call_count, 1)
+            c._names_seen("m1", {"names": None})        # installed anew: the records until it holds one again
+            self.assertEqual(published.call_count, 2)
+            for said in (None, "ab" * 32, None):        # it answers for no names
+                c._names_seen("papaya", {"names": said})
+            self.assertEqual(published.call_count, 2)
+
+    def test_an_apply_puts_the_zone_where_the_agent_keeps_it(self):
+        """zone.PUT, as an apply sends it before the role script: kept as the agent keeps it (zone_take), the one before
+        beside it; the same again changes nothing."""
+        d = os.path.join(self.tmp, "engine", "names")
+        script = zone.PUT.replace(zone.ON_MACHINE, d)
+        self.assertNotEqual(script, zone.PUT)
+
+        def put(data):
+            subprocess.run(["sh", "-c", script], input=data, capture_output=True, check=True)
+        put(self.zone_one)
+        self.assertEqual(sorted(os.listdir(d)), ["zone.tsv"])
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(d, "zone.tsv")).st_mode & 0o777, 0o600)
+        inode = os.stat(os.path.join(d, "zone.tsv")).st_ino
+        put(self.zone_one)
+        self.assertEqual((sorted(os.listdir(d)), os.stat(os.path.join(d, "zone.tsv")).st_ino), (["zone.tsv"], inode))
+        put(self.zone_one + b"A\tz.kiwi\t-\t-\t-\t10.8.0.3\n")
+        self.assertEqual(sorted(os.listdir(d)), ["zone.prev.tsv", "zone.tsv"])
+        with open(os.path.join(d, "zone.prev.tsv"), "rb") as fh:
+            self.assertEqual(fh.read(), self.zone_one)
+
+    zone_one = b"kiwi-zone\t1\tkiwi\tgate\nA\tgate.kiwi\t-\t-\t-\t10.8.0.1\n"
+
+    def test_an_apply_over_ssh_brings_the_zone_before_the_role(self):
+        """A RAM master boots with nothing, and its agent fetches only after the role: the apply (its control node's
+        watch, with the agents' reports) sends the zone first. Not to a machine whose Pi-hole has the records."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "d": {"role": "master", "target": "debian", "master": self.master()}}})
+        sent = []
+
+        def fake_run(tgt, script, data=None, runner=None, **kw):
+            sent.append((script, data))
+            return b"kiwi-disk luks\n" if script == atrest.PROBE else b""
+
+        def apply():
+            del sent[:]
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.main(["apply", f.path, "d", "--ssh", "core@192.0.2.7"])
+            self.assertEqual(rc, 0, err.getvalue())
+            role = next(i for i, (s, _d) in enumerate(sent) if "role.sh" in s)
+            return [d for s, d in sent[:role] if s == zone.PUT], [s for s, _d in sent[role:] if s == zone.PUT]
+        self.assertEqual(apply(), ([], []))
+        with self.holding("d"):
+            first, later = apply()
+        self.assertEqual((len(first), later), (1, []))
+        self.assertTrue(first[0].startswith(b"kiwi-zone\t1\tkiwi\td\n"), first[0][:80])
+        self.assertEqual(first[0], zone.make(config.Fleet.load(f.path), self.roles, self.ms).encode())
+        # on the control node: the zone it serves, the one the agent is offered
+        served = os.path.join(self.tmp, "ram", "pieces")
+        pieces.keep_names(served, "kiwi-zone\t1\tkiwi\td\nA\td.kiwi\t-\t-\t-\t10.8.0.1\n", ["d"], 1)
+        with self.holding("d"):
+            self.assertEqual(apply()[0], [pieces.read_zone(served)])
+
+    def test_a_switch_tells_a_server_that_answers_from_the_zone_at_once(self):
+        """A part kept ready elsewhere switched over: the servers with the records get their moving file (RELOAD_NAMES),
+        one that answers from the zone gets the zone made now and writes its view (RELOAD_ZONE); on the control node that
+        zone is served at once too, so its agent fetches no older one."""
+        f = self.network()
+        served = os.path.join(self.tmp, "ram", "pieces")
+        os.makedirs(served)
+        sent = []
+
+        def fake_run(tgt, script, data=None, **kw):
+            sent.append((tgt, script, data))
+            return b"kiwi-told\n"
+        args = argparse.Namespace(fleet=f.path, output_dir=os.path.join(self.tmp, "out"))
+        with self.holding("gate"), mock.patch.object(remote, "run", fake_run), \
+                mock.patch.object(remote, "reach", lambda h, ssh=None: "admin@" + h.name):
+            told = cli.point_moving_name(args, "vault.papaya.kiwi")
+        self.assertEqual(sorted(told), ["gate", "m1"])
+        by = {t: (s, d) for t, s, d in sent}
+        self.assertTrue(by["admin@m1"][0].startswith(". /etc/kiwi-server/stack.env"))          # RELOAD_NAMES, as before
+        self.assertIn(b"vault.papaya.kiwi", by["admin@m1"][1])
+        script, data = by["admin@gate"]
+        self.assertEqual(script, cli.RELOAD_ZONE % {"put": zone.PUT, "pihole": "km-pihole"})
+        self.assertEqual(data, pieces.read_zone(served))
+        self.assertIn(b"\tvault.papaya.kiwi\t", data)
+        # a restored network that waits to be published: the zone is made, not served
+        os.remove(os.path.join(served, pieces.ZONE))
+        write(os.path.join(self.tmp, "control", "restored.json"), "{}")
+        del sent[:]
+        with self.holding("gate"), mock.patch.object(remote, "run", fake_run), \
+                mock.patch.object(remote, "reach", lambda h, ssh=None: "admin@" + h.name):
+            cli.point_moving_name(args, "vault.papaya.kiwi")
+        self.assertIsNone(pieces.read_zone(served))
+        self.assertTrue({t: d for t, _s, d in sent}["admin@gate"].startswith(b"kiwi-zone\t"))
+
+    def kiwi_stack(self, body, env=(), answers=()):
+        """bash with kiwi-stack's library; a `ping` that answers for `answers` only and notes whom it was asked for."""
+        b = os.path.join(self.tmp, "bin")
+        write(os.path.join(b, "ping"), '#!/bin/sh\nfor a; do last=$a; done\necho "$last" >> %s/pinged\n'
+                                       'grep -qxF "$last" %s/answers\n' % (self.tmp, self.tmp))
+        os.chmod(os.path.join(b, "ping"), 0o755)
+        write(os.path.join(self.tmp, "answers"), "".join(a + "\n" for a in answers))
+        if os.path.exists(os.path.join(self.tmp, "pinged")):
+            os.remove(os.path.join(self.tmp, "pinged"))
+        r = subprocess.run(["bash", "-c", '. "$0"\n' + body, LIB], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=b + ":" + os.environ["PATH"], **dict(env)))
+        pinged = util.read_text(os.path.join(self.tmp, "pinged")).split() if os.path.exists(os.path.join(self.tmp, "pinged")) else []
+        return r, pinged
+
+    def answered(self, path):
+        """[(address, name)] of a view kiwi-stack wrote, after its first line (what it is)."""
+        lines = util.read_text(path).splitlines()
+        self.assertTrue(lines[0].startswith("# kiwi-stack names: this machine's view of the network's zone"), lines[0])
+        self.assertEqual(lines[1:], sorted(lines[1:]))
+        return sorted(tuple(x.split(" ")) for x in lines[1:])
+
+    @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
+    def test_kiwi_stack_answers_in_the_range_of_a_master_that_answers(self):
+        f = self.network(two=True)
+        text = zone.make(f, self.roles, self.ms, self.renderer(f))
+        z, d = os.path.join(self.tmp, "zone.tsv"), os.path.join(self.tmp, "names")
+        write(z, text)
+        os.makedirs(d)
+        out = os.path.join(d, "zone.hosts")
+        env = {"Z": z, "D": d}
+        lan = "192.168.1.0/24"
+        both = "gateway home %s gate 10.8.0.1 gate-b 10.9.0.1" % lan
+
+        def write_view(v, answers=()):
+            return self.kiwi_stack('ks_names_write "$V" "$D" "$Z"', dict(env, V=v), answers)
+        # a master: its own range, asked nothing
+        r, pinged = write_view("master gate-b")
+        self.assertEqual((r.returncode, pinged), (0, []), r.stderr)
+        self.assertEqual(self.answered(out), view(text, "gate-b"))
+        self.assertRegex(r.stdout, r"^the network's names: \d+ answered here from the zone, in gate-b's range\n$")
+        self.assertEqual(write_view("master gate-b")[0].stdout, "")                     # the same again: nothing
+        # a gateway: the first master while it answers, the other one while only that one does, the first when none does
+        for answers, asked, me in ((["10.8.0.1", "10.9.0.1"], ["10.8.0.1"], "gate"),
+                                   (["10.9.0.1"], ["10.8.0.1", "10.9.0.1"], "gate-b"),
+                                   ([], ["10.8.0.1", "10.9.0.1"], "gate")):
+            r, pinged = write_view(both, answers)
+            self.assertEqual((r.returncode, pinged), (0, asked), r.stderr)
+            self.assertEqual(self.answered(out), view(text, me, lan=lan))
+            self.assertEqual(self.answered(out), view(text, me, lan="192.168.1.6/24"))
+        self.assertIn(("192.168.1.6", "m1.kiwi"), self.answered(out))                     # its site's machines: their LAN address
+        # one master it reaches: no ping at all
+        r, pinged = write_view("gateway home %s gate-b 10.9.0.1" % lan)
+        self.assertEqual((r.returncode, pinged), (0, []), r.stderr)
+        self.assertEqual(self.answered(out), view(text, "gate-b", lan=lan))
+        # no view: what it wrote goes, and it says so once
+        r, _p = write_view("")
+        self.assertEqual((r.returncode, r.stdout, os.path.exists(out)), (0, "the network's names: this machine no longer answers from the zone\n", False))
+        self.assertEqual(write_view("")[0].stdout, "")
+        # one it does not know, no zone, no names folder: it says so and writes nothing
+        write_view("master gate")
+        was = util.read_text(out)
+        for bad in ("master", "master a b", "gateway home", "gateway home %s gate" % lan, "gateway home %s gate 10.8.0.1;x" % lan,
+                    "gateway my/site %s" % lan, "gateway home 192.168.1.0 gate 10.8.0.1", "other x"):
+            r, _p = write_view(bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("is not one this kiwi-stack knows", r.stderr, bad)
+            self.assertEqual(util.read_text(out), was)
+        r, _p = self.kiwi_stack('ks_names_write "master gate" "$D" "$Z.gone"', env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no zone on this machine yet", r.stderr)
+        r, _p = self.kiwi_stack('ks_names_write "master gate" "$D/nothing" "$Z"', env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no names folder of a dns part", r.stderr)
+        self.assertEqual(sorted(os.listdir(d)), ["zone.hosts"])                          # (no file of its own left)
+
+    @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
+    def test_an_apply_writes_the_view_before_the_records_go_and_drops_it_after_they_are_back(self):
+        """ks_stack_unpack: before its files, the view where this machine answers from the zone (for a moment both, the
+        same addresses: never none); after them, a view it no longer answers from goes. Never stops an apply."""
+        f = self.network()
+        text = zone.make(f, self.roles, self.ms, self.renderer(f))
+        z = os.path.join(self.tmp, "zone.tsv")
+        write(z, text)
+        d = os.path.join(self.tmp, "stack", "km-pihole", "names")
+        os.makedirs(d)
+        out = os.path.join(d, "zone.hosts")
+        env = {"KS_STACK_DIR": os.path.join(self.tmp, "stack"), "KS_STACK_PREFIX": "km", "KS_NAMES_ZONE": z}
+
+        def step(phase, v, zone_file=z):
+            return self.kiwi_stack("ks_stack_names %s; echo rc=$?" % phase, dict(env, KS_STACK_NAMES_VIEW=v, KS_NAMES_ZONE=zone_file))[0]
+        r = step("before", "master gate")
+        self.assertIn(":: the network's names: ", r.stdout)
+        self.assertTrue(r.stdout.endswith("rc=0\n"))
+        self.assertEqual(self.answered(out), view(text, "gate"))
+        self.assertEqual(step("after", "master gate").stdout, "rc=0\n")                  # the same: nothing to say
+        self.assertEqual(step("before", "").stdout, "rc=0\n")                            # back to the records: kept until
+        self.assertTrue(os.path.exists(out))                                            # the files have them again
+        r = step("after", "")
+        self.assertIn("no longer answers from the zone", r.stdout)
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(step("after", "").stdout, "rc=0\n")
+        # no zone on the machine yet: nothing before, a warning after; the apply goes on
+        self.assertEqual(step("before", "master gate", z + ".gone").stdout, "rc=0\n")
+        r = step("after", "master gate", z + ".gone")
+        self.assertEqual(r.stdout, "rc=0\n")
+        self.assertIn("warning: kiwi-stack: no zone on this machine yet", r.stderr)
+        # a machine without a dns part
+        env["KS_STACK_PREFIX"] = "kn"
+        self.assertEqual((step("before", "").stdout, step("after", "").stdout), ("rc=0\n", "rc=0\n"))
+
+    @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
+    def test_the_kiwi_stack_command_writes_the_view_its_stack_says(self):
+        """`kiwi-stack names [ZONE]`, as the agent runs it at every report: STACK_NAMES_VIEW of its stack.env."""
+        f = self.network()
+        text = zone.make(f, self.roles, self.ms, self.renderer(f))
+        z = os.path.join(self.tmp, "zone.tsv")
+        write(z, text)
+        os.makedirs(os.path.join(self.tmp, "stack", "km-pihole", "names"))
+        env_file = os.path.join(self.tmp, "stack.env")
+        cmd = os.path.join(self.tmp, "kiwi-stack")
+        write(cmd, util.read_text(os.path.join(os.path.dirname(LIB), "kiwi-stack")).replace("/etc/kiwi-server/stack.env", env_file))
+        out = os.path.join(self.tmp, "stack", "km-pihole", "names", "zone.hosts")
+        for v, want in (("master gate", view(text, "gate")), ("", None)):
+            write(env_file, 'STACK_DIR=%s\nSTACK_PREFIX=km\nSTACK_RUNTIME=podman\nSTACK_NAMES_VIEW="%s"\n' % (os.path.join(self.tmp, "stack"), v))
+            r = subprocess.run(["bash", cmd, "names", z], capture_output=True, text=True, env=dict(os.environ, KIWI_STACK_LIB=LIB))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            if want is None:
+                self.assertFalse(os.path.exists(out))
+            else:
+                self.assertEqual(self.answered(out), want)
 
 
 CURL = r"""o=; h=; url=; data=; heads=
@@ -388,24 +750,34 @@ class TestAgentTakesTheZone(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(self.eng, "names", "zone.tsv")).st_mode & 0o777, 0o600)
         self.assertEqual(sorted(os.listdir(os.path.join(self.eng, "names"))), ["zone.tsv"])
         took = os.path.join(self.eng, "names", "zone.tsv")
-        self.assertEqual(self.read("views").splitlines(), ["names " + took])
+        views = self.read("views").splitlines()                         # (the order's report again, at once: twice)
+        self.assertEqual(set(views), {"names " + took})
         self.assertIn("takes the network's names %s" % one, self.read("logged"))
         self.assertIn("kiwi-engine agent 5", self.read("reported").splitlines())
-        # the next report says which zone it holds; the same zone is not fetched again
+        # the next report says which zone it holds; the same zone is not fetched again. Its view is asked for at every
+        # report (a gateway answers in the range of a master that answers now: backlog 4, 18 Dec 2026)
         self.run_agent()
         self.assertEqual(pieces.said(self.read("reported"))["names"], one)
         self.assertEqual(self.fetched(), [])
-        self.assertEqual(len(self.read("views").splitlines()), 1)
-        # another zone: taken, the one before kept beside it. A kiwi-stack without the verb (one from before): said
+        self.assertEqual(self.read("views").splitlines(), views + ["names " + took])
+        # another zone: taken, the one before kept beside it. A kiwi-stack without the verb (one from before): said once
         self.answer(self.line(two))
         self.serve(self.ZONE2)
         write(os.path.join(self.t, "old-stack"), "")
         self.run_agent()
         self.assertEqual((self.kept(), self.kept("zone.prev.tsv")), (self.ZONE2, self.ZONE1))
-        self.assertEqual(self.read("views").splitlines(), ["names " + took] * 2)
-        self.assertIn("kiwi-stack did not write this machine's view of the names: usage: kiwi-stack start|stop", self.read("logged"))
+        self.assertEqual(self.read("views").splitlines(), views + ["names " + took] * 2)
+        said = "kiwi-stack did not write this machine's view of the names: usage: kiwi-stack start|stop"
+        self.assertIn(said, self.read("logged"))
         self.run_agent()
         self.assertEqual(pieces.said(self.read("reported"))["names"], two)
+        self.assertEqual(len(self.read("views").splitlines()), len(views) + 3)
+        self.assertNotIn(said, self.read("logged"))                     # (the same again: not logged every minute)
+        os.remove(os.path.join(self.t, "old-stack"))
+        self.run_agent()
+        write(os.path.join(self.t, "old-stack"), "")
+        self.run_agent()
+        self.assertIn(said, self.read("logged"))                        # after a view that was written: anew
 
     @unittest.skipUnless(have("openssl") and have("sha256sum"), "openssl or sha256sum not installed")
     def test_what_it_does_not_take(self):
@@ -419,7 +791,7 @@ class TestAgentTakesTheZone(unittest.TestCase):
         def nothing(logged):
             self.assertEqual((self.kept(), self.kept("zone.prev.tsv")), (self.ZONE1, None))
             self.assertEqual(sorted(os.listdir(os.path.join(self.eng, "names"))), ["zone.tsv"])
-            self.assertEqual(len(self.read("views").splitlines()), 1)
+            self.assertEqual(set(self.read("views").splitlines()), {"names " + os.path.join(self.eng, "names", "zone.tsv")})
             if logged:
                 self.assertIn(logged, self.read("logged"))
         # a line not signed with its key, or for another machine: left, not fetched

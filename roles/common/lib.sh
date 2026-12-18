@@ -1430,6 +1430,7 @@ ks_stack_unpack() {
             install -d -m 0755 "$dd/$d"
         fi
     done
+    ks_stack_names before       # (a Pi-hole that answers from the zone: its view before its names file loses the records)
     for entry in "${KS_STACK_FILES[@]}"; do
         rel=${entry%:*}; mode=${entry##*:}
         ks_file "stack/$rel" "$dd/$rel" "$mode" root:root
@@ -1511,15 +1512,125 @@ ks_stack_unpack() {
         echo "STACK_AUTO_UPDATE=${KS_STACK_AUTO_UPDATE:-registry}"
         echo "STACK_NAMES_VIEW=\"$(ks_stack_names_view)\""
     } | ks_write "$KS_STACK_ENV" 0644
+    ks_stack_names after
 }
 
-# How this machine answers the network's names from its zone (`kiwi-stack names`; kiwi-server sets it for a master and
-# a site's gateway, and nothing does yet): "master NAME" or "gateway SITE LAN", for stack.env, where the command reads
-# it. One with other characters is left out: stack.env is read by bash.
+# How this machine answers the network's names from its zone (ks_names_write; kiwi-server sets it for a master and a
+# site's gateway once its machine agent holds the zone): "master NAME" or "gateway SITE LAN [MASTER ADDRESS]...", for
+# stack.env, where `kiwi-stack names` reads it. One with other characters is left out: stack.env is read by bash.
 ks_stack_names_view() {
     local v=${KS_STACK_NAMES_VIEW:-}
     if [[ $v =~ ^[A-Za-z0-9./\ -]*$ ]]; then printf '%s' "$v"
     else ks_warn "KS_STACK_NAMES_VIEW is not one kiwi-stack takes: left out (the names answer as before)"; fi
+}
+
+# ---- the network's names (kiwi-server's docs/design/names.md) ---------------------------------------------------------
+# A master's or a site gateway's Pi-hole answers the network's names from the zone kiwi-server's machine agent keeps
+# (kiwi-server's zone.py has its format), not from records in its rendered files: its view of the zone, as "ADDRESS
+# NAME" lines in a file of the names folder dnsmasq reads (hostsdir: read again within a second, nothing restarts).
+# The view (KS_STACK_NAMES_VIEW, STACK_NAMES_VIEW in stack.env):
+#   master NAME          a master: the addresses in master NAME's range (a standby names the master it stands by for)
+#   gateway SITE LAN [MASTER ADDRESS]...
+#                        a site's gateway: the LAN address of a machine at SITE inside LAN (not for a name that answers
+#                        on the mesh only), else the address in the range of the first MASTER whose ADDRESS answers now
+#                        (the first one when none does; no ping with one master)
+# Without one nothing, and a view written before goes: dnsmasq never has the zone's address and another for a name.
+# `kiwi-stack names` runs it with every report of the agent, an apply before and after its files (ks_stack_names).
+KS_NAMES_ZONE=${KS_NAMES_ZONE:-/var/lib/kiwi-server/engine/names/zone.tsv}
+ks_names_view() {  # ZONE AS SITE LAN: the view, unsorted; fails on a zone of another format
+    # one address for a name, its last line's, as kiwi-server reads a zone: two lines for one name (a machine's and a
+    # dns.extra_records one) gave dnsmasq both (backlog 4, 18 Dec 2026)
+    awk -F'\t' -v as="$2" -v site="$3" -v lan="$4" '
+        function quad(a,   p, i) {             # an IPv4 address as a number; -1 for anything else
+            if (split(a, p, ".") != 4) return -1
+            for (i = 1; i <= 4; i++) if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) return -1
+            return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4]
+        }
+        BEGIN { if (lan != "") { split(lan, l, "/"); net = quad(l[1]); size = 2 ^ (32 - l[2]) } }
+        NR == 1 {                               # kiwi-zone FORMAT DOMAIN MASTER...: the column of master AS
+            if ($1 != "kiwi-zone" || $2 != "1") { bad = 1; exit }
+            col = 6
+            for (i = 4; i <= NF; i++) if ($i == as) { col = i + 2; break }
+            next
+        }
+        $1 != "A" { next }                      # A NAME LAN SITE FLAGS ADDRESS...
+        {
+            addr = $col
+            if (lan != "" && $3 != "-" && $4 == site && ("," $5 ",") !~ /,mesh-only,/) {
+                a = quad($3)
+                if (a >= 0 && net >= 0 && int(a / size) == int(net / size)) addr = $3
+            }
+            if (addr ~ /^[0-9A-Fa-f:.]+$/ && $2 ~ /^[A-Za-z0-9_.-]+$/) at[$2] = addr
+        }
+        END {
+            if (bad || NR == 0) exit 1
+            for (n in at) print at[n] " " n
+        }
+    ' "$1"
+}
+ks_names_now() {   # MASTER ADDRESS...: the first master whose address answers now; the first one when none does
+    local first=${1:-} m a
+    if (( $# > 2 )) && command -v ping >/dev/null 2>&1; then
+        while (( $# > 1 )); do
+            m=$1 a=$2; shift 2
+            if ping -c 3 -W 2 -q "$a" >/dev/null 2>&1; then echo "$m"; return 0; fi
+        done
+    fi
+    echo "$first"
+}
+ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what changed. 1: it could not (nothing touched)
+    local view=$1 dir=$2 zone=${3:-$KS_NAMES_ZONE} out=$2/zone.hosts as='' site='' lan='' i got tmp n range=
+    local -a w=()
+    read -r -a w <<<"$view" || true
+    case ${w[0]:-} in
+        '')      if [[ -e $out ]]; then rm -f "$out"; echo "the network's names: this machine no longer answers from the zone"; fi
+                 return 0 ;;
+        master)  if [[ ${#w[@]} == 2 && ${w[1]} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then as=${w[1]}; fi ;;
+        gateway) if [[ ${#w[@]} -ge 3 && $(( ${#w[@]} % 2 )) == 1 && ${w[1]} =~ ^[A-Za-z0-9._-]+$ \
+                       && ${w[2]} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
+                     site=${w[1]} lan=${w[2]}
+                     for (( i = 3; i < ${#w[@]}; i += 2 )); do
+                         [[ ${w[i]} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ && ${w[i+1]} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || site=''
+                     done
+                 fi ;;
+    esac
+    if [[ -z $as && -z $site ]]; then
+        echo "kiwi-stack: STACK_NAMES_VIEW is not one this kiwi-stack knows: $view" >&2; return 1
+    fi
+    [[ -d $dir ]] || { echo "kiwi-stack: this machine has no names folder of a dns part ($dir)" >&2; return 1; }
+    [[ -s $zone ]] || { echo "kiwi-stack: no zone on this machine yet ($zone): its Pi-hole answers the network's names once its agent has one" >&2; return 1; }
+    if [[ -n $site ]]; then as=$(ks_names_now "${w[@]:3}"); fi
+    if [[ -n $as ]]; then range=", in $as's range"; fi
+    got=$(ks_names_view "$zone" "$as" "$site" "$lan") || { echo "kiwi-stack: $zone is not a zone this kiwi-stack reads" >&2; return 1; }
+    # (beside it, with a dot: dnsmasq reads every other file of its folder; one of its own: the agent and an apply may
+    # write at the same moment)
+    tmp=$(mktemp "$dir/.zone.hosts.XXXXXX") || { echo "kiwi-stack: $dir cannot be written" >&2; return 1; }
+    {
+        echo "# kiwi-stack names: this machine's view of the network's zone$range"
+        if [[ -n $got ]]; then printf '%s\n' "$got" | LC_ALL=C sort; fi
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    if [[ -f $out && $(< "$tmp") == "$(< "$out")" ]]; then rm -f "$tmp"; return 0; fi        # (as it was: left alone)
+    sync -- "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$out"
+    n=$(printf '%s\n' "$got" | grep -c . || true)
+    echo "the network's names: $n answered here from the zone$range"
+}
+# During an apply (ks_stack_unpack): before its files when this machine answers from the zone, so that its Pi-hole has
+# the view before its names file goes without the records (for a moment both, with the same addresses: never none);
+# after them always, so that a view it no longer answers from goes once the records are back. Never stops an apply.
+ks_stack_names() { # before|after
+    local view dir=$KS_STACK_DIR/${KS_STACK_PREFIX}-pihole/names said
+    view=$(ks_stack_names_view 2>/dev/null)
+    if [[ -z $view ]] && { [[ $1 == before ]] || [[ ! -e $dir/zone.hosts ]]; }; then return 0; fi
+    if [[ $1 == before && ! -s $KS_NAMES_ZONE ]]; then return 0; fi
+    if said=$(ks_names_write "$view" "$dir" 2>&1); then
+        if [[ -n $said ]]; then ks_say "$said"; fi
+    else
+        if [[ -z $said ]]; then said="the network's names: no view of the zone written"; fi
+        ks_warn "$said"
+    fi
+    return 0
 }
 
 ks_stack_leased() {  # the parts of this machine that have a standby: they run by their permission

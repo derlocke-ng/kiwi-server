@@ -24266,6 +24266,11 @@ class TestFirstRunPage(StoreBase):
         fleet = config.Fleet.load(self.c.fleet_path)
         self.assertEqual(agentmod.control_host(fleet).name, home.name)
         key = agentmod.key(fleet, fleet.hosts[name])
+        # (a master that took its first zone gets its pieces made again at once, in the background: its Pi-hole answers
+        # from the zone then, test_zone.py. Here they are made again by the steps below only, so that each tick is told)
+        seen = mock.patch.object(self.c, "_names_seen", lambda *a: None)
+        seen.start()
+        self.addCleanup(seen.stop)
         self.c.publish(wait=True)
         first = pieces.read_sums(self.c.pieces_dir, name)
         self.assertTrue(first, os.listdir(self.c.run))
@@ -24376,19 +24381,21 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(eng, "current")).split(), [first["plain"], first["secret"]])
         self.assertTrue(os.path.isfile(os.path.join(eng, "%s-%s" % (first["plain"], first["secret"]), "docker-compose.yml")))
         self.assertEqual(reported()["runs"], (first["plain"], first["secret"]))    # and said so at once
-        # a master answers for names: it took the network's zone (zone.py), kept it for root, had kiwi-stack write its
-        # view (which does nothing until its pieces say so), and says which zone it holds
+        # a master answers for names: it took the network's zone (zone.py), kept it for root, has kiwi-stack write its
+        # view at every report (which does nothing while its pieces have the records), and says which zone it holds
         zone = pieces.read_names(self.c.pieces_dir)
         took = os.path.join(eng, "names", "zone.tsv")
         self.assertIn(name, zone["takers"])
         with open(took, "rb") as fh:
             self.assertEqual(fh.read(), pieces.read_zone(self.c.pieces_dir))
         self.assertEqual(os.stat(os.path.dirname(took)).st_mode & 0o777, 0o700)
-        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])
+        views = util.read_text(os.path.join(m, "views")).split()
+        self.assertEqual(set(views), {took})
         tick()
         self.assertEqual(len(applied()), 1)                     # it runs them: nothing to do
         self.assertEqual(reported()["names"], zone["sum"])
-        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), [took])     # the same zone: not again
+        self.assertEqual(util.read_text(os.path.join(m, "views")).split(), views + [took])
+        self.assertFalse(os.path.exists(os.path.join(eng, "names", "zone.prev.tsv")))   # the same zone: not fetched again
 
         # the network changes: other pieces, and the machine follows with its next report
         path = os.path.realpath(self.c.fleet_path)
@@ -24396,6 +24403,9 @@ class TestFirstRunPage(StoreBase):
         self.c.publish(wait=True)
         second = pieces.read_sums(self.c.pieces_dir, name)
         self.assertNotEqual((first["plain"], first["secret"]), (second["plain"], second["secret"]))
+        # (and, as its agent holds the zone now, its Pi-hole answers from it: backlog 4)
+        with tarfile.open(fileobj=io.BytesIO(pieces.read(self.c.pieces_dir, name, "plain"))) as t:
+            self.assertIn("\nKS_STACK_NAMES_VIEW='master %s'\n" % name, t.extractfile("stack.sh").read().decode())
         tick()
         self.assertEqual(len(applied()), 2)
         self.assertEqual(len(whole()), 1)                       # a part's setting: its stack alone (kiwi-stack apply)

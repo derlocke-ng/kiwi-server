@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.400.0 — Two masters: access from both
+
+- **Two masters:** the control page and admin areas let in from each master's VPN subnet; a VPN group's limits hold on both.
+
 ## 2.399.0 — No VPN client beside the mesh app
 
 - **Two masters:** a node with the mesh app runs no VPN client beside it (only for an app that sends its traffic out through one: downloader, BTCPay); the two had the same WireGuard key.

@@ -8662,8 +8662,11 @@ def service_script(name, action, lines=200):
     lines = max(1, min(int(lines), 2000))
     done = {"restart": "restarted", "stop": "stopped", "start": "started"}.get(action)
     unit = ('journalctl -u "$n.service" -n %d --no-pager -o short-iso' % lines if action == "logs"
-            else 'systemctl %s "$n.service"' % action)
-    dock = 'docker logs --tail %d "$n" 2>&1' % lines if action == "logs" else 'docker %s "$n" >/dev/null' % action
+            else 'systemctl %s "$n.service" || exit 4' % action)
+    dock = 'docker logs --tail %d "$n" 2>&1' % lines if action == "logs" else 'docker %s "$n" >/dev/null || exit 4' % action
+    if action == "stop":        # what is said to be stopped has stopped: a switchover and a move copy its data right after
+        unit += ('\n  case $(systemctl is-active "$n.service" 2>/dev/null) in active|activating|reloading|deactivating) '
+                 'echo "$n still runs" >&2; exit 4 ;; esac')
     # a person's stop: the machine's runbook leaves it stopped (runbook.py), until it runs again
     held = ({"stop": '{ mkdir -p /run/kiwi-server/stopped && touch "/run/kiwi-server/stopped/$n"; } 2>/dev/null || true\n',
              "start": 'rm -f "/run/kiwi-server/stopped/$n" 2>/dev/null || true\n',
@@ -9431,8 +9434,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.say("%s is lost: %s comes from its newest backup" % (src_name, part))
     # 1. it stops where it is, and that machine makes its last copy of it
     hold_agents(held, *([] if gone else [(src_name, s_tgt)]), (dst_name, d_tgt))
-    for c in services:
-        remote.run(s_tgt, service_script(c, "stop"))
+    stop_app(src_name, s_tgt, part, services)
     if not gone:
         util.say("%s: %s stopped%s" % (src_name, part, " (%s)" % ", ".join(services) if services else ""))
     if p["carry"] and not gone:
@@ -9672,6 +9674,35 @@ def let_agents_go(held):
             pass                        # (its mark ends by itself)
 
 
+def stop_app(name, tgt, part, services):
+    """Every container of an app stopped, or none: one that does not stop, and those stopped before it run again and
+    nothing was changed (an app that still writes while its data is copied loses what it writes)."""
+    done = []
+    for c in services:
+        done.append(c)
+        try:
+            remote.run(tgt, service_script(c, "stop"))
+        except KiwiError as e:
+            start_app(name, tgt, done)
+            raise KiwiError("%s: %s did not stop (%s): %s runs there again, nothing was changed" % (name, c, str(e).splitlines()[-1][:80], part))
+
+
+def start_app(name, tgt, services):
+    for c in services:
+        try:
+            remote.run(tgt, service_script(c, "start"))
+        except KiwiError as e:
+            util.warn("%s: %s did not start again (%s)" % (name, c, str(e).splitlines()[-1][:80]))
+
+
+# The last copy of a switchover, on the warm standby. Its script ends with 0 also when a folder did not come (the minute's
+# run tells it through the part's .ok mark) and when another run holds its lock: so the mark must be newer than the stop.
+LAST_FETCH = ("t=$(date +%%s)\nflock -w 300 /run/kiwi-standby.lock true || { echo 'another copy still runs' >&2; exit 1; }\n"
+              "%(pull)s || exit 1\n"
+              "[ \"$(cat %(dir)s/state/%(part)s.ok 2>/dev/null || echo 0)\" -ge \"$t\" ] || "
+              "{ tail -n 1 %(dir)s/state/%(part)s.err 2>/dev/null | grep . >&2 || echo 'not all of its data came' >&2; exit 1; }\n")
+
+
 def cmd_switch(args):
     held = []
     try:
@@ -9749,19 +9780,22 @@ def _switch(args, held):
         raise KiwiError("%s answers, but which containers of %s run there could not be worked out (%s): nothing was switched over"
                         % (src_name, part, why_not or "none found"))
     hold_agents(held, (src_name, s_tgt), (dst_name, d_tgt))
-    for c in services:
-        remote.run(s_tgt, service_script(c, "stop"))
+    timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
+    remote.run(d_tgt, timer % "stop")           # (the minute's copy does not get in the way of the last one)
+    try:
+        stop_app(src_name, s_tgt, part, services)
+    except KiwiError:
+        remote.run(d_tgt, timer % "start")
+        raise
     util.say("%s: %s stopped" % (src_name, part))
     try:
-        remote.run(d_tgt, partstandby.PULL_PATH)
+        remote.run(d_tgt, LAST_FETCH % {"pull": partstandby.PULL_PATH, "dir": partstandby.DIR, "part": part} if p["carry"]
+                   else partstandby.PULL_PATH)
         util.say("%s: fetched its data once more" % dst_name)
     except KiwiError as e:
         # without the last of its data the copy is older: the part goes on where it was
-        for c in services:
-            try:
-                remote.run(s_tgt, service_script(c, "start"))
-            except KiwiError as e2:
-                util.warn("%s: %s did not start again (%s)" % (src_name, c, str(e2).splitlines()[-1][:80]))
+        start_app(src_name, s_tgt, services)
+        remote.run(d_tgt, timer % "start")
         raise KiwiError("%s: the last fetch of %s did not work (%s): %s runs on %s again, nothing was switched over"
                         % (dst_name, part, str(e).splitlines()[-1][:80], part, src_name))
     # nothing is fetched over the part once it runs here; and the day it is kept ready here again (the pair

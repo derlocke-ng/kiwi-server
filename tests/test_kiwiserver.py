@@ -26177,7 +26177,7 @@ class TestRecovery(Base):
                 raise KiwiError("ssh: connect to host papaya port 22: No route to host")
             if script == partstandby.AGE:
                 return b"vault 20\n"
-            if script == partstandby.PULL_PATH:
+            if partstandby.PULL_PATH in script:
                 raise KiwiError("rsync: connection unexpectedly closed")
             return b""
         from kiwiserver import partstandby
@@ -26220,6 +26220,70 @@ class TestRecovery(Base):
         self.assertIn("lychee is busy with an apply", err.getvalue())
         self.assertFalse(any("systemctl stop" in sc for _t, sc in ran), ran)
         self.assertIn(("core@papaya", "rm -f " + cli.SWITCHING), ran)
+
+    def test_the_last_copy_of_a_switchover_is_whole_or_the_switchover_ends(self):
+        """The fetching script ends with 0 when a folder did not come and when another run holds its lock: a switchover went
+        on with the older copy (found by a review, reproduced 18 Dec 2026)."""
+        from kiwiserver import partstandby
+        d, bindir = os.path.join(self.tmp, "sb"), os.path.join(self.tmp, "sb-bin")
+        os.makedirs(os.path.join(d, "state"))
+        os.makedirs(bindir)
+        write(os.path.join(d, "pull.conf"), "vault papaya.home /srv/v %s/v\ncloud papaya.home /srv/c %s/c\n" % (self.tmp, self.tmp))
+        pull = os.path.join(bindir, "pull")
+        lock = os.path.join(self.tmp, "sb.lock")
+
+        def put(name, text):
+            write(os.path.join(bindir, name), text)
+            os.chmod(os.path.join(bindir, name), 0o755)
+        put("pull", partstandby.PULL.replace("/etc/kiwi-server/standby", d).replace("/run/kiwi-standby.lock", lock))
+        put("logger", "#!/bin/sh\nexit 0\n")
+        script = (cli.LAST_FETCH % {"pull": pull, "dir": d, "part": "vault"}).replace("/run/kiwi-standby.lock", lock).replace("-w 300", "-w 1")
+
+        def last(rsync):
+            put("rsync", "#!/bin/bash\n" + rsync)
+            write(os.path.join(d, "state", "vault.ok"), "1\n")                # an earlier copy that was whole
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]))
+            return r.returncode, r.stderr
+        self.assertEqual(last("exit 0\n")[0], 0)
+        rc, err = last("echo 'connection lost' >&2; exit 12\n")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("connection lost", err)
+        self.assertEqual(last('case "$*" in */srv/c/*) exit 12 ;; esac\n')[0], 0)          # another app's folder: not this one's matter
+        with open(lock, "w") as f:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+            rc, err = last("exit 0\n")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("another copy still runs", err)
+
+    def test_a_container_that_does_not_stop_is_not_called_stopped(self):
+        """Its script printed "stopped" whatever systemctl said (the same review): a switchover and a move then copied the
+        data of an app that still wrote."""
+        bindir = os.path.join(self.tmp, "stop-bin")
+        os.makedirs(bindir)
+
+        def stop(systemctl):
+            write(os.path.join(bindir, "systemctl"), "#!/bin/sh\n" + systemctl)
+            os.chmod(os.path.join(bindir, "systemctl"), 0o755)
+            r = subprocess.run(["sh", "-c", cli.service_script("kn-vault", "stop").replace("/run/kiwi-server", self.tmp)],
+                               capture_output=True, text=True, env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]))
+            return r.returncode, r.stdout
+        self.assertEqual(stop('case $1 in is-active) echo failed; exit 3 ;; esac\n'), (0, "kn-vault: stopped\n"))
+        for bad in ('case $1 in stop) exit 1 ;; is-active) echo active ;; esac\n', 'case $1 in is-active) echo active ;; esac\n'):
+            rc, out = stop(bad)
+            self.assertNotEqual(rc, 0)
+            self.assertNotIn("stopped", out)
+        # one of three does not stop: the one before it runs again, the third was never touched
+        ran = []
+
+        def run(tgt, script, data=None):
+            ran.append((script.split("\n")[0][2:], "stop" if "systemctl stop" in script else "start"))
+            if ran[-1] == ("kn-b", "stop"):
+                raise KiwiError("kn-b still runs")
+            return b""
+        with mock.patch.object(remote, "run", run), self.assertRaisesRegex(KiwiError, "kn-b did not stop .*nothing was changed"):
+            cli.stop_app("papaya", "core@papaya", "vault", ["kn-a", "kn-b", "kn-c"])
+        self.assertEqual(ran, [("kn-a", "stop"), ("kn-b", "stop"), ("kn-a", "start"), ("kn-b", "start")])
 
     def test_the_agents_pieces_wait_while_an_app_changes_machines(self):
         from kiwiserver import machineagent

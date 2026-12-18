@@ -26,6 +26,7 @@ from .util import KiwiError
 
 STATE = "secrets/rotation.json"
 OLD = ".old"
+NEW = ".new"
 
 
 def _state_path(fleet):
@@ -34,7 +35,7 @@ def _state_path(fleet):
 
 def load(fleet):
     p = _state_path(fleet)
-    return json.loads(util.read_text(p)) if os.path.isfile(p) else {}
+    return json.loads(util.read_text(p)) if util.there(p) else {}
 
 
 def _save(fleet, state):
@@ -85,21 +86,40 @@ def pending(fleet, state=None):
     return [n for n in fleet.hosts if n not in ssh["done"]]
 
 
+def _put_back(path):
+    """A start that was cut off before its state was saved: the old file takes its place again. No machine had the new one,
+    and the next start moved it over the old one, the only one that opens the machines (found 18 Dec 2026)."""
+    for old, p in ((path + OLD, path), (path + OLD + ".pub", path + ".pub")):
+        if os.path.isfile(old):
+            os.replace(old, p)
+
+
 def begin(fleet, why=""):
     """New keys beside the old ones (.old). Nothing when a rotation is under way already."""
     state = load(fleet)
     if state.get("ssh"):
         return state
+    for a in [fleet.defaults.get("admin") or {}] + [h.admin for h in fleet.hosts.values()]:
+        for k in map(str, a.get("ssh_keys") or []):
+            if k.endswith(".pub") and not config.is_ssh_key(k):
+                _put_back(fleet.resolve_path(k[:-4]))
+    _put_back(sshca.path(fleet))
     keys = fleet_keys(fleet)
     if not keys and not sshca.exists(fleet):
         raise KiwiError("this network holds no SSH key of its own (admin.ssh_keys are SSH keys of yours): "
                         "rotate those by hand, then apply")
-    for priv in map(fleet.resolve_path, keys):
+    for priv in map(fleet.resolve_path, keys):     # all made before the first old one moves: a full disk stops it here
+        for p in (priv + NEW, priv + NEW + ".pub"):
+            if os.path.exists(p):
+                os.remove(p)
         comment = (util.read_text(priv + ".pub").split(None, 2) + [""] * 3)[2].strip() or "kiwi admin"
+        _keygen("-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", priv + NEW)
+        os.chmod(priv + NEW, 0o600)
+    for priv in map(fleet.resolve_path, keys):
         os.replace(priv, priv + OLD)
         os.replace(priv + ".pub", priv + OLD + ".pub")
-        _keygen("-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", priv)
-        os.chmod(priv, 0o600)
+        os.replace(priv + NEW, priv)
+        os.replace(priv + NEW + ".pub", priv + ".pub")
     had_ca = sshca.exists(fleet)
     if had_ca:
         ca = sshca.path(fleet)
@@ -267,6 +287,7 @@ def seed_begin(fleet, ms, why=""):
     state = load(fleet)
     if state.get("seed"):
         return state
+    _put_back(fleet.resolve_path("secrets/seed"))
     if not fleet.has_seed():
         raise KiwiError("this network has no seed: no secret of it is generated")
     pins = fleet.pins()
@@ -280,9 +301,10 @@ def seed_begin(fleet, ms, why=""):
             pins[key] = fleet.derive_secret(hostname, module, s.key)
     util.write_text(fleet.resolve_path(PINS), json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
     path = fleet.resolve_path("secrets/seed")
-    was = seed_id(util.read_bytes(path))
-    os.replace(path, path + OLD)
-    util.write_bytes(path, os.urandom(32), 0o600)
+    old = util.read_bytes(path)
+    was = seed_id(old)
+    util.write_bytes(path + OLD, old, 0o600)
+    util.write_bytes(path, os.urandom(32), 0o600)       # at no moment none: the next command would make one
     state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "from": was, "done": []}
     _save(fleet, state)
     return state

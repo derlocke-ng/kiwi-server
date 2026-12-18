@@ -285,11 +285,7 @@ def folders(bundle, part):
 
 def key_path(fleet, standby):
     """The standby machine's key for fetching: one per standby machine, made on first use."""
-    path = fleet.resolve_path("secrets/standby/%s_ed25519" % standby)
-    if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-standby-%s" % standby, "-f", path], check=True)
-    return path
+    return util.ssh_key(fleet.resolve_path("secrets/standby/%s_ed25519" % standby), "kiwi-standby-%s" % standby)
 
 
 def _hostkey_path(fleet, name):

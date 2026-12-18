@@ -978,11 +978,7 @@ def unbind_rings(host, tgt):
 def _unlock_key(fleet):
     """A key for the initramfs and for nothing else: what a person does with it there is
     limited by its line in authorized_keys, and it opens no running machine."""
-    path = fleet.resolve_path("secrets/unlock_ed25519")
-    if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-unlock", "-f", path], check=True)
-    return path
+    return util.ssh_key(fleet.resolve_path("secrets/unlock_ed25519"), "kiwi-unlock")
 
 
 def authorized_line(host):
@@ -2067,11 +2063,7 @@ def openers(host, servers):
 def opener_key(fleet, name):
     """The key an opener uses to reach a waiting machine's boot system: one per opener, made on
     first use, kept in the fleet's secrets."""
-    path = fleet.resolve_path("secrets/openers/%s_ed25519" % name)
-    if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-opener-%s" % name, "-f", path], check=True)
-    return path
+    return util.ssh_key(fleet.resolve_path("secrets/openers/%s_ed25519" % name), "kiwi-opener-%s" % name)
 
 
 def opener_line(host, opener, via_port):

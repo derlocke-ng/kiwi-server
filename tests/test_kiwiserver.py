@@ -22896,32 +22896,15 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(c.accounts_read("list"), [{"name": ["anna"]}])      # kept
             self.assertEqual(len(calls), 3)
 
-    def test_the_role_script_is_made_when_asked_and_kept_nowhere(self):
+    def test_the_unmasked_role_script_is_gone(self):
+        """Inspect shows the role script masked; the unmasked one with the machine's passwords is retired (the owner,
+        18 Dec 2026, backlog 95)."""
         cookie, _csrf = self.made()
         master = next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
-        self.assertIn('action="/hosts/%s/script"' % master, self.ask("/hosts/" + master, cookie=cookie)[1])
-        status, body, _ = self.ask("/hosts/%s/script" % master, {"csrf": _csrf})       # no login: no script
-        self.assertNotIn("#!", body)
-        status, body, _ = self.ask("/hosts/%s/script" % master, cookie=cookie)         # a GET: never (it may make secrets)
-        self.assertNotIn("#!", body)
-        status, body, _ = self.ask("/hosts/%s/script" % master, {"csrf": "wrong"}, cookie=cookie)
-        self.assertNotIn("#!", body)
-        self.assertNotIn("role script shown", str(self.c.audit_tail(20)))
+        self.assertNotIn('action="/hosts/%s/script"' % master, self.ask("/hosts/" + master, cookie=cookie)[1])
         status, body, _ = self.ask("/hosts/%s/script" % master, {"csrf": _csrf}, cookie=cookie)
-        self.assertEqual(status, 200, body[-300:])
-        self.assertTrue(body.startswith("#!"), body[:80])
-        self.assertIn("It embeds this host's secrets", body)
-        last = self.c.audit_tail(1)[0]
-        self.assertEqual((last["what"], last["hosts"]), ("role script shown", [master]))
-        mark = ("role script for host %s" % master).encode()                    # made in memory, written nowhere
-        for top in (self.dir, self.c.dir, self.c.run):
-            for dp, _dn, names in os.walk(top):
-                for n in names:
-                    if os.path.isfile(os.path.join(dp, n)):
-                        self.assertNotIn(mark, util.read_bytes(os.path.join(dp, n)), os.path.join(dp, n))
-        status, body, _ = self.ask("/hosts/nosuch/script", {"csrf": _csrf}, cookie=cookie)
-        self.assertEqual(status, 400)
-        self.assertIn("could not be made", body)
+        self.assertNotIn("#!", body)
+        self.assertIn(status, (404, 405))
 
     def test_a_machines_logins_are_listed_and_a_password_is_fetched_when_asked(self):
         cookie, _csrf = self.made()

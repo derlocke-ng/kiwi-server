@@ -362,14 +362,10 @@ keeps what the command said.
 
 ### The role script
 
-Below a machine's details, the button *The role script* opens what *Apply*
-sends to that machine and runs there, as plain text. It is made when you open
-the link, in memory while the secret store is open, and is written nowhere. It
-holds the machine's secrets, so keep it to yourself. The *Audit log* records that
-it was shown. In Kiwi Server: *Role script* in the machine's menu; in a terminal:
-`kiwi-server script FLEET HOST`.
+The full script with its secrets: *Role script* in the machine's menu in Kiwi Server, or
+`kiwi-server script FLEET HOST` in a terminal; it is made in memory and written nowhere.
 
-To read it without its secrets, take *Inspect*, *Role script* in the machine's ⋮: every secret is
+On the control page, *Inspect*, *Role script* in the machine's ⋮ shows it without its secrets: every secret is
 `••••` with the name of its setting, and a file the script carries, and its post script, show only
 their size. *Compose file* there does the same for its Compose file. Every value of role variables,
 of an app's extra environment and of a game server's env counts as a secret; a password is masked

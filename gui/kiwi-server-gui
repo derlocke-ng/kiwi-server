@@ -16,6 +16,7 @@ what counts as a problem on a machine is decided there too.
 Comments in a fleet file are not kept when the GUI saves it.
 """
 import copy
+import dataclasses
 import json
 import os
 import re
@@ -4635,9 +4636,17 @@ try:
     from kit import geometry as kit_geometry  # noqa: E402
     from kit.info import AppInfo  # noqa: E402
     APP_INFO = AppInfo(app="kiwi-server", app_id=APP_ID, name="Kiwi Server", version="",
+                       description="Sets up and looks after a Kiwi network: its masters and nodes, their install media "
+                                   "and apps, and the devices and desktops on its VPN. Part of the Kiwi Network.",
+                       homepage="https://github.com/derlocke-ng/kiwi-server", developer="derlocke-ng",
                        default_size=(1180, 820), min_size=(480, 420))
 except ImportError:
     kit_geometry = APP_INFO = None
+# About: the kit's, as in every Kiwi app (ui-rules 4; backlog 26); without the kit, the app's own below
+try:
+    from kit import about as kit_about  # noqa: E402
+except ImportError:
+    kit_about = None
 
 
 def icon_colors():
@@ -13852,12 +13861,13 @@ class Application(Adw.Application):
 
     def show_about(self):
         win = self.get_active_window()
-        cli = getattr(win, "cli", None) or find_cli()
-        version = "?"
-        if cli:
-            rc, out, _err = run_cli(cli, ["version"])
-            if rc == 0 and out.split():
-                version = out.split()[-1]
+        # the version of the kiwi-server this app runs with (its library): asking the CLI held the window up (the
+        # app walk, 18 Dec 2026), and the app and its CLI come as one release
+        import kiwiserver
+        version = getattr(kiwiserver, "VERSION", "") or "?"
+        if kit_about is not None and APP_INFO is not None:
+            kit_about.show(dataclasses.replace(APP_INFO, version=version), win)
+            return
         kw = dict(application_name="Kiwi Server", application_icon=APP_ID, developer_name="derlocke-ng",
                   version=version, website="https://github.com/derlocke-ng/kiwi-server",
                   issue_url="https://github.com/derlocke-ng/kiwi-server/issues",

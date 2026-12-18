@@ -1021,6 +1021,7 @@ def script(win):
         ("Add machine", win.add_machine_flow),
         ("Add machine, a bare one", win.add_host_dialog),
         ("Compare network data", lambda: win.activate_action("win.diff", None)),
+        ("About (the kit's)", lambda: win.get_application().show_about()),
         ("Back up the network to a file", lambda: gui.CopyDialog(win).present(win)),
         ("Restore network", lambda: gui.CopyDialog(win, restore=True).present(win)),
         ("Join as controller", lambda: gui.JoinDialog(win).present(win)),

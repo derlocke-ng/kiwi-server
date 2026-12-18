@@ -265,7 +265,7 @@ esac
     "lsblk": 'exit 0\n',
     "update-ca-trust": 'exit 0\n',
 }
-FULL = "network = home\nnetwork_mode = full\nnetwork_version = 2\nvpn = \n"          # kiwi-killswitch 0.4 with a file version 2
+FULL = "network = home\nnetwork_mode = full\nnetwork_version = 2\nnetwork_master_states = []\nnetwork_gateway = not checked\nvpn = \n"          # kiwi-killswitch 0.4 with a file version 2
 
 
 class TestTheAgent(unittest.TestCase):
@@ -285,7 +285,7 @@ class TestTheAgent(unittest.TestCase):
         self.w("nm-run", NM_RUN + "\n")
         for name, body in STUBS.items():
             self.w("bin/" + name, "#!/bin/bash\n" + body.replace("T/", self.t + "/"), 0o755)
-        self.w("ks-status", "network = home\nnetwork_mode = full\nnetwork_version = 1\nvpn = \n")     # 0.4 with a file version 1
+        self.w("ks-status", "network = home\nnetwork_mode = full\nnetwork_version = 1\nnetwork_master_states = []\nvpn = \n")     # 0.4.1 with a file version 1
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
@@ -601,6 +601,26 @@ class TestTheAgent(unittest.TestCase):
         self.w("act.enp1s0", ACT + "9\n")
         self.look(1200)
         self.assertEqual(self.read("curl-check"), "")
+        self.assertNotIn("verified", self.policy())
+
+    def test_a_kill_switch_that_does_not_bind_the_check_to_networkmanagers_run_trusts_no_gateway(self):
+        """kiwi-killswitch 0.4.0 takes a `verified` without NetworkManager's run, so one would outlive a restart of
+        NetworkManager: it gets none, the agent does not even check, and the masters keep the Internet (18 Dec 2026)."""
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", "network = home\nnetwork_mode = full\nnetwork_version = 2\nvpn = \n")      # 0.4.0
+        self.at_home()
+        self.w("curl-check", "")
+        self.look(1000)
+        self.assertNotIn("verified", self.policy())
+        self.assertEqual(self.read("curl-check"), "")
+        self.assertNotEqual(self.read("state/exit"), "gw\n")
+        self.assertIn("no", self.nd())                                          # a master keeps the default route
+        self.w("ks-status", FULL)                                               # 0.4.1: checked and trusted
+        self.look(1070)
+        self.assertEqual(self.policy()["verified"]["gateway"], "mango")
+        self.w("ks-status", "network = home\nnetwork_mode = full\nnetwork_version = 2\nvpn = \n")      # back to 0.4.0
+        self.look(1140)
         self.assertNotIn("verified", self.policy())
 
     def test_a_check_never_outlives_its_boot_nor_networkmanagers_run(self):

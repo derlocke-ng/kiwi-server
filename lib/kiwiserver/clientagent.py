@@ -536,6 +536,12 @@ wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in
 # record could name the activation of another LAN (review of 18 Dec 2026)
 vrec=$wst/verified
 ks_status() { kiwi-killswitch status 2>/dev/null; }
+ks_seen() {     # whether the kill switch binds a checked LAN to NetworkManager's run (0.4.1: its status has
+    # network_master_states / network_gateway). 0.4.0 does not: a `verified` given to it would outlive a restart of
+    # NetworkManager, so it gets none, and its gateway is never trusted (the kill switch session, 18 Dec 2026)
+    if printf '%%s\n' "$1" | grep -Eq '^network_(master_states|gateway) ?='; then [ -e "$st/ks.runs" ] || : > "$st/ks.runs"
+    elif [ -n "$1" ]; then rm -f "$st/ks.runs"; fi
+}
 ks_key() { sed -n "s/^$1 = //p" | head -n 1; }                      # KEY: its value in the kill switch's status (stdin)
 sum_of() { sha256sum < "$1" 2>/dev/null | cut -d' ' -f1; }
 boot_now() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
@@ -576,7 +582,7 @@ ks_file() {     # PROFILE: the kill switch's network file: version 2 with Auto-c
     v1=$(sed -n 's/^killswitch //p' "$1" | base64 -d 2>/dev/null)
     if [ -n "$v1" ] && [ -s "$st/ks2.json" ] && [ -x /usr/local/sbin/kiwi-killswitchd ] \
             && [ "$(sum_of "$st/ks2.json")" != "$(cat "$st/ks2.refused" 2>/dev/null)" ]; then
-        now=$(ks_status)
+        now=$(ks_status); ks_seen "$now"
         if printf '%%s\n' "$now" | grep -q '^network_version = ' || { [ -z "$now" ] && [ -e "$st/ks.v2" ]; }; then
             was=$(cat "$st/killswitch.sum" 2>/dev/null)
             : > "$st/ks.v2"; killswitch2
@@ -597,7 +603,7 @@ ks2_text() {    # the file version 2: the network's, `prefer` the master that an
     if [ "$(cat "$st/prefer" 2>/dev/null)" = b ] && m=$(master_name b) && [ -n "$m" ]; then
         j=$(printf '%%s' "$j" | sed "s/\"prefer\": \"[^\"]*\"/\"prefer\": \"$m\"/")
     fi
-    if [ -s "$vrec" ] && IFS='|' read -r g dev act boot nm < "$vrec" && [ -n "$act" ] && [ -n "$nm" ] && [ "$boot" = "$(boot_now)" ] \
+    if [ -e "$st/ks.runs" ] && [ -s "$vrec" ] && IFS='|' read -r g dev act boot nm < "$vrec" && [ -n "$act" ] && [ -n "$nm" ] && [ "$boot" = "$(boot_now)" ] \
             && [ "$nm" = "$(nm_run)" ] && cut -d' ' -f4- "$st/gateways" 2>/dev/null | grep -qxF "$g"; then
         j="${j%%\}}, \"verified\": {\"activation\": \"$act\", \"device\": \"$dev\", \"gateway\": \"$g\", \"nm_invocation\": \"$nm\"}}"
     fi
@@ -774,6 +780,9 @@ home_check() {  # the network's gateway on this LAN, when this agent checked it 
     # NetworkManager ends what was checked before: `verified` goes from the kill switch's file at once, and is written anew
     # after the check
     local gw dev line macs checks name mac act nm rec
+    # a kill switch that would not bind the check to NetworkManager's run (0.4.0) trusts no gateway: none is home here
+    # either, or the masters would give up the default route while the kill switch still wants them (lock-out)
+    [ -e "$st/ks.runs" ] || return 0
     read -r gw dev < <(ip -4 route show default table main 2>/dev/null \
         | awk '$1 == "default" && $2 == "via" {for (i = 4; i < NF; i++) if ($i == "dev") {print $3, $(i + 1); exit}}')
     line=; [ -n "$gw" ] && [ -n "$dev" ] && line=$(awk -v ip="$gw" '$1 == ip {print; exit}' "$st/gateways" 2>/dev/null)
@@ -843,7 +852,8 @@ look() {        # [quick]: one look of the watch: the kill switch's mode, the ma
         esac
         flock -u 7; return 0
     fi
-    stat=; [ -x /usr/local/sbin/kiwi-killswitchd ] && stat=$(ks_status)
+    stat=; [ -x /usr/local/sbin/kiwi-killswitchd ] && stat=$(ks_status) && ks_seen "$stat"
+    [ -e "$st/ks.runs" ] || unverify            # (a kill switch put back to 0.4.0: what was checked no longer counts)
     # the kill switch is gone, or does not take the file version 2: version 1 at once (review of 18 Dec 2026)
     if [ -e "$st/ks.v2" ] && { [ ! -x /usr/local/sbin/kiwi-killswitchd ] || ks_refuses "$stat"; }; then
         ks_back "$stat"; flock -u 7; return 0
@@ -1042,7 +1052,7 @@ vpn_part() {    # PROFILE: its VPN as NetworkManager connections, with Auto-conn
     # (the kill switch's mode and the connection its person protects in own, asked once; which were up before)
     on=yes; own=
     if [ "$ks" = v2 ]; then
-        stat=$(ks_status); own=$(printf '%%s\n' "$stat" | ks_key vpn)
+        stat=$(ks_status); ks_seen "$stat"; own=$(printf '%%s\n' "$stat" | ks_key vpn)
         case $(printf '%%s\n' "$stat" | ks_key network_mode) in own|off) on=no ;; esac
         active "$con" && upa=1; active "$conb" && upb=1
     fi

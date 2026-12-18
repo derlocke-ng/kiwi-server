@@ -351,6 +351,28 @@ class PlacesTest(unittest.TestCase):
         acts = [r.get("go") for p in ui.machine_overview(m) if p["kind"] == "group" and p.get("title") == "Actions" for r in p["rows"]]
         self.assertIn("firmware-now:%s" % m["name"], acts)
 
+    def test_what_is_kept_out_of_a_machines_log_is_in_its_details(self):
+        """The owner, 18 Dec 2026: "silence both, but make that visible". A machine's Details (the page and Kiwi Server
+        alike) has a row for each message kiwi-stack keeps out of its log: the program, since when, the message and that it
+        is tested again at each apply behind the ⓘ. None silenced: no row, and no Details group of its own."""
+        net = made_up_net(checked=1)
+        sorbet = next(m for m in net["machines"] if m["name"] == "sorbet")
+        details = next(p for p in ui.machine_overview(sorbet) if p["kind"] == "group" and p["title"] == "Details")
+        r = next(r for r in details["rows"] if r["title"].startswith("Silenced"))
+        self.assertEqual((r["title"], r["sub"]), ("Silenced: systemd-ssh-generator", "Since 2026-12-18"))
+        self.assertIn("“Failed to query local AF_VSOCK CID: Cannot assign requested address”", r["info"])
+        self.assertIn("Re-tested at each apply", r["info"])
+        quiet = dict(sorbet, notes=[], facts=dict(sorbet["facts"], silenced=[]))
+        self.assertFalse([p for p in ui.machine_overview(quiet) if p["kind"] == "group" and p["title"] == "Details"])
+        # with a note of its own: one Details group, the note first
+        noted = dict(sorbet, notes=["an update is waiting for a reboot"])
+        rows = next(p for p in ui.machine_overview(noted) if p["kind"] == "group" and p["title"] == "Details")["rows"]
+        self.assertEqual([x["title"] for x in rows], ["An update is waiting for a reboot", "Silenced: systemd-ssh-generator"])
+        # drawn on the page, with its ⓘ
+        html = str(uihtml.draw([details], SheetCtx()))
+        self.assertIn("Silenced: systemd-ssh-generator", html)
+        self.assertIn("Re-tested at each apply", html)
+
     def test_a_boot_key_not_on_record_has_its_own_banner(self):
         """kiwi2, 13 Dec 2026: crumble-b waited at boot with a key not on record; its page said Unreachable."""
         m = {"name": "crumble-b", "locked": False, "answered": True, "ok": False, "state": "down", "wol": False, "last_seen": 0,
@@ -457,7 +479,7 @@ class PlacesTest(unittest.TestCase):
     def test_a_machines_overview_in_kiwi_servers_order(self):
         place = ui.machine_place(made_up_net(), "quince")
         kinds = [p.get("title") or p.get("name") or p["kind"] for p in ui.for_side(place["parts"], "app")]
-        self.assertEqual(kinds, ["Problems", "tiles", "Actions", "note", "System"])
+        self.assertEqual(kinds, ["Problems", "Details", "tiles", "Actions", "note", "System"])     # (Details: its setroubleshoot silenced)
         self.assertEqual(place["hero"]["pill"], ("Critical", "bad"))         # (its kept note: backlog 109)
         self.assertEqual([t["key"] for t in place["tabs"]], ["overview", "services", "settings", "backups", "history"])
 

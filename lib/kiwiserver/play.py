@@ -165,7 +165,8 @@ def servers(info, status, extra=()):
             state = "unknown" if not s else "asleep" if s.get("asleep") else "running" if s.get("running") else "stopped"
             rows.append({"machine": h["name"], "container": container, "state": state,
                          "name": g.get("server") or container, "title": g.get("title") or "",
-                         "address": g.get("address") or "", "game": bool(g), "health": (s or {}).get("health") or ""})
+                         "address": g.get("address") or "", "game": bool(g), "health": (s or {}).get("health") or "",
+                         "password": g.get("password") or ""})
     return rows
 
 

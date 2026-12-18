@@ -63,7 +63,8 @@ class Setting:
         self.rotate_in, self.rotate_run = first["in"], first["run"]      # (kiwi-server 2.75 reads these)
         # a map of password hashes, one per value of the list setting `generate_each`, for
         # the secret each of those machines derives for itself as `generate_hash_of`
-        # ("<module>/<key>"): what a server keeps of its clients' passwords
+        # ("<module>/<key>"): what a server keeps of its clients' passwords. Without
+        # `generate_hash_of`: one generated secret per key or value of `generate_each`
         self.generate_each = str(d.get("generate_each") or "") if self.type == "map" else ""
         self.generate_hash_of = str(d.get("generate_hash_of") or "")
         # a file setting that, left empty, is looked for at a conventional path

@@ -4,7 +4,7 @@ services:
 {% set g = catalog[s.game] %}
 {% set shift = (s.port | int) - (g.ports[0].split('/')[0] | int) if s.port else 0 %}
 {% set first = (g.ports[0].split('/')[0] | int) + shift %}
-{% macro fill(v) %}{{ v | string | replace('{name}', s.name or sname) | replace('{server}', sname) | replace('{password}', s.password or '') | replace('{memory}', s.memory or '2G') | replace('{port}', first | string) }}{% endmacro %}
+{% macro fill(v) %}{{ v | string | replace('{name}', s.name or sname) | replace('{server}', sname) | replace('{password}', s.password or (server_passwords.get(sname, '') if g.password_required else '')) | replace('{memory}', s.memory or '2G') | replace('{port}', first | string) }}{% endmacro %}
   {{ container_prefix }}-game-{{ sname }}:
     image: {{ s.image or g.image }}
     container_name: {{ container_prefix }}-game-{{ sname }}

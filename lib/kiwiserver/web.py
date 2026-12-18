@@ -2129,7 +2129,7 @@ else {"title": "Game servers"} %}{% block title %}Kiwi: game servers{% endblock 
 {% else %}<p class="muted">An idle server starts when someone joins{{ info("Or with Start. One stopped here stays stopped until someone starts it. Your clicks are logged with your name.") }}</p>
 {% if rows %}<div class="scroll"><table class="tbl"><thead><tr><th>Server</th><th>Where to connect</th><th>State</th><th></th></tr></thead><tbody>
 {% for r in rows %}<tr><td><b>{{ r.name }}</b>{% if r.title %}<br><span class="sm">{{ r.title }} · {{ r.machine }}</span>{% else %}<br><span class="sm">{{ r.machine }}</span>{% endif %}</td>
-<td>{% if r.address %}<code>{{ r.address }}</code>{% else %}<span class="sm">–</span>{% endif %}</td>
+<td>{% if r.address %}<code>{{ r.address }}</code>{% else %}<span class="sm">–</span>{% endif %}{% if r.password %}<br><span class="sm">Password</span> <code>{{ r.password }}</code>{% endif %}</td>
 <td><span class="badge {{ {'running': 'ok', 'stopped': 'bad'}.get(r.state, '') }}">{{ {"running": "Running", "asleep": "Idle", "stopped": "Stopped"}.get(r.state, r.state) }}</span></td>
 <td class="acts">{% for act, label in (("start", "Start"), ("stop", "Stop"), ("restart", "Restart"), ("logs", "Log")) %}
 {% if (act == "start" and r.state != "running") or (act in ("stop", "restart") and r.state == "running") or act == "logs" %}

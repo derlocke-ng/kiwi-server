@@ -39,9 +39,14 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
             # hostname, module, key — never the fleet's host key or the role name, so a
             # renamed role (node-cloud -> node) or a standalone render keeps the same secrets
             v = host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key)
-        if is_empty(v) and getattr(s, "generate_each", ""):
+        if is_empty(v) and getattr(s, "generate_each", "") and s.generate_hash_of:
             module, _, key = s.generate_hash_of.partition("/")
             v = {h: _htpasswd_sha(host.secrets.derive_secret(h, module, key)) for h in values.get(s.generate_each) or []}
+        elif is_empty(v) and getattr(s, "generate_each", ""):
+            # one generated secret per entry of `generate_each` (a game server's password, backlog 45,
+            # 18 Dec 2026): hostname, module, key, entry — kiwi-server derives the same to show it
+            v = {n: host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key, n, length=16)
+                 for n in values.get(s.generate_each) or []}
         if is_empty(v) and getattr(s, "fallback_file", ""):
             cand = s.fallback_file.format(hostname=host.hostname, name=host.name)
             if os.path.isfile(host.secrets.resolve_path(cand)):

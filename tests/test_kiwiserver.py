@@ -20799,7 +20799,9 @@ class TestGamePage(WebBase):
                         json.dumps({"client": "control-papaya", "secret": "s3cret", "issuer": "https://id.papaya.home/oauth2/openid/control-papaya"}))
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "medlar", "games": [{"server": "survival", "title": "Minecraft (Java)", "container": "kn-game-survival",
-                                          "address": "medlar.home:25565"}]},
+                                          "address": "medlar.home:25565"},
+                                         {"server": "lab", "title": "Abiotic Factor", "container": "kn-game-lab",
+                                          "address": "medlar.home:7777", "password": "Gm4xT2kq9WbZ7rLp"}]},
             {"name": "papaya", "games": []}]}))
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
             {"host": "medlar", "state": "ok", "facts": {"services": [{"name": "kn-game-survival", "running": False, "asleep": True}]}},
@@ -20809,7 +20811,7 @@ class TestGamePage(WebBase):
         for words in ("Game servers", "Minecraft (Java)", "Idle", "starts when you join", "medlar.home:25565",
                       'href="https://play.papaya.home/"', "Kiwi: status"):
             self.assertIn(words, body)
-        for words in ("kn-jellyfin", "dlhost"):                     # another container named for the page is no game server
+        for words in ("kn-jellyfin", "dlhost", "Gm4xT2kq9WbZ7rLp"):  # another container is no game server; no password here
             self.assertNotIn(words, body)
         body = self.ask("/status/public")[1]
         self.assertIn("dlhost: status", body)
@@ -20845,6 +20847,7 @@ class TestGamePage(WebBase):
         self.assertIn("alice", body)
         self.assertIn("<b>survival</b>", body)
         self.assertIn("medlar.home:25565", body)
+        self.assertIn("Gm4xT2kq9WbZ7rLp", body)                    # its password, for the people of its group only (backlog 45)
         self.assertIn("Idle", body)
         self.assertIn("<b>kn-jellyfin</b>", body)
         # the game page's sign-in is no admin's: the control page sends it to its login

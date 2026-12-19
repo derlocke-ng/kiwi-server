@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.407.2 — Update network goes on after the first machine
+
+- **Update network:** it stopped with an error at a gateway or master when an ordinary machine was updated before it. Since 2.401.0. If it stops for you, update the control node's machine first, then run it again.
+
 ## 2.407.1 — A new Nextcloud has time to install itself
 
 - **Nextcloud:** a new one has 15 minutes to install itself, and one that was updated to rebuild its database. After 90 seconds it counted as unhealthy: a machine's first apply failed although all went well, and an update could have gone back half way.

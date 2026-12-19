@@ -19,7 +19,9 @@ HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# wri
          "if [ -f /var/lib/kiwi-server/role.failed ]; then echo 'ROLE FAILED:'; "
          "sed 's/^/  /' /var/lib/kiwi-server/role.failed; fi; "
          "echo \"uptime: $(uptime -p 2>/dev/null || uptime)\"; "
-         "if [ -x /usr/local/bin/kiwi-stack ]; then kiwi-stack status 2>&1 || true; else echo 'no stack'; fi")
+         # (20 s: until 0.9.81 it waited a minute for a service that is stopped, the rest of the answer came too late, and the page
+         # said "no role has been applied here yet", 19 Dec 2026)
+         "if [ -x /usr/local/bin/kiwi-stack ]; then timeout 20 /usr/local/bin/kiwi-stack status 2>&1 || true; else echo 'no stack'; fi")
 
 # its disk: the one that holds /var/lib (not just the first LUKS device of the machine: a plain system disk beside
 # an encrypted data disk is plain), in LUKS with how many Clevis bindings (ram, none); its swap (ok, plain WHERE)
@@ -321,9 +323,13 @@ def lasts(days):
 
 
 def split(text):
-    """(what `status` shows a person, the probe's lines)."""
+    """(what `status` shows a person, the probe's lines). An answer that was cut off before those still says since when the
+    role is applied: without it the page called a running machine one that was never set up (19 Dec 2026)."""
     human, found, data = text.partition(MARK + "\n")
-    return (human, data) if found else (text, "")
+    if found:
+        return human, data
+    since = re.match(r"applied: (\d{4}-\d\S+)", text)
+    return text, "applied=%s\n" % since.group(1) if since else ""
 
 
 def _int(value, default=0):

@@ -15034,6 +15034,28 @@ peers=4 3
         self.assertEqual(len(shown["bars"]), 90)
         self.assertEqual(shown["ms"], 120)
 
+    def test_a_stack_that_does_not_answer_takes_nothing_else_with_it(self):
+        """One stopped service made kiwi-stack's status wait for a minute, the answer was cut off before the machine's facts,
+        and the page said "no role has been applied here yet" (19 Dec 2026)."""
+        stack = os.path.join(self.tmp, "kiwi-stack")
+        write(stack, "#!/bin/sh\necho 'not running: kn-paste (inactive)'\nexec sleep 30\n")
+        os.chmod(stack, 0o755)
+        self.assertIn("timeout 20 /usr/local/bin/kiwi-stack status", facts.HUMAN)
+        text = (facts.HUMAN + "\necho '" + facts.MARK + "'\necho disk=/\n").replace("/usr/local/bin/kiwi-stack", stack).replace("timeout 20", "timeout 1")
+        begun = time.monotonic()
+        out = subprocess.run(["sh", "-c", text], capture_output=True, text=True, timeout=25).stdout
+        self.assertLess(time.monotonic() - begun, 20)
+        human, data = facts.split(out)
+        self.assertIn("not running: kn-paste", human)
+        self.assertEqual(data, "disk=/\n")
+
+    def test_an_answer_that_was_cut_off_still_says_that_the_role_is_applied(self):
+        cut = "applied: 2026-12-19T04:42:40Z with kiwi-server 2.407.2\nuptime: up 1 day\nNAMES  STATUS\nkn-acc"
+        human, data = facts.split(cut)
+        self.assertEqual((human, facts.parse(data)["applied"]), (cut, "2026-12-19T04:42:40Z"))
+        self.assertNotIn("not-applied", [p["key"] for p in facts.assess(facts.parse(data))[1]])
+        self.assertEqual(facts.split("applied: never\nuptime: up 1 day\n")[1], "")       # one that really has none
+
     def test_status_text_and_probe_come_apart(self):
         d = tempfile.mkdtemp(dir=self.tmp)
         write(os.path.join(d, "stack.env"), "# written by kiwi-server 2.241.0 \u2014 read by /usr/local/bin/kiwi-stack\nX=1\n")

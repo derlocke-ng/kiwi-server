@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.407.1 — A new Nextcloud has time to install itself
+
+- **Nextcloud:** a new one has 15 minutes to install itself, and one that was updated to rebuild its database. After 90 seconds it counted as unhealthy: a machine's first apply failed although all went well, and an update could have gone back half way.
+- **Computers:** Tang servers that cannot be reached no longer hold a computer's report for two minutes, nor its own updates.
+
 ## 2.407.0 — An unreadable key is not a missing one
 
 - **Keys:** a key or password file that cannot be read, or is empty, is never replaced with a new one: the command stops and names the file. With the secret store closed, no SSH key is made beside it.

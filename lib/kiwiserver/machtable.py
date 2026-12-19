@@ -21,10 +21,13 @@ STATES = (
     ("installing", "being installed", "being installed", "plain"),
     ("new", "not installed", "not installed", "plain"),
     ("unknown", "pending", "pending", "plain"),
+    ("restarting", "restarting", "restarting", "plain"),       # on purpose (control.down): no fault
+    ("off", "switched off", "switched off", "plain"),          # ...by a person, from here
     ("asleep", "suspended", "suspended", "plain"),
     ("ok", "OK", "OK", "ok"),
 )
 WORDS = {k: one for k, one, _many, _level in STATES}
+RESTS = ("restarting", "off", "asleep")         # away as it should be: not counted as unreachable, nothing to look at
 # the words of before (8 Dec 2026): a filter saved with one of them still finds its machines
 WORDS_BEFORE = {"bad": "has a problem", "down": "not reachable", "unlock": "waits for unlock", "warn": "wants a look",
                 "new": "not set up yet", "unknown": "not checked yet", "ok": "fine"}

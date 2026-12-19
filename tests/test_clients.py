@@ -9,6 +9,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -533,6 +534,29 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
         self.assertEqual(self.read("bind-key"), "the-networks-key")
+
+    def test_tang_servers_that_cannot_be_reached_hold_nothing_else(self):
+        """Every report hung for over two minutes, and what comes after it never had its turn (a desktop, 19 Dec 2026)."""
+        self.clevis_stub()
+        real = self.read("bin/clevis")
+        self.w("bin/clevis", 'echo "clevis $*" >> %s/clevis-tries\ncase "$*" in "luks pass"*) exec sleep 60 ;; esac\n' % self.t, 0o755)
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.sum", "an-older-policy\n")
+        tries = lambda: self.read("clevis-tries").count("luks pass")           # noqa: E731
+        with mock.patch.dict(os.environ, {"KIWI_CLEVIS_WAIT": "1"}):
+            begun = time.monotonic()
+            self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+            self.run_agent()
+            self.assertLess(time.monotonic() - begun, 20)
+            self.assertIn("its Tang servers do not answer now", self.read("logged"))
+            self.assertEqual(tries(), 1)
+            self.run_agent()                                                # the next minute: others have their turn
+            self.assertEqual(tries(), 1)
+            old = time.time() - 600
+            os.utime(os.path.join(self.t, "state/unlock.tried"), (old, old))
+            self.w("bin/clevis", real, 0o755)                               # they answer again: it is bound anew by itself
+            self.run_agent()
+        self.assertEqual(self.read("state/unlock.slot").strip(), "2")
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()

@@ -26,7 +26,7 @@ LIMIT = 64 * 1024
 # 32: Auto-connect with two masters (backlog 196, 18 Dec 2026): a watch of its own (kiwi-client-watch) follows NetworkManager,
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
-VERSION = 32
+VERSION = 33
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -261,7 +261,9 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     [ "$sum" = "$(cat "$st/unlock.sum" 2>/dev/null)" ] && return 0
     # the policy changed (another ring, a new key): bound anew from the binding it has, no passphrase;
     # its rings must answer now, else it is tried again with the next report
-    key=$(clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
+    # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
+    : > "$st/unlock.tried"
+    key=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
     before=$(slots "$dev")
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1)
@@ -1392,7 +1394,9 @@ if [ "$out" = 200 ]; then
     : > "$st/told"
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
-    elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
+    # (every five minutes: what comes after it, a new agent too, has its turn in between)
+    elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
+            && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
     elif [ -s "$st/vpn.endpoint" ] && read -r eph epi < "$st/vpn.endpoint" \
             && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then

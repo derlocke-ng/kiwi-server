@@ -5313,7 +5313,7 @@ def cmd_apply(args):
                 away.append(h.name)
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
-            names, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
+            asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
             silent = []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
@@ -5330,7 +5330,7 @@ def cmd_apply(args):
                 util.say("%s: it has no service to ask now: it applies itself and restarts the control page; a reboot its OS "
                          "update needs comes in its maintenance window" % h.name)
                 continue
-            bad = carefulmod.answers(h, remote.reach(h), names)
+            bad = carefulmod.answers(h, remote.reach(h), asked)
             through = ""
             if not bad and master:
                 # its VPN server may have restarted: the network's sites answer through it again first
@@ -5347,8 +5347,8 @@ def cmd_apply(args):
                 what = ([("of its services these do not answer: %s" % ", ".join(sites))] if sites else []) \
                     + ([("%s unhealthy" % util.count(len(sick), "container reports", "containers report") + ": " + ", ".join(sick))] if sick else [])
                 raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(what), left))
-            util.say("%s: %s, no container reports unhealthy%s" % (h.name, "its %s" % util.count(len(names), "service answers", "services answer")
-                                                            if names else "it has no service to ask", through))
+            util.say("%s: %s, no container reports unhealthy%s" % (h.name, "its %s" % util.count(len(asked), "service answers", "services answer")
+                                                            if asked else "it has no service to ask", through))
             if getattr(args, "reboot", False):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
@@ -5361,7 +5361,7 @@ def cmd_apply(args):
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     ports = carefulmod.ring_ports(h)
-                    bad = carefulmod.answers(h, remote.reach(h), names) + (
+                    bad = carefulmod.answers(h, remote.reach(h), asked) + (
                         carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
                         if ports else []) + (
                         carefulmod.answers(h, remote.reach(h), [n for n in every if n not in silent], script=carefulmod.MESH_SCRIPT)

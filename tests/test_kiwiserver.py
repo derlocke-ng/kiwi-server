@@ -12642,6 +12642,35 @@ class TestManage(Base):
             self.assertIn("exited with 7", err)
             self.assertIn("failed: sh3", err)
 
+    def test_the_networks_names_reach_a_master_after_another_machine(self):
+        """Machine after machine (Update network): the services asked after one machine took the place of the network's names,
+        and the next server's apply ended in a TypeError, or went without them (19 Dec 2026)."""
+        from kiwiserver import careful, connect as connectmod, zone as zonemod
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"),
+              "[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n")
+        f, put, script = self.manage_fleet(), [], cli.Renderer.script
+
+        def fake_run(tgt, text, data=None, runner=None, **kw):
+            if text == zonemod.PUT:
+                put.append((tgt, data))
+            return b""
+
+        def with_view(r, h, *a, **k):
+            text, b = script(r, h, *a, **k)
+            b.names_view = "its view" if h.name == "gate" else ""
+            return text, b
+        for asked in (["cloud.kiwi"], []):
+            del put[:]
+            with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)), \
+                    mock.patch.object(remote, "answering", lambda h: remote.target(h)), mock.patch.object(connectmod, "resolves", lambda n, s: True), \
+                    mock.patch.object(cli.Renderer, "script", with_view), mock.patch.object(zonemod, "served", lambda *a: b"the zone"), \
+                    mock.patch.object(careful, "order", lambda fleet, roles, hosts, r, **k: sorted(hosts, key=lambda h: h.name, reverse=True)), \
+                    mock.patch.object(careful, "to_ask", lambda r, roles, h: (asked, False)), mock.patch.object(careful, "answers", lambda *a, **k: []):
+                rc, out, err = self.run_cli("apply", f.path, "--careful", "gate", "sh3")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("each asked before the next: sh3, gate", out)
+            self.assertEqual([d for t, d in put if t.endswith("gate.kiwi")], [b"the zone"])
+
     def test_secrets_fallback_only_when_the_file_exists(self):
         f = self.fleet({"defaults": self.base_defaults(),
                         "hosts": {"n": {"role": "node", "node": {"preset": "minimal", "vpn_ip": "10.8.0.9"}}}})

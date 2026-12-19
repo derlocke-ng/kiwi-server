@@ -780,6 +780,9 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
     local s down=() was=() asleep=() up=() off=() state tries=${KS_VERIFY_TRIES:-13}
+    # (status too looked for a minute when a service was stopped: kiwi-server gave up on the machine's answer before its end,
+    # and its page said that no role had been applied there, 19 Dec 2026)
+    if [[ ${1:-} == now ]]; then tries=1; fi
     while :; do
         down=() was=() asleep=() up=() off=()
         for s in $STACK_SERVICES; do

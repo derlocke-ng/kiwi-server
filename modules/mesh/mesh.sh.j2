@@ -13,13 +13,29 @@
 # never into the machine's own, whose Internet stays on its own line.
 {% endif %}
 set -euo pipefail
+net=${KIWI_MESH_NETWORKD:-/etc/systemd/network}
 if [ "${1:-}" = watch ]; then
     # kn-mesh-watch.service: a packet to each master every 10 s. WireGuard shakes hands anew when what it
     # sent gets no answer within 15 s; keepalives alone do not count. A master whose VPN server started
     # again knows no session and, for a machine behind a NAT, no address: without this it waits for the
     # machine's next key renewal (up to 2 minutes, lab 7 Dec 2026). The ranges are read from the routes.
+    # And an interface that should be there and is not (gone, down, without its address) is set up again after three looks:
+    # nobody reaches a machine whose VPN is down to do that (a drill, 19 Dec 2026). Off on purpose: stop this service first
+    sys=${KIWI_MESH_SYS:-/sys/class/net}
+    declare -A away=([a]=0 [b]=0)
     while :; do
-        for p in /sys/class/net/kiwi-mesh-*; do
+        for x in a b; do
+            ifc=kiwi-mesh-$x
+            [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
+            f=$(cat "$sys/$ifc/flags" 2>/dev/null || echo 0)
+            if (( f & 1 )) && [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then away[$x]=0; continue; fi
+            away[$x]=$(( ${away[$x]} + 1 ))
+            (( ${away[$x]} % 3 == 0 )) || continue
+            echo "mesh: $ifc is not up: set up again"
+            networkctl reload >/dev/null 2>&1 || true
+            networkctl reconfigure "$ifc" >/dev/null 2>&1 || true
+        done
+        for p in "$sys"/kiwi-mesh-*; do
             [ -e "$p" ] || continue; ifc=${p##*/}
             r=$(ip -4 route show dev "$ifc" 2>/dev/null | awk '$1 ~ /\// {print $1; exit}')
             [ -n "$r" ] || continue
@@ -31,7 +47,6 @@ if [ "${1:-}" = watch ]; then
     done
 fi
 dir={{ docker_dir }}/kiwi/mesh
-net=${KIWI_MESH_NETWORKD:-/etc/systemd/network}
 changed=0
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
     local tmp; tmp=$(mktemp)

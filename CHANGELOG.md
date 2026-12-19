@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.408.0 — A lost VPN comes back by itself
+
+- **VPN:** a machine whose VPN interface is gone, down or without its address sets it up again by itself, within about half a minute. Nobody could reach it to do that. To keep it off on purpose, stop `kn-mesh-watch` on the machine first.
+- **Status:** with one service stopped, a machine's page lost everything else about it and said "no role has been applied here yet". It names the stopped service now.
+
 ## 2.407.2 — Update network goes on after the first machine
 
 - **Update network:** it stopped with an error at a gateway or master when an ordinary machine was updated before it. Since 2.401.0. If it stops for you, update the control node's machine first, then run it again.

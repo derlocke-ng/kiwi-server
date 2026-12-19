@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Planned restarts:** a machine that was restarted or switched off on purpose is shown as that, with who did it and when, and no longer as unreachable. The control node tells every open page and app before it restarts itself. A restart that takes longer than ten minutes is a fault, as before.
+
 ## 2.408.0 — A lost VPN comes back by itself
 
 - **VPN:** a machine whose VPN interface is gone, down or without its address sets it up again by itself, within about half a minute. Nobody could reach it to do that. To keep it off on purpose, stop `kn-mesh-watch` on the machine first.

@@ -53,7 +53,8 @@ import urllib.parse
 from . import areas, facts, health, machtable, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
-         "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
+         "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
+         "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
              "reboot-waits")
@@ -400,7 +401,7 @@ def problem_rows(items, with_host):
 def numbers(ms):
     # (a standby master is no machine of its own in the fleet file, but its master's standby: not counted here)
     hosts = [m for m in ms if not m["new"] and not m["standby_of"]]
-    awake = [m for m in hosts if m["state"] != "asleep"]
+    awake = [m for m in hosts if m["state"] not in machtable.RESTS]
     answers = [m for m in awake if m["answered"]]
     good = [m for m in answers if m["ok"]]
     saved = [((m["facts"].get("backup") or {}).get("age"), m["name"]) for m in hosts if m["ok"] and m["facts"].get("backup")]
@@ -655,7 +656,7 @@ def machine_banner(m, now=None):
     if any(p.get("key") == "boot-key" for p in m.get("problems") or []):     # (unlock would not send it the disk's key)
         return {"kind": "banner", "title": "Waits for unlock: boot key not on record", "level": "bad",
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
-    if m["answered"] and not m["ok"] and m["state"] not in ("asleep", "new"):
+    if m["answered"] and not m["ok"] and m["state"] not in machtable.RESTS + ("new",):
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
         if m["wol"]:            # (Wake: another machine of its LAN wakes it)
             return {"kind": "banner", "title": "Unreachable%s" % seen,
@@ -760,8 +761,8 @@ def machine_overview(m):
         parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
     # Power on for one that sleeps, Apply over an IP address, Install and reboot now: shared rows now, so Kiwi has them
     # too (the research of 13 Dec 2026, D7; they were the page's own HTML)
-    if m["state"] == "asleep":
-        parts.append(group("", [row(word("asleep"), fit(capital((m["notes"] or [""])[0]), TEXT_LIMITS["sub"])[0],
+    if m["state"] in machtable.RESTS:
+        parts.append(group("", [row(word(m["state"]), fit(capital((m["notes"] or [""])[0]), TEXT_LIMITS["sub"])[0],
                                     buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if m["wol"] else [])]))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
@@ -872,8 +873,8 @@ def machine_tip(m, net, now):
     f = m["facts"]
     if not m["answered"]:
         return "checking…" if net.get("polling") else "pending"
-    if not m["ok"] and m["state"] == "asleep":
-        return (m["notes"] or ["asleep"])[0]
+    if not m["ok"] and m["state"] in machtable.RESTS:
+        return (m["notes"] or [word(m["state"]).lower()])[0]
     if not m["ok"]:
         return "unreachable" + (", last report %s ago" % duration(now - m["last_seen"]) if m["last_seen"] else "")
     bits = ["up %s" % duration(f["uptime"])] if f.get("uptime") else []
@@ -930,7 +931,8 @@ def counts(net):
     Machines table lists. {total, by: {state: n}, list: [{key, words, n, level}], reachable}."""
     t = machtable.table(table_input(net), "", net.get("titles") or {})
     by = {c["key"]: c["n"] for c in t["counts"]}
-    return {"total": t["all"], "by": by, "list": [] if net.get("locked") else t["counts"],
+    # (one that restarts or was switched off on purpose is no "5 of 6": left out while it is)
+    return {"total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 

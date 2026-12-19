@@ -413,6 +413,8 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._boots = {}                      # machine -> the boot its last report came from
         self._reported_at = {}                # machine -> when its last report was taken
+        self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
+        self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
@@ -422,6 +424,7 @@ class Control:
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
+        self._down_lock = threading.Lock()    # _down
         self._coming = set()                  # machines a look after their report is under way for
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
@@ -3223,6 +3226,9 @@ class Control:
                 self._working_on(meta):
             meta.update(state="running", started=self.clock())
             self._write(meta)
+            if meta["action"] in self.GOING and not refuse:
+                for h in meta["hosts"]:
+                    self._goes_down(h, self.GOING[meta["action"]], by=meta["user"], job=meta["id"])
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
             env = self._env()
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
@@ -3234,6 +3240,8 @@ class Control:
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                             rc = 1
                         else:
+                            if meta["action"] in self.GOING and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+                                time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
@@ -3260,6 +3268,10 @@ class Control:
                 util.warn("control: job %s: its log could not be written: %s" % (meta["id"], e))
                 meta["error"] = "its log could not be written here: %s" % e.strerror if e.strerror else str(e)
                 rc = 125
+            if rc != 0:             # it did not go down after all
+                with self._down_lock:
+                    for h in [h for h, e in self._down.items() if e["job"] == meta["id"]]:
+                        del self._down[h]
             with self._ending:      # one job's ending at a time: the fleet's files, the book of waiting applies
                 try:
                     if not self._pushed():      # a push during the job wins: the next look takes it
@@ -6276,6 +6288,8 @@ class Control:
             os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
             util.write_text(os.path.join(self.reports_dir, name + ".last"),
                             json.dumps({"at": int(self.clock()), "reason": reason[:20], "why": said[:200], "boot": boot[:64]}) + "\n", 0o600)
+            if reason in ("reboot", "poweroff", "halt"):
+                self._goes_down(name, "reboot" if reason == "reboot" else "poweroff", boot=boot)
             self.audit("control", "%s goes down: %s%s" % (name, {"reboot": "it restarts", "poweroff": "it switches off",
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
@@ -6300,6 +6314,7 @@ class Control:
         self._names_seen(name, engine)
         before = self._boots.get(name)
         self._boots[name] = boot
+        self._came_up(name, boot)
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
         away = row is None or row.get("state") not in ("ok", "warn", "bad")
         if away or name in self.waiting() or (before is not None and before != boot):
@@ -6395,6 +6410,55 @@ class Control:
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
         return sorted(n for n, age in self.reported().items()
                       if self.SILENT < age < 3600 and (rows.get(n) or {}).get("state") in ("ok", "warn", "bad"))
+
+    GOING = {"reboot": "reboot", "poweroff": "poweroff"}    # the jobs that take their machines down on purpose
+    TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
+
+    def _goes_down(self, name, why, by="", boot=None, job=None):
+        """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays
+        when the machine's own last word follows."""
+        with self._down_lock:
+            was = self._down.get(name) or {}
+            fresh = was and self.clock() - was["at"] < 900
+            self._down[name] = {"why": was["why"] if fresh else why, "by": (was.get("by") if fresh else "") or by, "job": job or was.get("job"),
+                                "at": was["at"] if fresh else int(self.clock()), "boot": boot or (was.get("boot") if fresh else None) or self._boots.get(name)}
+
+    def _came_up(self, name, boot):
+        """A report of a machine: with another boot it is back. One whose boot before is not known counts a minute after."""
+        with self._down_lock:
+            e = self._down.get(name)
+            if e and (boot != e["boot"] if e["boot"] else self.clock() - e["at"] > 60):
+                del self._down[name]
+
+    def down(self):
+        """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec
+        2026: the app asked whether the VPN is on while the control node restarted as planned: "I want that properly").
+        why: reboot, poweroff or update; by: who started it, "" when not known; at: since when; control: this node itself;
+        unlock: its disk will wait for a person. From the job or the machine's last report until it reports with another
+        boot. A restart that takes longer than one may (watchdog.PLANNED_WAIT) is a fault and leaves the list."""
+        from . import watchdog
+        me, now, out = os.environ.get("KIWI_CONTROL_HOST"), self.clock(), []
+        with self._down_lock:
+            for name, e in sorted(self._down.items()):
+                if e["why"] != "poweroff" and now - e["at"] > watchdog.PLANNED_WAIT:
+                    del self._down[name]
+                    continue
+                out.append({"name": name, "why": e["why"], "by": e["by"], "at": e["at"], "control": name == me})
+        for x in out:
+            x["unlock"] = self._waits_for_person(x["name"], x["at"])
+        return out
+
+    def _waits_for_person(self, name, at):
+        """Does this machine's disk wait for a person after a restart? From the fleet, asked once per going down."""
+        if (name, at) not in self._down_person:
+            from . import config, unlock
+            try:
+                h = config.Fleet.load(self.fleet_path).hosts.get(name)
+                self._down_person = {k: v for k, v in self._down_person.items() if k[0] != name}
+                self._down_person[(name, at)] = h is not None and unlock._way(h).startswith("by a person")
+            except (KiwiError, OSError, KeyError, TypeError, AttributeError):
+                return False                # (the store is closed: asked again)
+        return self._down_person[(name, at)]
 
     def coming_back(self):
         """Machines that said they restart (their agent's last report) and have not reported since, for as long as a

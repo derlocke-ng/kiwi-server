@@ -1170,7 +1170,7 @@ is named first.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Remove {{ m.name }} from the network for good?')">{{ tok }}
 <input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
 <button>Remove {{ m.name }}</button></form></div></details>
-{% endmacro %}{% macro overview_extras() %}{% if m.state == "asleep" %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
@@ -1202,7 +1202,7 @@ control node remembers that address.</span></p>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
 <span class="cap">{{ b.more }}</span></div>{% endfor %}</div>{% endif %}
-{% if m.state == "asleep" %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {#- its problems as Kiwi Server's: one boxed list, a row each with its dot, what is wrong, what to do, and the buttons right -#}
@@ -3122,7 +3122,7 @@ def make_app(control: Control):
         (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
         info = control.fleet_info() or {}
         side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") != "classic" else None
-        states = [h.get("state") or "unknown" for h in (control.status() or {}).get("hosts") or []]
+        states = [h.get("state") or "unknown" for h in as_planned(control.status() or {}, control.down()).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
         wrong = n["bad"] + n["down"]
         return dict(n, total=sum(n.values()), level="bad" if wrong else "warn" if n["warn"] else "ok",
@@ -3179,9 +3179,22 @@ def make_app(control: Control):
         own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("newer_release") or [] if n not in own]
 
+    def as_planned(st, going):
+        """The last look with the machines that are down on purpose (control.down) as what they are: restarting or switched
+        off, with who and when, and no problem. The API's status keeps what the look saw, and `down` beside it."""
+        by = {x["name"]: x for x in going}
+        rows = []
+        for h in st.get("hosts") or []:
+            x = by.get(h.get("host"))
+            if x and not h.get("locked") and (h.get("state") == "down" or not h.get("ok")):
+                h = dict(h, state="off" if x["why"] == "poweroff" else "restarting", problems=[], notes=["Planned%s, %s" % (
+                    ", by %s" % x["by"] if x["by"] else "", time.strftime("%H:%M", time.localtime(x["at"])))])
+            rows.append(h)
+        return dict(st, hosts=rows) if by else st
+
     def machines():
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
-        st = control.status() or {}
+        st = as_planned(control.status() or {}, control.down())
         info = control.fleet_info() or {}
         # the first machine took its role and sets itself up (detached): this page goes on until it moves. "No role yet:
         # Apply" under a machine that is at it was wrong for these minutes (the first-use walk, 15 Dec 2026)
@@ -6471,14 +6484,14 @@ def make_app(control: Control):
         """The last look at the machines: for the page's login and for a controller (the Android app).
         Only reads, and is asked at every refresh: no line in the activity. With the emergencies nobody has yet (the
         app shows them with Acknowledge) and the services that do not answer on machines that do (`silent`: [{host,
-        site, label, since}], Home's Services down)."""
+        site, label, since}], Home's Services down). `down`: the machines down on purpose (control.down)."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         st = control.status() or {}
         up = {h.get("host") for h in st.get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
         silent = [{k: x.get(k) for k in ("host", "site", "label", "since")} for x in control.health().get("services") or []
                   if not x.get("ok") and x.get("host") in up]
-        return dict(st, emergencies=control.emergencies(), silent=silent, locked=control.locked())
+        return dict(st, emergencies=control.emergencies(), silent=silent, locked=control.locked(), down=control.down())
 
     @app.get("/api/machines")
     @app.get("/api/v1/machines")
@@ -9013,8 +9026,9 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}]}: the machines that wait for
-        their unlock now, `since` when this node first saw that wait (a notification once per name and since). 401: the
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down}: the machines that wait for
+        their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
+        on purpose (control.down). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
         {vpn_next} of that device (null: none announced; left out: no such device)."""
         auth = request.headers.get("authorization") or ""
@@ -9025,7 +9039,7 @@ def make_app(control: Control):
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
-        out = {"waiting": waiting}
+        out = {"waiting": waiting, "down": control.down()}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)
@@ -9242,13 +9256,14 @@ def make_app(control: Control):
     async def api_events(request: Request):
         """Pushed changes (server-sent events): `change` with a mark at once and whenever something a
         page shows changed (control.changes); the page, the app and the phone then ask for what they
-        show. `gone` when the login ended. Does not keep a login alive."""
+        show. `gone` when the login ended. `waiting` and `down` ({"down": [...]}, control.down): at once when there is one,
+        and whenever that list changed, an empty one too. Does not keep a login alive."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         from fastapi.responses import StreamingResponse
 
         async def stream():
-            last, quiet, waited = None, 0, []
+            last, quiet, waited, told = None, 0, [], []
             while not await request.is_disconnected():
                 if quiet >= EVENT_QUIET:
                     if not (user(request) or bearer(request)):
@@ -9256,6 +9271,11 @@ def make_app(control: Control):
                         return
                     yield ": still here\n\n"
                     quiet = 0
+                # the machines that go down on purpose, before they do: this node itself waits a few seconds for it
+                going = await run_in_threadpool(control.down)
+                if going != told:
+                    yield "event: down\ndata: %s\n\n" % json.dumps({"down": going})
+                    told, quiet = going, 0
                 mark = await run_in_threadpool(control.changes)
                 if mark != last:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})

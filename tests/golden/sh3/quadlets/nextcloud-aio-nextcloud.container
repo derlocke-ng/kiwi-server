@@ -83,7 +83,7 @@ Volume=/home/user/docker/kiwi/ca:/usr/local/share/ca-certificates:ro,z
 HealthCmd=/healthcheck.sh
 HealthInterval=30s
 HealthTimeout=30s
-HealthStartPeriod=0s
+HealthStartPeriod=900s
 HealthRetries=3
 LogDriver=journald
 

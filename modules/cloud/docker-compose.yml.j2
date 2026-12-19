@@ -204,7 +204,9 @@ services:
 {% for path in read_only_folders.values() %}
       - {{ path }}:{{ path }}:ro,z
 {% endfor %}
-    healthcheck: {{ hc }}
+    # it answers only when it has installed itself, or rebuilt its database after an update: minutes. With the image's own
+    # 0s it was "unhealthy" after 90, the first apply failed, and an update would have gone back in the middle of that
+    healthcheck: {{ dict(hc, start_period='900s') }}
     logging:
       driver: json-file
       options:

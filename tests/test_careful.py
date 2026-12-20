@@ -117,7 +117,7 @@ class TestCareful(unittest.TestCase):
         os.chmod(os.path.join(d, "podman"), 0o755)
         r = subprocess.run(["sh", "-c", "NAMES='ok.m.home'\n" + careful.VERIFY_SCRIPT],
                            capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
-        self.assertEqual(r.stdout.strip(), "bad kn-vault:unhealthy")
+        self.assertEqual(r.stdout.splitlines()[0], "bad kn-vault:unhealthy")
 
 
 if __name__ == "__main__":

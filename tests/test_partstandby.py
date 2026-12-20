@@ -187,6 +187,66 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(run(), twice)
         self.assertFalse(os.path.exists(os.path.join(d, "state", "cloud.next")))
 
+    def test_what_is_here_is_of_one_moment_at_any_time(self):
+        """A copy that broke off in the middle left half an old and half a new database in the replica, while its mark still
+        said when the last whole one came (found 20 Dec 2026, with a database that took minutes)."""
+        d, bindir, there = (os.path.join(self.tmp, n) for n in ("standby", "bin", "there"))
+        for x in (d, bindir, there):
+            os.makedirs(x)
+        here = os.path.join(self.tmp, "db")
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/db %s frozen\n" % here)
+
+        def put(name, text):
+            with open(os.path.join(bindir, name), "w") as fh:
+                fh.write("#!/bin/bash\n" + text)
+            os.chmod(os.path.join(bindir, name), 0o755)
+
+        def written(**files):
+            for n, text in files.items():
+                with open(os.path.join(there, n), "w") as fh:
+                    fh.write(text)
+        # a copy of it all; with BREAK the second file does not come (of the read with the app paused)
+        put("rsync", 'to=${@: -1}; from=${@: -2:1}\ncp --remove-destination %s/one "$to"\n[[ $from == */./ ]] && exit 0\n%s\n'
+            'cp --remove-destination %s/two "$to"\n' % (there, '[ -z "$BREAK" ] || { echo "rsync: connection lost" >&2; exit 12; }', there))
+        put("logger", "exit 0\n")
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(**env):
+            subprocess.run(["bash", "-c", script], env=dict({"PATH": bindir + ":/usr/bin:/bin"}, **env), check=True, capture_output=True)
+
+        def have():
+            return {n: open(os.path.join(here, n)).read() for n in sorted(os.listdir(here))}
+        written(one="1", two="1")
+        run()
+        self.assertEqual(have(), {"one": "1", "two": "1"})
+        first = open(os.path.join(d, "state", "cloud.ok")).read()
+        written(one="2", two="2")
+        run(BREAK="1")
+        self.assertEqual(have(), {"one": "1", "two": "1"})                               # not one of each
+        self.assertEqual(open(os.path.join(d, "state", "cloud.ok")).read(), first)
+        self.assertTrue(os.path.isdir(here + ".kiwi-next"))                             # what came is not asked for again
+        run()
+        self.assertEqual(have(), {"one": "2", "two": "2"})
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+        # an mv that cannot exchange (before coreutils 9.5): two steps
+        put("mv", '[ "$1" != --exchange ] || exit 1\nexec /usr/bin/mv "$@"\n')
+        written(one="3", two="3")
+        run()
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+        # the power went between the two: the one that was whole is put back first
+        os.rename(here, here + ".kiwi-old")
+        run(BREAK="1")
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        # taken over here while the copy ran: the app runs on this folder now, nothing takes its place
+        written(one="4", two="4")
+        put("rsync", "to=${@: -1}; cp --remove-destination %s/* \"$to\"; touch %s/state/cloud.taken\n" % (there, d))
+        run()
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        run()                                                                            # ...and the next time its half is gone
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+
     def test_a_folder_that_is_a_disk_of_its_own_keeps_what_it_held_inside(self):
         """Backlog 239: nothing can be linked to another disk, so it was never fetched over again after a switchover."""
         d, bindir, here = (os.path.join(self.tmp, n) for n in ("standby", "bin", "disk"))

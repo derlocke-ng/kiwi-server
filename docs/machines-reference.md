@@ -653,12 +653,11 @@ says so.
 The passwords come from the network data on this controller: the ones written in
 the fleet file and the ones generated from the seed. The machine is not asked. A
 password that somebody changed inside a service is therefore not known here.
-Nextcloud, OpenCloud, Paperless and Portainer take their admin password only
+Nextcloud, OpenCloud, Paperless, Portainer and Immich take their admin password only
 when they start for the first time, and their note says so.
 
-For some services the network keeps no password. In Vaultwarden everyone
-makes their own account, and in Immich the first person to open it makes the
-admin account. The note says how a person gets in.
+For some services the network keeps no password: in Vaultwarden everyone
+makes their own account. The note says how a person gets in.
 
 The command prints the passwords on the screen. The control page and
 Kiwi Server show the same list and keep a password hidden until you ask for

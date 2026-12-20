@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Immich gets its admin here. A new Immich makes whoever opens it first its admin, so anybody in the network
+# could have been that (the security scan of 20 Dec 2026). This asks it from inside its container as soon as it answers, makes
+# the admin with the password of the settings, and changes nothing on an Immich that has one.
+# kn-immich-admin.service runs it after every start of the stack.
+set -euo pipefail
+
+set -a; . {{ docker_dir }}/kiwi/immich-admin.env; set +a
+# (the password on the program's input, never on a command line, where every process could read it)
+ask='
+const [email, password] = require("fs").readFileSync(0, "utf8").split("\n");
+const api = "http://127.0.0.1:2283/api";
+(async () => {
+  const config = await (await fetch(api + "/server/config")).json();
+  if (config.isInitialized === true) return console.log("there");
+  if (config.isInitialized !== false) process.exit(1);
+  const r = await fetch(api + "/auth/admin-sign-up", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({email, password, name: "Admin"})});
+  if (r.ok) return console.log("made");
+  console.log("refused " + r.status + " " + (await r.text()).slice(0, 200));
+})().catch(() => process.exit(1));
+'
+for i in {1..1000}; do
+    if said=$(printf '%s\n%s\n' "$KIWI_EMAIL" "$KIWI_PASSWORD" | {{ runtime }} exec -i {{ container_prefix }}-immich node -e "$ask" 2>/dev/null); then
+        case $said in
+            there) echo "kiwi: Immich has its admin"; exit 0 ;;
+            made) echo "kiwi: Immich's admin is made: $KIWI_EMAIL"; exit 0 ;;
+            *) echo "kiwi: Immich did not take its admin ($said): whoever opens it first becomes the admin" >&2; exit 1 ;;
+        esac
+    fi
+    (( i < 300 )) && sleep 1 || sleep 2         # (often at first: the page is open from the moment it answers)
+done
+# (kept for another machine, or switched off: its own start comes with this again)
+[[ $({{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' {{ container_prefix }}-immich 2>/dev/null) == true ]] || { echo "kiwi: Immich does not run here now"; exit 0; }
+echo "kiwi: Immich does not answer: its admin is not made" >&2
+exit 1

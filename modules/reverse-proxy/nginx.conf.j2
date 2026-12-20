@@ -9,14 +9,16 @@
 {{ pad }}add_header X-Robots-Tag "noindex, nofollow" always;
 {% endmacro %}
 {# an address inside a site with its own allow and deny lines: nginx then leaves out the ones of the server block, so a VPN
-   group that may not reach this name is turned away here too, first. An address that is open on purpose ("allow all": a
-   report that carries its own signature) stays open #}
+   group or a linked network that may not reach this name is turned away here too, first (a linked network comes from an
+   address inside this mesh, which the address's own lines let in). An admin area is for none of them, also where the name is
+   shared. An address that is open on purpose ("allow all": a report that carries its own signature) stays open #}
 {% macro shut_out(s, loc) %}
 {% if ('allow ' in (loc.config or '') or 'deny ' in (loc.config or '')) and 'allow all' not in loc.config %}
 {% set fed = federation or {} %}
-{% if not (fed.names or {}).get(s.server_name) %}{% for c in fed.deny or [] %}
+{% set fn = (fed.names or {}).get(s.server_name) or {} %}
+{% for c in ((fn.deny or []) + (fn.allow or []) + (fed.deny or [])) | unique %}{% if loc.admin or c not in (fn.allow or []) %}
             deny {{ c }};
-{% endfor %}{% endif %}
+{% endif %}{% endfor %}
 {% for c in ((access or {}).names or {}).get(s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
             deny {{ p }};
 {% endfor %}{% endfor %}

@@ -4,7 +4,7 @@ module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
   summary: "Opens the apps by name, with https"
-  version: 1.5.4
+  version: 1.5.5
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]

@@ -41,6 +41,7 @@ from .util import KiwiError
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
+HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
 # the kiwi icon (data/icons), inline: the pages answer under many names, a path of its own might not pass
@@ -8998,6 +8999,7 @@ def make_app(control: Control):
         return {"name": name}
 
     hellos = {}                 # address -> its hellos being answered now
+    waiting_hellos = [0]
 
     @app.post("/api/controller/hello")
     async def api_hello(request: Request):
@@ -9006,10 +9008,17 @@ def make_app(control: Control):
         except ValueError:
             body = {}
         # an `age` of its own each time, for anyone on the controllers' network: not in the loop every page waits for, a few
-        # at a time for one address, and not more of them than leave threads for the pages
-        who = address(request)
-        if hellos.get(who, 0) >= 4 or sum(hellos.values()) >= 12:
-            return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
+        # at a time for one address, and not more of them than leave threads for the pages. One too many waits for its turn:
+        # Kiwi up to 0.1.340 took any refusal here for "this phone is not known, join again"
+        who, until = address(request), time.monotonic() + HELLO_WAIT
+        while hellos.get(who, 0) >= 4 or sum(hellos.values()) >= 12:
+            if time.monotonic() > until or waiting_hellos[0] >= 200:
+                return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
+            waiting_hellos[0] += 1
+            try:
+                await asyncio.sleep(0.1)
+            finally:
+                waiting_hellos[0] -= 1
         hellos[who] = hellos.get(who, 0) + 1
         try:
             blob = await run_in_threadpool(control.challenge, str(body.get("name") or "") if isinstance(body, dict) else "")

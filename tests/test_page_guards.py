@@ -109,7 +109,8 @@ class WhatAStrangerMaySend(WebBase):
             except urllib.error.HTTPError as e:
                 with e:
                     codes.append(e.code)
-        with mock.patch.object(self.c, "challenge", slow):
+        from kiwiserver import web
+        with mock.patch.object(self.c, "challenge", slow), mock.patch.object(web, "HELLO_WAIT", 1):
             ts = [threading.Thread(target=one) for _ in range(9)]
             for t in ts:
                 t.start()
@@ -124,6 +125,14 @@ class WhatAStrangerMaySend(WebBase):
             codes.clear()
             one()
             self.assertEqual(codes, [200])                                          # and it is let in again
+        codes.clear()
+        with mock.patch.object(self.c, "challenge", lambda name: time.sleep(0.3) or b"blob"):
+            ts = [threading.Thread(target=one) for _ in range(20)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual(codes, [200] * 20)                                         # ordinary ones wait for their turn
 
     def test_a_network_backup_counts_once_it_went_out(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

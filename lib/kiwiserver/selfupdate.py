@@ -6,7 +6,7 @@ stopped at crumble on a check fixed in 2.347.2 while damson still ran 2.347.0. N
 is out, Update network first updates the control node alone ("self-update"), hands the network's update
 over in a file, and the control node that comes back on the newer release takes it and runs it, in the
 same person's name. When no restart comes (the update brought the same release, or failed), the update
-runs on this release after FALLBACK seconds, as it did before.
+runs on this release after FALLBACK seconds, as it did before. Stopped by a person, it is not followed by anything.
 
 The hand-over stays until its update has ended (research, 13 Dec 2026): an update started as the fallback
 that the late restart then cut is started again on the newer release, a start that failed is tried at

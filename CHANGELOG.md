@@ -6,6 +6,8 @@
 - **Warm standby, always whole:** a copy of a database is made beside the replica and takes its place when all of it has come. Until now it was written into the replica: when the first machine failed in the middle of a copy, the replica was half old and half new.
 - **Switchover:** the last copy is one made after the app stopped. One that had begun before could pass for it when the last one failed. The app's name follows it once it runs on the other machine, not before.
 - **Warm standby on a disk of its own:** after a switchover it never got a replica again, because what the folder held could not be set aside. It is kept on that disk now, for 14 days, in `.kiwi-kept-…`.
+- **Update network waits long enough:** for an app that is still starting or being restored it waits up to 30 minutes before the next machine, also for one without a site. It gave up after two minutes, or went on.
+- **Stop means stop:** *Update network* stopped while the control node updated itself started the network's update all the same, twenty minutes later. Nothing follows now, and the page says so.
 - **Backups, one point in time:** all parts of an app come from the same run. A folder that is suddenly empty, such as a disk that did not come up, is not backed up over what is there: the backup says so and fails for that app.
 - **Restores:** one that breaks off leaves the app stopped until it is whole, and no backup is made of what is half there. Its machine's page says so.
 - **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.

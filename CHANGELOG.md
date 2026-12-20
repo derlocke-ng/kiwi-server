@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Update network waits long enough:** for an app that is still starting or being restored it waits up to 30 minutes before the next machine, also for one without a site. It gave up after two minutes, or went on.
 - **Stop means stop:** *Update network* stopped while the control node updated itself started the network's update all the same, twenty minutes later. Nothing follows now, and the page says so.
 - **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
 - **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.

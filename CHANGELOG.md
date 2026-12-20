@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
+- **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
+- **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `kiwi`) says what that means: its DNS server answers your devices for every name that ends in it. A partner's CA for names of the Internet is no longer offered to your devices.
+- **API:** each button of a place says what it is (`type`: page, download, copy, job, form); a job says whether it restarts the control node.
+
 ## 2.410.0 — What a security scan found
 
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.

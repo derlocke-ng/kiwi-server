@@ -32,7 +32,7 @@ from .areas import ICONS, NAV
 from . import rotate as rotatemod, ui as uimod, uihtml
 from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, HOST, MODULE, Control
+from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, Control
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -1400,12 +1400,11 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
 <span class="rt"><b>{{ x.name }}</b><small>{{ {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}</small></span></div>{% endfor %}</div>
-{% set again = steps | selectattr("state", "in", ["failed", "left", "waiting", "running"] if job.state in ("restarted", "stopped") else ["failed", "left"]) | map(attribute="name") | list %}
-{% set many = "/run-many" if job.action in ("apply", "update") else "/run" %}
-{% if job.state in ("failed", "restarted", "stopped") and again and (job.action in ("apply", "update") or again|length == 1) %}<div class="actions">
-<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in again %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button class="primary">Retry</button></form>
-{% if sm.left %}{% set bad = steps | selectattr("state", "equalto", "failed") | map(attribute="name") | list %}<form class="inline" method="post" action="{{ many }}">{{ tok }}<input type="hidden" name="action" value="{{ job.action }}">{% for h in sm.left %}<input type="hidden" name="host" value="{{ h }}">{% endfor %}<button>Skip {{ bad | join(", ") }}</button></form>{% endif %}
-</div>{% endif %}{% endif %}
+{% endif %}
+{% if retry %}<div class="actions">
+<form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
+{% if retry.skip %}<form class="inline" method="post" action="/jobs/{{ job.id }}/again">{{ tok }}<input type="hidden" name="skip" value="1"><button>Skip {{ steps | selectattr("state", "equalto", "failed") | map(attribute="name") | join(", ") }}</button></form>{% endif %}
+</div>{% endif %}
 {% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write it</button></form></div>{% endif %}
 <p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
@@ -6055,15 +6054,20 @@ def make_app(control: Control):
         return {"checking": bool(control.looking)}
 
     @app.post("/run")
-    def run(request: Request, action: str = Form(...), host: str = Form(""), csrf: str = Form(""), at: str = Form(""),
+    def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
             module: str = Form(""), only: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
+        hosts = list(dict.fromkeys(h for h in host if h))
+        if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
+            return JSONResponse({"error": "%s takes one machine at a time, not %d" % (action, len(hosts))}, status_code=400)
+        if len(hosts) > HOSTS_MOST:
+            return JSONResponse({"error": "more than %d machines in one job" % HOSTS_MOST}, status_code=400)
         try:
-            jid = control.start(action, [host] if host else [], user=u,
+            jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
                                 module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
@@ -6135,9 +6139,11 @@ def make_app(control: Control):
                 except KiwiError as e:
                     said.append("%s: %s" % (name, e))
             return RedirectResponse("/machines?" + urllib.parse.urlencode({"ordered": "; ".join(said)}), status_code=303)
-        hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))[:1000]
-        if action not in ("status", "plan", "apply", "update") or not hosts:
+        hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))
+        if action not in MANY or not hosts:
             return RedirectResponse("/machines", status_code=303)
+        if len(hosts) > HOSTS_MOST:
+            return JSONResponse({"error": "more than %d machines in one job" % HOSTS_MOST}, status_code=400)
         try:
             jid = control.start(action, hosts, user=u)
         except KiwiError as e:
@@ -6158,13 +6164,17 @@ def make_app(control: Control):
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
+        retry = control.retry(j)
+        if not retry:
+            say["stopped"] = "Stopped. What it changed until then stays."
         # cut before its end (research, 13 Dec 2026: it read, in green, as its own update done)
         cut = j["action"] != "self-update" and j.get("state") == "restarted" and any(
             s.get("state") in ("waiting", "left", "running") for s in (j.get("summary") or {}).get("steps") or [])
         if j["action"] == "self-update":
             say["ok"] = say["restarted"] = "The control node updated itself. The network's update starts by itself when it is back."
         elif cut:
-            say["restarted"] = "The control node restarted before this job was through. Retry goes on with the machines left."
+            say["restarted"] = "The control node restarted before this job was through.%s" % (
+                " Retry goes on with the machines left." if retry else "")
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
         write_mtu = None
@@ -6197,7 +6207,8 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu)
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu,
+                    retry=retry)
 
     @app.post("/jobs/{jid}/stop")
     def job_stop(request: Request, jid: str, csrf: str = Form("")):
@@ -6207,6 +6218,31 @@ def make_app(control: Control):
             return login_page()
         control.stop(jid, user=u)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
+
+    @app.post("/jobs/{jid}/again")
+    def job_again(request: Request, jid: str, csrf: str = Form(""), skip: str = Form("")):
+        """The job page's Retry and Skip: the same job, as it was asked (Control.again)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            new = control.again(jid, user=u, skip=bool(skip))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return RedirectResponse("/jobs/" + new, status_code=303)
+
+    @app.post("/api/jobs/{jid}/again")
+    async def api_job_again(request: Request, jid: str):
+        """{skip?}: a job that did not end well, run again as it was asked (its app, its snapshot), on the machines its `retry`
+        names; with {"skip": true} only on those it did not reach. {job}, the new one's id; 400 {error} where it cannot."""
+        who = user(request) or bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        try:
+            return {"job": await run_in_threadpool(control.again, jid, who, (body or {}).get("skip") is True)}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if str(e) == "no such job" else 400)
 
     @app.post("/api/jobs/{jid}/stop")
     def api_job_stop(request: Request, jid: str):
@@ -6231,7 +6267,10 @@ def make_app(control: Control):
         if not isinstance(body, dict):
             return JSONResponse({"error": "a JSON object: {action, hosts}"}, status_code=400)
         action = str(body.get("action") or "")
-        hosts = [str(h) for h in body.get("hosts") or []][:50]
+        hosts = body.get("hosts") or []
+        if not isinstance(hosts, list) or len(hosts) > HOSTS_MOST:      # (cut to 50 without a word until 20 Dec 2026)
+            return JSONResponse({"error": "hosts is a list of machine names, %d at most" % HOSTS_MOST}, status_code=400)
+        hosts = [str(h) for h in hosts]
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or ""), str(body.get("module") or "")
@@ -6541,7 +6580,7 @@ def make_app(control: Control):
 
     @app.post("/api/act")
     async def api_act(request: Request):
-        """{do, here?}: what a button of a place does, as the page does it (page_act): {href} a place to GET (with Accept:
+        """{do, here?}: what a button of a place does, as the page does it (page_act), its `type` (act_type): {href} a place to GET (with Accept:
         application/json), {post, fields, confirm} a form to POST there with the token (its 303 Location: a job, or the
         place to show next), {copy} text to copy, {get} a page to fetch. 404 {error} for a `do` the page has no way for."""
         who = bearer(request)
@@ -8226,6 +8265,19 @@ def make_app(control: Control):
             net["admins"] = control.admins()
         return net, ms, st, info
 
+    ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
+                           r"|/compliance/incident\.md")
+
+    def act_type(got):
+        """A button's `type`, for a controller that draws it: `page` a place to show, `download` a file, `copy` text, `job` a form
+        whose answer is a job, `form` one whose answer is a place to show (or a job: its Location says). `confirm` beside any
+        of them is the question that comes first."""
+        if not got:
+            return got
+        where = got.get("href") or got.get("get") or ""
+        return dict(got, type="copy" if "copy" in got else ("job" if got["post"] in ("/run", "/run-many") else "form") if "post" in got
+                    else "download" if "download" in got or ACT_FILES.fullmatch(where.partition("?")[0]) else "page")
+
     def page_act(net, here="/"):
         """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own)."""
         by = {m["name"]: m for m in net["machines"]}
@@ -8399,7 +8451,7 @@ def make_app(control: Control):
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
             return table.get(verb)
-        return act
+        return lambda *a, **kw: act_type(act(*a, **kw))
 
     class PageCtx:
         def __init__(self, request, net, slots=None, here="/"):
@@ -9201,7 +9253,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):
@@ -9217,7 +9269,7 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return JSONResponse({"error": "no such job"}, status_code=404)
-        return {k: j.get(k) for k in JOB_FIELDS}
+        return dict({k: j.get(k) for k in JOB_FIELDS}, retry=control.retry(j))
 
     @app.get("/api/machines/{name}")
     def api_machine(request: Request, name: str):

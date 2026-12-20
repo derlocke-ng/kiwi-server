@@ -96,6 +96,14 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
+MANY = ("apply", "update", "status", "plan")        # what several machines may be asked for in one job
+HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
+# What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
+# export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
+AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
+         "mtu", "mtu-write", "prune", "doctor", "firmware", "firmware-now", "service", "build", "tell-test", "vps-snapshot"}
+AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
+              "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
            "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
@@ -3197,7 +3205,9 @@ class Control:
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user,
-                "state": "waiting", "started": None, "ended": None, "rc": None}
+                "state": "waiting", "started": None, "ended": None, "rc": None,
+                # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
+                "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if action in ("netboot", "old-data"):   # reinstall (restart: now) or cancel; the part: what its state and History say
             meta["module"] = module.strip()
         self._write(meta)
@@ -5051,6 +5061,49 @@ class Control:
             if quiet >= self.QUIET_LIMIT and meta["id"] not in self._stopped:
                 m = max(1, round(self.QUIET_LIMIT / 60))
                 self.stop(meta["id"], user="control", why="it said nothing for %d minute%s" % (m, "" if m == 1 else "s"))
+
+    @staticmethod
+    def retry(job):
+        """What Retry runs again of a job that did not end well: {hosts, skip, ask}, or None. `hosts`: the machines that failed or
+        were not reached (of one that was cut off, those it was at too); `skip`: those not reached only, where one failed
+        before them; `ask`: the question before it, where what it does cannot be taken back."""
+        action, state = job.get("action"), job.get("state")
+        if state not in ("failed", "restarted", "stopped") or action not in AGAIN or ("ask" not in job and action not in AGAIN_BARE):
+            return None
+        hosts, skip = list(job.get("hosts") or []), []
+        steps = (job.get("summary") or {}).get("steps") or []
+        if steps:
+            open_ = ("failed", "left") if state == "failed" else ("failed", "left", "waiting", "running")
+            hosts = [s["name"] for s in steps if s.get("state") in open_]
+            if action in MANY and any(s.get("state") == "failed" for s in steps):
+                skip = [s["name"] for s in steps if s.get("state") == "left"]
+            if not hosts:
+                return None
+        if len(hosts) > 1 and action not in MANY:
+            return None
+        ask, said = job.get("ask") or {}, ""
+        if action == "restore":
+            said = "Restore %s on %s to %s? What it has now is replaced." % (
+                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest snapshot")
+        elif action == "remove":
+            said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
+        return {"hosts": hosts, "skip": skip, "ask": said}
+
+    def again(self, jid, user="admin", skip=False):
+        """A job that did not end well, run again as it was asked: the same app, snapshot and limits, on the machines that are
+        left (retry). `skip`: without the one that failed. The new job's id."""
+        job = self.job(jid)
+        if not job:
+            raise KiwiError("no such job")
+        what = self.retry(job)
+        if not what:
+            raise KiwiError("this job cannot be run again from here" if job.get("state") not in ("waiting", "running", "ok")
+                            else "it went through" if job["state"] == "ok" else "it still runs")
+        if skip and not what["skip"]:
+            raise KiwiError("no machine is left to go on with")
+        ask = job.get("ask") or {}
+        return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
+                          module=ask.get("module") or "", only=bool(ask.get("only")))
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'

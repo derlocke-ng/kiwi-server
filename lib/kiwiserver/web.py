@@ -3322,6 +3322,12 @@ def make_app(control: Control):
                 pass
         return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
+    def own_status_site(request):
+        """The status page's name inside the network, else this page's own (its /api/registry says the same)."""
+        domain = "." + str((control.fleet_info() or {}).get("domain") or "home").strip(".").lower()
+        sites = [x["site"] for x in healthmod.public(control.health(), time.time())["services"] if str(x["site"]).lower().endswith(domain)]
+        return next((s for s in sites if s.startswith("status.")), "") or (request.headers.get("host") or "").split(",")[0].strip()
+
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
         every service with what it is for, where it is and whether it works, the game servers, how to
@@ -6872,6 +6878,17 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         return devices_page(request)
+
+    @app.get("/devices/use")
+    def devices_use(request: Request):
+        """Use this network: kiwiserver.ui.use_network, the QR code for Kiwi's Use a network (agreed with its session, 20 Dec
+        2026: https://STATUS PAGE/#use=MARK, which any other camera opens as the status page)."""
+        if not user(request):
+            return login_page()
+        mark = ca_mark(control.ca_pem() or "")
+        link = "https://%s/#use=%s" % (own_status_site(request), mark)
+        return shared_place(request, "/devices", uimod.use_network({"mark": mark, "link": link}),
+                            {"use-code": lambda _p: markupsafe.Markup('<div class="qr">%s</div>' % control.qr_svg(link))})
 
     @app.get("/devices/{name}/group")
     def device_group(request: Request, name: str):

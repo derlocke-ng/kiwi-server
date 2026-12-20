@@ -18622,6 +18622,13 @@ class TestWeb(WebBase):
             self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
             self.assertNotIn("ask", got)
             self.assertIn("restarts_control", got)
+        # Use this network: the code Kiwi scans, with the mark of the CA as /api/ca gives it
+        with mock.patch.object(self.c, "ca_pem", lambda: "-----BEGIN CERTIFICATE-----\nx\n"):
+            mark = util.ca_mark(json.loads(self.ask("/api/ca")[1])["ca"])
+            there = self.ask("/devices/use")[1]
+        self.assertIn("/#use=" + mark, there)
+        self.assertIn('<div class="qr"><svg', there)
+        self.assertIn('href="/devices/use"', self.ask("/devices?look=shared")[1])
         # a machine's page in tabs, with its parts' state on top (after Foreman), and its history
         body = self.ask("/hosts/papaya")[1]
         self.assertRegex(body, r'<nav class="tabs vs"><a href="/hosts/papaya" class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')

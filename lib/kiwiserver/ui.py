@@ -1988,6 +1988,7 @@ def devices(net, q="", now=None):
                   "empty": "" if drows else "No desktop yet: Add desktop… enrols one with Kiwi Agent."})
     # the network's CA, for a phone or PC that has only the VPN (plain WireGuard): its sites' certificates check out
     # (the research of 13 Dec 2026: offered only while a CA rotation ran)
+    parts.append(group("", [go_row("Use this network", "QR code for a person who only uses its services", "Show…", "/devices/use", "flat")]))
     parts.append(group("", [row("CA certificate", "For a device with only the VPN",
                                 buttons=[button("Download", "/api/client/ca?download=1", "flat")])], where="page"))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: network only",
@@ -2897,6 +2898,32 @@ def scim_place(v, shown=None):
         rows.append(row("Token", "None yet", gap=True, buttons=[button("Make token", "scim-make", "suggested")]))
     parts.append(group("Provisioning", rows, info=SCIM_INFO, link="docs/accounts.md#from-entra-id-or-okta-scim"))
     return once_of({"key": "scim", "title": "SCIM token", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": parts}, shown)
+
+
+def in_fours(mark):
+    """A CA's mark as two people compare it, one reading it out: 7F3A 91C4 …"""
+    mark = str(mark or "").upper()
+    return " ".join(mark[i:i + 4] for i in range(0, len(mark), 4))
+
+
+def use_network(v):
+    """Use this network (Devices): the QR code a phone scans in Kiwi to use the network's services, and under it the mark of the
+    network's CA, for a phone without a camera at hand. Nothing in it is secret; that it is shown here and not on the status page
+    is what makes it worth comparing (whoever forges that page forges what stands on it). `v`: {link, mark}; no mark: no CA yet."""
+    parts = []
+    if not v.get("mark"):
+        parts.append({"kind": "status", "icon": "dialog-information-symbolic", "title": "No CA yet",
+                      "desc": "The network's first apply makes it."})
+    else:
+        parts.append({"kind": "slot", "name": "use-code", "where": "page"})
+        parts.append(group("", [
+            row("Scan it in Kiwi", "Use a network, on a phone that is on this network's VPN or LAN", lines=0),
+            row(in_fours(v["mark"]), "CA fingerprint. Without the QR code, Kiwi shows one too: both have to be the same", copy=True, lines=0,
+                buttons=[button("Copy", "copy:" + in_fours(v["mark"]), icon="edit-copy-symbolic")]),
+            row("Link", v["link"], copy=True, lines=0, buttons=[button("Copy", "copy:" + v["link"], icon="edit-copy-symbolic")])],
+            desc="For people who only use its services. It holds no secret and needs no account.",
+            info="It names the network's status page and its CA. After a CA rotation it is another one."))
+    return {"key": "use", "title": "Use this network", "sub": "", "back": {"to": "/devices", "label": "Devices"}, "parts": parts}
 
 
 def once_of(place, shown):

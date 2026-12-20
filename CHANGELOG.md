@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Notifications for a closed Kiwi:** an emergency nobody has taken, and what should not have happened: a new controller, a changed page password, five wrong passwords in a row, a refused unlock, another boot key, a restart nobody asked for (a power cut is one entry). Nothing that happens as planned, and not what you did yourself.
 - **Warm standby, big databases:** an app stood still for as long as its whole database was read, every minute: 26 seconds of each with 1.8 GB. The database is read once while the app runs now, then again with it paused, for what changed in between. When the pause is long all the same, the next replica comes later (2 % of the time at most), and the machine's page says so.
 - **Warm standby, always whole:** a copy of a database is made beside the replica and takes its place when all of it has come. Until now it was written into the replica: when the first machine failed in the middle of a copy, the replica was half old and half new.
 - **Switchover:** the last copy is one made after the app stopped. One that had begun before could pass for it when the last one failed. The app's name follows it once it runs on the other machine, not before.

@@ -53,6 +53,7 @@ nginx:
     server: "{{ container_prefix }}-portainer:9000"
   server_name: "{{ portainer_hostname or 'portainer.' ~ hostname }}"
   proxy_pass: "http://portainer"
+  client_max_body_size: "0"      # images are uploaded here
   websocket: true
   comment: Portainer
   admin: true

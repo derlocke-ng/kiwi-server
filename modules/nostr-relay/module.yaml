@@ -4,7 +4,7 @@ module:
   name: nostr-relay
   title: Nostr relay (strfry)
   summary: "A relay for Nostr, the open social network"
-  version: 1.2.0
+  version: 1.3.0
   description: "strfry, a nostr relay, behind the reverse proxy at relay.<hostname>: the relay a hub built on kiwi-framework keeps its events on. Reachable through the VPN (TLS from the network's CA); public when the machine publishes 443 under a public name with a certificate for it"
   category: network
   node_types: [master, node]
@@ -141,6 +141,12 @@ settings:
     label: New accounts per address and hour
     help: "How many accounts one address may create within an hour; any more are refused, on top of the proof of work."
     default: 10
+  - key: notes_per_hour
+    type: int
+    group: Limits
+    label: Sealed notes from strangers per address and hour
+    help: "How many sealed messages (gift wraps) to members one address may leave within an hour without signing in; a member gets at most ten times as many from all of them. Over Tor every stranger has the same address: only the member's limit counts there. 0: no limit."
+    default: 300
   - key: keep_days
     type: int
     group: Limits

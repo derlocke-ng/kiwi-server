@@ -16,7 +16,6 @@ The first time, a service asks for a name and a password:
 | Service | Where the login comes from |
 |---|---|
 | most of them | made at setup. Press *login* beside the service, then **Show password** |
-| Immich | the first person to open it makes the admin account |
 | Vaultwarden | everyone makes their own |
 | all, if you use [accounts](accounts.md) | each person's own account |
 

@@ -19,6 +19,7 @@ import io
 import json
 import os
 import socket
+import stat
 import sys
 import threading
 import time
@@ -30,8 +31,16 @@ IDLE = 1800
 
 
 def socket_path():
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return os.path.join(base, "kiwi-server-agent.sock")
+    """In the folder of this login that only its user may enter; None without one: the app then runs each command by
+    itself. (It was /tmp there, where any user could have answered in the agent's place: scan of 20 Dec 2026.)"""
+    for base in (os.environ.get("XDG_RUNTIME_DIR"), "/run/user/%d" % os.getuid()):
+        try:
+            st = os.lstat(base) if base else None
+        except OSError:
+            continue
+        if st and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022:
+            return os.path.join(base, "kiwi-server-agent.sock")
+    return None
 
 
 def reads(argv):
@@ -111,6 +120,8 @@ class Agent:
 
 def serve(parent=None):
     path = socket_path()
+    if not path:
+        return 0
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -156,6 +167,8 @@ def serve(parent=None):
 
 def ask(argv, timeout=300):
     """The agent's answer (rc, out, err), or None when no agent runs."""
+    if not socket_path():
+        return None
     try:
         c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         c.settimeout(timeout)

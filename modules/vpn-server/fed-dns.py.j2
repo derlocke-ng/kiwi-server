@@ -9,6 +9,7 @@
 #                                  "mesh": "10.9.0.0/16", "seen_as": "10.209.0.0/16"}, ...]
 import ipaddress
 import json
+import queue
 import socket
 import struct
 import sys
@@ -16,6 +17,7 @@ import threading
 
 LISTEN = ("0.0.0.0", 5353)
 TIMEOUT = 4.0
+WORKERS, QUEUE = 16, 128         # questions on their way to one partner at once, and how many wait for that
 NAMES_IN_RDATA = {2: "name", 5: "name", 12: "name", 15: "mx", 33: "srv", 6: "soa"}
 
 
@@ -175,6 +177,14 @@ def refused(m, rcode=5):
     return build(m)
 
 
+def link_of(links, query):
+    """The partner whose alias the query names, or None."""
+    try:
+        return next((x for x in links if (q := parse(query))["qs"] and x.question(q)), None)
+    except (Bad, struct.error, IndexError):
+        return None
+
+
 def handle(links, query, ask):
     """The answer to one query (bytes): through the partner whose alias it names, else refused.
     `ask(upstream, bytes, tcp)` sends the rewritten query on and returns the partner's answer."""
@@ -245,14 +255,40 @@ def serve(links):
             except (OSError, struct.error):
                 pass
 
+    # A fixed number of workers and a short queue for each partner: one device on the VPN that asks for a thousand names at
+    # once (a thread and a socket each, before) costs the others nothing but the wait, and a partner that does not answer
+    # holds up nobody else's names. What does not fit is dropped or closed, and the one who asked asks again.
+    udp_jobs, tcp_jobs = [queue.Queue(QUEUE) for _ in links], queue.Queue(QUEUE)
+
+    def work(jobs, do):
+        while True:
+            args = jobs.get()
+            try:
+                do(*args)
+            except Exception as e:          # noqa: BLE001 -- one bad question ends no worker
+                print("fed-dns: %s" % e, file=sys.stderr, flush=True)
+
     def tcp_loop():
         while True:
             conn, _ = tcp.accept()
-            threading.Thread(target=one_tcp, args=(conn,), daemon=True).start()
+            try:
+                tcp_jobs.put_nowait((conn,))
+            except queue.Full:
+                conn.close()
+    for jobs, do, n in [(j, one_udp, WORKERS) for j in udp_jobs] + [(tcp_jobs, one_tcp, WORKERS)]:
+        for _ in range(n):
+            threading.Thread(target=work, args=(jobs, do), daemon=True).start()
     threading.Thread(target=tcp_loop, daemon=True).start()
     while True:
         data, peer = udp.recvfrom(65535)
-        threading.Thread(target=one_udp, args=(data, peer), daemon=True).start()
+        link = link_of(links, data)
+        if link is None:                # nobody to ask: answered here (refused, or not a question at all)
+            one_udp(data, peer)
+            continue
+        try:
+            udp_jobs[links.index(link)].put_nowait((data, peer))
+        except queue.Full:
+            pass
 
 
 if __name__ == "__main__":

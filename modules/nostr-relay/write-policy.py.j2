@@ -25,12 +25,15 @@ ADMINS = set({{ write_pubkeys | tojson }})
 MODE = "{{ members }}"
 REGISTER_POW = {{ register_pow }}
 SIGNUPS_PER_HOUR = {{ register_per_hour }}
+NOTES_PER_HOUR = {{ notes_per_hour }}
+NOTE_BYTES = 64 * 1024                          # and what they may hold together: this much for each, on average
 CONFIG = "{{ config_path }}"
 ACCOUNT, PEOPLE_LIST, GIFT_WRAP = 30790, 30000, 1059
 
 accounts = {}                                   # key: (created_at, has a live account)
 lists = {"members": (0, set()), "banned": (0, set())}   # newest list an admin signed
 signups = {}                                    # address: times of its recent sign-ups
+notes = {"hour": 0}                             # this hour's notes from strangers: (what, whom) -> [how many, bytes]
 
 
 def tag_values(event, name):
@@ -98,7 +101,32 @@ def signup_refusal(request):
     return None
 
 
-def refusal(request):
+def note_refusal(request, size):
+    """Why a stranger's sealed note to a member may not be stored, or None. It needs no sign-in, so that anyone can write to a
+    member; counted for its address, for the member and for all of them, or one person fills the relay's disk."""
+    if not NOTES_PER_HOUR:
+        return None
+    hour, address = int(time.time() // 3600), request.get("sourceInfo", "")
+    if notes["hour"] != hour:
+        notes.clear()
+        notes["hour"] = hour
+    limits = [(("to", p), 10) for p in tag_values(request["event"], "p") if reachable(p)] + [(("all", ""), 50)]
+    try:
+        if not ipaddress.ip_address(address).is_loopback:       # (a hidden service: every visitor comes from here)
+            limits.append((("from", address), 1))
+    except ValueError:
+        limits.append((("from", address), 1))
+    for key, times in limits:
+        count, held = notes.get(key, (0, 0))
+        if count >= NOTES_PER_HOUR * times or held + size > NOTES_PER_HOUR * times * NOTE_BYTES:
+            return "rate-limited: too many sealed notes without signing in, try again later"
+    for key, _times in limits:
+        count, held = notes.get(key, (0, 0))
+        notes[key] = (count + 1, held + size)
+    return None
+
+
+def refusal(request, size=0):
     """Why this event may not be stored, or None."""
     if request.get("type") != "new":
         return "invalid: not a request this relay understands"
@@ -110,7 +138,7 @@ def refusal(request):
     if authed and member(authed):
         return None
     if event["kind"] == GIFT_WRAP and any(reachable(p) for p in tag_values(event, "p")):
-        return None
+        return note_refusal(request, size)
     if event["kind"] == ACCOUNT and live_account(event):
         return signup_refusal(request)
     if authed:
@@ -144,7 +172,7 @@ for line in sys.stdin:
     try:
         request = json.loads(line)
         event_id = request["event"]["id"]
-        message = refusal(request)
+        message = refusal(request, len(line))
         if message is None:
             learn(request["event"])
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):

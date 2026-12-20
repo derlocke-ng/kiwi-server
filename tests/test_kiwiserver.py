@@ -25268,6 +25268,17 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(self.c.job(last)["action"], "update")
             eventually(lambda: self.c.job(last)["state"] in ("ok", "failed"))
             self.assertIsNone(selfupdate.read(self.c.dir))
+            # stopped by a person: Update network is over, nothing starts twenty minutes later (a review, 20 Dec 2026)
+            self.c.newest_release = lambda: later
+            with mock.patch.object(self.c, "argv", lambda *a, **k: [sys.executable, "-c", "import time; time.sleep(60)"]):
+                first = self.c.start("update", user="anna")
+                eventually(lambda: self.c.job(first)["state"] == "running" and first in self.c._procs)
+                self.assertTrue(selfupdate.read(self.c.dir))
+                self.c.stop(first, user="anna")
+                eventually(lambda: self.c.job(first)["state"] == "stopped")
+            self.assertIsNone(selfupdate.read(self.c.dir))
+            self.assertIsNone(self.c.handed_tick(now=time.time() + selfupdate.FALLBACK + 1))
+            self.c.newest_release = lambda: VERSION
             # a start that fails: the hand-over names no job, and the next tick starts it
             selfupdate.hand_over(self.c.dir, "anna", VERSION, later, time.time())
             selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)

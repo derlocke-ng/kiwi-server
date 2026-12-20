@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # kiwi-server: the copy of {{ hostname }}'s backup store at another place ({{ offsite_url }}):
 # a WebDAV folder (https://) or an SFTP account (sftp://).
-# rclone brings it up to date: what is new here goes there, what was pruned here goes there too.
+# rclone brings it up to date: what is new here goes there, what was pruned here goes there too, and is kept there
+# another 30 days in a folder of its own (.gone/DATE).
 # Encrypted once more before it leaves, names included (rclone crypt, a key from the fleet's
 # seed): every machine's backups are encrypted with its own restic key already, and the place
 # sees neither those nor which machine they are of.
@@ -13,7 +14,12 @@
 #                                     (or the ones named) that this store has not, from the copy
 #   backup-offsite.sh first           once, when this store is new: what the copy holds comes back by itself
 #   backup-offsite.sh forget NAME     a repository gone from this store on purpose: gone from the copy too
+#   backup-offsite.sh fewer NAME      a repository that has far fewer backups here than the copy, on purpose: once
 #
+# A store that lost backups is not followed: a repository with less than half of the copy's snapshots, or of its data, is only
+# added to at the other place, and the copy counts as failed until somebody looked (a review, 20 Dec 2026: the copy went on to
+# delete the last good one and said it was up to date). It stays so however many new ones come, until this store has
+# all the copy has again, or `fewer` says that it was on purpose.
 # The copy never loses a whole repository by itself: while the copy holds one this store has not (a store
 # installed anew whose repositories are not back yet, a repository that came back only half), it is brought
 # up to date without deleting anything. A repository comes back into a hidden folder and takes its name only
@@ -90,6 +96,7 @@ if [[ -s $dir/offsite-ca.pem ]]; then     # a WebDAV server whose own CA signed 
 fi
 # the machine's own network, as the backups use: on a gateway a container on another network gets no answer from outside
 rclone() { "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
+keep=30                                 # days what was deleted here stays there
 skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming)
 lock=$dir/offsite.lock
 {% if offsite_bwlimit %}
@@ -122,7 +129,7 @@ bring_back() { # NAME...
 }
 {% endraw %}
 case "${1:-}" in
-    list)    rclone lsf --dirs-only kiwi:; exit $? ;;
+    list)    rclone lsf --dirs-only kiwi: | grep -v '^\.'; exit "${PIPESTATUS[0]}" ;;
     restore) [[ -n ${2:-} && -n ${3:-} ]] || { echo "usage: backup-offsite.sh restore NAME DIR"; exit 2; }
              mkdir -p "$3" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$2" /back --transfers 4 "${ca[@]}"
              exit $? ;;
@@ -130,7 +137,7 @@ case "${1:-}" in
     bring-back)
              exec 8>"$lock"; flock 8
              names=("${@:2}")
-             if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||'); fi
+             if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||; /^\./d'); fi
              (( ${#names[@]} )) || { echo "the copy holds nothing"; exit 1; }
              bring_back "${names[@]}"; exit $? ;;
     first)   # a machine lost with its store: installed anew, the store is empty and the copy holds every backup. Nobody
@@ -146,7 +153,7 @@ case "${1:-}" in
              elif ! compgen -G "$data/*/config" >/dev/null; then
                  rclone mkdir kiwi: || true
                  there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read: tried again in ten minutes"; exit 1; }
-                 mapfile -t names < <(sed 's|/$||; /^$/d' <<< "$there")
+                 mapfile -t names < <(sed 's|/$||; /^$/d; /^\./d' <<< "$there")
                  (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && mv "$pending.new" "$pending"; } || exit 1
              fi
              if (( ${#names[@]} )); then
@@ -163,6 +170,9 @@ case "${1:-}" in
              [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
              exec 8>"$lock"; flock 8
              rclone purge "kiwi:$2"; exit $? ;;
+    fewer)   [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ && -f $data/${2:-}/config ]] || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
+             echo "$2" >> "$dir/offsite-fewer"; sed -i "/^${2//./\\.}\$/d" "$dir/offsite-shrunk" 2>/dev/null
+             echo "$2: the next copy takes over what this store has; what it deletes there is kept for $keep days"; exit 0 ;;
 {% endraw %}
 esac
 exec 8>"$lock"
@@ -171,14 +181,37 @@ started=$(date +%s)
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
-missing=(); other=(); half=()
+missing=(); other=(); half=(); shrunk=(); unread=()
+# Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: the copy did not say what it has.
+# Counted: restic's snapshots (a file for each), and the bytes of its data
+lost() { # NAME
+    local n=$1 here away rc bytes=0 theirs was=''
+    away=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
+    (( rc != 3 )) || return 1                   # (3: rclone's "no such folder": none was ever copied)
+    (( rc == 0 )) || return 2
+    away=$(grep -c . <<< "$away")
+    here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
+    theirs=$(rclone size --json "kiwi:$n/data" | sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p')
+    [[ -n $theirs ]] || return 2
+    bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
+    grep -qxF -- "$n" "$dir/offsite-shrunk" 2>/dev/null && was=1
+    if [[ -n $was ]]; then
+        (( here < away )) && return 0
+        sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk"
+    fi
+    if (( here * 2 < away || ${bytes:-0} * 2 < theirs )) && (( away >= 4 || here == 0 )); then
+        echo "$n" >> "$dir/offsite-shrunk"
+        return 0
+    fi
+    return 1
+}
 # the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
 # taken for a place that cannot be read: no first copy was ever made there)
 rclone mkdir kiwi: || true
 if there=$(rclone lsf --dirs-only kiwi:); then
     while IFS= read -r n; do
         n=${n%/}
-        [[ -n $n ]] || continue
+        [[ -n $n && $n != .* ]] || continue
         if [[ ! -d $data/$n ]]; then
             missing+=("$n")
         elif [[ ! -f $data/$n/config ]]; then
@@ -187,6 +220,9 @@ if there=$(rclone lsf --dirs-only kiwi:); then
             half+=("$n"); missing+=("$n"); skip+=(--exclude "/$n/**")
         elif [[ -f $data/$n/config ]] && [[ "$(rclone cat "kiwi:$n/config" 2>/dev/null | sha256sum)" != "$(sha256sum < "$data/$n/config")" ]]; then
             other+=("$n"); skip+=(--exclude "/$n/**")
+        elif ! grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; then
+            lost "$n"
+            case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac
         fi
     done <<< "$there"
 else
@@ -200,13 +236,28 @@ fi
 # holds every snapshot that was whole before it began
 rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0
 rc=$?
-if (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
+if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
+    rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0 || true
+    [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
+    [[ -n "${shrunk[*]}" ]] || exit 1
+    echo "${shrunk[*]}: less than half of what the copy has was in this store. Was something lost here? Nothing is deleted at the other" \
+         "place. They come back with backup-offsite.sh restore NAME DIR; fewer on purpose: backup-offsite.sh fewer NAME"
+    exit 1
+elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
     # only what is new: what was pruned here stays there too, until the copy holds nothing this store has not
     rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0; rc=$?
     echo "the copy at the other place holds what this store has not (${missing[*]}): nothing is deleted there." \
          "backup-offsite.sh bring-back brings them here; one gone on purpose: backup-offsite.sh forget NAME"
 elif (( rc == 0 )); then
-    rclone sync /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0; rc=$?
+    rclone sync /data kiwi: "${skip[@]}" --backup-dir "kiwi:.gone/$(date -u +%F)" --transfers 4 --stats-one-line --stats 0; rc=$?
+    if (( rc == 0 )); then
+        rm -f "$dir/offsite-fewer"
+        old=$(date -u -d "$keep days ago" +%F)
+        while IFS= read -r n; do
+            n=${n%/}
+            [[ $n =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $n < $old ]] && rclone purge "kiwi:.gone/$n"
+        done < <(rclone lsf --dirs-only kiwi:.gone 2>/dev/null)
+    fi
 fi
 if (( rc == 0 )); then
     date -u +%FT%TZ > "$dir/offsite-last"

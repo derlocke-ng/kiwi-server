@@ -307,6 +307,18 @@ class HowLongALoginCounts(StoreBase):
         self.assertEqual(len(self.c._orders()), 500)
 
 
+class WhatARestoreLeft(unittest.TestCase):
+    def test_an_app_kept_down_is_named(self):
+        from kiwiserver import facts
+        raw = "kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_back=paperless cloud \n"
+        got = facts.parse(raw, local_now=100000)
+        self.assertEqual(got["backup"]["not_back"], ["paperless", "cloud"])
+        _state, problems, _notes = facts.assess(got)
+        said = [p for p in problems if p["key"] == "restore-broke"]
+        self.assertEqual([(p["level"], p["text"]) for p in said], [("bad", "%s stays down: its restore broke off" % n) for n in ("paperless", "cloud")])
+        self.assertTrue(all(p["hint"] for p in said))
+
+
 class WhereTheAgentListens(unittest.TestCase):
     def test_only_in_a_folder_of_ones_own(self):
         with tempfile.TemporaryDirectory() as d:

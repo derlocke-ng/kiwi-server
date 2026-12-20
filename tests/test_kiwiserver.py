@@ -4029,6 +4029,7 @@ class TestModules(Base):
         pattern -> what it does), a systemctl that does nothing, and the backup's own folder."""
         bindir, log = os.path.join(self.tmp, "bin"), os.path.join(self.tmp, "podman.log")
         cases = "".join("  %s) %s ;;\n" % (k, v) for k, v in answers.items())
+        cases += "  ' volume inspect '*) echo %s ;;\n" % bindir        # (a volume lies somewhere, and holds something)
         write(os.path.join(bindir, "podman"), "#!/bin/bash\necho \"$*\" >> %s\ncase \" $* \" in\n%sesac\nexit 0\n" % (log, cases))
         write(os.path.join(bindir, "systemctl"), "#!/bin/bash\nexit 0\n")
         for n in ("podman", "systemctl"):
@@ -4140,7 +4141,7 @@ class TestModules(Base):
             return next(i for i, x in enumerate(asked) if what in x)
         self.assertLess(first("exec nextcloud-aio-database sh -c"), first("pause nextcloud-aio-database"))
         self.assertLess(first("exec kn-btcpay-db"), first(" backup --host "))           # every dump before the first read
-        stored = next(x for x in asked if "--tag cloud,frozen" in x)
+        stored = next(x for x in asked if "--tag cloud,frozen" in x and " backup --host " in x)
         self.assertIn("-v %s/cloud:/source%s/cloud:ro " % (dumps, dumps), stored)
         self.assertIn("-v nextcloud_aio_database:/volume/nextcloud_aio_database:ro ", stored)
         self.assertFalse(any(x.startswith("exec kn-game-s ") for x in asked))            # a game server has no database
@@ -4150,7 +4151,7 @@ class TestModules(Base):
         self.assertIn("nextcloud-aio-database: its dump did not work", said)
         self.assertIn("backup: cloud: what it does before its backup did not work", said)
         self.assertIn("failed: cloud immich paperless firefox-sync btcpay", said)
-        self.assertTrue(any("--tag cloud,frozen" in x for x in asked))
+        self.assertTrue(any("--tag cloud,frozen" in x and " backup --host " in x for x in asked))
         self.assertEqual(util.read_text(dump), "-- pg_dumpall --clean --if-exists --username=nextcloud (password pw)\n")
         self.assertEqual(os.listdir(dumps + "/cloud"), ["pg_dumpall.sql"])
         # its database is not running (a part stopped by hand): nothing new to dump, the old dump stays

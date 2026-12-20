@@ -9254,6 +9254,9 @@ def cmd_federate(args):
                 fedmod.partners(fleet.dir)
                 util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
                          % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+            warn = fedmod.whole_ending(dict(theirs, seen_as=seen))
+            if warn:
+                util.say(warn)
             if requests and (seen or {}).get("domain"):
                 _sign_requests(fleet, name, them, seen["domain"], requests, os.path.dirname(os.path.abspath(args.accept)))
         out = args.invite or os.path.join(os.path.dirname(os.path.abspath(args.accept)), "%s.card.yaml" % name)

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.410.0 — What a security scan found
 
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.
 - **Security, admins:** who is taken out of `admins`, disabled or deleted is logged out of the control page at once. Controller invites they made are void, too. Their login was good for up to 12 hours, long enough to add themselves as a controller. Changes made at the accounts directly are found within ten minutes.

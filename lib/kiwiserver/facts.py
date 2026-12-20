@@ -150,7 +150,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
-        kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | grep -E '^[a-z0-9-]+$' | tr '\n' ' ')"
+        kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | tr '\n' ' ')"
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
@@ -649,7 +649,7 @@ def parse(data, local_now=None):
         last = _int(raw["backup"])
         out["backup"] = {"last": last, "age": remote_now - last if last and remote_now else None,
                          "held": raw.get("backup_held", "").replace("backup: ", "", 1),
-                         "not_back": raw.get("backup_not_back", "").split(),       # kept down: their restore broke off
+                         "not_back": [x for x in raw.get("backup_not_back", "").split() if re.fullmatch(r"[a-z0-9-]+", x)],       # kept down: their restore broke off
                          "copies": [dict(c, age=remote_now - c["last"] if c["last"] and remote_now else None) for c in copies]}
         if tests:
             out["backup"]["tests"] = [dict(t, age=remote_now - t["at"] if remote_now else None) for t in tests]

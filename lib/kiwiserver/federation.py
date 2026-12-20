@@ -152,6 +152,16 @@ def seen(p):
     return str(s.get("mesh") or p.get("mesh") or ""), str(s.get("domain") or p.get("domain") or "")
 
 
+def whole_ending(p):
+    """What to know of a partner whose domain is a whole ending of the Internet (com, kiwi), as config.domain_advice says it
+    of this network's own; "" for any other. Said when the link is made, never refused: networks are called .kiwi."""
+    domain = seen(p)[1].strip(".").lower()
+    if not domain or "." in domain or not config.public_domain(domain):
+        return ""
+    return ("Its domain .%s is an ending of the Internet: its DNS server now answers your devices for every name that ends in it."
+            % domain)
+
+
 def moved(addr, frm, to):
     """An address of the network `frm` at the same place in `to` (10.9.0.1 in 10.9/16 -> 10.209.0.1)."""
     a, f, t = ipaddress.ip_address(addr), ipaddress.ip_network(frm), ipaddress.ip_network(to)
@@ -289,10 +299,6 @@ def field_problems(name, spec, card=True):
     domain = spec.get("domain")
     if not unset(domain) and not (_HOST.fullmatch(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
         bad.append("domain is its name ending, like home or my.corp")
-    elif card and not unset(domain) and "." not in domain.strip(".") and config.public_domain(domain):
-        # (its DNS server would answer for every name under it: com, a review on 20 Dec 2026. One linked before stays)
-        bad.append("domain .%s is all of the Internet's names that end in it, not one network's: it needs a name ending of its own, "
-                   "like home or my.corp" % domain.strip(".").lower())
     if not unset(spec.get("dns")) and not (private(spec["dns"], False) if card else only(numbers, spec["dns"])):
         bad.append("dns is one private address, like 10.37.0.1")
     groups = spec.get("groups")

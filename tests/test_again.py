@@ -72,10 +72,11 @@ class TestNamesOfTheInternet(unittest.TestCase):
         for d in ("home", "kiwi2", "lan", "x.internal", "home.arpa", "my.corp", ""):
             self.assertFalse(config.public_domain(d), d)
 
-    def test_a_link_does_not_take_all_names_of_an_ending(self):
-        for d, fine in (("com", False), ("de", False), ("plum", True), ("home", True), ("example.com", True)):
-            self.assertEqual(not federation.field_problems("plum", dict(self.CARD, domain=d)), fine, d)
-        self.assertEqual(federation.field_problems("plum", dict(self.CARD, domain="kiwi"), card=False), [])       # one linked before stays
+    def test_a_link_that_takes_all_names_of_an_ending_says_so(self):
+        for d, said in (("com", True), ("kiwi", True), ("plum", False), ("home", False), ("example.com", False), ("", False)):
+            self.assertEqual(federation.field_problems("plum", dict(self.CARD, domain=d)), [], d)       # a warning, as for our own
+            self.assertEqual("every name that ends in it" in federation.whole_ending(dict(self.CARD, domain=d)), said, d)
+        self.assertEqual(federation.whole_ending(dict(self.CARD, domain="com", seen_as={"domain": "plum.home"})), "")
 
     def test_a_ca_for_names_of_the_internet_is_nobodys_to_import(self):
         ok, why = federation.ca_offer({"ca": "x", "domain": "example.com"}, "home", ["example.com"])

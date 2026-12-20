@@ -31,13 +31,29 @@ root=$(cd "$here/../.." && pwd)
 if [ "${KIWI_PREVIEW:-madeup}" = fresh ] && [ -z "${1:-}" ]; then
     echo "app-preview: KIWI_PREVIEW=fresh wants a walk (tests/drills/app-walk.py, app-shots.py)" >&2; exit 2
 fi
-if [ -n "${1:-}" ] && [ "${KIWI_NONET:-}" != 1 ]; then
-    if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then
-        exec bwrap --dev-bind / / --unshare-net -- env KIWI_NONET=1 "$0" "$@"
-    elif unshare -r -n true 2>/dev/null; then
-        exec unshare -r -n env KIWI_NONET=1 "$0" "$@"
-    elif [ "${CI:-}" != true ] || [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
-        echo "app-preview: neither bwrap nor unshare can cut the walk off from the network here" >&2; exit 77
+# And in a closed box (a security scan, 20 Dec 2026): previewing a checkout runs its code, somebody else's perhaps, and
+# that had this computer's whole disk to write to and a home to read. It gets an empty home, an empty /run/user (the
+# desktop's bus would start anything for it), no process of this computer and all else read-only; it writes to KIWI_SHOTS.
+if [ "${KIWI_BOXED:-}" != 1 ]; then
+    base=${PYTHONUSERBASE:-$HOME/.local}
+    box=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$HOME" --tmpfs "/run/user/$(id -u)")
+    for p in "$root" "$base/lib" "${KIWI_PREVIEW_ICONS:-}" "${1:-}"; do       # (pip's packages, icons, a walk from elsewhere)
+        [ -z "$p" ] || [ ! -e "$p" ] || box+=(--ro-bind "$(readlink -f "$p")" "$(readlink -f "$p")")
+    done
+    if [ -n "${KIWI_SHOTS:-}" ]; then mkdir -p "$KIWI_SHOTS"; KIWI_SHOTS=$(cd "$KIWI_SHOTS" && pwd); export KIWI_SHOTS; box+=(--bind "$KIWI_SHOTS" "$KIWI_SHOTS"); fi
+    box+=(--bind "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR" --chdir "$root" --unshare-pid --unshare-ipc --die-with-parent --new-session)
+    [ -z "${1:-}" ] || box+=(--unshare-net)
+    if "${box[@]}" -- true 2>/dev/null; then
+        [ $# = 0 ] || set -- "$(readlink -f "$1")" "${@:2}"
+        exec "${box[@]}" -- env KIWI_BOXED=1 ${1:+KIWI_NONET=1} "$root/tests/drills/app-preview.sh" "$@"
+    elif [ "${CI:-}" != true ]; then
+        echo "app-preview: bwrap (bubblewrap) cannot make a closed box here, and without one nothing is previewed" >&2; exit 77
+    elif [ -n "${1:-}" ]; then          # (a CI container that may make none: nothing of a person is on it)
+        if unshare -r -n true 2>/dev/null; then
+            exec unshare -r -n env KIWI_BOXED=1 KIWI_NONET=1 "$0" "$@"
+        elif [ "${KIWI_PREVIEW:-madeup}" = fresh ]; then
+            echo "app-preview: neither bwrap nor unshare can cut the walk off from the network here" >&2; exit 77
+        fi
     fi
 fi
 r=$(mktemp -d "$XDG_RUNTIME_DIR/kiwi-app-preview.XXXXXX")
@@ -84,7 +100,8 @@ else
 # looks at a real one. The wizard's questions do (`init --questions` pings each address at home it might
 # suggest, eighteen of them), and the made-up machines carry names that real ones have. Until 2 Dec 2026
 # these commands ran on the computer's own network, and every walk pinged the local network.
-if bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then nonet="bwrap --dev-bind / / --unshare-net --"
+if [ "${KIWI_NONET:-}" = 1 ]; then nonet=""        # (all of this has none already)
+elif bwrap --dev-bind / / --unshare-net -- true 2>/dev/null; then nonet="bwrap --dev-bind / / --unshare-net --"     # (this box's own /)
 elif unshare -r -n true 2>/dev/null; then nonet="unshare -r -n"
 elif [ "${CI:-}" = true ]; then nonet=""    # (a CI container that may make no network namespace: its network is nobody's home)
 else echo "app-preview: neither bwrap nor unshare can cut the preview's commands off from the network here" >&2; rm -rf "$r"; exit 77

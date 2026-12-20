@@ -34,9 +34,11 @@ OPEN_AGAIN = 300            # seconds between two tries to open one disk
 
 
 def _waits_for_a_person(host):
-    """Auto-unlock switched off (unlock.opens: by-a-person)."""
+    """Auto-unlock switched off: for this machine (unlock.opens: by-a-person), or by its Tang servers, turned off for all they
+    unlock: the control node does not open it behind their back then (20 Dec 2026)."""
+    from . import rings
     u = (getattr(host, "cfg", None) or {}).get("unlock") or {}
-    return bool(u.get("rings")) and u.get("opens") == "by-a-person"
+    return bool(u.get("rings")) and (u.get("opens") == "by-a-person" or rings.held_off(host))
 
 
 def policy(fleet, kind, host=None):

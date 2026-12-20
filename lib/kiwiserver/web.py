@@ -3322,6 +3322,12 @@ def make_app(control: Control):
                 pass
         return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
+    def own_status_site(request):
+        """The status page's name inside the network, else this page's own (its /api/registry says the same)."""
+        domain = "." + str((control.fleet_info() or {}).get("domain") or "home").strip(".").lower()
+        sites = [x["site"] for x in healthmod.public(control.health(), time.time())["services"] if str(x["site"]).lower().endswith(domain)]
+        return next((s for s in sites if s.startswith("status.")), "") or (request.headers.get("host") or "").split(",")[0].strip()
+
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
         every service with what it is for, where it is and whether it works, the game servers, how to
@@ -6873,6 +6879,17 @@ def make_app(control: Control):
             return login_page()
         return devices_page(request)
 
+    @app.get("/devices/use")
+    def devices_use(request: Request):
+        """Use this network: kiwiserver.ui.use_network, the QR code for Kiwi's Use a network (agreed with its session, 20 Dec
+        2026: https://STATUS PAGE/#use=MARK, which any other camera opens as the status page)."""
+        if not user(request):
+            return login_page()
+        mark = ca_mark(control.ca_pem() or "")
+        link = "https://%s/#use=%s" % (own_status_site(request), mark)
+        return shared_place(request, "/devices", uimod.use_network({"mark": mark, "link": link}),
+                            {"use-code": lambda _p: markupsafe.Markup('<div class="qr">%s</div>' % control.qr_svg(link))})
+
     @app.get("/devices/{name}/group")
     def device_group(request: Request, name: str):
         """A device's VPN group, a page of its own (its ⋮: VPN group…; kiwiserver.ui.vpn_group_place, Kiwi Server's too)."""
@@ -8122,6 +8139,18 @@ def make_app(control: Control):
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
+    @app.post("/unlock/control")
+    def unlock_by_control(request: Request, on: str = Form(""), csrf: str = Form("")):
+        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock): its switch on NBDE."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.save_settings(None, {("recovery", "unlock"): bool(on)}, user=u)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return RedirectResponse("/unlock", status_code=303)
+
     @app.post("/unlock/{name}/opens")
     def unlock_opens(request: Request, name: str, opens: str = Form(""), csrf: str = Form("")):
         """Auto-unlock on or off for one machine (unlock.opens): into the fleet file, then an apply binds
@@ -8284,6 +8313,14 @@ def make_app(control: Control):
             net["rotation_under_way"] = rotatemod.under_way_words(control.fleet_dir)
             net["admins"] = control.admins()
         return net, ms, st, info
+
+    def tang_off_ask(ring):
+        """What turning a Tang server off does, with the machines' names; "" when they cannot be read now."""
+        try:
+            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r["tag"] == ring), None)
+        except (KiwiError, OSError, TypeError, KeyError):
+            return "Turn it off? The machines it unlocks then wait for a person after a restart."
+        return " ".join(asked[:2]) if asked else ""
 
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
@@ -8449,7 +8486,11 @@ def make_app(control: Control):
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
-                "ring": {"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
+                "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
+                                       **({"confirm": tang_off_ask("control node")} if rest == "off" else {})),
+                "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
+                             # (asked by the act too: Kiwi's switch knows no question of its own)
+                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),
                 "ticked": {"post": "/run-many", "fields": {"action": rest}},
                 "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host},
                 # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)
@@ -9137,7 +9178,8 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down}: the machines that wait for
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down, emergencies: [{key, text,
+        since}], odd: [{key, text, at}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
@@ -9150,7 +9192,12 @@ def make_app(control: Control):
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
-        out = {"waiting": waiting, "down": control.down()}
+        # what a closed Kiwi says something for: an emergency nobody has taken yet, and what is odd (control.odd). Read on a
+        # lock screen: no address in it
+        bare = lambda t: re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}\b", "…", str(t))[:200]     # noqa: E731
+        out = {"waiting": waiting, "down": control.down(),
+               "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
+               "odd": await run_in_threadpool(control.odd, who)}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)

@@ -234,7 +234,7 @@ def switch(s, ctx, title):
     if a is None or "post" not in a:
         return ""
     on = bool(s.get("on"))
-    return posted(a, asks(None, a.get("confirm") or "", title), '<button class="adw-switch%s" role="switch" aria-checked="%s" '
+    return posted(a, asks(s.get("ask"), a.get("confirm") or "", title), '<button class="adw-switch%s" role="switch" aria-checked="%s" '
                   'aria-label="%s" title="%s"><span></span></button>' % (
                       " on" if on else "", "true" if on else "false", esc(s.get("tip") or title), esc(s.get("tip") or title)), ctx)
 

@@ -805,7 +805,11 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
         data += ["disk " + row for row in mount_rows(mounts, keys)]
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd"] + (["    ks_mounts"] if mounts else []) + [
+    from . import rings as ringsmod
+    tangs = ringsmod.role_lines(host) if bundle is not None else []
+    lines += tangs
+    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd"] + (["    ks_mounts"] if mounts else []) + (
+        ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

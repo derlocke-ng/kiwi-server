@@ -1679,6 +1679,50 @@ def inspect_place(name, show, said, now=None):
     return {"key": "inspect", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
+def tang_rows(machines):
+    """The network's Tang servers, each with the machine it runs on, what it unlocks and its one switch (the owner, 20 Dec
+    2026: "if there was another Tang server, where was it? I don't see it"; "the idea was to just disable the Tang server")."""
+    from .unlock import _either
+    rows = []
+    for m in machines:
+        s = m.get("sends")
+        if s:                       # the control node, which sends the LUKS password itself (recovery.unlock)
+            names = _either(s["unlocks"], "and")
+            r = row(m["name"], ("Unlocks %s" if s["on"] else "Off: %s wait for a person" if len(s["unlocks"]) > 1 else "Off: %s waits for a person") % names,
+                    lines=0, tag="control node", mark=("tang", "control"),
+                    info="Sends a waiting machine its LUKS password, on the same LAN only. A machine started elsewhere is not unlocked.",
+                    switch={"on": bool(s["on"]), "do": "control-unlock:%s" % ("off" if s["on"] else "on"),
+                            "tip": "Automated unlocking by the control node"})
+            if s["on"]:
+                r["switch"]["ask"] = ["Turn off automated unlocking by %s?" % m["name"], "%s then %s for a person after a restart. The machines go "
+                                      "on running." % (capital(names), "wait" if len(s["unlocks"]) > 1 else "waits"), "Turn off"]
+            rows.append(r)
+        for s in m.get("serves") or []:
+            who = s.get("unlocks") or []
+            alone = [n for n in who if n in (s.get("alone") or [])]
+            names = _either(who, "and") if who else ""
+            if not who:
+                sub = "Unlocks no machine now"
+            elif s["on"]:
+                sub = "Unlocks %s" % names
+            else:
+                sub = "Off: %s" % ("%s %s for a person" % (_either(alone, "and"), "wait" if len(alone) > 1 else "waits") if alone
+                                   else "%s still unlock%s with another one" % (names, "" if len(who) > 1 else "s"))
+            r = row(m["name"], sub, lines=0, tag=s["ring"], mark=("tang", s["ring"]),
+                    switch={"on": bool(s["on"]), "do": "ring:%s:%s" % ("off" if s["on"] else "on", s["ring"]),
+                            "tip": "The Tang server %s on %s" % (s["ring"], m["name"])})
+            if s["on"]:
+                r["switch"]["ask"] = ["Turn off the Tang server on %s?" % m["name"],
+                                      "%s then %s for a person after a restart. The machines go on running." % (
+                                          capital(_either(alone, "and")), "wait" if len(alone) > 1 else "waits") if alone
+                                      else "No machine waits for it.", "Turn off"]
+            if s.get("rented"):
+                r["info"] = ("Rented server: with one of these disks, its provider too needs no password. After a theft: turn it "
+                             "off, then rotate the Tang keys.")
+            rows.append(r)
+    return rows
+
+
 def nbde(machines, said, error="", waiting=()):
     """NBDE as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
     each machine, how its disk opens (unlock.line), its switch (its own Tang server's, or its own Clevis binding), and the Tang
@@ -1708,13 +1752,19 @@ def nbde(machines, said, error="", waiting=()):
                 "them" if len(could) > 1 else "it"),
             lines=0, buttons=[button("Set up", "run:nbde-tang:", "suggested")],
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
+    tangs = tang_rows(machines)
+    if tangs:
+        parts.append(group("Automated unlocking", tangs, info="The control node sends LUKS passwords, Tang servers unlock what is bound "
+                           "to them. Off: a person unlocks, from the next restart on.",
+                           link="docs/design/unlock.md"))
     rows = []
     for m in machines:
         inside = []
         for r in m.get("rings") or []:
             alone = r["ring"] == m.get("switch")            # (the only one, and its alone: it is the switch)
+            on = m.get("switch_on") if alone else r.get("on", True)
             inside.append(row("Tang server %s on %s" % (r["ring"], r["server"] or "nobody"),
-                              r["path"] + ((", running" if m.get("switch_on") else ", stopped") if alone else "")))
+                              r["path"] + (", running" if on else ", stopped") if alone or not on else r["path"]))
         if m.get("switch") in [r["ring"] for r in m.get("rings") or []]:
             pass
         elif m.get("switch"):
@@ -1732,13 +1782,21 @@ def nbde(machines, said, error="", waiting=()):
             # research of 13 Dec 2026: the job was there, no button)
             r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "run:window:%s" % m["name"], "flat"),
                                  tip="It unlocks by itself for a while: reboot it now, and if it waits at boot it opens")]
-        if m.get("switch"):
+        listed = any(s["ring"] == m.get("switch") for x in machines for s in x.get("serves") or [])
+        if m.get("switch") and listed and m["switch"] in [x["ring"] for x in m.get("rings") or []]:
+            # (its Tang server has its switch above; here its own binding, for this machine alone)
+            on = m.get("auto", True)
+            r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", m["name"]),
+                           "tip": "Automated unlocking of %s alone" % m["name"]} if on or m.get("switch_on") else None
+        elif m.get("switch"):
             if not m.get("switch_on"):
                 r["buttons"] = [dict(button("Unlock window: %d min" % m.get("window", 5), "ring:window:%s" % m["switch"], "flat"),
                                      tip="Its Tang server runs for a while: reboot the machine now, and if it waits at boot "
                                          "it unlocks within seconds")]
             r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
                            "tip": "Automated unlocking: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server"))}
+        elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
+            pass                    # (it waits because its Tang server is off: the switch is there, above)
         elif m.get("rings"):        # its Tang servers unlock others too: its own Clevis binding goes or comes back
             on = m.get("auto", True)
             r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", m["name"]),
@@ -1930,6 +1988,7 @@ def devices(net, q="", now=None):
                   "empty": "" if drows else "No desktop yet: Add desktop… enrols one with Kiwi Agent."})
     # the network's CA, for a phone or PC that has only the VPN (plain WireGuard): its sites' certificates check out
     # (the research of 13 Dec 2026: offered only while a CA rotation ran)
+    parts.append(group("", [go_row("Use this network", "QR code for a person who only uses its services", "Show…", "/devices/use", "flat")]))
     parts.append(group("", [row("CA certificate", "For a device with only the VPN",
                                 buttons=[button("Download", "/api/client/ca?download=1", "flat")])], where="page"))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: network only",
@@ -2839,6 +2898,32 @@ def scim_place(v, shown=None):
         rows.append(row("Token", "None yet", gap=True, buttons=[button("Make token", "scim-make", "suggested")]))
     parts.append(group("Provisioning", rows, info=SCIM_INFO, link="docs/accounts.md#from-entra-id-or-okta-scim"))
     return once_of({"key": "scim", "title": "SCIM token", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": parts}, shown)
+
+
+def in_fours(mark):
+    """A CA's mark as two people compare it, one reading it out: 7F3A 91C4 …"""
+    mark = str(mark or "").upper()
+    return " ".join(mark[i:i + 4] for i in range(0, len(mark), 4))
+
+
+def use_network(v):
+    """Use this network (Devices): the QR code a phone scans in Kiwi to use the network's services, and under it the mark of the
+    network's CA, for a phone without a camera at hand. Nothing in it is secret; that it is shown here and not on the status page
+    is what makes it worth comparing (whoever forges that page forges what stands on it). `v`: {link, mark}; no mark: no CA yet."""
+    parts = []
+    if not v.get("mark"):
+        parts.append({"kind": "status", "icon": "dialog-information-symbolic", "title": "No CA yet",
+                      "desc": "The network's first apply makes it."})
+    else:
+        parts.append({"kind": "slot", "name": "use-code", "where": "page"})
+        parts.append(group("", [
+            row("Scan it in Kiwi", "Use a network, on a phone that is on this network's VPN or LAN", lines=0),
+            row(in_fours(v["mark"]), "CA fingerprint. Without the QR code, Kiwi shows one too: both have to be the same", copy=True, lines=0,
+                buttons=[button("Copy", "copy:" + in_fours(v["mark"]), icon="edit-copy-symbolic")]),
+            row("Link", v["link"], copy=True, lines=0, buttons=[button("Copy", "copy:" + v["link"], icon="edit-copy-symbolic")])],
+            desc="For people who only use its services. It holds no secret and needs no account.",
+            info="It names the network's status page and its CA. After a CA rotation it is another one."))
+    return {"key": "use", "title": "Use this network", "sub": "", "back": {"to": "/devices", "label": "Devices"}, "parts": parts}
 
 
 def once_of(place, shown):

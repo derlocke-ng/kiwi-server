@@ -516,7 +516,9 @@ def passwords(fleet, hosts, servers, stuck):
     """The machines a person unlocks after a power cut, so that all of `stuck` come up one after the other: those that no Tang
     server unlocks, and one of those that unlock each other (two machines on site; the control node of them)."""
     control = next((h.name for h in hosts.values() if "control" in (h.modules or [])), "")
-    first = [n for n in stuck if not unlockmod.wanted(fleet.hosts[n])]
+    # (one that the control node sends its password follows the control node)
+    first = [n for n in stuck if not unlockmod.wanted(fleet.hosts[n]) and not (
+        control and n != control and unlockmod.takes_password(fleet.hosts[n]) and unlockmod.opened_unasked(fleet.hosts[n]))]
     left = start_alone(fleet, hosts, servers, on=first)[1]
     while left:
         # (the one that brings up the most; of equals the control node)

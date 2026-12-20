@@ -1434,6 +1434,30 @@ def forwarded(host):
     return len(cfg["rings"]) - len(_forwarded_rings(host)) < int(cfg["threshold"])
 
 
+_AT_HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10")]
+
+
+def reached_at_boot(host, control):
+    """Can the control node reach this machine's boot system by itself? Its automatic unlock takes no tunnel (ways_in), and at
+    boot a machine has neither its name (that leads to its VPN address) nor the VPN: an address of its own has to be known,
+    a public one or one in the control node's LAN. nashi, behind another router, waited for a person while everything here
+    counted on the control node, its maintenance window too (tried on kiwi2, 20 Dec 2026)."""
+    lan = _lan(control)
+    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None)] if a}
+    for a, _port, _via in ways_in(host, tunnels=False):
+        try:
+            ip = ipaddress.ip_address(str(a))
+        except ValueError:
+            if a != host.hostname:
+                return True                 # (a name of its own in the settings, a rented server's)
+            continue
+        if str(ip) in vpn:
+            continue
+        if not any(ip in n for n in _AT_HOME) or lan is None or ip in lan.network:      # (the control node's own LAN not known: as before)
+            return True
+    return False
+
+
 def opened_unasked(host):
     """Does someone open this disk at boot without being asked: bring the Tang server that is forwarded to it, or send its
     LUKS password to its boot system? The network's control node does (watchdog.step), unless the network or this machine
@@ -1442,7 +1466,8 @@ def opened_unasked(host):
     from . import machineagent, watchdog
     fleet = getattr(host, "fleet", None)
     return (fleet is not None and machineagent.control_host(fleet) not in (None, host)
-            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host))
+            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host)
+            and (not ssh_only(host) or reached_at_boot(host, machineagent.control_host(fleet))))
 
 
 def locked_advice(host, fleet_path, app=None):
@@ -1923,7 +1948,9 @@ def picture(fleet, roles, ms):
         if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
             sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
         sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
-        way, auto = _way(h), wanted(h) and (not sw or sw_on)
+        for x in rings:
+            x["on"] = not ringsmod.is_stopped(servers, x["ring"])
+        way, auto = _way(h), wanted(h) and (not sw or sw_on) and not ringsmod.switched_off(fleet, h, servers)
         # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
         # machine that could unlock it and is not up; `you`: a person unlocks it by its settings (no Tang server,
         # automated unlocking off, or only this controller's); `empty`: in memory, it starts empty; "": nothing to unlock.
@@ -1937,13 +1964,38 @@ def picture(fleet, roles, ms):
             after = "you"
         else:
             after = "waits" if h.name in stuck else "opens"
-        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5),
+        # the control node sends its LUKS password to a machine of its LAN that waits, unless the network says that a person
+        # does (recovery.unlock). The page called these "Manual", and the owner was told that nothing opens them (20 Dec 2026)
+        # It does so on its own LAN only, never through a tunnel, so a machine it cannot reach there still waits (tried 20 Dec
+        # 2026: nashi, behind another router, waited while damson said it could not)
+        by_control = control is not None and ssh_only(h) and h is not control and opened_unasked(h)
+        if by_control:
+            after = "waits" if h.name in stuck else "opens"
+        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
+    # the Tang servers themselves, on the machine that runs them: NBDE lists and switches them (the owner, 20 Dec 2026: "if
+    # there was another Tang server, where was it? I don't see it")
+    byname = {r["name"]: r for r in rows}
+    for ring, (server, _port) in servers.items():
+        if isinstance(server, OperatorRing) or server.name not in byname:
+            continue
+        on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
+        # those that wait for a person without it: too few of their other Tang servers run
+        alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
+                 < max(1, byname[n]["threshold"]) or byname.get(n, {}).get("switch") == ring]
+        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+                                                             "rented": bool(server.provider())})
+    if control is not None and control.name in byname:
+        me, on = byname[control.name], (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False
+        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname
+                and reached_at_boot(h, control)]
+        if mine:
+            me["sends"] = {"on": on, "unlocks": mine}
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
     for r in rows:
         if could.get(r["name"]):
@@ -1968,11 +2020,15 @@ def line(r):
         return "Not encrypted"
     if way == "in RAM":
         return "Runs in memory: nothing to unlock"
+    if r.get("by_control"):
+        return "Unlocked by %s, over the LAN" % (r.get("refill") or "the control node")
     if not r["rings"]:
         return "Manual: Unlock disk or LUKS password"
     if not r.get("auto", True):
-        return "Manual: " + (
-            "Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
+        off = [x["server"] for x in r["rings"] if x.get("on") is False and x["server"]]
+        if off:
+            return "Manual: the Tang server on %s is off" % _either(off, "and")
+        return "Manual: " + ("Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
     if r.get("switch") and not r.get("switch_on", True):
         return "Manual: Unlock disk or LUKS password"
     who = []
@@ -2005,12 +2061,15 @@ def summary(rows):
     empty = [r for r in rows if r.get("power_cut") == "empty"]
     said = []
     if first:
-        said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            "; then %s auto-unlock%s" % names(follow) if follow else "")))
+        said.append("%s wait%s for %s%s" % ((names(first) if len(first) < 4 else ("%d machines" % len(first), ""))
+                                              + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
+            ("; then %s auto-unlock%s" % names(follow) if len(follow) < 4 else "; then %d others auto-unlock" % len(follow))
+            if follow else "")))
     if stuck:
         said.append("%s wait%s: no unlocking machine up" % names(stuck))
     if you:
-        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you))
+        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you) if len(you) < 4
+                    else "%d machines wait for a manual unlock" % len(you))      # (which ones: each row says it)
     if empty:
         who = sorted({r.get("refill") or "" for r in empty})
         said.append("%s run%s in memory and start%s empty: %s" % (

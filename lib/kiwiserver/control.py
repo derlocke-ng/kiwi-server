@@ -5250,10 +5250,20 @@ class Control:
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
 
-    @staticmethod
-    def _log_gone(job):
-        def clock(t):
-            return time.strftime("%H:%M:%S", time.localtime(t))
+    def _clock(self, t):
+        """HH:MM:SS as the clocks on the network's machines say it (defaults.timezone): the control node's container runs in UTC,
+        and a restart of 09:32 stood at 08:32 in its own job (20 Dec 2026)."""
+        import datetime
+        import zoneinfo
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+            zone = zoneinfo.ZoneInfo(str((data.get("defaults") or {}).get("timezone") or ""))
+        except (OSError, ValueError, AttributeError, yaml.YAMLError, zoneinfo.ZoneInfoNotFoundError):
+            zone = None
+        return datetime.datetime.fromtimestamp(t, zone).strftime("%H:%M:%S")
+
+    def _log_gone(self, job):
+        clock = self._clock
         lines = ["The log was kept in memory only and is gone."]
         if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
             by = job.get("unlocked") or {}
@@ -6528,6 +6538,13 @@ class Control:
         self._host_key_seen(name, body)
         self._names_seen(name, engine)
         before = self._boots.get(name)
+        try:            # (its last words before it went: any of them, also an update's)
+            said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
+        except OSError:
+            said_so = False
+        if before and boot and before != boot and not said_so and name not in {x["name"] for x in self.down()}:
+            # nobody asked for it, and it did not say so itself before it went (a clean shutdown does): a power cut, a crash
+            self.audit("control", "restarted unasked", hosts=[name])
         self._boots[name] = boot
         self._came_up(name, boot)
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
@@ -6667,7 +6684,7 @@ class Control:
         log = os.path.join(self.jobs_dir, jid + ".log")
         if new and os.path.isfile(log):
             with contextlib.suppress(OSError), open(log, "a") as fh:
-                fh.write("%s  %s\n" % (time.strftime("%H:%M:%S", time.localtime(at)), line))
+                fh.write("%s  %s\n" % (self._clock(at), line))
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec
@@ -6982,6 +6999,47 @@ class Control:
             return json.loads(util.read_text(self.health_file)) if os.path.isfile(self.health_file) else {}
         except (OSError, ValueError):
             return {}
+
+    # What should not have happened and needs an eye, for a phone that is closed (GET /api/watch; the owner, 20 Dec 2026: "I
+    # don't want to be bombarded if something happens that should happen", but "emergency stuff or something weird"). Few, and
+    # certain: each is a line of the audit log. The text is for a lock screen: machines, no addresses, no names of people
+    ODD = {"joined as controller with a controller invite": "A new controller joined the network",
+           "changed the control password": "The control page's password was changed",
+           "the recovery key set a new control password": "The control page's password was changed with the recovery key",
+           "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key"}
+    ODD_HOURS = 24
+    WRONG_IN_A_ROW = 5
+
+    def odd(self, who="", now=None):
+        """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows)."""
+        from . import timeline
+        now = now if now is not None else time.time()
+        seen = [(timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000))]
+        seen = [(t, e) for t, e in seen if t and now - self.ODD_HOURS * 3600 <= t <= now + 300]
+        out, wrong, restarts = [], [], []
+        for t, e in seen:
+            what, host = e.get("what"), (e.get("hosts") or ["A machine"])[0]
+            if what == "restarted unasked":
+                # a power cut takes many at once: one entry
+                if restarts and t - restarts[-1]["at"] < 900:
+                    restarts[-1]["hosts"].append(host)
+                else:
+                    restarts.append({"at": int(t), "hosts": [host]})
+            elif what == "login failed":
+                wrong = [x for x in wrong if t - x < 600] + [t]
+                if len(wrong) == self.WRONG_IN_A_ROW:
+                    out.append({"key": "logins:%d" % t, "text": "%d wrong passwords in a row at the control page" % len(wrong), "at": int(t)})
+            elif what == "login":
+                wrong = []
+            elif what in self.ODD and e.get("user") != who:
+                text = self.ODD[what]
+                out.append({"key": "%s:%s:%d" % (re.sub(r"[^a-z]+", "-", what)[:24], host if "%s" in text else "network", t),
+                            "text": text % host if "%s" in text else text, "at": int(t)})
+        for r in restarts:
+            n = len(set(r["hosts"]))
+            out.append({"key": "restart:%d" % r["at"], "at": r["at"], "text": "%s restarted, and nobody had asked for it" % r["hosts"][0] if n == 1
+                        else "%d machines restarted at once, and nobody had asked for it: a power cut?" % n})
+        return sorted(out, key=lambda x: -x["at"])[:20]
 
     def emergencies(self):
         """The emergencies told and not taken yet (health.update): [{key, text, since, by}]: a machine

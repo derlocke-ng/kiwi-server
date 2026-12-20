@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Use this network** (Devices): a QR code for people who only use its services. Kiwi scans it and then trusts this network's CA and no other; without a camera, both show the same fingerprint to compare.
 - **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
 - **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
 - **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `dev`) is refused: its DNS server would have answered for every name under it. A partner's CA for names of the Internet is no longer offered to your devices.

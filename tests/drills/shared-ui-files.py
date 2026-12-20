@@ -54,6 +54,8 @@ controlmod.Control.phone_code = lambda self, base_url, name, group, user="admin"
     "name": name, "link": "%s/join#K7QX2-M0PD9-RTA4H-PCW3N-B5E8G" % (base_url or "https://control.papaya.example"),
     "until": int(__import__("time").time()) + 900, "vpn": True}
 controlmod.Control.partner_cas = lambda self: {}
+# the network's CA, in name only: its mark is shown (Use this network)
+controlmod.Control.ca_pem = lambda self: "-----BEGIN CERTIFICATE-----\nmade up\n-----END CERTIFICATE-----\n"
 # a machine's reinstall over the network, as Kiwi Server's stand-in answers it (madeup.netboot)
 controlmod.Control.netboot_state = lambda self, name: madeup.netboot(name)
 controlmod.Control.netboot_states = lambda self, jobs=None: {

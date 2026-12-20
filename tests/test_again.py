@@ -84,5 +84,18 @@ class TestNamesOfTheInternet(unittest.TestCase):
         self.assertTrue(federation.ca_offer({"ca": "x", "domain": "plum"}, "home", ["plum"])[0])
 
 
+class TestUseThisNetwork(unittest.TestCase):
+    def test_the_mark_is_shown_as_two_people_compare_it(self):
+        from kiwiserver import ui
+        mark = "7f3a91c4" * 4
+        self.assertEqual(ui.in_fours(mark), "7F3A 91C4 7F3A 91C4 7F3A 91C4 7F3A 91C4")
+        link = "https://status.papaya.home/#use=" + mark
+        place = ui.use_network({"mark": mark, "link": link})
+        said = [r["title"] for p in place["parts"] if p["kind"] == "group" for r in p["rows"]]
+        self.assertIn(ui.in_fours(mark), said)
+        self.assertIn("copy:" + link, str(place))
+        self.assertEqual(ui.use_network({"mark": "", "link": ""})["parts"][0]["title"], "No CA yet")
+
+
 if __name__ == "__main__":
     unittest.main()

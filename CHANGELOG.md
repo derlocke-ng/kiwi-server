@@ -5,6 +5,7 @@
 - **Warm standby, big databases:** an app stood still for as long as its whole database was read, every minute: 26 seconds of each with 1.8 GB. The database is read once while the app runs now, then again with it paused, for what changed in between. When the pause is long all the same, the next replica comes later (2 % of the time at most), and the machine's page says so.
 - **Switchover:** the last copy is one made after the app stopped. One that had begun before could pass for it when the last one failed. The app's name follows it once it runs on the other machine, not before.
 - **Warm standby on a disk of its own:** after a switchover it never got a replica again, because what the folder held could not be set aside. It is kept on that disk now, for 14 days, in `.kiwi-kept-…`.
+
 ## 2.410.0 — What a security scan found
 
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.

@@ -25,6 +25,8 @@ from . import remote, util
 from .util import KiwiError
 
 WAIT = 120          # seconds a machine's sites get to answer after its apply
+BUSY = 1800         # ...and as long as its own services say they are still starting, or a restore runs on it (the longest
+                    # start an app may take: Nextcloud's and Immich's first one)
 
 # stdin: nothing. NAMES: the machine's own sites. Asked on the machine, where its names lead to its own
 # reverse proxy. A redirect, a login or a refusal is an answer; 5xx and no answer are not. The
@@ -36,8 +38,14 @@ for n in $NAMES; do
     case ${code:-000} in 2??|3??|4??) ;; *) bad="$bad $n:${code:-000}" ;; esac
 done
 # and its services that have a health check: one that says it is not well (one still starting is not)
-for c in $(podman ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null); do bad="$bad $c:unhealthy"; done
+rt=podman; command -v podman >/dev/null 2>&1 || rt=docker
+for c in $($rt ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null); do bad="$bad $c:unhealthy"; done
 echo "bad$bad"
+# what is not settled yet, and no fault: waited for (an update went on to the next machine while this one restored an
+# app from its backup, and gave up on one that had every right to start for ten minutes: a review, 20 Dec 2026)
+busy=$($rt ps --filter health=starting --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')
+pid=$(cat /run/kiwi-stack/restoring 2>/dev/null); case $pid in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && busy="restore $busy" ;; esac
+echo "busy $busy"
 '''
 
 # stdin: nothing. NAMES: every site of the network. Asked on a master through its Pi-hole, which
@@ -209,9 +217,11 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
     """What is not well on the machine after its apply: its sites that do not answer ("name:502")
     and its services that report unhealthy ("kn-vault:unhealthy"); [] when nothing. Asked on the
     machine every few seconds until all is well or `wait` seconds have passed (a container that
-    restarted takes a moment)."""
+    restarted takes a moment). As long as the machine says that a service still starts or a restore runs, it is waited
+    for, BUSY seconds at most; then that is what is not well ("kn-vault:starting"). `wait` 0: one look, as it is."""
     script = "NAMES=%s\n%s" % (shlex.quote(" ".join(names)), script or VERIFY_SCRIPT)
-    end, bad = clock() + wait, []
+    begun = clock()
+    end, bad, busy, told = begun + wait, [], [], False
     while True:
         try:
             out = run(tgt, script).decode(errors="replace")
@@ -220,6 +230,16 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
         else:
             line = next((ln for ln in out.splitlines() if ln.startswith("bad")), "bad ?")
             bad = line[3:].split()
-        if not bad or clock() >= end:
+            busy = next((ln for ln in out.splitlines() if ln.startswith("busy")), "busy")[4:].split()
+        now = clock()
+        if not wait or not (bad or busy):
             return bad
+        if busy and now < begun + BUSY:
+            if now - begun >= wait and not told:
+                told = True
+                util.say("%s: waiting for %s, %d minutes at most" % (
+                    host.name, ", ".join("a restore to end" if b == "restore" else "%s to start" % b for b in busy), BUSY // 60))
+            end = max(end, now + 30)            # (its site answers a moment after it has started)
+        elif now >= end:
+            return bad + ["%s:%s" % (b, "running" if b == "restore" else "starting") for b in busy]
         sleep(5)

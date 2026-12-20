@@ -246,6 +246,19 @@ fi
 # here would wait for itself. --no-block queues the restart; systemd runs it
 # once this service is up.
 host_units() { local verb=$1 u; shift; for u in $STACK_UNITS; do systemctl "$verb" "$@" "$u" 2>/dev/null || true; done; }
+# All of them stopped. One that starts before the stack (the machine's WireGuard, kn-mesh) is stopped by systemd after it:
+# waited for in kiwi-stack.service's own stop, each waits for the other until systemd gives up, and every restart of the
+# machine took 90 seconds longer (kiwi2, 20 Dec 2026). So that one is asked for, and not waited for
+host_units_stop() {
+    local u
+    for u in $STACK_UNITS; do
+        if [[ " $(systemctl show -p Before --value "$u" 2>/dev/null) " == *" kiwi-stack.service "* ]]; then
+            systemctl stop --no-block "$u" 2>/dev/null || true
+        else
+            systemctl stop "$u" 2>/dev/null || true
+        fi
+    done
+}
 # podman's conmon says this for every exec into a container under systemd (a health check, a
 # cron run): harmless, and in a unit's status it hid everything else
 # A unit's state without its log: the journal lines of a timer's last run (an ACME client's
@@ -943,7 +956,14 @@ vpn_restart() {
 # a backup before an update (the owner, 22 Nov 2026: "we backup before updates"): an update that
 # breaks a part leaves data as it was a moment before. A failed backup: nothing is updated
 backup_first() {
-    [[ -x $STACK_DIR/kiwi/backup.sh && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || return 0
+    [[ ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || return 0
+    if [[ ! -x $STACK_DIR/kiwi/backup.sh ]]; then
+        # a machine without the backup app (a master) updates without one. One that has it, its timer says, and lost the
+        # script would have updated without a backup and without a word (a review, 20 Dec 2026)
+        [[ " ${STACK_UNITS:-} " == *"-backup.timer "* ]] || return 0
+        echo "no backup before the update: $STACK_DIR/kiwi/backup.sh is not there. Nothing was updated; an apply of this machine brings it back" >&2
+        return 1
+    fi
     echo "a backup first"
     "$STACK_DIR/kiwi/backup.sh" backup || { echo "the backup before the update failed: nothing was updated (kiwi-stack backup says why)" >&2; return 1; }
 }
@@ -1139,8 +1159,16 @@ update_verb() {   # [--go-back NAME | --forget NAME]
         --go-back) apply_lock once || exit 75; go_back_by_hand "$2" || UPDATE_RC=1; return 0 ;;
         --forget) apply_lock once || exit 75; forget_note "$2" || exit 1; exit 0 ;;
     esac
-    backup_first || exit 1          # (before the lock: a long backup does not hold an apply back)
-    apply_lock again || exit 75     # (75: kiwi-stack-update.service counts it as done; it runs again in 6 h)
+    local began; began=$(mktemp)
+    backup_first || { rm -f "$began"; exit 1; }     # (before the lock: a long backup does not hold an apply back)
+    apply_lock again || { rm -f "$began"; exit 75; }     # (75: kiwi-stack-update.service counts it as done; it runs again in 6 h)
+    # an apply ran in between: what it changed is not in that backup. Once more, now that none can; it stores only what changed
+    # (the mark every apply leaves; stack.env alone is not written when nothing in it changed: a review, 20 Dec 2026)
+    if [[ ${KS_APPLIED:-/run/kiwi-stack/applied} -nt $began || ${KS_STACK_ENV:-/etc/kiwi-server/stack.env} -nt $began ]]; then
+        echo "an apply ran during the backup"
+        backup_first || { rm -f "$began"; exit 1; }
+    fi
+    rm -f "$began"
     if [[ $STACK_RUNTIME == podman ]]; then update_podman; else update_docker; fi
 }
 if [[ $STACK_RUNTIME == podman ]]; then
@@ -1149,7 +1177,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         up)      vpn_endpoint || true
                  [[ -n ${KS_RELOADED:-} ]] || systemctl daemon-reload      # (an apply has done that itself, when it was due)
                  systemctl start kiwi-stack.target; mesh_route; own_dns on ;;
-        stop)    own_dns off; host_units stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
+        stop)    own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
@@ -1165,7 +1193,7 @@ else
     case "${1:-}" in
         start)   vpn_endpoint || true; up_all; mesh_route; own_dns on; host_units restart --no-block ;;
         up)      vpn_endpoint || true; up_all; mesh_route; own_dns on ;;
-        stop)    own_dns off; host_units stop; compose down ;;
+        stop)    own_dns off; host_units_stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
         status)  went_back_tidy; went_back_said; compose ps; unit_status; verify now || true ;;

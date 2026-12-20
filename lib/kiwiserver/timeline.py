@@ -15,7 +15,8 @@ import time
 from datetime import datetime, timedelta
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
-VERBS = {"login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
+VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
+         "boot key differs": "Boot system with another SSH key: nothing sent", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
@@ -67,7 +68,7 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
+           "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
@@ -130,7 +131,11 @@ def _logged(e):
         what += " · %s" % e["part"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
-    return {"time": e.get("time") or "", "ts": _ts(e.get("time")), "what": what, "who": who, "part": e.get("part") or "",
+    # told later than it happened (an unlock while the control node itself was down): in its place by when it happened
+    at = e.get("when") or e.get("time")
+    if e.get("way"):
+        what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
+    return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts"))}
 

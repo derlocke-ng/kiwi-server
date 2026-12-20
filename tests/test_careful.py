@@ -110,14 +110,14 @@ class TestCareful(unittest.TestCase):
         os.chmod(os.path.join(d, "curl"), 0o755)
         r = subprocess.run(["sh", "-c", "NAMES='ok.m.home login.m.home moved.m.home down.m.home gone.m.home'\n" + careful.VERIFY_SCRIPT],
                            capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
-        self.assertEqual(r.stdout.strip(), "bad down.m.home:502 gone.m.home:000")
+        self.assertEqual(r.stdout.splitlines()[0], "bad down.m.home:502 gone.m.home:000")
         # a part that reports unhealthy counts too (one that is starting does not: podman's filter)
         with open(os.path.join(d, "podman"), "w") as f:
             f.write('#!/bin/sh\n[ "$*" = "ps --filter health=unhealthy --format {{.Names}}" ] && echo kn-vault\n')
         os.chmod(os.path.join(d, "podman"), 0o755)
         r = subprocess.run(["sh", "-c", "NAMES='ok.m.home'\n" + careful.VERIFY_SCRIPT],
                            capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
-        self.assertEqual(r.stdout.strip(), "bad kn-vault:unhealthy")
+        self.assertEqual(r.stdout.splitlines()[0], "bad kn-vault:unhealthy")
 
 
 if __name__ == "__main__":

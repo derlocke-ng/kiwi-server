@@ -3,11 +3,25 @@
 ## Unreleased
 
 - **NBDE, Tang servers:** they have a group of their own, with the machines each one unlocks and one switch for all of them. Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now. On a master in memory it stays off over a restart from the first second.
+
+## 2.411.0 — Whole backups, a standby that is always whole
+
+- **Warm standby, big databases:** an app stood still for as long as its whole database was read, every minute: 26 seconds of each with 1.8 GB. The database is read once while the app runs now, then again with it paused, for what changed in between. When the pause is long all the same, the next replica comes later (2 % of the time at most), and the machine's page says so.
+- **Warm standby, always whole:** a copy of a database is made beside the replica and takes its place when all of it has come. Until now it was written into the replica: when the first machine failed in the middle of a copy, the replica was half old and half new.
+- **Switchover:** the last copy is one made after the app stopped. One that had begun before could pass for it when the last one failed. The app's name follows it once it runs on the other machine, not before.
+- **Warm standby on a disk of its own:** after a switchover it never got a replica again, because what the folder held could not be set aside. It is kept on that disk now, for 14 days, in `.kiwi-kept-…`.
+- **Update network waits long enough:** for an app that is still starting or being restored it waits up to 30 minutes before the next machine, also for one without a site. It gave up after two minutes, or went on.
+- **Stop means stop:** *Update network* stopped while the control node updated itself started the network's update all the same, twenty minutes later. Nothing follows now, and the page says so.
+- **Who unlocked a machine:** an unlock from Kiwi is in the audit log and in the machine's history, with the time it happened and the way it took, also when the control node itself was the one that waited. A refused password is there, too.
+- **Unlocked means unlocked:** a machine whose disk was just opened is shown as starting. Every page went on asking for its unlock until the next check.
+- **A restart tells its whole story:** asked for, unlocked by whom, back. On the job's page, also after the control node's own restart, where the log was empty.
 - **Backups, one point in time:** all parts of an app come from the same run. A folder that is suddenly empty, such as a disk that did not come up, is not backed up over what is there: the backup says so and fails for that app.
 - **Restores:** one that breaks off leaves the app stopped until it is whole, and no backup is made of what is half there. Its machine's page says so.
 - **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.
 - **Accounts, fixed:** 2.410.0 told Immich that an admin is "admin" and "user" at once. The next apply sets it right.
-- kiwi-modules 0.216.1, kiwi-stack 0.9.82.
+- **A restart takes 90 seconds less** on machines with plain WireGuard: two services waited for each other at every shutdown.
+- **Updates:** none without its backup on a machine that has the backup app. On a nearly full disk the running image stays until the new one can be had.
+- kiwi-modules 0.216.1, kiwi-stack 0.9.83.
 - **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
 - **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
 - **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `kiwi`) says what that means: its DNS server answers your devices for every name that ends in it. A partner's CA for names of the Internet is no longer offered to your devices.

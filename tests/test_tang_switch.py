@@ -49,7 +49,7 @@ class TestOneSwitch(unittest.TestCase):
 
     def test_the_page_has_it_first_with_the_machines_it_unlocks(self):
         place = ui.nbde(self.rows(True), ("ok", ""))
-        self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Tang servers", "Each machine"])
+        self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Automated unlocking", "Each machine"])
         row = place["parts"][1]["rows"][0]
         self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat", True, "ring:off:away"))
         self.assertEqual(row["switch"]["ask"][:2], ["Turn off the Tang server on crumble?",
@@ -65,6 +65,44 @@ class TestOneSwitch(unittest.TestCase):
         damson = next(r for r in place["parts"][2]["rows"] if r["title"] == "damson")
         self.assertEqual(damson["sub"], "Manual: the Tang server on crumble is off")
         self.assertFalse(damson.get("switch"))                                           # the one above is the switch
+
+
+class TestTheControlNode(unittest.TestCase):
+    """It sends waiting machines of its LAN their LUKS password by itself; the page called them "Manual" and nobody knew (20 Dec 2026)."""
+
+    def rows(self, on):
+        out = [dict(name="damson", way="by a person", rings=[], needs=[], power_cut="you", auto=False, sends={"on": on, "unlocks": ["kumquat", "nashi"]})]
+        out += [dict(name=n, way="by a person", rings=[], needs=[], auto=False, refill="damson", by_control=on,
+                     **({"power_cut": "waits", "first": ["damson"]} if on else {"power_cut": "you"})) for n in ("kumquat", "nashi")]
+        for r in out:
+            r["line"] = unlock.line(r)
+        return out
+
+    def test_it_is_there_with_its_switch(self):
+        place = ui.nbde(self.rows(True), unlock.summary(self.rows(True)))
+        row = place["parts"][1]["rows"][0]
+        self.assertEqual((row["title"], row["tag"], row["sub"], row["switch"]["do"]), ("damson", "control node", "Unlocks kumquat and nashi", "control-unlock:off"))
+        self.assertIn("on the same LAN only", row["info"])
+        self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Unlocked by damson, over the LAN")
+        self.assertIn("damson waits for its LUKS password; then kumquat and nashi auto-unlock", unlock.summary(self.rows(True))[1])
+
+    def test_off_they_wait(self):
+        place = ui.nbde(self.rows(False), ("warn", ""))
+        row = place["parts"][1]["rows"][0]
+        self.assertEqual((row["sub"], row["switch"]["do"]), ("Off: kumquat and nashi wait for a person", "control-unlock:on"))
+        self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Manual: Unlock disk or LUKS password")
+
+    def test_a_tang_server_turned_off_holds_for_it_too(self):
+        from kiwiserver import watchdog
+        crumble = host("crumble", "master")
+        crumble.role_settings_raw = {"modules": ["tang"], "tang": {"rings": {"away": "7501"}, "stopped": ["away"]}}
+        damson, mango = host("damson", u={"rings": ["away"]}), host("mango", u={"rings": ["away", "home"], "threshold": 1})
+        fleet = types.SimpleNamespace(hosts={h.name: h for h in (crumble, damson, mango)})
+        damson.fleet = mango.fleet = fleet
+        self.assertTrue(watchdog._waits_for_a_person(damson))
+        self.assertFalse(watchdog._waits_for_a_person(mango))                            # another one still unlocks it
+        crumble.role_settings_raw["tang"]["stopped"] = []
+        self.assertFalse(watchdog._waits_for_a_person(damson))
 
 
 if __name__ == "__main__":

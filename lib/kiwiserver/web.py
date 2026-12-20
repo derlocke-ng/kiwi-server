@@ -8122,6 +8122,18 @@ def make_app(control: Control):
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
+    @app.post("/unlock/control")
+    def unlock_by_control(request: Request, on: str = Form(""), csrf: str = Form("")):
+        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock): its switch on NBDE."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.save_settings(None, {("recovery", "unlock"): bool(on)}, user=u)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return RedirectResponse("/unlock", status_code=303)
+
     @app.post("/unlock/{name}/opens")
     def unlock_opens(request: Request, name: str, opens: str = Form(""), csrf: str = Form("")):
         """Auto-unlock on or off for one machine (unlock.opens): into the fleet file, then an apply binds
@@ -8290,7 +8302,7 @@ def make_app(control: Control):
         try:
             asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r["tag"] == ring), None)
         except (KiwiError, OSError, TypeError, KeyError):
-            return "Turn off this Tang server? The machines it unlocks then wait for a person after a restart."
+            return "Turn it off? The machines it unlocks then wait for a person after a restart."
         return " ".join(asked[:2]) if asked else ""
 
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
@@ -8457,6 +8469,8 @@ def make_app(control: Control):
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
+                "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
+                                       **({"confirm": tang_off_ask("control node")} if rest == "off" else {})),
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
                              **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),

@@ -1939,7 +1939,12 @@ def picture(fleet, roles, ms):
             after = "you"
         else:
             after = "waits" if h.name in stuck else "opens"
-        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5),
+        # the control node sends its LUKS password to a machine of its LAN that waits, unless the network says that a person
+        # does (recovery.unlock). The page called these "Manual", and the owner was told that nothing opens them (20 Dec 2026)
+        by_control = control is not None and ssh_only(h) and h is not control and opened_unasked(h)
+        if by_control:
+            after = "opens"
+        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
@@ -1958,12 +1963,21 @@ def picture(fleet, roles, ms):
                  < max(1, byname[n]["threshold"]) or byname.get(n, {}).get("switch") == ring]
         byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
                                                              "rented": bool(server.provider())})
+    if control is not None and control.name in byname:
+        me, on = byname[control.name], (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False
+        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname]
+        if mine:
+            me["sends"] = {"on": on, "unlocks": mine}
+        if me["power_cut"] in ("you", "waits"):          # a person opens the control node, and those follow it
+            for n in mine:
+                if byname[n]["by_control"]:
+                    byname[n].update(power_cut="waits", first=[control.name])
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
     for r in rows:
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
         r["line"] = line(r)
-        if r["name"] in stuck:
+        if r["name"] in stuck and not r.get("first"):
             r["first"] = first          # a person unlocks those after a power cut, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
     return rows
@@ -1982,6 +1996,8 @@ def line(r):
         return "Not encrypted"
     if way == "in RAM":
         return "Runs in memory: nothing to unlock"
+    if r.get("by_control"):
+        return "Unlocked by %s, over the LAN" % (r.get("refill") or "the control node")
     if not r["rings"]:
         return "Manual: Unlock disk or LUKS password"
     if not r.get("auto", True):
@@ -2022,7 +2038,8 @@ def summary(rows):
     said = []
     if first:
         said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            "; then %s auto-unlock%s" % names(follow) if follow else "")))
+            ("; then %s auto-unlock%s" % names(follow) if len(follow) < 4 else "; then the %d others auto-unlock" % len(follow))
+            if follow else "")))
     if stuck:
         said.append("%s wait%s: no unlocking machine up" % names(stuck))
     if you:

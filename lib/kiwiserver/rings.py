@@ -276,6 +276,20 @@ def switched_off(fleet, host, servers):
     return bool(off) and len(rings) - len(off) < int(u.get("threshold") or 1)
 
 
+def held_off(host):
+    """switched_off as the fleet file alone says it, for who looks without the resolved settings (the watchdog, a guard)."""
+    fleet = getattr(host, "fleet", None)
+    u = host.cfg.get("unlock") or {}
+    own_, rings = str(u.get("switch") or ""), [str(r) for r in u.get("rings") or []]
+    off = set()
+    for h in (fleet.hosts.values() if fleet is not None else ()):
+        raw = getattr(h, "role_settings_raw", None) or {}
+        if "tang" in (raw.get("modules") or []) or "tang" in (getattr(h, "modules", None) or []):
+            off |= {str(r) for r in (raw.get("tang") or {}).get("stopped") or []}
+    run = [r for r in rings if r not in off]
+    return bool(off) and (own_ in off or (len(run) < len(rings) and len(run) < int(u.get("threshold") or 1)))
+
+
 def role_lines(host):
     """The role script's part for stopped Tang servers: their mark and their unit's condition stand before the stack starts. A
     machine in memory forgets both at a restart, and its Tang server answered until the end of the apply that stops it

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **NBDE, Tang servers:** they have a group of their own, with the machines each one unlocks and one switch for all of them. Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now. On a master in memory it stays off over a restart from the first second.
+- **NBDE, who unlocks:** one group for all that unlocks machines by itself, each with one switch for all of them: the control node, which sends waiting machines of its LAN their LUKS password, and the Tang servers. The page called machines that the control node unlocks "Manual". Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now; off, it stays off over a restart of its machine, and the control node does not step in for it.
 
 ## 2.411.0 — Whole backups, a standby that is always whole
 

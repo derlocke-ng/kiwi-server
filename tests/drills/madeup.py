@@ -207,6 +207,13 @@ def nbde():
         on, all_ = os.environ["KIWI_PREVIEW_TANG"] != "off", ["lychee", "medlar", "papaya", "quince"]
         rows = [dict(name=n, way="by itself", rings=[dict(tang("away", "sorbet", "the master's Tang port forward"), on=on)], threshold=1,
                      needs=["sorbet"], power_cut="opens" if on else "you", auto=on, over_ssh=True) for n in all_]
+        if os.environ["KIWI_PREVIEW_TANG"].startswith("control"):       # no Tang server: the control node does it for the others
+            on = os.environ["KIWI_PREVIEW_TANG"] == "control"
+            rows = [dict(name=n, way="by a person", rings=[], needs=[], over_ssh=True, refill="papaya", auto=False, by_control=on and n != "papaya",
+                         power_cut="waits" if on and n != "papaya" else "you", **({"first": ["papaya"]} if on and n != "papaya" else {}))
+                    for n in all_]
+            next(r for r in rows if r["name"] == "papaya")["sends"] = dict(on=on, unlocks=[n for n in all_ if n != "papaya"])
+            return [dict(r, line=unlock.line(r), attention=False) for r in rows]
         rows += [dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty",
                       serves=[dict(ring="away", on=on, unlocks=all_, alone=all_, rented=True)])]
         rows.sort(key=lambda r: r["name"])

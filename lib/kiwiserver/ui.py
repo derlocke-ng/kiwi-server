@@ -1685,6 +1685,19 @@ def tang_rows(machines):
     from .unlock import _either
     rows = []
     for m in machines:
+        s = m.get("sends")
+        if s:                       # the control node, which sends the LUKS password itself (recovery.unlock)
+            names = _either(s["unlocks"], "and")
+            r = row(m["name"], ("Unlocks %s" if s["on"] else "Off: %s wait for a person" if len(s["unlocks"]) > 1 else "Off: %s waits for a person") % names,
+                    lines=0, tag="control node", mark=("tang", "control"),
+                    info="The control node sends a machine that waits at boot its LUKS password, on the same LAN only, and while it "
+                         "runs itself. A machine started elsewhere is not unlocked.",
+                    switch={"on": bool(s["on"]), "do": "control-unlock:%s" % ("off" if s["on"] else "on"),
+                            "tip": "Automated unlocking by the control node"})
+            if s["on"]:
+                r["switch"]["ask"] = ["Turn off automated unlocking by %s?" % m["name"], "%s then %s for a person after a restart. The machines go "
+                                      "on running." % (capital(names), "wait" if len(s["unlocks"]) > 1 else "waits"), "Turn off"]
+            rows.append(r)
         for s in m.get("serves") or []:
             who = s.get("unlocks") or []
             alone = [n for n in who if n in (s.get("alone") or [])]
@@ -1742,8 +1755,9 @@ def nbde(machines, said, error="", waiting=()):
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
     tangs = tang_rows(machines)
     if tangs:
-        parts.append(group("Tang servers", tangs, info="A Tang server unlocks the machines bound to it when they start. Off: "
-                           "all of them wait for a person, from their next restart on. At once, and the same way back.",
+        parts.append(group("Automated unlocking", tangs, info="Who unlocks machines when they start: the control node, which sends "
+                           "their LUKS password, and Tang servers, for the machines bound to them. Off: all of them wait for a "
+                           "person, from their next restart on. At once, and the same way back.",
                            link="docs/design/unlock.md"))
     rows = []
     for m in machines:

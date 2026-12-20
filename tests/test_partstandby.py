@@ -77,12 +77,15 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(said, ["podman pause kn-db", "podman pause kn-db2", ok, "podman unpause kn-db", "podman unpause kn-db2"])
         timed = "rsync --server --sender -logDtpre.iLsfxCIvu --timeout=120 --numeric-ids . /srv/db/"     # as rsync 3.5 asks
         self.assertEqual(run(timed)[:2], (0, ["podman pause kn-db", "podman pause kn-db2", timed, "podman unpause kn-db", "podman unpause kn-db2"]))
+        first = "rsync --server --sender -vlogDtpre.iLsfxCIvu --numeric-ids . /srv/db/./"       # the first of two reads: while it runs
+        self.assertEqual(run(first)[:2], (0, [first]))
         rc, said, _err = run("rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/files/")
         self.assertEqual((rc, said), (0, ["rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/files/"]))      # no database: nothing paused
         for bad in ("rsync --server -vlogDtpre.iLsfxCIvu . /srv/db/",                         # writing here
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --remove-source-files . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /etc/",                    # another folder
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/db/../../etc/",
+                    "rsync --server --sender -vlogDtpre.iLsfxCIvu . /etc/./",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --timeout=1 --files-from=/etc/shadow . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --timeout=x . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/db/ /etc/",
@@ -152,6 +155,60 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(open(os.path.join(self.tmp, "rsync.log")).read().count(" %s/" % e), before)
         self.assertFalse(os.path.exists(os.path.join(d, "state", "paste.ok")))
         self.assertIn("could not be kept beside it", open(os.path.join(self.tmp, "logger.log")).read())
+
+    def test_a_database_is_read_twice_and_stands_still_for_the_second_only(self):
+        """Backlog 238: with 1.8 GB of database Nextcloud stood still for 26 seconds of every minute."""
+        d, bindir = os.path.join(self.tmp, "standby"), os.path.join(self.tmp, "bin")
+        os.makedirs(d)
+        os.makedirs(bindir)
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/db %s/db frozen\ncloud quince.home /srv/files %s/files bulk\n" % (self.tmp, self.tmp))
+        for n, text in (("logger", "exit 0"), ("rsync", 'echo "${@: -2:1}" >> %s/log; case "${@: -2:1}" in */srv/db/) sleep "${STILL:-0}" ;; esac' % self.tmp)):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(*argv, still="0"):
+            if os.path.exists(self.tmp + "/log"):
+                os.remove(self.tmp + "/log")
+            r = subprocess.run(["bash", "-c", script, "pull", *argv], env={"PATH": bindir + ":/usr/bin:/bin", "STILL": still}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return open(self.tmp + "/log").read().split() if os.path.exists(self.tmp + "/log") else []
+        twice = ["root@quince.home:/srv/db/./", "root@quince.home:/srv/db/", "root@quince.home:/srv/files/"]
+        self.assertEqual(run(), twice)
+        self.assertEqual(run(), twice)                                              # a short pause: again the next minute
+        self.assertEqual(run(still="1.6"), twice)
+        self.assertGreaterEqual(int(open(os.path.join(d, "state", "cloud.pause")).read()), 1600)
+        self.assertEqual(run(), [])                                                 # a long one: not before it is 2 % of the time
+        self.assertEqual(run("--last", "cloud"), twice[1:])                         # the last copy of a switchover waits for nothing
+        with open(os.path.join(d, "state", "cloud.next"), "w") as fh:
+            fh.write("%d\n" % (time.time() - 1))
+        self.assertEqual(run(), twice)
+        self.assertFalse(os.path.exists(os.path.join(d, "state", "cloud.next")))
+
+    def test_a_folder_that_is_a_disk_of_its_own_keeps_what_it_held_inside(self):
+        """Backlog 239: nothing can be linked to another disk, so it was never fetched over again after a switchover."""
+        d, bindir, here = (os.path.join(self.tmp, n) for n in ("standby", "bin", "disk"))
+        for x in (d, bindir, here, os.path.join(here, "lost+found"), os.path.join(here, "sub")):
+            os.makedirs(x)
+        with open(os.path.join(here, "sub", "photo"), "w") as fh:
+            fh.write("only here\n")
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/files %s bulk\n" % here)
+        for n, text in (("logger", "exit 0"), ("mountpoint", "exit 0"), ("rsync", 'echo "$*" >> %s/log' % self.tmp)):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+        for _ in range(2):
+            subprocess.run(["bash", "-c", script], env={"PATH": bindir + ":/usr/bin:/bin"}, check=True)
+        kept = [x for x in os.listdir(here) if x.startswith(".kiwi-kept-")]
+        self.assertEqual((len(kept), sorted(os.listdir(os.path.join(here, kept[0])))), (1, ["sub"]))
+        self.assertEqual(open(os.path.join(here, kept[0], "sub", "photo")).read(), "only here\n")
+        self.assertTrue(os.path.exists(os.path.join(d, "state", "cloud.ok")))
+        said = open(self.tmp + "/log").read()
+        self.assertIn("--exclude=/.kiwi-kept-* --exclude=/lost+found", said)        # --delete leaves both alone
 
     def test_an_apply_sets_up_both_sides_with_a_volume(self):
         """The machine that runs the part says where its volume lies; the standby asks for that folder

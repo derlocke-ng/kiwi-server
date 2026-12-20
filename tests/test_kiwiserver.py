@@ -14861,6 +14861,12 @@ peers=4 3
         self.assertIn("its replica of vault (warm standby) is 30 minutes old: ssh: connect to host quince.home", problems[0]["text"])
         self.assertIn("no replica yet of paste", facts.assess(facts.parse(base + "standby=paste -1 \n", local_now=1000))[1][0]["text"])
         self.assertEqual(facts.assess(facts.parse(base + "standby=vault \n", local_now=1000))[0], "ok")     # not read: nothing said
+        # a big database: the pause for a replica was long, so the next one comes later, and that is said and no fault
+        state, problems, notes = facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1400 \n", local_now=1000))
+        self.assertEqual((state, problems), ("ok", []))
+        self.assertIn("its replica of cloud (warm standby) is fetched every 21 minutes: cloud stands still for 26 seconds each time", notes)
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1700 \n", local_now=1000))[0], "warn")
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 900\nstandby=cloud 50 \n", local_now=1000)), ("ok", [], []))
 
     def test_a_healthy_machine_has_nothing_to_say_but_its_disks(self):
         f = facts.parse("applied=x\nos=Debian\nclock=yes\nuptime=5\nservice=a active\ncontainer=a|running|Up 1 hour|i\n"
@@ -26277,7 +26283,8 @@ class TestRecovery(Base):
                 raise KiwiError("ssh: connect to host papaya port 22: No route to host")
             if script == partstandby.AGE:
                 return b"vault 20\n"
-            if partstandby.PULL_PATH in script:
+            if "--last vault" in script:
+                self.assertEqual(data, partstandby.PULL.encode())           # this release's own script, not the one that lies there
                 raise KiwiError("rsync: connection unexpectedly closed")
             return b""
         from kiwiserver import partstandby
@@ -26322,29 +26329,32 @@ class TestRecovery(Base):
         self.assertIn(("core@papaya", "rm -f " + cli.SWITCHING), ran)
 
     def test_the_last_copy_of_a_switchover_is_whole_or_the_switchover_ends(self):
-        """The fetching script ends with 0 when a folder did not come and when another run holds its lock: a switchover went
-        on with the older copy (found by a review, reproduced 18 Dec 2026)."""
+        """It ended with 0 when a folder did not come and when another run held its lock (a review, 18 Dec 2026); and a copy that
+        had begun before the app stopped, and ended while this one waited, was taken for the last one (a review, 20 Dec 2026)."""
         from kiwiserver import partstandby
         d, bindir = os.path.join(self.tmp, "sb"), os.path.join(self.tmp, "sb-bin")
         os.makedirs(os.path.join(d, "state"))
         os.makedirs(bindir)
-        write(os.path.join(d, "pull.conf"), "vault papaya.home /srv/v %s/v\ncloud papaya.home /srv/c %s/c\n" % (self.tmp, self.tmp))
-        pull = os.path.join(bindir, "pull")
+        write(os.path.join(d, "pull.conf"), "vault papaya.home /srv/v %s/v bulk\ncloud papaya.home /srv/c %s/c bulk\n" % (self.tmp, self.tmp))
         lock = os.path.join(self.tmp, "sb.lock")
+        pull = partstandby.PULL.replace("/etc/kiwi-server/standby", d).replace("/run/kiwi-standby.lock", lock).replace("-w 900", "-w 8")
 
         def put(name, text):
-            write(os.path.join(bindir, name), text)
-            os.chmod(os.path.join(bindir, name), 0o755)
-        put("pull", partstandby.PULL.replace("/etc/kiwi-server/standby", d).replace("/run/kiwi-standby.lock", lock))
+            write(os.path.join(bindir, name + ".new"), text)          # (one that runs at this moment reads its own file to its end)
+            os.chmod(os.path.join(bindir, name + ".new"), 0o755)
+            os.replace(os.path.join(bindir, name + ".new"), os.path.join(bindir, name))
         put("logger", "#!/bin/sh\nexit 0\n")
-        script = (cli.LAST_FETCH % {"pull": pull, "dir": d, "part": "vault"}).replace("/run/kiwi-standby.lock", lock).replace("-w 300", "-w 1")
+        # (an older script lies on the machine: it is not the one that runs)
+        script = (cli.LAST_FETCH % {"part": "vault"}).replace("/run/kiwi-last", os.path.join(self.tmp, "last"))
+        env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"])
 
         def last(rsync):
             put("rsync", "#!/bin/bash\n" + rsync)
             write(os.path.join(d, "state", "vault.ok"), "1\n")                # an earlier copy that was whole
-            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]))
+            r = subprocess.run(["sh", "-c", script], input=pull, capture_output=True, text=True, env=env)
+            self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("last.")], [])
             return r.returncode, r.stderr
-        self.assertEqual(last("exit 0\n")[0], 0)
+        self.assertEqual(last("exit 0\n"), (0, ""))
         rc, err = last("echo 'connection lost' >&2; exit 12\n")
         self.assertNotEqual(rc, 0)
         self.assertIn("connection lost", err)
@@ -26355,6 +26365,15 @@ class TestRecovery(Base):
             rc, err = last("exit 0\n")
         self.assertNotEqual(rc, 0)
         self.assertIn("another copy still runs", err)
+        # the minute's copy is under way when the app stops, ends well while the last one waits, and the last one fails
+        put("rsync", "#!/bin/bash\nsleep 1\n")
+        minute = subprocess.Popen(["bash", "-c", pull], env=env)
+        time.sleep(0.4)
+        rc, err = last("echo 'connection lost' >&2; exit 12\n")
+        minute.wait()
+        self.assertGreater(int(util.read_text(os.path.join(d, "state", "vault.ok"))), 1)      # (it did end well, and after the stop)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("connection lost", err)
 
     def test_a_container_that_does_not_stop_is_not_called_stopped(self):
         """Its script printed "stopped" whatever systemctl said (the same review): a switchover and a move then copied the

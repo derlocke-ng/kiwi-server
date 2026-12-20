@@ -8,8 +8,11 @@ current, minute by minute, and can take the part over.
 
 - The standby machine fetches the part's folders from the machine that runs it, every minute,
   with rsync over SSH: a key of its own that may do nothing on that machine but read those
-  folders (a forced command; a folder a database lives in is read with its containers paused,
-  for as long as the read takes).
+  folders (a forced command; a folder a database lives in is read with its containers paused).
+  Such a folder is fetched twice: once while everything runs, then again with the containers paused,
+  which then only has to bring what changed in between. And the longer the pause was all the same, the
+  later the next fetch: a part never stands still for more than about 2 % of the time (backlog 238: with
+  1.8 GB of database Nextcloud stood still for 26 seconds of every minute).
 - The folders land where the part would look for them on the standby machine. The part does
   not run there: it is not in that machine's list.
 - `kiwi-server switch FLEET PART` gives the part to its standby: the fleet file moves it (as a
@@ -40,7 +43,8 @@ SEND = r'''#!/bin/bash
 # kiwi-server: gives a part's data to the machine that keeps it ready (partstandby.py). This is the
 # forced command of that machine's key: with it the key can read the folders in send.conf with
 # rsync, one at a time, and do nothing else here. A folder marked "frozen" (a database lives in
-# it) is read with its containers paused.
+# it) is read with its containers paused, unless it is asked for as FOLDER/./ : the first of two reads,
+# while everything runs.
 set -f
 conf=/etc/kiwi-server/standby/send.conf
 cmd=${SSH_ORIGINAL_COMMAND:-}
@@ -52,7 +56,8 @@ if ! [[ $cmd =~ ^rsync\ --server\ --sender\ -[A-Za-z0-9.]+((\ --numeric-ids|\ --
     echo "kiwi-standby: only rsync, reading one of the folders kept ready" >&2
     exit 1
 fi
-path=${BASH_REMATCH[3]}
+path=${BASH_REMATCH[3]} live=''
+if [[ $path == */./ ]]; then live=1; path=${path%./}; fi
 rt='' kind='' containers=''
 while read -r a b c; do
     if [[ $a == runtime ]]; then rt=$b; continue; fi
@@ -62,7 +67,7 @@ done < "$conf"
 paused=''
 thaw() { local x; for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1; done; }
 trap thaw EXIT
-if [[ $kind == frozen && -n $rt ]]; then
+if [[ $kind == frozen && -n $rt && -z $live ]]; then
     for x in $containers; do "$rt" pause "$x" >/dev/null 2>&1 && paused="$paused $x"; done
 fi
 $cmd
@@ -71,47 +76,82 @@ $cmd
 PULL = r'''#!/bin/bash
 # kiwi-server: keeps parts of other machines ready here (partstandby.py): every minute their
 # folders are fetched from the machine that runs them, to where the part would look for them
-# here. The part does not run here. pull.conf: PART MACHINE FOLDER [FOLDER-HERE], one line per folder.
+# here. The part does not run here. pull.conf, a line for each folder: PART MACHINE FOLDER FOLDER-HERE KIND
+# (KIND: frozen, a database lives in it, or bulk).
+#   kiwi-standby-pull              every minute
+#   kiwi-standby-pull --last PART  a switchover's last copy of that part, which does not run anywhere now: it waits for a copy
+#                                  under way, makes one of its own, and ends with 0 only when that one is whole
 d=/etc/kiwi-server/standby
-exec 9>/run/kiwi-standby.lock; flock -n 9 || exit 0
+only=''; [[ ${1:-} != --last ]] || only=${2:?which part?}
+exec 9>/run/kiwi-standby.lock
+if [[ -n $only ]]; then flock -w 900 9 || { echo "another copy still runs" >&2; exit 1; }
+else flock -n 9 || exit 0; fi
 mkdir -p "$d/state"
-declare -A bad=() seen=()
-while read -r part from dir here; do
+fetch() { # FOLDER-THERE FOLDER-HERE ERRORS
+    rsync -a --delete --numeric-ids --timeout=120 --exclude='/.kiwi-kept-*' --exclude=/lost+found         -e "ssh -i $d/key -o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes"         "root@$from:$1" "$2/" 2>"$3"
+}
+ms() { echo $(( $(date +%s%N) / 1000000 )); }
+declare -A bad=() seen=() stood=()
+while read -r part from dir here kind; do
     [[ -n $dir ]] || continue
+    [[ -z $only || $part == "$only" ]] || continue
     # taken over here by its permission (lease.py): the folder is the part now, nothing is fetched over it
     [[ -e $d/state/$part.taken ]] && continue
+    # (a pause that was long puts the next one off, for the whole part: its database and its files are of one time)
+    if [[ -z $only && $(cat "$d/state/$part.next" 2>/dev/null || echo 0) -gt $(date +%s) ]]; then continue; fi
     here=${here:-$dir}                  # a volume lies elsewhere on each machine; a folder at the same place
     seen[$part]=1
     # The first fetch of a part over a folder that holds data already (this machine ran the part
     # before a switch, and may have written after the copy it now fetches was made): what it holds
     # is kept beside it first, linked, not copied, for 14 days. --delete would take it for good.
     # Once per first fetch (state/PART.keeping, gone with the first whole fetch); a folder that
-    # could not be kept is not fetched over.
+    # could not be kept is not fetched over. A folder that is a disk of its own keeps it inside:
+    # nothing can be linked to another disk (backlog 239: it never got a replica again).
     find "$(dirname "$here")" -maxdepth 1 -name "$(basename "$here").kept-*" -mtime +14 -exec rm -rf {} + 2>/dev/null
-    if [[ ! -e $d/state/$part.ok && -d $here && -n $(ls -A "$here" 2>/dev/null) ]] && ! grep -qxF "$here" "$d/state/$part.keeping" 2>/dev/null; then
-        k="$here.kept-$(date +%Y%m%d-%H%M%S)"
-        # (touched: cp -a keeps the folder's own old time, which the clean-up above goes by)
-        if cp -al "$here" "$k" && touch "$k"; then
+    find "$here" -maxdepth 1 -name '.kiwi-kept-*' -mtime +14 -exec rm -rf {} + 2>/dev/null
+    if [[ ! -e $d/state/$part.ok && -d $here && -n $(ls -A -I lost+found -I '.kiwi-kept-*' "$here" 2>/dev/null) ]]             && ! grep -qxF "$here" "$d/state/$part.keeping" 2>/dev/null; then
+        now=$(date +%Y%m%d-%H%M%S)
+        if mountpoint -q "$here"; then
+            k="$here/.kiwi-kept-$now"
+            mkdir "$k" && find "$here" -mindepth 1 -maxdepth 1 ! -name '.kiwi-kept-*' ! -name lost+found -exec cp -al -t "$k" {} +
+        else
+            k="$here.kept-$now"
+            # (touched: cp -a keeps the folder's own old time, which the clean-up above goes by)
+            cp -al "$here" "$k" && touch "$k"
+        fi
+        if (( $? == 0 )); then
             echo "$here" >> "$d/state/$part.keeping"
             logger -t kiwi-standby "$part: what $here held is kept in $k"
         else
             rm -rf "$k"; bad[$part]=1
             logger -t kiwi-standby "$part: what $here holds could not be kept beside it: it is not fetched over"
+            echo "what $here holds could not be kept beside it" > "$d/state/$part.err"
             continue
         fi
     fi
     mkdir -p "$here"
-    if ! rsync -a --delete --numeric-ids --timeout=120 \
-        -e "ssh -i $d/key -o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes" \
-        "root@$from:$dir/" "$here/" 2>"$d/state/$part.err"; then
+    # a database: brought up to date while it runs first, so that the pause is short. How that went does not matter
+    if [[ $kind == frozen && -z $only ]]; then fetch "$dir/./" "$here" /dev/null; fi
+    began=$(ms)
+    if ! fetch "$dir/" "$here" "$d/state/$part.err"; then
         bad[$part]=1
         why=$(tail -1 "$d/state/$part.err")
         [[ $why == "$(cat "$d/state/$part.said" 2>/dev/null)" ]] || { logger -t kiwi-standby "$part from $from: $why"; echo "$why" > "$d/state/$part.said"; }
     fi
+    [[ $kind != frozen ]] || stood[$part]=$(( ${stood[$part]:-0} + $(ms) - began ))
 done < "$d/pull.conf"
 for part in "${!seen[@]}"; do
+    # the next one when fifty times the pause has passed, in an hour at the latest
+    if [[ -n ${stood[$part]:-} && -z $only ]]; then
+        wait=$(( ${stood[$part]} * 50 / 1000 )); (( wait < 3600 )) || wait=3600
+        echo "${stood[$part]}" > "$d/state/$part.pause"
+        if (( wait > 60 )); then echo $(( $(date +%s) + wait - 30 )) > "$d/state/$part.next"; else rm -f "$d/state/$part.next"; fi
+    fi
     [[ -n ${bad[$part]:-} ]] || { date +%s > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping"; }
 done
+[[ -n $only ]] || exit 0
+[[ -n ${seen[$only]:-} ]] || { echo "$only has no replica here" >&2; exit 1; }
+[[ -z ${bad[$only]:-} ]] || { tail -n 1 "$d/state/$only.err" 2>/dev/null | grep . >&2 || echo "not all of its data came" >&2; exit 1; }
 '''
 
 SERVICE = ("[Unit]\nDescription=kiwi-server: fetch the replicas of the apps this machine is the warm standby of\nAfter=network-online.target\n\n"
@@ -166,7 +206,7 @@ REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
 INSTALL_PULL = r'''set -eu
 ''' + NEED_RSYNC + r'''install -d -m 0700 %(dir)s %(dir)s/state
 # a mark of an older release's take by itself (lease.py): the copy is fetched again
-rm -f %(dir)s/state/*.taken
+rm -f %(dir)s/state/*.taken %(dir)s/state/*.next
 key=$(cat)
 umask 077
 printf '%%s\n' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
@@ -177,12 +217,12 @@ cat > %(dir)s/pull.conf.in <<'KIWI_EOF'
 # a named volume: made here if it is not there yet, and fetched into where this machine keeps it
 rt=$(command -v %(runtime)s >/dev/null 2>&1 && echo %(runtime)s || { command -v podman >/dev/null 2>&1 && echo podman || echo docker; })
 : > %(dir)s/pull.conf.new
-while read -r part from src here; do
+while read -r part from src here kind; do
     case "$here" in
         vol:*) "$rt" volume inspect "${here#vol:}" >/dev/null 2>&1 || "$rt" volume create "${here#vol:}" >/dev/null
                here=$("$rt" volume inspect -f '{{.Mountpoint}}' "${here#vol:}") ;;
     esac
-    echo "$part $from $src${here:+ $here}" >> %(dir)s/pull.conf.new
+    echo "$part $from $src $here $kind" >> %(dir)s/pull.conf.new
 done < %(dir)s/pull.conf.in
 mv %(dir)s/pull.conf.new %(dir)s/pull.conf; rm -f %(dir)s/pull.conf.in
 umask 022
@@ -384,8 +424,9 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
             line = "%s %s %s" % (primary.hostname, hk[0], hk[1])
             if line not in known:
                 known.append(line)
-            conf += ["%s %s %s" % (part, primary.hostname, d) for d in f["frozen"] + f["bulk"]]
-            conf += ["%s %s %s vol:%s" % (part, primary.hostname, there[v], v) for v in f["volumes"]]
+            for kind in ("frozen", "bulk"):
+                conf += ["%s %s %s %s %s" % (part, primary.hostname, d, d, kind) for d in f[kind]]
+                conf += ["%s %s %s vol:%s %s" % (part, primary.hostname, there[v], v, kind) for v in f[kind + "_volumes"]]
         if waits:
             util.warn("%s: it fetches from %s after that machine's next apply (its host key is not on record yet)"
                       % (host.name, ", ".join(sorted(set(waits)))))

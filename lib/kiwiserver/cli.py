@@ -9701,12 +9701,11 @@ def start_app(name, tgt, services):
             util.warn("%s: %s did not start again (%s)" % (name, c, str(e).splitlines()[-1][:80]))
 
 
-# The last copy of a switchover, on the warm standby. Its script ends with 0 also when a folder did not come (the minute's
-# run tells it through the part's .ok mark) and when another run holds its lock: so the mark must be newer than the stop.
-LAST_FETCH = ("t=$(date +%%s)\nflock -w 300 /run/kiwi-standby.lock true || { echo 'another copy still runs' >&2; exit 1; }\n"
-              "%(pull)s || exit 1\n"
-              "[ \"$(cat %(dir)s/state/%(part)s.ok 2>/dev/null || echo 0)\" -ge \"$t\" ] || "
-              "{ tail -n 1 %(dir)s/state/%(part)s.err 2>/dev/null | grep . >&2 || echo 'not all of its data came' >&2; exit 1; }\n")
+# The last copy of a switchover, on the warm standby: this release's own script, on its input, so that an older one that lies
+# there is not asked (it took any copy that had ended since the stop for the last one: also one that had begun before it, when
+# the last one itself then failed or never ran; a review, 20 Dec 2026)
+LAST_FETCH = ("t=$(mktemp /run/kiwi-last.XXXXXX) || exit 1\ncat > \"$t\"\nbash \"$t\" --last %(part)s </dev/null\nrc=$?\n"
+              "rm -f \"$t\"\nexit $rc\n")
 
 
 def cmd_switch(args):
@@ -9795,8 +9794,10 @@ def _switch(args, held):
         raise
     util.say("%s: %s stopped" % (src_name, part))
     try:
-        remote.run(d_tgt, LAST_FETCH % {"pull": partstandby.PULL_PATH, "dir": partstandby.DIR, "part": part} if p["carry"]
-                   else partstandby.PULL_PATH)
+        if p["carry"]:
+            remote.run(d_tgt, LAST_FETCH % {"part": shlex.quote(part)}, partstandby.PULL.encode())
+        else:
+            remote.run(d_tgt, partstandby.PULL_PATH)
         util.say("%s: fetched its data once more" % dst_name)
     except KiwiError as e:
         # without the last of its data the copy is older: the part goes on where it was
@@ -9821,28 +9822,35 @@ def _switch(args, held):
     util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
     # kept ready there (its containers made, its images there): it starts now, and the apply below
     # makes it that machine's own
+    runs = False
+
+    def point():
+        told = point_moving_name(args, p["name"]) if p["name"] else []
+        if told:
+            util.say("%s points at %s now on %s (%s after the switchover began)" % (
+                p["name"], dst_name, ", ".join(told), util.count(int(time.time() - began), "second")))
     if ready:
         try:
             names = " ".join(shlex.quote(c) for c in ready)
             # (stopped here by an earlier switchover: no person's stop, or this machine's runbook would leave it down)
             said = remote.run(d_tgt, "(cd /run/kiwi-server/stopped 2>/dev/null && rm -f -- %s); kiwi-stack ready start %s 2>&1"
                               % (names, names)).decode(errors="replace")
+            runs = True
             util.say("%s: %s runs there, %s after the switchover began (warm standby)%s"
                      % (dst_name, part, util.count(int(time.time() - began), "second"),
                         "; its name answers there" if "the proxy answers for them now" in said else ""))
         except KiwiError as e:
             util.say("%s: the warm standby of %s did not start (%s): the apply starts it"
                      % (dst_name, part, str(e).splitlines()[-1][:100]))
-    if p["name"]:
-        told = point_moving_name(args, p["name"])
-        if told:
-            util.say("%s points at %s now on %s (%s after the switchover began)" % (
-                p["name"], dst_name, ", ".join(told), util.count(int(time.time() - began), "second")))
+    if runs:                # (its name follows it once it runs there, not before: nobody is sent to a machine without it)
+        point()
     failed = again(["apply", fleet.path, dst_name])
     if failed:
         raise util.Worded("%s is on %s in the fleet file, but %s could not be applied: kiwi-server apply %s %s"
                           % (part, dst_name, dst_name, typed_path(fleet.path), dst_name),
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
+    if not runs:
+        point()
     # how long the part was away, said now: what follows only tells the other machines where it is
     util.say("%s runs on %s: it was away for %s. Now the machines the change reaches"
              % (part, dst_name, util.count(int(time.time() - began), "second")))

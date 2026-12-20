@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Warm standby, big databases:** an app stood still for as long as its whole database was read, every minute: 26 seconds of each with 1.8 GB. The database is read once while the app runs now, then again with it paused, for what changed in between. When the pause is long all the same, the next replica comes later (2 % of the time at most), and the machine's page says so.
+- **Switchover:** the last copy is one made after the app stopped. One that had begun before could pass for it when the last one failed. The app's name follows it once it runs on the other machine, not before.
+- **Warm standby on a disk of its own:** after a switchover it never got a replica again, because what the folder held could not be set aside. It is kept on that disk now, for 14 days, in `.kiwi-kept-…`.
+
 ## 2.409.0 — Planned restarts are shown as planned
 
 - **Planned restarts:** a machine that was restarted or switched off on purpose is shown as that, with who did it and when, and no longer as unreachable. The control node tells every open page and app before it restarts itself. A restart that takes longer than ten minutes is a fault, as before.

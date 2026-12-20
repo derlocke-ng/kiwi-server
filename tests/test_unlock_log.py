@@ -1,6 +1,7 @@
 """What a controller did at a boot system while the control node could not hear it (POST /api/unlock/done), and what a job
 says once its log is gone with a restart. The owner, 20 Dec 2026, after unlocking the control node from the phone: "maybe we
 get a log entry too"."""
+import json
 import os
 import sys
 import time
@@ -80,6 +81,50 @@ class TestUnlockLog(StoreBase):
         self.c._keep(other)
         self.assertRegex(self.c.log(other["id"])[0], r"Began \d\d:\d\d:\d\d, ended \d\d:\d\d:\d\d: failed\.")
         self.assertEqual(self.c.log("20261220-000000-nojob0"), ("", 0))
+
+
+    def looked(self, at, **more):
+        os.makedirs(self.c.run, exist_ok=True)
+        self.c._put(os.path.join(self.c.run, "status.json"), json.dumps({"time": at, "hosts": [
+            dict({"host": "damson", "ok": False, "locked": True, "state": "down", "problems": [{"text": "its disk is locked"}]}, **more)]}))
+
+    def test_an_unlocked_machine_waits_for_nobody_until_its_boot_system_is_seen_again(self):
+        """The owner, 20 Dec 2026, after unlocking nashi: "it's unlocked, but it still wants to get unlocked"."""
+        self.looked(self.now - 30)
+        self.c._unlocked("damson", self.now, "pixel")
+        h = self.c.status()["hosts"][0]
+        self.assertEqual((h["locked"], h["problems"]), (False, []))
+        self.assertEqual([(d["name"], d["by"]) for d in self.c.down()], [("damson", "pixel")])         # it starts, and that is said
+        self.looked(self.now + 60)                                                                     # ...and is there again: it waits
+        self.c._unlocked("damson", self.now, "pixel")
+        self.assertTrue(self.c.status()["hosts"][0]["locked"])
+
+    def test_the_restarts_job_tells_the_whole_story(self):
+        at = time.mktime((2026, 12, 20, 8, 42, 33, 0, 0, -1))
+        job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok", "started": at - 5, "ended": at, "rc": 0}
+        self.c._write(job)
+        self.c._keep(job)
+        log = os.path.join(self.c.jobs_dir, job["id"] + ".log")
+        with open(log, "w") as fh:
+            fh.write("damson restarts now\n")
+        self.c._goes_down("damson", "reboot", by="pixel", boot="one", job=job["id"])
+        self.c._unlocked("damson", at + 119, "pixel")
+        self.c._unlocked("damson", at + 125, "tablet")                                                  # (a second try says nothing new)
+        with mock.patch.object(controlmod.time, "time", lambda: at + 159):
+            self.c._came_up("damson", "two")
+        self.assertEqual(self.c.log(job["id"])[0], "damson restarts now\n08:44:32  damson: unlocked by pixel\n08:45:12  damson is back\n")
+        os.remove(log)
+        self.assertIn("damson: restarted 08:42:33, unlocked 08:44:32 by pixel, back 08:45:12.", self.c.log(job["id"])[0])
+
+    def test_the_control_nodes_own_unlock_is_told_afterwards(self):
+        job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok",
+               "started": self.now - 165, "ended": self.now - 160, "rc": 0}
+        self.c._keep(job)
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "damson"}):
+            self.c._restarted_jobs()
+            self.c.unlocks_told("pixel", [{"machine": "damson", "at": self.now - 40, "how": "opened"}])
+        self.assertEqual(self.c.job(job["id"])["unlocked"], {"at": self.now - 40, "by": "pixel"})
+        self.assertRegex(self.c.log(job["id"])[0], "restarted .*, unlocked .* by pixel, back ")
 
 
 if __name__ == "__main__":

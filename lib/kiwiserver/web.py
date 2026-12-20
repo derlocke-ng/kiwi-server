@@ -9270,7 +9270,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):

@@ -2810,6 +2810,16 @@ class Control:
                 with contextlib.suppress(OSError):
                     os.remove(util.tmp_name(path))
 
+    def _kept_restarts(self, machine, at):
+        """The newest kept job that restarted this machine before `at`, within two hours: [it] or []."""
+        d = os.path.join(self.dir, "jobs")
+        for f in sorted((x for x in (os.listdir(d) if os.path.isdir(d) else []) if x.endswith(".json")), reverse=True)[:20]:
+            with contextlib.suppress(OSError, ValueError):
+                j = json.loads(util.read_text(os.path.join(d, f)))
+                if j.get("action") in ("reboot", "firmware-now") and j.get("hosts") == [machine] and 0 <= at - float(j.get("ended") or 0) < 7200:
+                    return [j]
+        return []
+
     UNLOCKS = {"opened": "disk unlocked", "refused": "disk password refused", "other-key": "boot key differs"}
     UNLOCKS_MOST = 50
 
@@ -2837,6 +2847,11 @@ class Control:
             way = str(x.get("way") or "")
             self.audit(name, what, hosts=[machine], when=when, **({"way": way} if way == "lan" or way in machines else {}),
                        **({"result": "failed"} if what != "disk unlocked" else {}))
+            if what == "disk unlocked":
+                self._unlocked(machine, int(at), name)
+                if machine == os.environ.get("KIWI_CONTROL_HOST"):      # (this node was down itself: its restart's job is kept on disk)
+                    for j in self._kept_restarts(machine, int(at)):
+                        self._job_note(j["id"], "unlocked", {"at": int(at), "by": name}, "", at)
         return taken, ignored + max(0, len(items) - self.UNLOCKS_MOST)
 
     def _audit_days(self):
@@ -3373,6 +3388,10 @@ class Control:
                         self.save_fleet()
                 except (KiwiError, OSError) as e:
                     util.warn("control: the fleet file was not saved: %s" % e)
+                if meta["action"] == "unlock" and rc == 0:
+                    with contextlib.suppress(OSError, ValueError):
+                        for h in meta["hosts"]:
+                            self._unlocked(h, self.clock(), meta["user"])
                 if meta["action"] == "remove" and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
@@ -4981,6 +5000,23 @@ class Control:
         self.fleet_info(fresh=True)
         return keys
 
+    def _unlocked(self, name, at, by):
+        """A machine's disk was opened at its boot: it starts now, and waits for nobody. Every page went on asking for its
+        unlock until it reported or the next look (the owner, 20 Dec 2026: "it's unlocked, but it still wants to get
+        unlocked"). When the next look finds its boot system again, it waits again."""
+        with self._down_lock:
+            e = self._down.get(name)
+            job = (e or {}).get("job")
+        st = self.status() or {}
+        for h in st.get("hosts") or []:
+            if h.get("host") == name and h.get("locked") and float(st.get("time") or 0) <= at:
+                h.update(locked=False, state="down", problems=[])
+                self._put(os.path.join(self.run, "status.json"), json.dumps(st))
+                if e is None:
+                    self._goes_down(name, "reboot", by=by)      # (shown as starting until it reports)
+        if job:
+            self._job_note(job, "unlocked", {"at": at, "by": by}, "%s: unlocked by %s" % (name, by), at)
+
     def _forget_in_status(self, names):
         """A removed machine out of the last look (status.json): the pages showed it until the next
         look, and its Remove then said "no such machine" (the owner, 19 Nov: "still half there")."""
@@ -5216,7 +5252,9 @@ class Control:
             return time.strftime("%H:%M:%S", time.localtime(t))
         lines = ["The log was kept in memory only and is gone."]
         if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
-            lines.append("%s: restarted %s, back %s." % (", ".join(job.get("hosts") or []), clock(job["ended"]), clock(job["back"])))
+            by = job.get("unlocked") or {}
+            lines.append("%s: restarted %s, %sback %s." % (", ".join(job.get("hosts") or []), clock(job["ended"]),
+                                                           "unlocked %s by %s, " % (clock(by["at"]), by["by"]) if by else "", clock(job["back"])))
         else:
             lines.append("Began %s, ended %s: %s." % (clock(job.get("started") or job["ended"]), clock(job["ended"]), job.get("state") or "?"))
         return "\n".join(lines) + "\n"
@@ -6608,12 +6646,24 @@ class Control:
 
     def _job_back(self, jid, at=None):
         """The job that restarted a machine: when it reported again (`back`), in what is kept of the job."""
-        kept = os.path.join(self.dir, "jobs", jid + ".json")
-        for p in (os.path.join(self.jobs_dir, jid + ".json"), kept):
+        at = at or time.time()
+        hosts = (self.job(jid) or {}).get("hosts") or []
+        self._job_note(jid, "back", at, "%s is back" % ", ".join(hosts), at)
+
+    def _job_note(self, jid, key, value, line, at):
+        """Something that happened after a job ended and belongs to it (the machine it restarted was unlocked, was back): into
+        what is kept of the job, and as a line into its log. One story, as the owner looked for it (20 Dec 2026)."""
+        new = False
+        for p in (os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.dir, "jobs", jid + ".json")):
             with contextlib.suppress(OSError, ValueError):
                 meta = json.loads(util.read_text(p))
-                if meta.get("ended") and not meta.get("back"):
-                    util.write_text(p, json.dumps(dict(meta, back=at or time.time())), 0o600)
+                if meta.get("ended") and not meta.get(key):
+                    util.write_text(p, json.dumps(dict(meta, **{key: value})), 0o600)
+                    new = True
+        log = os.path.join(self.jobs_dir, jid + ".log")
+        if new and os.path.isfile(log):
+            with contextlib.suppress(OSError), open(log, "a") as fh:
+                fh.write("%s  %s\n" % (time.strftime("%H:%M:%S", time.localtime(at)), line))
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec

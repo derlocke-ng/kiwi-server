@@ -246,7 +246,11 @@ hosts:
 ```
 
 Every night (`offsite_time`, 05:30) rclone brings the offsite copy up to date:
-what is new goes there, what was pruned goes there too. Before anything leaves,
+what is new goes there, what was pruned goes there too and is kept there for another
+30 days, in `.gone`. When this store has less than half of the snapshots of a machine that the
+offsite copy has, nothing is deleted there and the copy counts as failed until somebody
+looked: something may have been lost here. `kiwi/backup-offsite.sh fewer lime.home` says that it
+was on purpose. Before anything leaves,
 it is encrypted once more with a key from the network's seed, names included,
 on top of each machine's own encryption: the offsite server sees files with
 names it cannot read, not which machines they are of. `offsite_bwlimit` (the
@@ -293,8 +297,19 @@ repositories, then the other machines.
   before, for a mistake found late. The time is the machine's own unless it
   says otherwise, and the list shows UTC.
 - A machine that was rebuilt never backs up its empty self over its old
-  snapshots; `sudo kiwi-stack backup --new` backs it up without restoring
+  snapshots. It waits until every app that has a backup is back, also when some
+  are restored by hand and when the backup server does not have them yet.
+  `sudo kiwi-stack backup --new` backs it up without restoring
   instead, and its snapshots start anew.
+- An app with a database and files gets both from the same run. A run that
+  stored only one of them is passed over.
+- When a restore breaks off, the app stays down: only a part of its data is there.
+  Restore it again, or start it on what is there with
+  `sudo kiwi/backup.sh start-anyway vault`.
+- A folder that is gone or empty while its last backup has something in it is
+  not stored: its disk is probably not there. The backup says so and fails for
+  that app until the folder is back. When you emptied it on purpose, run
+  `sudo kiwi/backup.sh emptied vault` once.
 - A restore puts back only the folders the snapshot holds. A folder the
   app has had only since that snapshot was made, such as a shared folder
   you added later, is left as it is. A snapshot that holds none of the

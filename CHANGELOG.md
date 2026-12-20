@@ -7,6 +7,10 @@
 - **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.
 - **Accounts, fixed:** 2.410.0 told Immich that an admin is "admin" and "user" at once. The next apply sets it right.
 - kiwi-modules 0.216.1, kiwi-stack 0.9.82.
+- **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
+- **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
+- **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `kiwi`) says what that means: its DNS server answers your devices for every name that ends in it. A partner's CA for names of the Internet is no longer offered to your devices.
+- **API:** each button of a place says what it is (`type`: page, download, copy, job, form); a job says whether it restarts the control node.
 
 ## 2.410.0 — What a security scan found
 

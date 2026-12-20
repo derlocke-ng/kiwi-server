@@ -18593,6 +18593,29 @@ class TestWeb(WebBase):
         self.assertEqual(self.c.job(where.rsplit("/", 1)[1])["hosts"], ["papaya", "sorbet"])
         self.assertEqual(self.ask("/run-many", [("csrf", csrf), ("action", "remove"), ("host", "papaya")])[:2],
                          (303, "/machines"))                                     # only check, preview, apply
+        # /run took the last of several machines and said nothing (Kiwi's session, 20 Dec 2026)
+        status, where = self.ask("/run", [("csrf", csrf), ("action", "status"), ("host", "papaya"), ("host", "sorbet")])[:2]
+        self.assertEqual(self.c.job(where.rsplit("/", 1)[1])["hosts"], ["papaya", "sorbet"])
+        status, said = self.ask("/run", [("csrf", csrf), ("action", "save"), ("host", "papaya"), ("host", "sorbet")])[:2]
+        self.assertEqual(status, 400)
+        self.assertIn("save takes one machine at a time, not 2", said)
+        # Retry: the job as it was asked, its app and its snapshot too, from the page and from a controller
+        self.c.STOP_WAIT = 0
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, list(hosts), kw["module"], kw["at"])) or "20261220-080000-new"):
+            jid = "20261220-070000-old"
+            self.c._write({"id": jid, "action": "restore", "hosts": ["papaya"], "user": "admin", "state": "failed", "started": 1, "ended": 2, "rc": 1,
+                           "ask": {"module": "vault", "at": "2026-12-19T03:15:00Z"}})
+            there = self.ask("/jobs/" + jid)[1]
+            self.assertIn('action="/jobs/%s/again"' % jid, there)
+            self.assertIn("Restore vault on papaya to 2026-12-19 03:15?", there)
+            self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf)])[:2], (303, "/jobs/20261220-080000-new"))
+            self.assertEqual(started, [("restore", ["papaya"], "vault", "2026-12-19T03:15:00Z")])
+            self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf), ("skip", "1")])[0], 400)
+            got = json.loads(self.ask("/api/jobs/" + jid)[1])
+            self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
+            self.assertNotIn("ask", got)
+            self.assertIn("restarts_control", got)
         # a machine's page in tabs, with its parts' state on top (after Foreman), and its history
         body = self.ask("/hosts/papaya")[1]
         self.assertRegex(body, r'<nav class="tabs vs"><a href="/hosts/papaya" class="on" aria-current="page"><svg[^>]*>.*?</svg><span>Overview</span></a>')
@@ -18829,11 +18852,16 @@ class TestWeb(WebBase):
             self.assertEqual({p: v for p, v in seen.items() if v[0] != 200}, {})      # every area is a place
             self.assertEqual(seen["/hosts/a"][1], "machine")
             got = call("/machines")[1]
-            self.assertEqual(got["acts"]["add:machine"], {"href": "/machines/add"})          # each button, as the page does it
+            self.assertEqual(got["acts"]["add:machine"], {"href": "/machines/add", "type": "page"})          # each button, as the page does it
             self.assertIn("update-all", got["acts"])
             # what a button does, as the page does it
-            self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}})
-            self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services"})
+            self.assertEqual(call("/api/act", {"do": "run:apply:a"})[1], {"post": "/run", "fields": {"action": "apply", "host": "a"}, "type": "job"})
+            self.assertEqual(call("/api/act", {"do": "/services"})[1], {"href": "/services", "type": "page"})
+            # each says what kind it is (Kiwi's session, 20 Dec 2026): its own tests hold these too
+            for do, kind in (("link-card", "download"), ("backup-file", "download"), ("incident-make", "download"), ("copy:abc", "copy"),
+                             ("update-all", "job"), ("lock", "form"), ("snapshots:a", "page"), ("partner-ca:plum", "download")):
+                self.assertEqual(call("/api/act", {"do": do})[1].get("type"), kind, do)
+            self.assertEqual(call("/api/act", {"do": "update-all"})[1]["confirm"], "Update every machine now?")
             self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
             # the menus as data: a new area reaches Kiwi without its release
             got = call("/api/areas")[1]
@@ -19477,6 +19505,10 @@ class TestWeb(WebBase):
                     self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": action, "hosts": [], "module": "a-own"})[0], 200)
             self.assertEqual(rings, [("ring-on", "a-own"), ("ring-off", "a-own"), ("ring-window", "a-own")])
             self.assertEqual(ask("POST", "/api/jobs", "tok", ["apply"])[0], 400)
+            many = ["m%d" % i for i in range(60)]                     # (cut to the first 50 without a word until 20 Dec 2026)
+            ask("POST", "/api/jobs", "tok", {"action": "apply", "hosts": many})
+            self.assertEqual(started.pop()[1], many)
+            self.assertEqual(ask("POST", "/api/jobs", "tok", {"action": "apply", "hosts": ["m%d" % i for i in range(1001)]})[0], 400)
             code, out = ask("GET", "/api/jobs/j1/log?offset=0", "tok")
             self.assertEqual((code, out["text"], out["state"]), (200, "applied\n", "ok"))
             self.assertEqual(ask("GET", "/api/jobs/j1/log", "nope")[0], 401)

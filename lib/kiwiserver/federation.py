@@ -33,7 +33,7 @@ import re
 
 import yaml
 
-from . import fleetstate, util
+from . import config, fleetstate, util
 from .util import KiwiError
 
 FILE = "federation.yaml"
@@ -150,6 +150,16 @@ def seen(p):
     """(mesh, domain) a partner has here: its alias where it has one, else its own."""
     s = p.get("seen_as") or {}
     return str(s.get("mesh") or p.get("mesh") or ""), str(s.get("domain") or p.get("domain") or "")
+
+
+def whole_ending(p):
+    """What to know of a partner whose domain is a whole ending of the Internet (com, kiwi), as config.domain_advice says it
+    of this network's own; "" for any other. Said when the link is made, never refused: networks are called .kiwi."""
+    domain = seen(p)[1].strip(".").lower()
+    if not domain or "." in domain or not config.public_domain(domain):
+        return ""
+    return ("Its domain .%s is an ending of the Internet: its DNS server now answers your devices for every name that ends in it."
+            % domain)
 
 
 def moved(addr, frm, to):
@@ -368,6 +378,10 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     foreign = [d for d in permitted if not under(d, theirs)]
     if foreign:
         return False, "its CA may sign names under .%s, which are not its own (.%s)" % (foreign[0], theirs or "?")
+    public = [d for d in permitted if config.public_domain(d)]
+    if public:
+        return False, ("its CA may sign names under .%s, a domain of the Internet: nobody here can tell whose it is. Its sites need "
+                       "a public certificate" % public[0])
     mine = [d for d in permitted if under(d, own) or under(own, d)]
     if mine:
         return False, "its CA may sign names under .%s, this network's own" % mine[0]

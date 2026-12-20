@@ -46,11 +46,18 @@ class WhatAStrangerMaySend(WebBase):
         self.assertIn(" 413 ", self.chunked("/login", (1 << 20) + 1, end=False, kind="application/x-www-form-urlencoded"))
 
     def test_a_declared_size_is_enough_to_say_no(self):
-        req = urllib.request.Request(self.url + "/api/report", data=b"x" * (machineagent.LIMIT + 1))
-        with self.assertRaises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(req)
-        with e.exception:
-            self.assertEqual((e.exception.code, json.loads(e.exception.read())), (413, {"error": "too big"}))
+        # (the headers alone: a client that goes on sending sometimes finds the connection closed before it reads the answer)
+        host, port = self.url[7:].split(":")
+        with socket.create_connection((host, int(port)), timeout=20) as s:
+            s.sendall(("POST /api/report HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n" % (host, machineagent.LIMIT + 1)).encode())
+            got = b""
+            while b"too big" not in got:
+                more = s.recv(4096)
+                if not more:
+                    break
+                got += more
+        self.assertIn(b" 413 ", got.split(b"\r\n")[0])
+        self.assertIn(b'{"error": "too big"}', got.replace(b'":"', b'": "'))
 
     def test_what_is_in_order_passes(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

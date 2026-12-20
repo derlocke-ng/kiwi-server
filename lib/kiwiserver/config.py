@@ -9,6 +9,7 @@ Everything a role needs beyond the base system lives under a key named after
 the role (`node-cloud:`, `master:`) and is described by that role's role.yaml —
 this module only merges those blocks; roles.py validates them.
 """
+import contextlib
 import ipaddress
 import difflib
 import json
@@ -272,9 +273,17 @@ DEFAULTS = {
 #   anything public  a lookup that escapes the mesh reaches the registry, and anyone can
 #                    register the name with a browser-trusted certificate (.kiwi, .dev, .box …)
 PRIVATE_TLDS = frozenset(("home", "corp", "mail", "internal", "arpa", "test"))
-PUBLIC_TLDS = frozenset(
-    "com net org io dev app page kiwi box cloud host site online tech xyz me one world link life zone "
-    "network blog shop store info biz pro name mobi tv cc co ai gg sh im".split())
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tlds.txt")) as _fh:
+    PUBLIC_TLDS = frozenset(x for line in _fh if not line.startswith("#") for x in line.split()) - PRIVATE_TLDS
+
+
+def public_domain(domain):
+    """Is this a name of the Internet, which belongs to whoever registered it? (None of PRIVATE_TLDS, .local, .lan, or a name
+    of one's own making.)"""
+    tld = str(domain or "").strip().strip(".").lower().rsplit(".", 1)[-1]
+    with contextlib.suppress(UnicodeError):
+        tld = tld.encode("idna").decode()
+    return tld in PUBLIC_TLDS
 
 
 def domain_advice(domain):
@@ -292,7 +301,7 @@ def domain_advice(domain):
         return ("warning", "domain %r: .lan is what OpenWrt and many routers use for their own LAN names; "
                            "such a router answers *.lan itself and never forwards the network's names to the "
                            "master unless its local domain is changed" % d)
-    if tld in PUBLIC_TLDS or len(tld) == 2:
+    if public_domain(d):
         return ("warning", "domain %r: .%s is a public top-level domain — a lookup that escapes the VPN "
                            "reaches its registry, and anyone can register %s with a browser-trusted "
                            "certificate; .home, .internal, .corp and .mail can never be delegated" % (d, tld, d))

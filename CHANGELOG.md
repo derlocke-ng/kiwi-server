@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.410.0 — What a security scan found
 
 - **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
 - **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.

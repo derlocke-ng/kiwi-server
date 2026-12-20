@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.409.0 — Planned restarts are shown as planned
 
 - **Planned restarts:** a machine that was restarted or switched off on purpose is shown as that, with who did it and when, and no longer as unreachable. The control node tells every open page and app before it restarts itself. A restart that takes longer than ten minutes is a fault, as before.
 - **backup-server 1.5.3:** the offsite copy makes its folder at a WebDAV place itself. Without the folder, every copy failed.

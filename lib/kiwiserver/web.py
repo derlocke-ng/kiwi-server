@@ -8152,6 +8152,23 @@ def make_app(control: Control):
         except (KiwiError, OSError) as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
+    @app.post("/api/unlock/done")
+    async def api_unlock_done(request: Request):
+        """{unlocks: [{machine, at, how, way}]} -> {taken, ignored}: what this controller did at boot systems while the control
+        node did not hear it, for the audit log and the machine's history. at: seconds since 1970, when it happened; how:
+        opened, refused (a password sent and not taken), other-key (the boot system's SSH key is another one, nothing sent);
+        way: lan, or the master it went through. 50 at most. The same one twice is one entry; after a 200 nothing of it need be
+        sent again (control.unlocks_told). Agreed with Kiwi's session, 20 Dec 2026."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        items = (body or {}).get("unlocks")
+        if not isinstance(items, list):
+            return JSONResponse({"error": "a JSON object: {unlocks: [{machine, at, how, way}]}"}, status_code=400)
+        taken, ignored = await run_in_threadpool(control.unlocks_told, who, items)
+        return {"taken": taken, "ignored": ignored}
+
     @app.get("/api/unlock/kit")
     def api_unlock_kit(request: Request):
         """The unlock kit for the controller that asks: {kit: an age file for its key, base64; sum}. Inside, as JSON:
@@ -9256,7 +9273,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):

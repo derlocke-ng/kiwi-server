@@ -1869,13 +1869,42 @@ ks_stack_prune() {
     return 0
 }
 
+ks_same_repo() { # IMAGE IMAGE   — the same software, another tag or digest of it (nginx:1 and nginx:1-alpine)
+    local a=${1%%@*} b=${2%%@*}
+    [[ ${a##*/} != *:* ]] || a=${a%:*}
+    [[ ${b##*/} != *:* ]] || b=${b%:*}
+    [[ -n $a && $a == "$b" ]]
+}
+
+ks_earlier_image() { # IMAGE   — it cannot be pulled, and no copy is here: what needs it goes on with the image it has
+    # The quadlet names the new image already, so its next start would fail and leave the app down, on a machine that
+    # has the one it ran on until now. Only another tag of the same software; the weekly update brings the real one.
+    local img=$1 name id ref have='' who=() refs=()
+    [[ $KS_STACK_RUNTIME == podman ]] || return 1
+    while read -r name id ref; do
+        [[ -n $id && " ${KS_STACK_SERVICES[*]} " == *" $name "* ]] || continue
+        [[ $(sed -n 's/^Image=//p' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$name.container" 2>/dev/null | head -n 1) == "$img" ]] || continue
+        ks_same_repo "$ref" "$img" || continue
+        # two that ran different versions (redis 7 and 8, both to go to 8.2): one name cannot be both, and the older one
+        # may not read the newer one's data (a review, 20 Dec 2026)
+        [[ -z $have || $have == "$id" ]] || return 1
+        have=$id; who+=("$name"); refs+=("$ref")
+    done < <(podman ps -a --format '{{.Names}} {{.ImageID}} {{.Image}}' 2>/dev/null)
+    [[ -n $have ]] && podman tag "$have" "$img" >/dev/null 2>&1 || return 1
+    for name in "${!who[@]}"; do ks_warn "cannot pull $img: ${who[$name]} goes on with the image it has (${refs[$name]})"; done
+    return 0
+}
+
 ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images this machine lacks
     # A changed image (nginx:1 to nginx:1-alpine) is pulled while the container still holds the
     # old one: on a master in RAM (crumble, 19 Nov 2026: 55 MB free) the pull fails. A container
     # whose image the stack no longer names is stopped and goes, with its image, before the pull;
     # the units bring it back on the new one a moment later.
+    # Only where both do not fit, and only when the registry has the new one now: it took the running
+    # image of a machine whose registry was away, and the app, or the network, was gone (a review, 20 Dec
+    # 2026). Should the pull fail all the same, the old image is pulled again and it runs on that.
     [[ $KS_STACK_RUNTIME == podman && $# -gt 0 ]] || return 0
-    local root use names keep id name img gone=0
+    local root use names keep id name img want free size old
     root=$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null) || return 0
     use=$(df --output=pcent "$root" 2>/dev/null | tail -1 | tr -dc 0-9)
     (( ${use:-0} >= ${KS_ROOM_AT:-85} )) || return 0
@@ -1891,11 +1920,37 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         id=${id#sha256:}
         id=${id:0:12}
         [[ -n $name && -n $id && $names == *" $name "* && $keep != *" $id "* ]] || continue
+        want=$(sed -n 's/^Image=//p' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$name.container" 2>/dev/null | head -n 1)
+        [[ -n $want ]] || continue
+        if podman image exists "$want" 2>/dev/null; then continue; fi       # (pulled for another container a moment ago)
+        # the new one is about as big as the old one: half as much again and 200 MB free is room for both
+        free=$(df --output=avail -B1 "$root" 2>/dev/null | tail -1 | tr -dc 0-9 || true)
+        size=$(podman image inspect --format '{{.Size}}' "$id" 2>/dev/null | tr -dc 0-9 || true)
+        if [[ -n $size ]] && (( ${free:-0} > size * 3 / 2 + 200000000 )); then continue; fi
+        if ! podman manifest inspect "$want" >/dev/null 2>&1 </dev/null; then
+            ks_warn "the disk is ${use}% full, and the registry does not answer for $want: $name keeps the image it has"
+            continue
+        fi
+        old=$(podman image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$id" 2>/dev/null || true)
+        if [[ -z $old ]]; then      # (an image made here: no registry could give it back)
+            ks_warn "the disk is ${use}% full, and $name runs on an image no registry has: it keeps it, and $want has no room"
+            continue
+        fi
         ks_say "the disk is ${use}% full: $name stops for a moment, its old image makes room for the new one"
         # its unit first, so that systemd does not bring it back on the old image meanwhile
         systemctl stop "$name.service" >/dev/null 2>&1 || podman stop -t 20 "$name" >/dev/null 2>&1 || true
         podman rm -f "$name" >/dev/null 2>&1 || true
-        podman rmi "$id" >/dev/null 2>&1 && gone=$((gone + 1))
+        podman rmi "$id" >/dev/null 2>&1 || true
+        podman pull -q "$want" >/dev/null 2>&1 </dev/null && continue
+        # back to the one it had: still here where another container uses it, else from the registry
+        if podman tag "$id" "$want" >/dev/null 2>&1; then
+            ks_warn "cannot pull $want: $name runs on its earlier image again"
+            continue
+        fi
+        podman image prune -f >/dev/null 2>&1 </dev/null || true        # (what a broken pull left)
+        if podman pull -q "$old" >/dev/null 2>&1 </dev/null && podman tag "$old" "$want" >/dev/null 2>&1; then
+            ks_warn "cannot pull $want: $name runs on its earlier image again"
+        fi
     done < <(podman ps -a --format '{{.Names}} {{.ImageID}}' 2>/dev/null)
     return 0
 }
@@ -1905,6 +1960,7 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
 # with auto_update off, or when the machine lacks the image (an update with it on never leaves it so). The notes:
 # "NAME REF NEW OLD WHEN KIND WHY" (kiwi-stack's went-back part); a container kept on its new image (KIND kept) stays
 KS_WENT_BACK=${KS_WENT_BACK:-$KS_STATE_DIR/update-went-back}
+KS_APPLIED=${KS_APPLIED:-/run/kiwi-stack/applied}       # its time: when an apply last went through the stack here
 ks_went_back_stays() { # IMAGE   — just pulled
     local name ref bad old kind now
     [[ -s $KS_WENT_BACK ]] || return 0
@@ -2010,6 +2066,7 @@ ks_stack_pull() {
                 ks_warn "cannot pull $img: going on with the copy this machine has"
                 continue
             fi
+            if ks_earlier_image "$img"; then continue; fi
             # one image that cannot be pulled does not stop the rest (a RAM master has no copy of anything at
             # every boot: the research of 13 Dec 2026, C1). What needs it waits; the apply still fails at its end
             ks_warn "cannot pull $img, and this machine has no copy: what needs it waits, the rest starts"
@@ -2457,6 +2514,8 @@ ks_stack_apply() {
     # what was just written, forced to the disk: after a power cut in the next minute the
     # stack's files would otherwise come back empty, and nothing would start
     sync -f "$KS_STACK_DIR" 2>/dev/null || sync
+    # (for an update that made its backup while this ran: kiwi-stack update)
+    mkdir -p "${KS_APPLIED%/*}" && touch "$KS_APPLIED"
     if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then
         ks_not_up "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?"
     fi

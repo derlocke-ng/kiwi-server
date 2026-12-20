@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A machine nobody opens is not restarted:** the control node sends LUKS passwords on its own LAN only. A machine behind another router counted as one it opens, so its maintenance window and *Update network* could restart it, and it waited for a person. It is asked now whether the control node can reach it at boot.
+- **Times in a job's log** are the network's, not UTC.
 - **NBDE, who unlocks:** one group for all that unlocks machines by itself, each with one switch for all of them: the control node, which sends waiting machines of its LAN their LUKS password, and the Tang servers. The page called machines that the control node unlocks "Manual". Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now; off, it stays off over a restart of its machine, and the control node does not step in for it.
 - **Use this network** (Devices): a QR code for people who only use its services. Kiwi scans it and then trusts this network's CA and no other; without a camera, both show the same fingerprint to compare.
 - **Notifications for a closed Kiwi:** an emergency nobody has taken, and what should not have happened: a new controller, a changed page password, five wrong passwords in a row, a refused unlock, another boot key, a restart nobody asked for (a power cut is one entry). Nothing that happens as planned, and not what you did yourself.

@@ -2,6 +2,7 @@
 import subprocess
 import types
 import unittest
+from unittest import mock
 
 from kiwiserver import rings, ui, unlock
 
@@ -91,6 +92,25 @@ class TestTheControlNode(unittest.TestCase):
         row = place["parts"][1]["rows"][0]
         self.assertEqual((row["sub"], row["switch"]["do"]), ("Off: kumquat and nashi wait for a person", "control-unlock:on"))
         self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Manual: Unlock disk or LUKS password")
+
+    def test_only_where_it_can_reach_the_machine_at_boot(self):
+        """nashi, behind another router, was counted on: the page said "Unlocked by damson", its maintenance window would have
+        restarted it, and nobody would have opened it (tried on kiwi2, 20 Dec 2026)."""
+        def at(name, addresses, net=None, vpn=None):
+            h = host(name)
+            h.hostname, h.cfg["network"], h.vpn_ip, h.known = name + ".internal", net or {"dhcp": True}, vpn, addresses
+            return h
+        damson = at("damson", [], {"dhcp": False, "address": "192.168.2.71/24"})
+        ways = lambda h, tunnels=True, **kw: [(a, 2222, None) for a in h.known]     # noqa: E731
+        with mock.patch.object(unlock, "ways_in", ways):
+            for known, vpn, there in ((["192.168.2.70"], None, True), (["x.internal", "10.10.0.8"], "10.10.0.8", False),
+                                      (["x.internal", "10.79.0.30"], None, False), (["x.internal", "1.2.3.4"], None, True),
+                                      (["server.example.org"], None, True), ([], None, False)):
+                self.assertEqual(unlock.reached_at_boot(at("x", known, vpn=vpn), damson), there, known)
+            # the control node's own LAN is not known (DHCP): counted on as before, but for the VPN, which no boot system has
+            free = at("damson", [])
+            self.assertTrue(unlock.reached_at_boot(at("x", ["192.168.2.70"]), free))
+            self.assertFalse(unlock.reached_at_boot(at("x", ["10.10.0.8"], vpn="10.10.0.8"), free))
 
     def test_a_tang_server_turned_off_holds_for_it_too(self):
         from kiwiserver import watchdog

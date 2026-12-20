@@ -5250,10 +5250,20 @@ class Control:
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
 
-    @staticmethod
-    def _log_gone(job):
-        def clock(t):
-            return time.strftime("%H:%M:%S", time.localtime(t))
+    def _clock(self, t):
+        """HH:MM:SS as the clocks on the network's machines say it (defaults.timezone): the control node's container runs in UTC,
+        and a restart of 09:32 stood at 08:32 in its own job (20 Dec 2026)."""
+        import datetime
+        import zoneinfo
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+            zone = zoneinfo.ZoneInfo(str((data.get("defaults") or {}).get("timezone") or ""))
+        except (OSError, ValueError, AttributeError, yaml.YAMLError, zoneinfo.ZoneInfoNotFoundError):
+            zone = None
+        return datetime.datetime.fromtimestamp(t, zone).strftime("%H:%M:%S")
+
+    def _log_gone(self, job):
+        clock = self._clock
         lines = ["The log was kept in memory only and is gone."]
         if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
             by = job.get("unlocked") or {}
@@ -6674,7 +6684,7 @@ class Control:
         log = os.path.join(self.jobs_dir, jid + ".log")
         if new and os.path.isfile(log):
             with contextlib.suppress(OSError), open(log, "a") as fh:
-                fh.write("%s  %s\n" % (time.strftime("%H:%M:%S", time.localtime(at)), line))
+                fh.write("%s  %s\n" % (self._clock(at), line))
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec

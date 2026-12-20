@@ -55,7 +55,7 @@ class TestUnlockLog(StoreBase):
         self.assertNotIn("way", self.lines()[0])                                                 # (no place this network knows)
 
     def test_a_restart_says_when_the_machine_was_back(self):
-        at = time.mktime((2026, 12, 20, 8, 42, 33, 0, 0, -1))
+        at = 1797752553.0                                           # 20 Dec 2026, 08:42:33 in Berlin, the zone of this fleet
         job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok", "started": at - 5, "ended": at, "rc": 0}
         self.c._write(job)
         self.c._keep(job)
@@ -100,7 +100,7 @@ class TestUnlockLog(StoreBase):
         self.assertTrue(self.c.status()["hosts"][0]["locked"])
 
     def test_the_restarts_job_tells_the_whole_story(self):
-        at = time.mktime((2026, 12, 20, 8, 42, 33, 0, 0, -1))
+        at = 1797752553.0                                           # 20 Dec 2026, 08:42:33 in Berlin, the zone of this fleet
         job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok", "started": at - 5, "ended": at, "rc": 0}
         self.c._write(job)
         self.c._keep(job)
@@ -115,6 +115,13 @@ class TestUnlockLog(StoreBase):
         self.assertEqual(self.c.log(job["id"])[0], "damson restarts now\n08:44:32  damson: unlocked by pixel\n08:45:12  damson is back\n")
         os.remove(log)
         self.assertIn("damson: restarted 08:42:33, unlocked 08:44:32 by pixel, back 08:45:12.", self.c.log(job["id"])[0])
+
+    def test_the_times_are_the_networks_not_the_containers(self):
+        at = 1797755569                                             # 20 Dec 2026, 08:32:49 UTC
+        with mock.patch.object(controlmod.util, "read_text", lambda p: "defaults: {timezone: Europe/Berlin}\n"):
+            self.assertEqual(self.c._clock(at), "09:32:49")
+        with mock.patch.object(controlmod.util, "read_text", lambda p: "defaults: {timezone: Nowhere/None}\n"):
+            self.assertRegex(self.c._clock(at), r"^\d\d:32:49$")
 
     def test_the_control_nodes_own_unlock_is_told_afterwards(self):
         job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok",

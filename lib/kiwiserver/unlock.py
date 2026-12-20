@@ -1434,6 +1434,27 @@ def forwarded(host):
     return len(cfg["rings"]) - len(_forwarded_rings(host)) < int(cfg["threshold"])
 
 
+def reached_at_boot(host, control):
+    """Can the control node reach this machine's boot system by itself? Its automatic unlock takes no tunnel (ways_in), and at
+    boot a machine has neither its name (that leads to its VPN address) nor the VPN: an address of its own has to be known,
+    a public one or one in the control node's LAN. nashi, behind another router, waited for a person while everything here
+    counted on the control node, its maintenance window too (tried on kiwi2, 20 Dec 2026)."""
+    lan = _lan(control)
+    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None)] if a}
+    for a, _port, _via in ways_in(host, tunnels=False):
+        try:
+            ip = ipaddress.ip_address(str(a))
+        except ValueError:
+            if a != host.hostname:
+                return True                 # (a name of its own in the settings, a rented server's)
+            continue
+        if str(ip) in vpn:
+            continue
+        if not ip.is_private or lan is None or ip in lan.network:      # (the control node's own LAN not known: as before)
+            return True
+    return False
+
+
 def opened_unasked(host):
     """Does someone open this disk at boot without being asked: bring the Tang server that is forwarded to it, or send its
     LUKS password to its boot system? The network's control node does (watchdog.step), unless the network or this machine
@@ -1442,7 +1463,8 @@ def opened_unasked(host):
     from . import machineagent, watchdog
     fleet = getattr(host, "fleet", None)
     return (fleet is not None and machineagent.control_host(fleet) not in (None, host)
-            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host))
+            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host)
+            and (not ssh_only(host) or reached_at_boot(host, machineagent.control_host(fleet))))
 
 
 def locked_advice(host, fleet_path, app=None):
@@ -1941,9 +1963,11 @@ def picture(fleet, roles, ms):
             after = "waits" if h.name in stuck else "opens"
         # the control node sends its LUKS password to a machine of its LAN that waits, unless the network says that a person
         # does (recovery.unlock). The page called these "Manual", and the owner was told that nothing opens them (20 Dec 2026)
+        # It does so on its own LAN only, never through a tunnel, so a machine it cannot reach there still waits (tried 20 Dec
+        # 2026: nashi, behind another router, waited while damson said it could not)
         by_control = control is not None and ssh_only(h) and h is not control and opened_unasked(h)
         if by_control:
-            after = "opens"
+            after = "waits" if h.name in stuck else "opens"
         rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
@@ -1965,19 +1989,16 @@ def picture(fleet, roles, ms):
                                                              "rented": bool(server.provider())})
     if control is not None and control.name in byname:
         me, on = byname[control.name], (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False
-        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname]
+        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname
+                and reached_at_boot(h, control)]
         if mine:
             me["sends"] = {"on": on, "unlocks": mine}
-        if me["power_cut"] in ("you", "waits"):          # a person opens the control node, and those follow it
-            for n in mine:
-                if byname[n]["by_control"]:
-                    byname[n].update(power_cut="waits", first=[control.name])
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
     for r in rows:
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
         r["line"] = line(r)
-        if r["name"] in stuck and not r.get("first"):
+        if r["name"] in stuck:
             r["first"] = first          # a person unlocks those after a power cut, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
     return rows
@@ -2037,8 +2058,9 @@ def summary(rows):
     empty = [r for r in rows if r.get("power_cut") == "empty"]
     said = []
     if first:
-        said.append("%s wait%s for %s%s" % (names(first) + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            ("; then %s auto-unlock%s" % names(follow) if len(follow) < 4 else "; then the %d others auto-unlock" % len(follow))
+        said.append("%s wait%s for %s%s" % ((names(first) if len(first) < 4 else ("%d machines" % len(first), ""))
+                                              + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
+            ("; then %s auto-unlock%s" % names(follow) if len(follow) < 4 else "; then %d others auto-unlock" % len(follow))
             if follow else "")))
     if stuck:
         said.append("%s wait%s: no unlocking machine up" % names(stuck))

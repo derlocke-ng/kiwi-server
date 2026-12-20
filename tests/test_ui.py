@@ -627,7 +627,9 @@ class PlacesTest(unittest.TestCase):
 
     def test_nbde_as_kiwi_server(self):
         place = ui.nbde(*made_up_nbde())
-        top, each = [p for p in place["parts"] if p["kind"] == "group"]
+        top, who, each = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual([r["title"] for r in who["rows"]], ["lychee", "lime"])      # the Tang servers, each with its switch
+        self.assertEqual([r["switch"]["on"] for r in who["rows"]], [True, False])
         self.assertEqual(top["rows"][0]["title"], "After a restart")
         self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a restart
         rows = {r["title"]: r for r in each["rows"]}
@@ -642,10 +644,10 @@ class PlacesTest(unittest.TestCase):
         # automated unlocking off and no Tang server of its own: its unlock window (unlock --window), as a button
         rows, said = made_up_nbde()
         rows = [dict(r, can_window=True, switch=None, window=7) if r["name"] == "papaya" else r for r in rows]
-        r = {x["title"]: x for x in [p for p in ui.nbde(rows, said)["parts"] if p["kind"] == "group"][1]["rows"]}["papaya"]
+        r = {x["title"]: x for x in [p for p in ui.nbde(rows, said)["parts"] if p["kind"] == "group"][2]["rows"]}["papaya"]
         self.assertEqual([(b["label"], b["do"]) for b in r["buttons"]], [("Unlock window: 7 min", "run:window:papaya")])
         rows, said = made_up_nbde()             # (a machine that waits now: Unlock disk beside it, as on its page)
-        waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][1]["rows"][0]
+        waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][2]["rows"][0]
         self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:%s" % rows[0]["name"]])
 
     def test_devices_as_tables(self):

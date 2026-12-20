@@ -1690,8 +1690,7 @@ def tang_rows(machines):
             names = _either(s["unlocks"], "and")
             r = row(m["name"], ("Unlocks %s" if s["on"] else "Off: %s wait for a person" if len(s["unlocks"]) > 1 else "Off: %s waits for a person") % names,
                     lines=0, tag="control node", mark=("tang", "control"),
-                    info="The control node sends a machine that waits at boot its LUKS password, on the same LAN only, and while it "
-                         "runs itself. A machine started elsewhere is not unlocked.",
+                    info="Sends a waiting machine its LUKS password, on the same LAN only. A machine started elsewhere is not unlocked.",
                     switch={"on": bool(s["on"]), "do": "control-unlock:%s" % ("off" if s["on"] else "on"),
                             "tip": "Automated unlocking by the control node"})
             if s["on"]:
@@ -1718,8 +1717,8 @@ def tang_rows(machines):
                                           capital(_either(alone, "and")), "wait" if len(alone) > 1 else "waits") if alone
                                       else "No machine waits for it.", "Turn off"]
             if s.get("rented"):
-                r["info"] = ("%s is a rented server. Whoever has one of these disks and reaches this Tang server, its provider too, "
-                             "unlocks it without the password. After a theft: turn it off, then rotate the Tang keys." % m["name"])
+                r["info"] = ("Rented server: with one of these disks, its provider too needs no password. After a theft: turn it "
+                             "off, then rotate the Tang keys.")
             rows.append(r)
     return rows
 
@@ -1755,9 +1754,8 @@ def nbde(machines, said, error="", waiting=()):
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
     tangs = tang_rows(machines)
     if tangs:
-        parts.append(group("Automated unlocking", tangs, info="Who unlocks machines when they start: the control node, which sends "
-                           "their LUKS password, and Tang servers, for the machines bound to them. Off: all of them wait for a "
-                           "person, from their next restart on. At once, and the same way back.",
+        parts.append(group("Automated unlocking", tangs, info="The control node sends LUKS passwords, Tang servers unlock what is bound "
+                           "to them. Off: a person unlocks, from the next restart on.",
                            link="docs/design/unlock.md"))
     rows = []
     for m in machines:
@@ -1766,7 +1764,7 @@ def nbde(machines, said, error="", waiting=()):
             alone = r["ring"] == m.get("switch")            # (the only one, and its alone: it is the switch)
             on = m.get("switch_on") if alone else r.get("on", True)
             inside.append(row("Tang server %s on %s" % (r["ring"], r["server"] or "nobody"),
-                              r["path"] + (", running" if on else ", off") if alone or not on else r["path"]))
+                              r["path"] + (", running" if on else ", stopped") if alone or not on else r["path"]))
         if m.get("switch") in [r["ring"] for r in m.get("rings") or []]:
             pass
         elif m.get("switch"):

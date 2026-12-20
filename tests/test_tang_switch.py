@@ -54,7 +54,7 @@ class TestOneSwitch(unittest.TestCase):
         self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat", True, "ring:off:away"))
         self.assertEqual(row["switch"]["ask"][:2], ["Turn off the Tang server on crumble?",
                                                     "Damson and kumquat then wait for a person after a restart. The machines go on running."])
-        self.assertIn("its provider too", row["info"])
+        self.assertIn("its provider too needs no password", row["info"])
         self.assertTrue(all(r["switch"]["do"].startswith("run:nbde-off:") for r in place["parts"][2]["rows"] if r["title"] != "crumble"))
 
     def test_off_it_says_who_waits_and_why(self):

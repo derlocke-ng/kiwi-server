@@ -9178,7 +9178,8 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down}: the machines that wait for
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since}], down, emergencies: [{key, text,
+        since}], odd: [{key, text, at}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
@@ -9191,7 +9192,12 @@ def make_app(control: Control):
             waiting = await run_in_threadpool(waiting_now)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
-        out = {"waiting": waiting, "down": control.down()}
+        # what a closed Kiwi says something for: an emergency nobody has taken yet, and what is odd (control.odd). Read on a
+        # lock screen: no address in it
+        bare = lambda t: re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}\b", "…", str(t))[:200]     # noqa: E731
+        out = {"waiting": waiting, "down": control.down(),
+               "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
+               "odd": await run_in_threadpool(control.odd, who)}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)

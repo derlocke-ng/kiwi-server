@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Backups, one point in time:** all parts of an app come from the same run. A folder that is suddenly empty, such as a disk that did not come up, is not backed up over what is there: the backup says so and fails for that app.
+- **Restores:** one that breaks off leaves the app stopped until it is whole, and no backup is made of what is half there. Its machine's page says so.
+- **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.
+- **Accounts, fixed:** 2.410.0 told Immich that an admin is "admin" and "user" at once. The next apply sets it right.
+- kiwi-modules 0.216.1, kiwi-stack 0.9.82.
+
 ## 2.410.0 — What a security scan found
 
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.

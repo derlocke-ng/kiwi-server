@@ -10341,21 +10341,18 @@ def unlock_automated(fleet, h, state, servers):
 
 
 def cmd_ring(args):
-    """A switched ring (docs/design/unlock.md): off, on, or on for a while. The machines whose own
-    ring it is (unlock.switch) wait at boot while it is off."""
+    """A Tang server (docs/design/unlock.md): off, on, or on for a while. The machines it unlocks wait at boot while it is
+    off, all of them: one switch for the whole network (the owner, 20 Dec 2026), acting at once and without an apply."""
     from . import rings as ringsmod
     fleet, roles, ms = load(args)
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     if args.ring not in servers or isinstance(servers[args.ring][0], unlock.OperatorRing):
         raise KiwiError("no machine of this network serves the Tang server %s (the `tang` app's Tang servers)" % args.ring)
     server = servers[args.ring][0]
-    who = ringsmod.users(fleet, args.ring)
-    if not who:
-        raise KiwiError("the Tang server %s unlocks more than one machine: stopping it would stop the others' automated unlocking "
-                        "too. A machine that is switched alone has a Tang server of its own (unlock.switch)" % args.ring)
+    who = ringsmod.bound(fleet, args.ring) or ["no machine"]
     tgt = remote.reach(server, getattr(args, "ssh", None))
     if args.state == "window":
-        minutes = args.minutes or max(int((fleet.hosts[n].cfg.get("unlock") or {}).get("window") or 5) for n in who)
+        minutes = args.minutes or max(int((fleet.hosts[n].cfg.get("unlock") or {}).get("window") or 5) if n in fleet.hosts else 5 for n in who)
         if args.ring not in ringsmod.stopped(server):
             util.say("the Tang server %s runs already: %s unlock%s automatically" % (args.ring, ", ".join(who), "s" if len(who) == 1 else ""))
             return

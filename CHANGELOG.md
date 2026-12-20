@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **NBDE, Tang servers:** they have a group of their own, with the machines each one unlocks and one switch for all of them. Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now. On a master in memory it stays off over a restart from the first second.
 - **Backups, one point in time:** all parts of an app come from the same run. A folder that is suddenly empty, such as a disk that did not come up, is not backed up over what is there: the backup says so and fails for that app.
 - **Restores:** one that breaks off leaves the app stopped until it is whole, and no backup is made of what is half there. Its machine's page says so.
 - **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.

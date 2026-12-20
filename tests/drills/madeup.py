@@ -199,8 +199,17 @@ def nbde():
              needs=[], power_cut="opens"),
         dict(name="quince", way="by itself", rings=[tang("lychee-tang", "lychee", "the VPN")], threshold=1, needs=["lychee"],
              power_cut="waits", switch="quince-own", switch_on=False, switch_server="lime", window=10),
-        dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut=""),
+        dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut="",
+             serves=[dict(ring="quince-own", on=False, unlocks=["quince"], alone=["quince"], rented=False)]),
     ]
+    rows[2]["serves"] = [dict(ring="lychee-tang", on=True, unlocks=["papaya", "quince"], alone=["quince"], rented=False)]
+    if os.environ.get("KIWI_PREVIEW_TANG"):     # one Tang server for every machine, on a rented master (=off: turned off)
+        on, all_ = os.environ["KIWI_PREVIEW_TANG"] != "off", ["lychee", "medlar", "papaya", "quince"]
+        rows = [dict(name=n, way="by itself", rings=[dict(tang("away", "sorbet", "the master's Tang port forward"), on=on)], threshold=1,
+                     needs=["sorbet"], power_cut="opens" if on else "you", auto=on, over_ssh=True) for n in all_]
+        rows += [dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty",
+                      serves=[dict(ring="away", on=on, unlocks=all_, alone=all_, rented=True)])]
+        rows.sort(key=lambda r: r["name"])
     for r in rows:
         r.setdefault("auto", True)
         r["line"] = unlock.line(r)

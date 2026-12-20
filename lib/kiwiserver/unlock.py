@@ -1923,7 +1923,9 @@ def picture(fleet, roles, ms):
         if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
             sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
         sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
-        way, auto = _way(h), wanted(h) and (not sw or sw_on)
+        for x in rings:
+            x["on"] = not ringsmod.is_stopped(servers, x["ring"])
+        way, auto = _way(h), wanted(h) and (not sw or sw_on) and not ringsmod.switched_off(fleet, h, servers)
         # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
         # machine that could unlock it and is not up; `you`: a person unlocks it by its settings (no Tang server,
         # automated unlocking off, or only this controller's); `empty`: in memory, it starts empty; "": nothing to unlock.
@@ -1944,6 +1946,18 @@ def picture(fleet, roles, ms):
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
+    # the Tang servers themselves, on the machine that runs them: NBDE lists and switches them (the owner, 20 Dec 2026: "if
+    # there was another Tang server, where was it? I don't see it")
+    byname = {r["name"]: r for r in rows}
+    for ring, (server, _port) in servers.items():
+        if isinstance(server, OperatorRing) or server.name not in byname:
+            continue
+        on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
+        # those that wait for a person without it: too few of their other Tang servers run
+        alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
+                 < max(1, byname[n]["threshold"]) or byname.get(n, {}).get("switch") == ring]
+        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+                                                             "rented": bool(server.provider())})
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
     for r in rows:
         if could.get(r["name"]):
@@ -1971,8 +1985,10 @@ def line(r):
     if not r["rings"]:
         return "Manual: Unlock disk or LUKS password"
     if not r.get("auto", True):
-        return "Manual: " + (
-            "Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
+        off = [x["server"] for x in r["rings"] if x.get("on") is False and x["server"]]
+        if off:
+            return "Manual: the Tang server on %s is off" % _either(off, "and")
+        return "Manual: " + ("Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
     if r.get("switch") and not r.get("switch_on", True):
         return "Manual: Unlock disk or LUKS password"
     who = []
@@ -2010,7 +2026,8 @@ def summary(rows):
     if stuck:
         said.append("%s wait%s: no unlocking machine up" % names(stuck))
     if you:
-        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you))
+        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you) if len(you) < 4
+                    else "%d machines wait for a manual unlock" % len(you))      # (which ones: each row says it)
     if empty:
         who = sorted({r.get("refill") or "" for r in empty})
         said.append("%s run%s in memory and start%s empty: %s" % (

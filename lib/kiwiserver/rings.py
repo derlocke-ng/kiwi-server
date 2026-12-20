@@ -248,11 +248,48 @@ def users(fleet, ring):
     return sorted(h.name for h in fleet.hosts.values() if own(fleet, h) == ring)
 
 
-def switched_off(fleet, host, servers):
-    """Is its automated unlocking off right now, by its stopped Tang server? `servers`: unlock.ring_servers()."""
-    ring = own(fleet, host)
-    server = servers.get(ring, (None, 0))[0] if ring else None
+def bound(fleet, ring):
+    """The machines whose disks this Tang server unlocks, alone or with others: bound to it, and their automated unlocking
+    is on. One Tang server for every machine and one switch for all of them is the simple way (the owner, 20 Dec 2026)."""
+    out = []
+    for h in fleet.hosts.values():
+        u = h.cfg.get("unlock") or {}
+        if u.get("opens") != "by-a-person" and ring in [str(r) for r in u.get("rings") or []] + [str(u.get("switch") or "")]:
+            out.append(h.name)
+    return sorted(out)
+
+
+def is_stopped(servers, ring):
+    server = servers.get(ring, (None, 0))[0]
     return server is not None and hasattr(server, "module_settings") and ring in stopped(server)
+
+
+def switched_off(fleet, host, servers):
+    """Is its automated unlocking off right now, by stopped Tang servers: its own one, or so many of those it shares with
+    other machines that the rest cannot unlock it? `servers`: unlock.ring_servers()."""
+    ring = own(fleet, host)
+    if ring and is_stopped(servers, ring):
+        return True
+    u = host.cfg.get("unlock") or {}
+    rings = [str(r) for r in u.get("rings") or []]
+    off = [r for r in rings if is_stopped(servers, r)]
+    return bool(off) and len(rings) - len(off) < int(u.get("threshold") or 1)
+
+
+def role_lines(host):
+    """The role script's part for stopped Tang servers: their mark and their unit's condition stand before the stack starts. A
+    machine in memory forgets both at a restart, and its Tang server answered until the end of the apply that stops it
+    (after_apply). Nothing is stopped: no lines. Not in the data print: the switch acts by itself, no apply waits for it."""
+    if "tang" not in (host.modules or []) or not stopped(host):
+        return []
+    out = ["# ---- stopped Tang servers (tang.stopped) ---------------------------------",
+           "ks_tang_stopped() {", "    install -d -m 0755 %s" % MARKS]
+    for ring in stopped(host):
+        unit = "/etc/systemd/system/%s.service.d" % container(host, ring)
+        out += ["    touch %s" % shlex.quote("%s/%s" % (MARKS, ring)), "    install -d -m 0755 %s" % shlex.quote(unit),
+                "    printf '[Unit]\\nConditionPathExists=!%%s\\n' %s > %s" % (shlex.quote("%s/%s" % (MARKS, ring)),
+                                                                           shlex.quote(unit + "/kiwi-switch.conf"))]
+    return out + ["}", ""]
 
 
 def write_stopped(fleet_path, server, now_stopped):

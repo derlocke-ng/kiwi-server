@@ -8265,6 +8265,14 @@ def make_app(control: Control):
             net["admins"] = control.admins()
         return net, ms, st, info
 
+    def tang_off_ask(ring):
+        """What turning a Tang server off does, with the machines' names; "" when they cannot be read now."""
+        try:
+            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r["tag"] == ring), None)
+        except (KiwiError, OSError, TypeError, KeyError):
+            return "Turn off this Tang server? The machines it unlocks then wait for a person after a restart."
+        return " ".join(asked[:2]) if asked else ""
+
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
 
@@ -8429,7 +8437,9 @@ def make_app(control: Control):
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
-                "ring": {"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
+                "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
+                             # (asked by the act too: Kiwi's switch knows no question of its own)
+                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),
                 "ticked": {"post": "/run-many", "fields": {"action": rest}},
                 "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host},
                 # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)

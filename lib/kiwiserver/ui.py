@@ -562,9 +562,9 @@ def summary(net, n):
         text, level = "%d %s unreachable" % (len(silent), "service is" if len(silent) == 1 else "services are"), "bad"
     elif warn:
         text, level = "Everything runs; %d with %s" % (warn, "a warning" if warn == 1 else "warnings"), "warn"
-    elif by.get("ok", 0) == total:
-        text, level = "All %d machines are OK" % total, "ok"
-    else:                           # (nothing wrong, and some not answering for a reason: suspended, not installed …)
+    elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("off"):
+        text, level = "All %d machines are OK" % total if total != 1 else "The machine is OK", "ok"
+    else:                           # (nothing wrong, and some not answering for a reason: restarting, suspended, not installed …)
         text, level = "Nothing is wrong. %s." % ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"]).capitalize(), "ok"
     icon = {"ok": "emblem-ok-symbolic", "bad": "dialog-warning-symbolic", "warn": "dialog-warning-symbolic"}.get(level, "view-refresh-symbolic")
     return group("", [row(text, icon=[icon, level, ""], lines=0, mark=("summary", level))])

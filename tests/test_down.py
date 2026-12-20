@@ -98,12 +98,29 @@ class DownTest(WebBase):
             self.assertIn("critical or unreachable", self.ask("/")[1])
             self.c._goes_down(n, "reboot", by="pixel-10a", boot="boot1")
             self.assertNotIn("critical or unreachable", self.ask("/")[1])
+            self.assertNotIn("machines are OK", self.ask("/")[1])          # (it said "All 5", and "All 0" of a network of one)
+            self.assertIn("Nothing is wrong. 1 restarting", self.ask("/")[1])
             page = self.ask("/hosts/" + n)[1]
             self.assertIn("Restarting", page)
             self.assertIn("Planned, by pixel-10a, ", page)
             said = json.loads(self.ask("/api/status")[1])
             self.assertEqual([x["name"] for x in said["down"]], [n])
             self.assertEqual(next(h for h in said["hosts"] if h["host"] == n)["state"], "down")     # what the look saw stays
+
+    def test_the_first_line_of_home_says_who_is_away(self):
+        from kiwiserver import ui
+
+        def line(**by):
+            words = {"ok": "OK", "restarting": "restarting", "off": "switched off"}
+            c = {"by": by, "total": by.get("ok", 0), "list": [{"key": k, "words": words[k], "n": n, "level": ""} for k, n in by.items()]}
+            net = {"machines": [{"name": "m%d" % i, "standby_of": "", "phase": "applied"} for i in range(sum(by.values()))],
+                   "checked": 1, "silent": []}
+            with mock.patch.object(ui, "counts", lambda net: c):
+                return json.dumps(ui.summary(net, None))
+        self.assertIn("All 3 machines are OK", line(ok=3))
+        self.assertIn("The machine is OK", line(ok=1))
+        self.assertIn("Nothing is wrong. 1 restarting.", line(restarting=1))
+        self.assertIn("Nothing is wrong. 1 ok, 1 switched off.", line(ok=1, off=1))
 
 
 if __name__ == "__main__":

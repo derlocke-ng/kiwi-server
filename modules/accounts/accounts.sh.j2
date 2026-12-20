@@ -51,16 +51,25 @@ admins_claims() {
 KANIDM_PASSWORD=$pw; export KANIDM_PASSWORD
 k login >/dev/null 2>&1 || { echo "accounts: the admin could not log in to Kanidm" >&2; exit 1; }
 unset KANIDM_PASSWORD
+in_group() {        # GROUP: its members' names, one a line. Fails when Kanidm did not answer or has no such group: that is not an
+    # empty one. (`group list-members` says nothing and ends well for a group that is not there, and puts its names in quotes)
+    k group get "$1" > "$work/group" 2>/dev/null && grep -qx "name: $1" "$work/group" || return 1
+    sed -n 's/^member: *\([^@ ]*\)@.*/\1/p' "$work/group" | sort
+}
 not_admins() {      # kiwi_not_admin: every person who is not in admins
     k group get kiwi_not_admin 2>&1 | grep -q "name: kiwi_not_admin" || k group create kiwi_not_admin >/dev/null 2>&1
-    k group list-members admins 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/\1/p' | sort > "$work/admins"
-    others=$(k person list -o json 2>/dev/null | grep -o '"name": *\["[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort | comm -23 - "$work/admins")
+    # (no answer: as it is. Taken for "nobody is an admin" it would make every admin a user at the next sign-in)
+    in_group admins > "$work/admins" || return 0
+    k person list -o json 2>/dev/null | grep -o '"name": *\["[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort > "$work/people"
+    [ -s "$work/people" ] || return 0
+    others=$(comm -23 "$work/people" "$work/admins")
     # shellcheck disable=SC2086 # names, one word each
-    [ -z "$others" ] || k group set-members kiwi_not_admin $others >/dev/null 2>&1 || true
+    if [ -n "$others" ]; then k group set-members kiwi_not_admin $others >/dev/null 2>&1 || true
+    else k group purge-members kiwi_not_admin >/dev/null 2>&1 || true; fi      # (everyone is one: a network of one person)
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins2 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -152,8 +161,7 @@ case "${1:-}" in
         printf '{"name": "%s", "group": "%s", "member": "%s"}\n' "$3" "$2" "$on" ;;
     members)
         name_ok "$2"
-        printf '{"group": "%s", "members": [%s]}\n' "$2" "$(k group list-members "$2" 2>/dev/null |
-            sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/"\1"/p' | paste -sd, -)" ;;
+        printf '{"group": "%s", "members": [%s]}\n' "$2" "$(in_group "$2" | sed 's/.*/"&"/' | paste -sd, -)" ;;
     update)     # NAME DISPLAY [MAIL]: "" leaves one as it is (SCIM's PATCH and PUT)
         name_ok "$2"
         is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
@@ -200,8 +208,7 @@ case "${1:-}" in
                     k group remove-members "$g" "$@" >/dev/null 2>&1
                 fi
                 [ "$g" != admins ] || not_admins
-                printf '{"group": "%s", "members": [%s]}\n' "$g" "$(k group list-members "$g" 2>/dev/null |
-                    sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/"\1"/p' | paste -sd, -)" ;;
+                printf '{"group": "%s", "members": [%s]}\n' "$g" "$(in_group "$g" | sed 's/.*/"&"/' | paste -sd, -)" ;;
             *)  echo "accounts: group GROUP make|delete|add|remove [NAME…]" >&2; exit 2 ;;
         esac ;;
     oauth)

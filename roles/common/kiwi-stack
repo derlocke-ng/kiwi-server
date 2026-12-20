@@ -125,6 +125,16 @@ case "${1:-}" in
         exec "$STACK_DIR/kiwi/backup.sh" "$@" ;;
 esac
 compose() { docker compose --file "$STACK_DIR/docker-compose.yml" "$@"; }
+# An app whose restore broke off has half of its data and stays down until it came back whole or a person starts it (kiwi-modules'
+# backup.sh, keep_down): its services, by the files it leaves. podman: their units are masked; docker: a compose up leaves
+# them out (--scale NAME=0).
+up_all() { # docker: every service of the stack, but those
+    local s kept=()
+    for s in $STACK_SERVICES; do        # (only what is in the stack now: compose refuses a name it does not know, and starts nothing)
+        ! grep -qxF -- "$s" "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null || kept+=("--scale=$s=0")
+    done
+    compose up --detach --remove-orphans "${kept[@]}"
+}
 units() { local s; for s in $STACK_SERVICES; do printf '%s.service\n' "$s"; done; }
 # The proxy as it is once the parts kept ready run here (kiwi-modules writes it as nginx-ready.conf):
 # put in place and reloaded, so their names answer here at once. The apply that follows writes the
@@ -682,7 +692,7 @@ check_updated() {   # NAME...: the containers an update moved to a new image are
         if [[ -z ${sick[$name]:-} && $(note_of "$name" | awk '{print $6}') == kept ]]; then went_back_drop "$name"; fi
     done
     (( ${#back[@]} )) || return 0
-    if [[ $STACK_RUNTIME == docker ]]; then compose up --detach --remove-orphans </dev/null || UPDATE_RC=1; fi
+    if [[ $STACK_RUNTIME == docker ]]; then up_all </dev/null || UPDATE_RC=1; fi
     mapfile -t lines < <(wait_well verify "${back[@]}")
     for line in "${lines[@]}"; do
         read -r name why _ <<<"$line" || continue
@@ -727,7 +737,7 @@ go_back_by_hand() {   # NAME (kiwi-stack update --go-back): to the image the not
     remember_images
     WAS_REF[$1]=$r WAS_GOOD[$1]=$old
     go_back "$1" "${why:-not well}" || return 1
-    if [[ $STACK_RUNTIME == docker ]]; then compose up --detach --remove-orphans </dev/null || return 1; fi
+    if [[ $STACK_RUNTIME == docker ]]; then up_all </dev/null || return 1; fi
     mapfile -t lines < <(wait_well verify "$1")
     for line in "${lines[@]}"; do
         read -r n why _ <<<"$line" || continue
@@ -779,7 +789,7 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # Asked again for a minute: a restarted container's network is followed by the
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
-    local s down=() was=() asleep=() up=() off=() state tries=${KS_VERIFY_TRIES:-13}
+    local s name down=() was=() asleep=() up=() off=() state tries=${KS_VERIFY_TRIES:-13}
     # (status too looked for a minute when a service was stopped: kiwi-server gave up on the machine's answer before its end,
     # and its page said that no role had been applied there, 19 Dec 2026)
     if [[ ${1:-} == now ]]; then tries=1; fi
@@ -806,6 +816,11 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
         (( ${#down[@]} && --tries > 0 )) || break
         sleep 5
     done
+    # (kept down after a restore that broke off: said, so that nobody starts it by hand on half of its data)
+    for state in "${STACK_DIR:-}"/kiwi/backup/not-back/*; do
+        name=''; [[ ! -s $state ]] || read -r name < "$state"
+        [[ " $STACK_SERVICES " != *" ${name:-/} "* ]] || echo "kept down: $(tr '\n' ' ' < "$state" | sed 's/ $//; s/ /, /g'): the restore of ${state##*/} broke off (kiwi-stack restore ${state##*/})" >&2
+    done
     # one that was between two of its restarts, or failed, when the apply began: named, and the apply goes on
     if (( ${#was[@]} )); then printf 'not running, from before this apply: %s\n' "${was[@]}" >&2; fi
     if (( ${#down[@]} )); then
@@ -816,7 +831,7 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # may take (KS_HEALTH_WAIT at most, 300 s); "unhealthy" fails, with the last thing its check said
     # An apply asks with the stack as it was at its start (from_before): one it did not touch, or one not well already
     # then (a part in a loop of restarts), is named and that apply goes on; one it made, started or restarted fails it
-    local line name why id detail said before sick=0 lines=()
+    local line why id detail said before sick=0 lines=()
     if (( ${#up[@]} )); then mapfile -t lines < <(wait_well "${1:-verify}" "${up[@]}"); fi
     for line in "${lines[@]}"; do
         read -r name why id detail <<<"$line" || continue
@@ -1094,7 +1109,7 @@ update_docker() {
     else
         rm -f "$POSTPONED" "$NOT_UPDATED"
     fi
-    compose up --detach --remove-orphans </dev/null || { echo "update: not every container started: each is checked" >&2; UPDATE_RC=1; }
+    up_all </dev/null || { echo "update: not every container started: each is checked" >&2; UPDATE_RC=1; }
     mapfile -t m < <(moved)
     check_updated "${m[@]}"
 }
@@ -1148,8 +1163,8 @@ if [[ $STACK_RUNTIME == podman ]]; then
     esac
 else
     case "${1:-}" in
-        start)   vpn_endpoint || true; compose up --detach --remove-orphans; mesh_route; own_dns on; host_units restart --no-block ;;
-        up)      vpn_endpoint || true; compose up --detach --remove-orphans; mesh_route; own_dns on ;;
+        start)   vpn_endpoint || true; up_all; mesh_route; own_dns on; host_units restart --no-block ;;
+        up)      vpn_endpoint || true; up_all; mesh_route; own_dns on ;;
         stop)    own_dns off; host_units stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; mesh_route; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;

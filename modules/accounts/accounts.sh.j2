@@ -37,20 +37,30 @@ k() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM
           -e KANIDM_NAME=idm_admin -e RUST_LOG=error ${KANIDM_PASSWORD:+-e KANIDM_PASSWORD} -v "$work:/root:z" "$tools" kanidm "$@" </dev/null; }
 # the network's admins (the group `admins`) are told to each service in its own words: kiwi_roles
 # [admin] (Forgejo's admin group, Nextcloud's group admin), immich_role admin (Immich's role). Only
-# the group's members get the claims; everyone else gets none of them
+# the group's members get the claims; everyone else gets none of them, but for Immich: it changes a role only when it is
+# told one, so who is taken out of admins stayed an admin there. They are in kiwi_not_admin, whose word is "user"
+# (not one word for everybody: Kanidm joins the words of all of a person's groups)
 admins_claims() {
-    k group get admins 2>&1 | grep -q "name: admins" || k group create admins >/dev/null 2>&1
+    for g in admins kiwi_not_admin; do k group get $g 2>&1 | grep -q "name: $g" || k group create $g >/dev/null 2>&1; done
     k system oauth2 update-claim-map "$1" kiwi_roles admins admin >/dev/null 2>&1 || true
     k system oauth2 update-claim-map-join "$1" kiwi_roles array >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" immich_role admins admin >/dev/null 2>&1 || true
+    k system oauth2 update-claim-map "$1" immich_role kiwi_not_admin user >/dev/null 2>&1 || true
     k system oauth2 update-claim-map-join "$1" immich_role ssv >/dev/null 2>&1 || true
 }
 KANIDM_PASSWORD=$pw; export KANIDM_PASSWORD
 k login >/dev/null 2>&1 || { echo "accounts: the admin could not log in to Kanidm" >&2; exit 1; }
 unset KANIDM_PASSWORD
+not_admins() {      # kiwi_not_admin: every person who is not in admins
+    k group get kiwi_not_admin 2>&1 | grep -q "name: kiwi_not_admin" || k group create kiwi_not_admin >/dev/null 2>&1
+    k group list-members admins 2>/dev/null | sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/\1/p' | sort > "$work/admins"
+    others=$(k person list -o json 2>/dev/null | grep -o '"name": *\["[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | sort | comm -23 - "$work/admins")
+    # shellcheck disable=SC2086 # names, one word each
+    [ -z "$others" ] || k group set-members kiwi_not_admin $others >/dev/null 2>&1 || true
+}
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins1 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins2 computers1 tech1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -74,6 +84,7 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy allow-primary-cred-fallback computers true >/dev/null 2>&1 || true
     # the clients made before the network had admins: their claims too
     for c in $(k system oauth2 list 2>/dev/null | sed -n 's/^name: *//p'); do admins_claims "$c"; done
+    not_admins
     # Kanidm's own pages look like the network's: its name, and the kiwi as their logo. The domain
     # is Kanidm's `admin`'s to change, not idm_admin's: taken over the same way, for these two only
     apw=$($rt exec {{ container_prefix }}-accounts kanidmd recover-account admin -c /config/server.toml 2>&1 |
@@ -136,6 +147,7 @@ case "${1:-}" in
             # an admin, a tech, or someone of the computers: on a managed computer that is a Unix account
             case $2 in admins|computers|tech) k person posix set "$3" >/dev/null 2>&1 ;; esac
         else k group remove-members "$2" "$3" >/dev/null 2>&1; fi
+        [ "$2" != admins ] || not_admins
         k group get "$2" 2>/dev/null | grep -q "member: $3@" && on=on || on=off
         printf '{"name": "%s", "group": "%s", "member": "%s"}\n' "$3" "$2" "$on" ;;
     members)
@@ -187,6 +199,7 @@ case "${1:-}" in
                 else
                     k group remove-members "$g" "$@" >/dev/null 2>&1
                 fi
+                [ "$g" != admins ] || not_admins
                 printf '{"group": "%s", "members": [%s]}\n' "$g" "$(k group list-members "$g" 2>/dev/null |
                     sed -n 's/^\([a-z][a-z0-9_-]*\)@.*/"\1"/p' | paste -sd, -)" ;;
             *)  echo "accounts: group GROUP make|delete|add|remove [NAME…]" >&2; exit 2 ;;

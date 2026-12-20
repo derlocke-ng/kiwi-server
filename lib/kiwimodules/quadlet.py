@@ -12,6 +12,7 @@ error at render time rather than a surprise on the host.
 """
 import json
 import re
+import urllib.parse
 
 from .util import LEASED, READY, KiwiError
 
@@ -62,12 +63,29 @@ def _unit_name(service):
     return service + ".service"
 
 
+def _spellings(secret):
+    """How a secret can stand in a setting built around it: as it is, inside JSON (Python's, and the one jinja's `tojson`
+    writes, with <, >, & and ' as \\u003c …), or in an address."""
+    plain = json.dumps(secret)[1:-1]
+    html = plain
+    for c in "<>&'":
+        html = html.replace(c, "\\u%04x" % ord(c))
+    return {secret, plain, html, json.dumps(secret, ensure_ascii=False)[1:-1], urllib.parse.quote(secret, safe=""),
+            urllib.parse.quote(secret), urllib.parse.quote_plus(secret)}
+
+
 def _is_secret(value, secrets):
-    """The value is a secret, or embeds one (a database URL): a short secret
-    only counts when it is the whole value, or every value with that letter
-    in it would move."""
+    """The value is a secret, or embeds one (a database URL, a service's login as JSON). A short secret counts where it
+    is the whole value, a JSON string of its own or an address's password: anywhere, and every value with that letter in it
+    would move."""
     v = str(value)
-    return bool(v) and any(sec and (sec == v or (len(sec) >= 8 and sec in v)) for sec in secrets)
+    for sec in secrets if v else ():
+        if not sec:
+            continue
+        for x in _spellings(sec):
+            if x == v or (len(sec) >= 8 and x in v) or '"%s"' % x in v or ":%s@" % x in v:
+                return True
+    return False
 
 
 def container_unit(service, body, networks, services, secrets=(), env_file=None, auto_update=True, mesh_via=""):

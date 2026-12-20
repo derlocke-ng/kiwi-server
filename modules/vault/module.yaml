@@ -4,7 +4,7 @@ module:
   name: vault
   title: Passwords (Vaultwarden)
   summary: "Passwords on all your devices"
-  version: 1.2.2
+  version: 1.2.3
   description: "Vaultwarden — the Bitwarden-compatible password manager, behind the reverse proxy"
   category: security
   node_types: [node]
@@ -67,6 +67,7 @@ nginx:
   # its name on the VPN stays, and sends the browser on to the name it was given
   alias: "{{ 'vault.' ~ hostname if vault_domain else '' }}"
   proxy_pass: "http://vaultwarden"
+  client_max_body_size: "525m"      # attachments, as Vaultwarden's own guide has it
   websocket: true
   extra_locations:
     # Vaultwarden's admin page (with admin_token): from the VPN only, for the groups with the admin pages

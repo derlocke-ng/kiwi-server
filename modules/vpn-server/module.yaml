@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (wg-easy)
   summary: "The VPN your devices connect to"
-  version: 1.7.0
+  version: 1.7.2
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. wg-easy, or plain WireGuard whose peers come from the network's data (wg_easy off)"
   category: core
   node_types: [master]
@@ -26,6 +26,7 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start_script: start.sh.j2
+  fed_key: wg-fed.key.j2
   groups_rules: groups.rules.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
@@ -41,6 +42,8 @@ derived:
 
 outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
+  # the link to partner networks: its private key, for nobody but root (start.sh, which every user here may read, held it)
+  fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755, when: plain }
@@ -68,6 +71,7 @@ logins:
 nginx:
   servers:
     - server_name: "{{ wg_hostname or 'wg.' ~ hostname }}"
+      client_max_body_size: "10m"
       admin: true
       proxy_pass: "http://{{ '127.0.0.1' if module_config.get('reverse-proxy', {}).get('network_mode') == 'vpn-server' else container_prefix ~ '-vpn-server' }}:51821"
       websocket: true

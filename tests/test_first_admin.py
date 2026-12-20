@@ -58,6 +58,7 @@ class FirstAdminTest(unittest.TestCase):
         c.fleet_info = lambda: {"hosts": [{"name": "quince", "modules": ["accounts"], "phase": "applied"}]}
         c.admin_client = lambda: None
         c.audit_lines, c.ran = [], []
+        c._ended = {}
         c.audit = lambda user, what, **kw: c.audit_lines.append((user, what, kw))
         def accounts(*argv, user="admin"):
             c.ran.append(argv)

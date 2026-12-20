@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.4.2
+  version: 1.4.3
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -116,6 +116,7 @@ logins:
 nginx:
   servers:
     - server_name: "{{ pihole_hostname or 'pihole.' ~ hostname }}"
+      client_max_body_size: "64m"      # Pi-hole's own backup, taken in again
       admin: true
       # inside the WireGuard server's namespace Pi-hole has no name of its own: nginx
       # in the same namespace reaches it at localhost, from outside through the server

@@ -4,7 +4,7 @@ module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
   summary: "Torrents and downloads, through the VPN only"
-  version: 1.3.1
+  version: 1.3.2
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]
@@ -68,10 +68,12 @@ logins:
 nginx:
   servers:
     - server_name: "{{ transmission_hostname or 'dl.' ~ hostname }}"
+      client_max_body_size: "64m"      # torrent files
       site: dl
       proxy_pass: "http://{{ container_prefix }}-vpn-client:9091"
       comment: Transmission (reached through the VPN client's namespace)
     - server_name: "{{ jd_hostname or 'jd.' ~ hostname }}"
+      client_max_body_size: "0"
       site: jd
       proxy_pass: "https://{{ container_prefix }}-vpn-client:5800"
       websocket: true

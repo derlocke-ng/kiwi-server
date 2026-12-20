@@ -146,6 +146,51 @@ class WhatAStrangerMaySend(WebBase):
             while not noted.called and time.time() < end:
                 time.sleep(0.05)
             self.assertEqual(noted.call_args.kwargs, {"fetched": True})
+            # one that hangs up after the first bytes has no copy
+            noted.reset_mock()
+            host, port = self.url[7:].split(":")
+            with mock.patch.object(self.c, "network_copy", lambda u: ("x.tar", b"x" * (40 << 20))):
+                with socket.create_connection((host, int(port)), timeout=20) as s:
+                    s.sendall(("GET /backups/network.tar HTTP/1.1\r\nHost: %s\r\nCookie: %s\r\n\r\n" % (host, self.cookie)).encode())
+                    self.assertIn(b"200 OK", s.recv(400))
+                time.sleep(1.5)
+            self.assertFalse(noted.called)
+
+    def test_a_stream_ends_with_the_login(self):
+        """It asked whether the login still holds only after 20 quiet seconds: with something changing all the time, never."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        n, live = [0], [True]
+
+        def changes():
+            n[0] += 1
+            return str(n[0])
+        real = self.c.session
+        with mock.patch.object(self.c, "changes", changes), mock.patch.object(self.c, "session", lambda t: real(t) if live[0] else None):
+            req = urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                got = r.readline() + r.readline()
+                self.assertIn(b"event: ", got)
+                live[0] = False
+                end = time.time() + 10
+                while b"event: gone" not in got and time.time() < end:
+                    got += r.readline()
+            self.assertIn(b"event: gone", got)
+
+    def test_a_busy_control_node_still_knows_its_controllers(self):
+        """The command line took any refusal of its hello for "unknown controller", and the app then offered to push over it."""
+        from kiwiserver import controlsync, util
+        answers = [(429, {}), (429, {}), (404, {"error": "unknown"})]
+        api = controlsync.Api.__new__(controlsync.Api)
+        api.u, api.call, api.token = mock.Mock(netloc="control.x"), lambda *a, **k: answers.pop(0), None
+        with mock.patch.object(controlsync.time, "sleep"):
+            with self.assertRaises(util.NamedError) as e:
+                api.login("lime", "key", self.tmp)
+            self.assertTrue(util.named(e.exception, "unknown-controller", "does not know"))
+            self.assertEqual(answers, [])
+            answers += [(429, {})] * 4
+            with self.assertRaises(util.NamedError) as e:
+                api.login("lime", "key", self.tmp)
+            self.assertFalse(util.named(e.exception, "unknown-controller", "does not know"))
 
 
 @unittest.skipUnless(AGE, "age not installed")
@@ -192,6 +237,27 @@ class HowLongALoginCounts(StoreBase):
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")):
             self.c.admins_tick()
         self.assertIsNone(self.c.session(mira))
+
+    def test_an_account_disabled_at_the_accounts_is_logged_out_too(self):
+        """It stays in its groups, only its date says that it may not log in."""
+        mira, ben = self.c.login_person("mira"), self.c.login_person("ben")
+        self.c.session(mira), self.c.session(ben)
+        people = self.people("mira", "ben")
+        people[0]["account_expire"] = ["1970-01-01T00:00:00Z"]
+        people[1]["account_expire"] = ["2099-01-01T00:00:00Z"]
+        with mock.patch.object(self.c, "accounts_read", lambda *a: people):
+            self.c.admins_tick()
+        self.assertEqual((self.c.session(mira), self.c.session(ben)), (None, "account:ben"))
+
+    def test_an_invite_ends_with_who_made_it(self):
+        self.c.ca_pem = lambda: "pem"
+        self.c.login_person("mira")
+        with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira")):
+            self.c.new_invite("https://x", "account:mira")
+        self.c.new_invite("https://x", "admin")
+        self.assertEqual(sorted(j["by"] for j in self.c.invites_out()), ["account:mira", "admin"])
+        self.c.accounts("member", "admins", "mira", "off")
+        self.assertEqual([j["by"] for j in self.c.invites_out()], ["admin"])
 
     def test_a_controller_invite_is_for_who_is_an_admin_now(self):
         self.c.ca_pem = lambda: "pem"

@@ -23,8 +23,7 @@ import jinja2
 import markupsafe
 from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
-from starlette.background import BackgroundTask
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from . import addflow, addone
@@ -5019,7 +5018,6 @@ def make_app(control: Control):
                         break
                     left -= len(data)
                     yield data
-        from fastapi.responses import StreamingResponse
         return (StreamingResponse(chunks(), status_code=200 if (start, end) == (0, size) else 206, media_type=kind, headers=headers),
                 said[:60] if said and (start, end) != (0, size) else "")
 
@@ -7477,11 +7475,13 @@ def make_app(control: Control):
             return shared_backups(request, error="No network backup was made: %s" % e) if not classic(request) else page("backups.html", request, "/backups", machines=ms, error="No network backup was made: %s" % e)
         name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
 
-        async def sent():           # a download counts for Recovery once it has gone out, not when it was made
-            if not await request.is_disconnected():
-                await run_in_threadpool(control.network_copy_sent)
-        return Response(data, media_type="application/x-tar", background=BackgroundTask(sent), headers={
-            "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
+        async def pieces():         # a download counts for Recovery once all of it went out: one that breaks off ends here
+            for i in range(0, len(data), 65536):
+                yield data[i:i + 65536]
+            await run_in_threadpool(control.network_copy_sent)
+        return StreamingResponse(pieces(), media_type="application/x-tar", headers={
+            "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store",
+            "Content-Length": str(len(data)), "X-Accel-Buffering": "no"})       # (nginx would take it all at once)
 
     @app.get("/backups")
     def backups(request: Request):
@@ -9299,7 +9299,6 @@ def make_app(control: Control):
         and whenever that list changed, an empty one too. Does not keep a login alive."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        from fastapi.responses import StreamingResponse
 
         async def stream():
             last, quiet, waited, told = None, 0, [], []
@@ -9312,10 +9311,13 @@ def make_app(control: Control):
                     quiet = 0
                 # the machines that go down on purpose, before they do: this node itself waits a few seconds for it
                 going = await run_in_threadpool(control.down)
+                mark = await run_in_threadpool(control.changes)
+                if (going != told or mark != last) and not (user(request) or bearer(request)):
+                    yield "event: gone\ndata: {}\n\n"        # (asked before anything is said, not only when it is quiet)
+                    return
                 if going != told:
                     yield "event: down\ndata: %s\n\n" % json.dumps({"down": going})
                     told, quiet = going, 0
-                mark = await run_in_threadpool(control.changes)
                 if mark != last:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})
                     last, quiet = mark, 0

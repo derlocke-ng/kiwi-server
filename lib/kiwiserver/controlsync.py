@@ -371,7 +371,13 @@ class Api:
 
     def login(self, name, key, scratch_dir):
         """Open the node's challenge with this controller's key; the token in it is the pass."""
-        code, out = self.call("POST", "/api/controller/hello", {"name": name})
+        for wait in (1, 2, 4, 0):
+            code, out = self.call("POST", "/api/controller/hello", {"name": name})
+            if code != 429 or not wait:
+                break
+            time.sleep(wait)                # too many ask at this moment: it knows us all the same
+        if code == 429:
+            raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
         if code != 200 or "challenge" not in out:
             raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
                                   "or removed)" % name)

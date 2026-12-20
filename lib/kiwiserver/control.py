@@ -1085,7 +1085,7 @@ class Control:
         return name, data
 
     def network_copy_sent(self):
-        """The one just made went out to the browser (web.network_copy): Recovery counts it from now."""
+        """The one just made went out to the browser to its end (web.network_copy): Recovery counts it from now."""
         from . import config, recovery
         recovery.record_copy(config.Fleet.load(self.fleet_path), fetched=True)
 
@@ -2376,6 +2376,8 @@ class Control:
         SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
         who = "account:" + name
         self._ended[who] = int(self.clock())
+        for j in [j for j in self._joins.values() if j.get("by") == who]:       # nor may an invite it made let anyone in
+            self.withdraw_invite(j["id"], "control")
         if self._live.pop(who, None) is not None:
             self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
 
@@ -2387,12 +2389,17 @@ class Control:
         if self.locked() or not live or (not now and self._admins_looked > self.clock() - 600):
             return
         self._admins_looked = self.clock()
+        from . import scim
         group = str((self.admin_client() or {}).get("group") or "admins")
+        if now:
+            self._accounts_kept.pop(("list",), None)
         people = self.accounts_read("list") or []
-        may = {(p.get("name") or [""])[0] for p in people if any(str(g).split("@")[0] == group for g in p.get("memberof") or [])}
+        # (a disabled account stays in its groups: its dates say that it may not log in)
+        may = {(p.get("name") or [""])[0] for p in people if scim.active(p, self.clock())
+               and any(str(g).split("@")[0] == group for g in p.get("memberof") or [])}
         for who in live:
             if people and who[8:] not in may:
-                self.sessions_end(who[8:], "no longer in %s" % group)
+                self.sessions_end(who[8:], "no longer in %s, or disabled" % group)
 
     def csrf(self, token):
         """What a form of this session carries, so that only a page of ours can post for it: of the

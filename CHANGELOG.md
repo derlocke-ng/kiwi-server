@@ -3,12 +3,12 @@
 ## Unreleased
 
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.
-- **Security, admins:** who is taken out of `admins`, disabled or deleted is logged out of the control page at once. Their login was good for up to 12 hours, long enough to add themselves as a controller. Changes made at the accounts directly are found within ten minutes.
+- **Security, admins:** who is taken out of `admins`, disabled or deleted is logged out of the control page at once. Controller invites they made are void, too. Their login was good for up to 12 hours, long enough to add themselves as a controller. Changes made at the accounts directly are found within ten minutes.
 - **Security, small ones:** the recovery key cannot be removed through the form's address any more. A change over `/api` with the page's login has to come from the page, not from another app under the same name. A controller's login test (`/api/controller/hello`) keeps nothing in memory and runs a few at a time. Without a login folder of its own (`XDG_RUNTIME_DIR`), the app runs its commands directly instead of through a socket in `/tmp`.
 - **Security, linked networks:** the link's private key was in a script that every user of the master can read. It is in a file for root only now. If others can log in to your master, change the key afterwards: the VPN server's settings, Generated, Link secret; then send your partners the new card. The VPN server restarts once where a network is linked.
 - **Security, access rules:** a VPN group that may not reach an app could still open the app's addresses with rules of their own (Vaultwarden's `/admin`, the hub's calendar).
 - **Security, apps:** every app says how much may be sent to it. The paste app's limit counts by the visitor's real address. A flood of questions for a partner's names no longer takes a thread each on the master. Paperless' login for the accounts could end up in a unit file every user can read.
-- **Fixed:** taking several machines off the waiting list took only the first. A job waiting for a machine was dropped once 500 newer ones existed. A network backup counted as downloaded before it had been sent.
+- **Fixed:** taking several machines off the waiting list took only the first. A job waiting for a machine was dropped once 500 newer ones existed. A network backup counted as downloaded although the download broke off. The command line took a busy control node for one that does not know it.
 
 ## 2.409.0 — Planned restarts are shown as planned
 

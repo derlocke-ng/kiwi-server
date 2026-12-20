@@ -48,13 +48,18 @@ known=$dir/offsite-known_hosts
         echo "RCLONE_CONFIG_KIWI_REMOTE=dav:$folder"
         ;;
     *)          # a WebDAV folder; a Nextcloud's own kind when the address is one
+        # rclone takes the address it is given for a folder that exists: a new one (1&1's https://sd2dav.1und1.de/kiwi) was never
+        # made and every copy failed (19 Dec 2026). So the last part is named apart, as the folder to make in the one above.
+        # Not a user's own top folder at a Nextcloud, nor a name written with %20 and the like: those stay as they are
+        url=${OFFSITE_URL%/}; folder=${url##*/}; up=${url%/*}
+        if [[ $up == *://*[^/]* && $folder =~ ^[A-Za-z0-9._-]+$ && ! $up =~ /remote\.php(/dav(/files)?)?$ ]]; then url=$up; else folder=''; url=$OFFSITE_URL; fi
         echo "RCLONE_CONFIG_DAV_TYPE=webdav"
-        echo "RCLONE_CONFIG_DAV_URL=$OFFSITE_URL"
+        echo "RCLONE_CONFIG_DAV_URL=$url"
         case $OFFSITE_URL in
             */remote.php/dav/*|*/remote.php/webdav*) echo "RCLONE_CONFIG_DAV_VENDOR=nextcloud" ;;
             *) echo "RCLONE_CONFIG_DAV_VENDOR=other" ;;
         esac
-        echo "RCLONE_CONFIG_KIWI_REMOTE=dav:"
+        echo "RCLONE_CONFIG_KIWI_REMOTE=dav:$folder"
         ;;
     esac
     echo "RCLONE_CONFIG_DAV_USER=$OFFSITE_USER"

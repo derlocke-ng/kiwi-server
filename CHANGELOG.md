@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
+- **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
+- **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `dev`) is refused: its DNS server would have answered for every name under it. A partner's CA for names of the Internet is no longer offered to your devices.
+- **API:** each button of a place says what it is (`type`: page, download, copy, job, form); a job says whether it restarts the control node.
+
 - **Security, control page:** what a request may send is counted while it arrives, in front of every route. Until now a stranger who reached the page could fill the control node's memory through the report, setup and join addresses.
 - **Security, admins:** who is taken out of `admins`, disabled or deleted is logged out of the control page at once. Controller invites they made are void, too. Their login was good for up to 12 hours, long enough to add themselves as a controller. Changes made at the accounts directly are found within ten minutes.
 - **Security, small ones:** the recovery key cannot be removed through the form's address any more. A change over `/api` with the page's login has to come from the page, not from another app under the same name. A controller's login test (`/api/controller/hello`) keeps nothing in memory and runs a few at a time. Without a login folder of its own (`XDG_RUNTIME_DIR`), the app runs its commands directly instead of through a socket in `/tmp`.

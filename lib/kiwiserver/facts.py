@@ -187,6 +187,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         for p in $(awk '{print $1}' /etc/kiwi-server/standby/pull.conf | sort -u); do
             ok=$(cat "/etc/kiwi-server/standby/state/$p.ok" 2>/dev/null); age=-1
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
+            kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0)"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
     fi
@@ -493,7 +494,7 @@ def ai_of(models, said, now=0):
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
-    kept, acted, restarts, out_extra, tests, firmware_found = [], [], {}, {}, [], []
+    kept, stood, acted, restarts, out_extra, tests, firmware_found = [], {}, [], {}, {}, [], []
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
@@ -575,10 +576,15 @@ def parse(data, local_now=None):
                     and p[2].strip() and len(silenced) < SILENCED_MOST):
                 said = " ".join(p[2].split())
                 silenced.append({"name": p[0], "since": p[1], "message": said if len(said) <= 160 else said[:159].rstrip() + "…"})
+        elif key == "standby_pause":            # (before the part's own line) how long it stood still for its replica, in ms
+            p = value.split()
+            if len(p) == 2 and p[1].isdigit():
+                stood[p[0]] = int(p[1])
         elif key == "standby":
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
-                kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip()})
+                kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
+                             "pause": stood.get(p[0], 0)})
         else:
             raw[key] = value.strip()
     services = []
@@ -1030,10 +1036,15 @@ def assess(f, quiet=(), now=None):
         elif c["left"] < CERTIFICATE_LATE:
             problems.append(warn("the certificate of %s expires in %s: it should have been renewed" % (c["name"], util.count(days, "day")), "certificate"))
     for k in f.get("standby") or []:
+        # (partstandby.PULL: fifty times the pause, an hour at most)
+        every = min(3600, k.get("pause", 0) // 20)
+        if every > 60:
+            notes.append("its replica of %s (warm standby) is fetched every %s: %s stands still for %s each time" % (
+                k["part"], lasts_s(every), k["part"], lasts_s(k["pause"] // 1000)))
         # a copy that is not fresh is what a switch by itself would start with
         if k["age"] is None:
             problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old"))
-        elif k["age"] > STANDBY_LATE:
+        elif k["age"] > max(STANDBY_LATE, every + 300):
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old"))
     for o in f.get("onion") or []:

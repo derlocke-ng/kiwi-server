@@ -57,7 +57,8 @@ class TestStandby(unittest.TestCase):
         os.makedirs(bindir)
         for name in ("rsync", "podman"):
             with open(os.path.join(bindir, name), "w") as fh:
-                fh.write("#!/bin/bash\necho \"%s $*\" >> %s\n" % (name, log))
+                # (podman says of each that it is paused, as it asked for)
+                fh.write("#!/bin/bash\n[ \"$1\" != inspect ] || { echo paused; exit 0; }\necho \"%s $*\" >> %s\n" % (name, log))
             os.chmod(os.path.join(bindir, name), 0o755)
         with open(os.path.join(bindir, "logger"), "w") as fh:        # (what it refuses goes to the journal)
             fh.write("#!/bin/bash\nexit 0\n")
@@ -77,12 +78,15 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(said, ["podman pause kn-db", "podman pause kn-db2", ok, "podman unpause kn-db", "podman unpause kn-db2"])
         timed = "rsync --server --sender -logDtpre.iLsfxCIvu --timeout=120 --numeric-ids . /srv/db/"     # as rsync 3.5 asks
         self.assertEqual(run(timed)[:2], (0, ["podman pause kn-db", "podman pause kn-db2", timed, "podman unpause kn-db", "podman unpause kn-db2"]))
+        first = "rsync --server --sender -vlogDtpre.iLsfxCIvu --numeric-ids . /srv/db/./"       # the first of two reads: while it runs
+        self.assertEqual(run(first)[:2], (0, [first]))
         rc, said, _err = run("rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/files/")
         self.assertEqual((rc, said), (0, ["rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/files/"]))      # no database: nothing paused
         for bad in ("rsync --server -vlogDtpre.iLsfxCIvu . /srv/db/",                         # writing here
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --remove-source-files . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /etc/",                    # another folder
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/db/../../etc/",
+                    "rsync --server --sender -vlogDtpre.iLsfxCIvu . /etc/./",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --timeout=1 --files-from=/etc/shadow . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu --timeout=x . /srv/db/",
                     "rsync --server --sender -vlogDtpre.iLsfxCIvu . /srv/db/ /etc/",
@@ -152,6 +156,208 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(open(os.path.join(self.tmp, "rsync.log")).read().count(" %s/" % e), before)
         self.assertFalse(os.path.exists(os.path.join(d, "state", "paste.ok")))
         self.assertIn("could not be kept beside it", open(os.path.join(self.tmp, "logger.log")).read())
+
+    def test_a_database_is_read_twice_and_stands_still_for_the_second_only(self):
+        """Backlog 238: with 1.8 GB of database Nextcloud stood still for 26 seconds of every minute."""
+        d, bindir = os.path.join(self.tmp, "standby"), os.path.join(self.tmp, "bin")
+        os.makedirs(d)
+        os.makedirs(bindir)
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/db %s/db frozen\ncloud quince.home /srv/files %s/files bulk\n" % (self.tmp, self.tmp))
+        for n, text in (("logger", "exit 0"), ("rsync", 'echo "${@: -2:1}" >> %s/log; case "${@: -2:1}" in */srv/db/) sleep "${STILL:-0}" ;; esac' % self.tmp)):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(*argv, still="0"):
+            if os.path.exists(self.tmp + "/log"):
+                os.remove(self.tmp + "/log")
+            r = subprocess.run(["bash", "-c", script, "pull", *argv], env={"PATH": bindir + ":/usr/bin:/bin", "STILL": still}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return open(self.tmp + "/log").read().split() if os.path.exists(self.tmp + "/log") else []
+        twice = ["root@quince.home:/srv/db/./", "root@quince.home:/srv/db/", "root@quince.home:/srv/files/"]
+        self.assertEqual(run(), twice)
+        self.assertEqual(run(), twice)                                              # a short pause: again the next minute
+        self.assertEqual(run(still="1.6"), twice)
+        self.assertGreaterEqual(int(open(os.path.join(d, "state", "cloud.pause")).read()), 1600)
+        self.assertEqual(run(), [])                                                 # a long one: not before it is 2 % of the time
+        self.assertEqual(run("--last", "cloud"), twice[1:])                         # the last copy of a switchover waits for nothing
+        with open(os.path.join(d, "state", "cloud.next"), "w") as fh:
+            fh.write("%d\n" % (time.time() - 1))
+        self.assertEqual(run(), twice)
+        self.assertFalse(os.path.exists(os.path.join(d, "state", "cloud.next")))
+
+    def test_what_is_here_is_of_one_moment_at_any_time(self):
+        """A copy that broke off in the middle left half an old and half a new database in the replica, while its mark still
+        said when the last whole one came (found 20 Dec 2026, with a database that took minutes)."""
+        d, bindir, there = (os.path.join(self.tmp, n) for n in ("standby", "bin", "there"))
+        for x in (d, bindir, there):
+            os.makedirs(x)
+        here = os.path.join(self.tmp, "db")
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/db %s frozen\n" % here)
+
+        def put(name, text):
+            with open(os.path.join(bindir, name), "w") as fh:
+                fh.write("#!/bin/bash\n" + text)
+            os.chmod(os.path.join(bindir, name), 0o755)
+
+        def written(**files):
+            for n, text in files.items():
+                with open(os.path.join(there, n), "w") as fh:
+                    fh.write(text)
+        # a copy of it all; with BREAK the second file does not come (of the read with the app paused)
+        put("rsync", 'to=${@: -1}; from=${@: -2:1}\ncp --remove-destination %s/one "$to"\n[[ $from == */./ ]] && exit 0\n%s\n'
+            'cp --remove-destination %s/two "$to"\n' % (there, '[ -z "$BREAK" ] || { echo "rsync: connection lost" >&2; exit 12; }', there))
+        put("logger", "exit 0\n")
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(**env):
+            subprocess.run(["bash", "-c", script], env=dict({"PATH": bindir + ":/usr/bin:/bin"}, **env), check=True, capture_output=True)
+
+        def have():
+            return {n: open(os.path.join(here, n)).read() for n in sorted(os.listdir(here))}
+        written(one="1", two="1")
+        run()
+        self.assertEqual(have(), {"one": "1", "two": "1"})
+        first = open(os.path.join(d, "state", "cloud.ok")).read()
+        written(one="2", two="2")
+        run(BREAK="1")
+        self.assertEqual(have(), {"one": "1", "two": "1"})                               # not one of each
+        self.assertEqual(open(os.path.join(d, "state", "cloud.ok")).read(), first)
+        self.assertTrue(os.path.isdir(here + ".kiwi-next"))                             # what came is not asked for again
+        run()
+        self.assertEqual(have(), {"one": "2", "two": "2"})
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+        # an mv that cannot exchange (before coreutils 9.5): two steps
+        put("mv", '[ "$1" != --exchange ] || exit 1\nexec /usr/bin/mv "$@"\n')
+        written(one="3", two="3")
+        run()
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+        # the power went between the two: the one that was whole is put back first
+        os.rename(here, here + ".kiwi-old")
+        run(BREAK="1")
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        # taken over here while the copy ran: the app runs on this folder now, nothing takes its place
+        written(one="4", two="4")
+        put("rsync", "to=${@: -1}; cp --remove-destination %s/* \"$to\"; touch %s/state/cloud.taken\n" % (there, d))
+        run()
+        self.assertEqual(have(), {"one": "3", "two": "3"})
+        run()                                                                            # ...and the next time its half is gone
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+
+    def fetcher(self, conf, rsync, **more):
+        """(run, folder of the marks): PULL with a made-up rsync; `more`: other commands of its own."""
+        d, bindir = os.path.join(self.tmp, "standby"), os.path.join(self.tmp, "bin")
+        for x in (d, bindir):
+            os.makedirs(x, exist_ok=True)
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write(conf)
+        for n, text in dict({"logger": "exit 0", "rsync": rsync}, **more).items():
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(*argv, **env):
+            return subprocess.run(["bash", "-c", script, "pull", *argv], env=dict({"PATH": bindir + ":/usr/bin:/bin"}, **env), capture_output=True, text=True)
+        return run, os.path.join(d, "state")
+
+    def test_what_is_written_within_one_second_is_not_missed(self):
+        """The second read went by whole seconds and by size: a file written again at once, as a database does, stayed as it
+        was first read, in a replica marked as whole (an independent review, 20 Dec 2026)."""
+        log = self.tmp + "/log"
+        run, _state = self.fetcher("cloud quince.home /srv/db %s/db frozen\n" % self.tmp,
+                                   'to=${@: -1}; echo "$*" >> %s; [[ ${@: -2:1} == */./ ]] && { echo new > "$to/hot"; echo old > "$to/cold"; '
+                                   'touch -d "2 days ago" "$to/cold"; } || stat -c "%%n %%Y" "$to"/* >> %s; exit 0' % (log, log))
+        self.assertEqual(run().returncode, 0)
+        said = open(log).read()
+        self.assertEqual(said.count("--modify-window=-1"), 2)
+        self.assertRegex(said, r"hot 1\n")                                  # looked at again, whatever its time says
+        self.assertNotRegex(said, r"cold 1\n")                              # (not the whole database)
+
+    def test_a_disk_without_room_for_a_second_copy_gets_one_in_place(self):
+        log = self.tmp + "/log"
+        os.makedirs(self.tmp + "/db")
+        run, state = self.fetcher("cloud quince.home /srv/db %s/db frozen\n" % self.tmp, 'echo "${@: -2:1} ${@: -1}" >> %s\n%s' % (
+            log, '[ -z "$FULL" ] || { echo "rsync: write failed: No space left on device (28)" >&2; exit 11; }'),
+            df='echo Avail; echo "${ROOM:-1000}"')
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["root@quince.home:/srv/db/ %s/db/" % self.tmp])      # paused, and never a live one
+        os.remove(log)
+        run(ROOM="9000000")
+        self.assertEqual([x.split("/")[-2] for x in open(log).read().splitlines()], ["db.kiwi-next"] * 2)
+        os.remove(log)
+        run(ROOM="9000000", FULL="1")
+        self.assertIn("no room for another copy", open(os.path.join(state, "cloud.said")).read())
+        self.assertFalse(os.path.exists(self.tmp + "/db.kiwi-next"))
+        self.assertGreater(int(open(os.path.join(state, "cloud.next")).read()), time.time() + 3000)     # not again every minute
+        os.remove(log)
+        run()
+        self.assertFalse(os.path.exists(log))
+
+    def test_a_file_that_went_is_a_fault_in_a_database_only_and_an_absent_machine_paused_nothing(self):
+        run, state = self.fetcher("cloud quince.home /srv/files %s/files bulk\ncloud quince.home /srv/db %s/db frozen\n" % (self.tmp, self.tmp),
+                                  'case "${@: -2:1}" in */files/) exit ${BULK:-0} ;; */./) exit 0 ;; *) sleep ${SLOW:-0}; exit ${DB:-0} ;; esac')
+        ok, pause = os.path.join(state, "cloud.ok"), os.path.join(state, "cloud.next")
+        run(BULK="24")
+        self.assertTrue(os.path.exists(ok))
+        os.remove(ok)
+        run(DB="24")
+        self.assertFalse(os.path.exists(ok))
+        run(DB="255", SLOW="1.6")                                            # not reached: nothing was paused for it
+        self.assertFalse(os.path.exists(pause))
+        run(SLOW="1.6")
+        self.assertTrue(os.path.exists(pause))
+
+    def test_a_database_that_is_not_paused_is_not_read(self):
+        """The backup holds it paused and lets it go in the middle of the read, or the pause fails: not this minute."""
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        conf = os.path.join(self.tmp, "send.conf")
+        with open(conf, "w") as fh:
+            fh.write("runtime podman\n/srv/db frozen kn-db kn-web\n")
+        for n, text in (("logger", "exit 0"), ("rsync", "echo read"),
+                        ("podman", 'case "$1 ${*: -1}" in "pause kn-web") exit ${WEB:-0} ;; "inspect kn-web") echo ${STATE:-paused} ;; '
+                                   '"inspect kn-db") echo ${DB:-paused} ;; unpause*) echo "$1 $2" >&2 ;; esac')):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+
+        def ask(**env):
+            r = subprocess.run(["bash", "-c", ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)], capture_output=True, text=True, env=dict(
+                {"PATH": bindir + ":/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "rsync --server --sender -logDtpre.iLsfxCIvu --numeric-ids . /srv/db/"}, **env))
+            return r.returncode, r.stdout.strip()
+        self.assertEqual(ask(), (0, "read"))
+        for state in ("running", "paused"):                                  # it cannot be paused and runs, or someone else holds it
+            self.assertEqual(ask(WEB="1", STATE=state), (1, ""))
+        self.assertEqual(ask(WEB="1", STATE="exited"), (0, "read"))            # one that does not run lies still anyway
+        self.assertEqual(ask(DB="running"), (1, "read"))                       # let go by someone else before the read was over
+
+    def test_a_folder_that_is_a_disk_of_its_own_keeps_what_it_held_inside(self):
+        """Backlog 239: nothing can be linked to another disk, so it was never fetched over again after a switchover."""
+        d, bindir, here = (os.path.join(self.tmp, n) for n in ("standby", "bin", "disk"))
+        for x in (d, bindir, here, os.path.join(here, "lost+found"), os.path.join(here, "sub")):
+            os.makedirs(x)
+        with open(os.path.join(here, "sub", "photo"), "w") as fh:
+            fh.write("only here\n")
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/files %s bulk\n" % here)
+        for n, text in (("logger", "exit 0"), ("mountpoint", "exit 0"), ("rsync", 'echo "$*" >> %s/log' % self.tmp)):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+        for _ in range(2):
+            subprocess.run(["bash", "-c", script], env={"PATH": bindir + ":/usr/bin:/bin"}, check=True)
+        kept = [x for x in os.listdir(here) if x.startswith(".kiwi-kept-")]
+        self.assertEqual((len(kept), sorted(os.listdir(os.path.join(here, kept[0])))), (1, ["sub"]))
+        self.assertEqual(open(os.path.join(here, kept[0], "sub", "photo")).read(), "only here\n")
+        self.assertTrue(os.path.exists(os.path.join(d, "state", "cloud.ok")))
+        said = open(self.tmp + "/log").read()
+        self.assertIn("--exclude=/.kiwi-kept-* --exclude=/lost+found", said)        # --delete leaves both alone
 
     def test_an_apply_sets_up_both_sides_with_a_volume(self):
         """The machine that runs the part says where its volume lies; the standby asks for that folder

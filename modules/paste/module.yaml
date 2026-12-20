@@ -4,7 +4,7 @@ module:
   name: paste
   title: Pastebin (PrivateBin)
   summary: "Pass on a text or a file by link, encrypted"
-  version: 1.0.1
+  version: 1.0.2
   description: "A pastebin: a page to put a text (or a file) on and pass its link along. PrivateBin encrypts in the browser, the server keeps what it cannot read. At paste.<hostname> for the VPN; public with a public name on a master, or as an onion service with the onion app"
   category: productivity
   node_types: [master, node]

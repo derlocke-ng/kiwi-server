@@ -791,7 +791,8 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 {% elif bad %}<div class="banner bad">{{ bad|length }} of {{ machines|length }} machines {{ "is" if bad|length == 1 else "are" }} critical or unreachable</div>
 {% elif silent %}<div class="banner bad">{{ silent|length }} {{ "service is" if silent|length == 1 else "services are" }} unreachable</div>
 {% elif warn %}<div class="banner warn">Everything runs. {{ warn|length }} {{ "machine has a warning" if warn|length == 1 else "machines have warnings" }}.</div>
-{% else %}<div class="banner ok">All {{ machines|length }} machines are OK</div>{% endif %}
+{% elif machines|selectattr("state", "in", ["restarting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "off"])|list|length }} restarting or switched off.</div>
+{% else %}<div class="banner ok">{{ "All " ~ machines|length ~ " machines are OK" if machines|length != 1 else "The machine is OK" }}</div>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}

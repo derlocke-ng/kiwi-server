@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.5.1
+  version: 1.5.2
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -55,6 +55,7 @@ nginx:
     server: "{{ container_prefix }}-control:8740"
   server_name: "{{ control_hostname or 'control.' ~ hostname }}"
   proxy_pass: "http://control"
+  client_max_body_size: "65m"      # a network backup is 64 MB at most
   proxy_read_timeout: 300s
   comment: Kiwi control
   admin: true          # an admin page: only for VPN groups that are given the admin pages
@@ -72,27 +73,28 @@ nginx:
       proxy: true
       # (a report is bigger than nginx's 16k: each one went through a file on the disk, with a
       # warning in the log, three a minute)
-      config: "allow all; client_body_buffer_size 256k;"
+      config: "allow all; client_body_buffer_size 256k; client_max_body_size 600k;"
     # a person's computer (kiwi-server's clientagent.py): its reports, its profile, its one-time join,
     # each signed with its key or holding a one-time code. From any VPN group it is in, also one
     # without the admin pages (a pentest system), and from home before it has a place on the VPN
     - path: "= /api/client-report"
       proxy: true
-      config: "allow all;"
+      config: "allow all; client_max_body_size 1m;"
     - path: "^~ /api/client/"
       proxy: true
-      config: "allow all;"
+      config: "allow all; client_max_body_size 1m;"
     # a machine fetches the pieces it should run (kiwi-server's pieces.py). Its request is signed with
     # its own key and so is the answer, and the secrets bundle is sealed for that machine: no login
     # and no address rule, as for its report (found in the lab, 7 Dec 2026: the proxy answered 403)
     - path: "^~ /api/pieces/"
       proxy: true
-      config: "allow all;"
+      config: "allow all; client_max_body_size 1m;"
   servers:
     # the status page: how the network is, for everyone on it, without a login. Whatever is asked
     # for at this name, the control part is asked for /status and nothing else. It is no admin
     # page: who may reach this machine's web pages may open it.
     - server_name: "{{ status_hostname or 'status.' ~ hostname }}"
+      client_max_body_size: "1m"
       # usable as an onion service: the start and status pages read only; tried through Tor
       onion: true
       site: status
@@ -126,6 +128,7 @@ nginx:
     # the same for strangers, under a public name: only what is open to the Internet, and whether it
     # works. Served by the public pages' own container (no fleet, no key in it), not the control part.
     - server_name: "{{ public_status_hostname }}"
+      client_max_body_size: "1m"
       # usable as an onion service: the status page reads only; tried through Tor
       onion: true
       site: status-public
@@ -154,6 +157,7 @@ nginx:
     # for /play/… and nothing else. No admin page: who may reach this machine's web pages gets the
     # sign-in, and only the group's members get past it.
     - server_name: "{{ play_hostname or 'play.' ~ hostname }}"
+      client_max_body_size: "1m"
       site: play
       proxy_pass: "http://control/play$request_uri"
       when: play_page
@@ -161,11 +165,13 @@ nginx:
     # the network's website for strangers (docs/design/website.md in kiwi-server): pages from a pinned
     # repository, rendered by the control part; the bare name and www. both
     - server_name: "{{ website_hostname }}"
+      client_max_body_size: "1m"
       site: website
       proxy_pass: "http://{{ container_prefix }}-control-public:8741"
       when: website_hostname
       comment: Kiwi website for the Internet (pages from a pinned repository)
     - server_name: "www.{{ website_hostname }}"
+      client_max_body_size: "1m"
       site: website-www
       proxy_pass: "http://{{ container_prefix }}-control-public:8741"
       when: website_hostname
@@ -173,6 +179,7 @@ nginx:
     # its files (images, fonts) from a name a content delivery network fetches and keeps (Cloudflare's
     # proxy, say): only /assets/ answers there; the pages, the sign-up and Tor never go through it
     - server_name: "{{ website_cdn_hostname }}"
+      client_max_body_size: "1m"
       site: website-cdn
       proxy_pass: "http://{{ container_prefix }}-control-public:8741"
       when: website_cdn_hostname

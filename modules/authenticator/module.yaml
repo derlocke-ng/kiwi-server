@@ -4,7 +4,7 @@ module:
   name: authenticator
   title: Authenticator (2FAuth)
   summary: "The six-digit codes of your two-factor logins"
-  version: 1.0.2
+  version: 1.0.3
   description: "The six-digit codes of your two-factor logins, in a page of your own instead of an app on one phone: 2FAuth keeps the accounts (scan a QR code or type the secret), shows the codes, groups them, and takes them in from Google Authenticator, Aegis, 2FAS and others. At auth.<hostname>, for people on the VPN"
   category: security
   node_types: [master, node]
@@ -45,6 +45,7 @@ nginx:
   server_name: "{{ auth_host }}"
   site: auth
   proxy_pass: "http://twofauth"
+  client_max_body_size: "10m"      # a picture of a QR code
   comment: Authenticator (2FAuth)
 
 backup:

@@ -196,13 +196,10 @@ iptables -t mangle -A OUTPUT -p tcp --sport {{ port }} ! -d {{ mesh_subnet }} -j
 # real addresses, which is what its rules filter on.
 ip link del wg-fed 2>/dev/null
 ip link add wg-fed type wireguard
-umask 077
-printf '%s' '{{ federation_secret | wg_key }}' > /run/wg-fed.key
 # fwmark: the link's packets leave on the real interface (table novpn), not through the exit.
 # WireGuard routes its own packets before the mangle table could mark them: through the exit,
 # the partner learnt the exit's address and the link went one way (found with sorbet)
-wg set wg-fed private-key /run/wg-fed.key listen-port {{ federation_port }}{{ ' fwmark 65' if has_vpn_client else '' }}
-rm -f /run/wg-fed.key
+wg set wg-fed private-key /etc/wireguard/wg-fed.key listen-port {{ federation_port }}{{ ' fwmark 65' if has_vpn_client else '' }}
 ip addr add {{ server_ip }}/32 dev wg-fed
 ip link set wg-fed mtu {{ wg_mtu }} up
 iptables -N KIWI_FED 2>/dev/null || iptables -F KIWI_FED

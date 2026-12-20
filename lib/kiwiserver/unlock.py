@@ -1434,6 +1434,9 @@ def forwarded(host):
     return len(cfg["rings"]) - len(_forwarded_rings(host)) < int(cfg["threshold"])
 
 
+_AT_HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10")]
+
+
 def reached_at_boot(host, control):
     """Can the control node reach this machine's boot system by itself? Its automatic unlock takes no tunnel (ways_in), and at
     boot a machine has neither its name (that leads to its VPN address) nor the VPN: an address of its own has to be known,
@@ -1450,7 +1453,7 @@ def reached_at_boot(host, control):
             continue
         if str(ip) in vpn:
             continue
-        if not ip.is_private or lan is None or ip in lan.network:      # (the control node's own LAN not known: as before)
+        if not any(ip in n for n in _AT_HOME) or lan is None or ip in lan.network:      # (the control node's own LAN not known: as before)
             return True
     return False
 

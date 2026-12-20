@@ -2810,6 +2810,35 @@ class Control:
                 with contextlib.suppress(OSError):
                     os.remove(util.tmp_name(path))
 
+    UNLOCKS = {"opened": "disk unlocked", "refused": "disk password refused", "other-key": "boot key differs"}
+    UNLOCKS_MOST = 50
+
+    def unlocks_told(self, name, items, now=None):
+        """What a controller did at the boot systems while this node could not hear it (POST /api/unlock/done; the owner, 20 Dec
+        2026: "maybe we get a log entry too"), into the audit log with the time it happened. `items`: [{machine, at, how, way}].
+        The same one told twice is one entry. (taken, ignored): ignored is what no second call makes right: a machine that is
+        not here, a time to come or of more than 30 days ago, another `how`."""
+        now = now if now is not None else time.time()
+        machines = {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}
+        have = {(e.get("user"), tuple(e.get("hosts") or []), e.get("what"), e.get("when")) for e in self.audit_tail(2000) if e.get("when")}
+        taken = ignored = 0
+        for x in items[:self.UNLOCKS_MOST]:
+            x = x if isinstance(x, dict) else {}
+            what, at, machine = self.UNLOCKS.get(str(x.get("how"))), x.get("at"), x.get("machine")
+            if not what or machine not in machines or isinstance(at, bool) or not isinstance(at, (int, float)) \
+                    or not now - 30 * 86400 <= at <= now + 300:
+                ignored += 1
+                continue
+            when = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(int(at)))
+            taken += 1
+            if (name, (machine,), what, when) in have:
+                continue
+            have.add((name, (machine,), what, when))
+            way = str(x.get("way") or "")
+            self.audit(name, what, hosts=[machine], when=when, **({"way": way} if way == "lan" or way in machines else {}),
+                       **({"result": "failed"} if what != "disk unlocked" else {}))
+        return taken, ignored + max(0, len(items) - self.UNLOCKS_MOST)
+
     def _audit_days(self):
         """(whether the fleet could be read, privacy.audit_days of its defaults or None). Not set:
         the audit log is kept for good, as before. While the fleet is locked it cannot be read, and
@@ -5015,6 +5044,10 @@ class Control:
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError):
                 meta = json.loads(util.read_text(p))
+                # the restart of this very machine, asked for here: it is back now
+                if meta.get("action") in ("reboot", "firmware-now") and meta.get("state") == "ok" and not meta.get("back") \
+                        and meta.get("hosts") == [os.environ.get("KIWI_CONTROL_HOST")] and time.time() - float(meta.get("ended") or 0) < 7200:
+                    util.write_text(p, json.dumps(dict(meta, back=time.time())), 0o600)
                 if meta.get("state") in ("waiting", "running"):
                     meta.update(state="restarted", ended=time.time())
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
@@ -5166,12 +5199,27 @@ class Control:
 
     def log(self, jid, offset=0):
         path = os.path.join(self.jobs_dir, jid + ".log")
-        if not self.job(jid) or not os.path.isfile(path):
-            return "", offset
+        job = self.job(jid)
+        if not job or not os.path.isfile(path):
+            # a job's log is in memory only (it can hold what a machine printed) and goes with a restart of this node: the
+            # page showed nothing then (the owner, 20 Dec 2026), now what is kept of it
+            text = self._log_gone(job) if job and not offset and job.get("ended") else ""
+            return text, offset + len(text.encode())
         with open(path, "rb") as fh:
             fh.seek(offset)
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
+
+    @staticmethod
+    def _log_gone(job):
+        def clock(t):
+            return time.strftime("%H:%M:%S", time.localtime(t))
+        lines = ["The log was kept in memory only and is gone."]
+        if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
+            lines.append("%s: restarted %s, back %s." % (", ".join(job.get("hosts") or []), clock(job["ended"]), clock(job["back"])))
+        else:
+            lines.append("Began %s, ended %s: %s." % (clock(job.get("started") or job["ended"]), clock(job["ended"]), job.get("state") or "?"))
+        return "\n".join(lines) + "\n"
 
     KEEP_JOBS = 300         # the newest jobs whose files stay in RAM; older ones go (their end is in the audit log)
 
@@ -6552,8 +6600,20 @@ class Control:
         """A report of a machine: with another boot it is back. One whose boot before is not known counts a minute after."""
         with self._down_lock:
             e = self._down.get(name)
-            if e and (boot != e["boot"] if e["boot"] else self.clock() - e["at"] > 60):
+            back = e if e and (boot != e["boot"] if e["boot"] else self.clock() - e["at"] > 60) else None
+            if back:
                 del self._down[name]
+        if back and back.get("job"):
+            self._job_back(back["job"])
+
+    def _job_back(self, jid, at=None):
+        """The job that restarted a machine: when it reported again (`back`), in what is kept of the job."""
+        kept = os.path.join(self.dir, "jobs", jid + ".json")
+        for p in (os.path.join(self.jobs_dir, jid + ".json"), kept):
+            with contextlib.suppress(OSError, ValueError):
+                meta = json.loads(util.read_text(p))
+                if meta.get("ended") and not meta.get("back"):
+                    util.write_text(p, json.dumps(dict(meta, back=at or time.time())), 0o600)
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec

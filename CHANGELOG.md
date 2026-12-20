@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Who unlocked a machine:** an unlock from Kiwi is in the audit log and in the machine's history, with the time it happened and the way it took, also when the control node itself was the one that waited. A refused password is there, too.
+- **A restart says when the machine was back:** on the job's page, also after the control node's own restart, where the log was empty.
 - **Backups, one point in time:** all parts of an app come from the same run. A folder that is suddenly empty, such as a disk that did not come up, is not backed up over what is there: the backup says so and fails for that app.
 - **Restores:** one that breaks off leaves the app stopped until it is whole, and no backup is made of what is half there. Its machine's page says so.
 - **Offsite copy:** what was deleted or overwritten is kept there for 30 days. When a store has shrunk to less than half, nothing is deleted there until somebody looked.

@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import contextlib
 import subprocess
 import sys
 import time
@@ -9789,8 +9790,10 @@ def _switch(args, held):
                         % (src_name, part, why_not or "none found"))
     hold_agents(held, (src_name, s_tgt), (dst_name, d_tgt))
     timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
-    remote.run(d_tgt, timer % "stop")           # (the minute's copy does not get in the way of the last one)
     try:
+        # the minute's copy does not get in the way of the last one: one under way ends first, while the part still runs (a
+        # big one takes minutes, and the part was away for them)
+        remote.run(d_tgt, (timer % "stop") + "\nflock -w 900 /run/kiwi-standby.lock true || { echo 'another copy still runs' >&2; exit 1; }")
         stop_app(src_name, s_tgt, part, services)
     except KiwiError:
         remote.run(d_tgt, timer % "start")
@@ -9808,20 +9811,31 @@ def _switch(args, held):
         remote.run(d_tgt, timer % "start")
         raise KiwiError("%s: the last fetch of %s did not work (%s): %s runs on %s again, nothing was switched over"
                         % (dst_name, part, str(e).splitlines()[-1][:80], part, src_name))
-    # nothing is fetched over the part once it runs here; and the day it is kept ready here again (the pair
-    # turned round), its first fetch finds data of its own in the folder and keeps it (partstandby.PULL)
-    remote.run(d_tgt, "systemctl stop %s.timer %s.service 2>/dev/null || true; rm -f %s/state/%s.ok"
-               % (partstandby.UNIT, partstandby.UNIT, partstandby.DIR, shlex.quote(part)))
-    n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
-    if n:
-        util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
-    if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
-        util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
     try:
-        ready = (Renderer(fleet, roles, out_dir, None, ms).script(dst)[1].module_services or {}).get(part) or []
-    except KiwiError:
-        ready = []
-    partmove.write_fleet(fleet, p["data"])
+        # nothing is fetched over the part once it runs here; and the day it is kept ready here again (the pair
+        # turned round), its first fetch finds data of its own in the folder and keeps it (partstandby.PULL)
+        # (its lines go from pull.conf now, not with the apply below: that apply failed once and the machine restarted, and the
+        # timer fetched the old machine's data over the running app's: a review, 20 Dec 2026)
+        remote.run(d_tgt, "systemctl stop %s.timer %s.service 2>/dev/null || true; rm -f %s/state/%s.ok; "
+                          "[ ! -e %s/pull.conf ] || sed -i '/^%s /d' %s/pull.conf"
+                   % (partstandby.UNIT, partstandby.UNIT, partstandby.DIR, shlex.quote(part), partstandby.DIR, part, partstandby.DIR))
+        n = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+        if n:
+            util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
+        if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
+            util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
+        try:
+            ready = (Renderer(fleet, roles, out_dir, None, ms).script(dst)[1].module_services or {}).get(part) or []
+        except KiwiError:
+            ready = []
+        partmove.write_fleet(fleet, p["data"])
+    except (KiwiError, OSError, subprocess.SubprocessError):
+        # nothing runs there yet, and the fleet file still says here: the part goes on where it was. (It stayed down on both
+        # when the connection broke at this point)
+        with contextlib.suppress(KiwiError, OSError):
+            start_app(src_name, s_tgt, services)
+            util.warn("%s: nothing was switched over, %s runs on %s again" % (dst_name, part, src_name))
+        raise
     util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
     # kept ready there (its containers made, its images there): it starts now, and the apply below
     # makes it that machine's own
@@ -9848,6 +9862,12 @@ def _switch(args, held):
     if runs:                # (its name follows it once it runs there, not before: nobody is sent to a machine without it)
         point()
     failed = again(["apply", fleet.path, dst_name])
+    if failed and not runs and ready:
+        # (the apply may have started it and failed at something else: its name follows it then)
+        with contextlib.suppress(KiwiError, OSError):
+            if remote.run(d_tgt, "for c in %s; do [ \"$(podman inspect -f '{{.State.Status}}' \"$c\" 2>/dev/null || docker inspect -f '{{.State.Status}}' \"$c\" 2>/dev/null)\" = running ] || exit 0; done; echo runs"
+                          % " ".join(shlex.quote(c) for c in ready)).decode(errors="replace").strip().endswith("runs"):
+                point()
     if failed:
         raise util.Worded("%s is on %s in the fleet file, but %s could not be applied: kiwi-server apply %s %s"
                           % (part, dst_name, dst_name, typed_path(fleet.path), dst_name),

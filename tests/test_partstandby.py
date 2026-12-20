@@ -57,7 +57,8 @@ class TestStandby(unittest.TestCase):
         os.makedirs(bindir)
         for name in ("rsync", "podman"):
             with open(os.path.join(bindir, name), "w") as fh:
-                fh.write("#!/bin/bash\necho \"%s $*\" >> %s\n" % (name, log))
+                # (podman says of each that it is paused, as it asked for)
+                fh.write("#!/bin/bash\n[ \"$1\" != inspect ] || { echo paused; exit 0; }\necho \"%s $*\" >> %s\n" % (name, log))
             os.chmod(os.path.join(bindir, name), 0o755)
         with open(os.path.join(bindir, "logger"), "w") as fh:        # (what it refuses goes to the journal)
             fh.write("#!/bin/bash\nexit 0\n")
@@ -246,6 +247,94 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(have(), {"one": "3", "two": "3"})
         run()                                                                            # ...and the next time its half is gone
         self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("db")], ["db"])
+
+    def fetcher(self, conf, rsync, **more):
+        """(run, folder of the marks): PULL with a made-up rsync; `more`: other commands of its own."""
+        d, bindir = os.path.join(self.tmp, "standby"), os.path.join(self.tmp, "bin")
+        for x in (d, bindir):
+            os.makedirs(x, exist_ok=True)
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write(conf)
+        for n, text in dict({"logger": "exit 0", "rsync": rsync}, **more).items():
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+        script = ps.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", self.tmp + "/lock")
+
+        def run(*argv, **env):
+            return subprocess.run(["bash", "-c", script, "pull", *argv], env=dict({"PATH": bindir + ":/usr/bin:/bin"}, **env), capture_output=True, text=True)
+        return run, os.path.join(d, "state")
+
+    def test_what_is_written_within_one_second_is_not_missed(self):
+        """The second read went by whole seconds and by size: a file written again at once, as a database does, stayed as it
+        was first read, in a replica marked as whole (an independent review, 20 Dec 2026)."""
+        log = self.tmp + "/log"
+        run, _state = self.fetcher("cloud quince.home /srv/db %s/db frozen\n" % self.tmp,
+                                   'to=${@: -1}; echo "$*" >> %s; [[ ${@: -2:1} == */./ ]] && { echo new > "$to/hot"; echo old > "$to/cold"; '
+                                   'touch -d "2 days ago" "$to/cold"; } || stat -c "%%n %%Y" "$to"/* >> %s; exit 0' % (log, log))
+        self.assertEqual(run().returncode, 0)
+        said = open(log).read()
+        self.assertEqual(said.count("--modify-window=-1"), 2)
+        self.assertRegex(said, r"hot 1\n")                                  # looked at again, whatever its time says
+        self.assertNotRegex(said, r"cold 1\n")                              # (not the whole database)
+
+    def test_a_disk_without_room_for_a_second_copy_gets_one_in_place(self):
+        log = self.tmp + "/log"
+        os.makedirs(self.tmp + "/db")
+        run, state = self.fetcher("cloud quince.home /srv/db %s/db frozen\n" % self.tmp, 'echo "${@: -2:1} ${@: -1}" >> %s\n%s' % (
+            log, '[ -z "$FULL" ] || { echo "rsync: write failed: No space left on device (28)" >&2; exit 11; }'),
+            df='echo Avail; echo "${ROOM:-1000}"')
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["root@quince.home:/srv/db/ %s/db/" % self.tmp])      # paused, and never a live one
+        os.remove(log)
+        run(ROOM="9000000")
+        self.assertEqual([x.split("/")[-2] for x in open(log).read().splitlines()], ["db.kiwi-next"] * 2)
+        os.remove(log)
+        run(ROOM="9000000", FULL="1")
+        self.assertIn("no room for another copy", open(os.path.join(state, "cloud.said")).read())
+        self.assertFalse(os.path.exists(self.tmp + "/db.kiwi-next"))
+        self.assertGreater(int(open(os.path.join(state, "cloud.next")).read()), time.time() + 3000)     # not again every minute
+        os.remove(log)
+        run()
+        self.assertFalse(os.path.exists(log))
+
+    def test_a_file_that_went_is_a_fault_in_a_database_only_and_an_absent_machine_paused_nothing(self):
+        run, state = self.fetcher("cloud quince.home /srv/files %s/files bulk\ncloud quince.home /srv/db %s/db frozen\n" % (self.tmp, self.tmp),
+                                  'case "${@: -2:1}" in */files/) exit ${BULK:-0} ;; */./) exit 0 ;; *) sleep ${SLOW:-0}; exit ${DB:-0} ;; esac')
+        ok, pause = os.path.join(state, "cloud.ok"), os.path.join(state, "cloud.next")
+        run(BULK="24")
+        self.assertTrue(os.path.exists(ok))
+        os.remove(ok)
+        run(DB="24")
+        self.assertFalse(os.path.exists(ok))
+        run(DB="255", SLOW="1.6")                                            # not reached: nothing was paused for it
+        self.assertFalse(os.path.exists(pause))
+        run(SLOW="1.6")
+        self.assertTrue(os.path.exists(pause))
+
+    def test_a_database_that_is_not_paused_is_not_read(self):
+        """The backup holds it paused and lets it go in the middle of the read, or the pause fails: not this minute."""
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        conf = os.path.join(self.tmp, "send.conf")
+        with open(conf, "w") as fh:
+            fh.write("runtime podman\n/srv/db frozen kn-db kn-web\n")
+        for n, text in (("logger", "exit 0"), ("rsync", "echo read"),
+                        ("podman", 'case "$1 ${*: -1}" in "pause kn-web") exit ${WEB:-0} ;; "inspect kn-web") echo ${STATE:-paused} ;; '
+                                   '"inspect kn-db") echo ${DB:-paused} ;; unpause*) echo "$1 $2" >&2 ;; esac')):
+            with open(os.path.join(bindir, n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(bindir, n), 0o755)
+
+        def ask(**env):
+            r = subprocess.run(["bash", "-c", ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)], capture_output=True, text=True, env=dict(
+                {"PATH": bindir + ":/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "rsync --server --sender -logDtpre.iLsfxCIvu --numeric-ids . /srv/db/"}, **env))
+            return r.returncode, r.stdout.strip()
+        self.assertEqual(ask(), (0, "read"))
+        for state in ("running", "paused"):                                  # it cannot be paused and runs, or someone else holds it
+            self.assertEqual(ask(WEB="1", STATE=state), (1, ""))
+        self.assertEqual(ask(WEB="1", STATE="exited"), (0, "read"))            # one that does not run lies still anyway
+        self.assertEqual(ask(DB="running"), (1, "read"))                       # let go by someone else before the read was over
 
     def test_a_folder_that_is_a_disk_of_its_own_keeps_what_it_held_inside(self):
         """Backlog 239: nothing can be linked to another disk, so it was never fetched over again after a switchover."""

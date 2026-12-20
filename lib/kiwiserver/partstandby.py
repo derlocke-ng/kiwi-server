@@ -67,10 +67,23 @@ done < "$conf"
 paused=''
 thaw() { local x; for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1; done; }
 trap thaw EXIT
+state() { "$rt" inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 if [[ $kind == frozen && -n $rt && -z $live ]]; then
-    for x in $containers; do "$rt" pause "$x" >/dev/null 2>&1 && paused="$paused $x"; done
+    for x in $containers; do
+        if "$rt" pause "$x" >/dev/null 2>&1; then paused="$paused $x"; continue; fi
+        # one that does not run is read as it lies. One that runs, or that the backup holds paused at this moment and lets
+        # go in the middle of the read: not now, the next minute
+        case $(state "$x") in
+            running|paused) echo "kiwi-standby: $x could not be paused now (its backup runs, perhaps)" >&2; exit 1 ;;
+        esac
+    done
 fi
 $cmd
+rc=$?
+for x in $paused; do            # (let go by someone else meanwhile: what was read is of no one moment)
+    [[ $(state "$x") == paused ]] || { echo "kiwi-standby: $x did not stay paused" >&2; exit 1; }
+done
+exit $rc
 '''
 
 PULL = r'''#!/bin/bash
@@ -88,7 +101,9 @@ if [[ -n $only ]]; then flock -w 900 9 || { echo "another copy still runs" >&2; 
 else flock -n 9 || exit 0; fi
 mkdir -p "$d/state"
 fetch() { # FOLDER-THERE FOLDER-HERE ERRORS [MORE...]
-    rsync -a --delete --numeric-ids --timeout=120 --exclude='/.kiwi-kept-*' --exclude=/lost+found "${@:4}" \
+    # (--modify-window=-1: times to the nanosecond. By whole seconds a file written again within the second, at the same
+    # size, as a database does all the time, was not fetched again, and the replica was wrong: a review, 20 Dec 2026)
+    rsync -a --delete --numeric-ids --timeout=120 --modify-window=-1 --exclude='/.kiwi-kept-*' --exclude=/lost+found "${@:4}" \
         -e "ssh -i $d/key -o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes" \
         "root@$from:$1" "$2/" 2>"$3"
 }
@@ -99,12 +114,13 @@ ms() { echo $(( $(date +%s%N) / 1000000 )); }
 # over a home line that middle is minutes long). A folder that is a disk of its own cannot be exchanged: written in place
 swap() { # FOLDER
     [[ -d $1.kiwi-next ]] || return 0
+    sync -f "$1.kiwi-next"      # (on the disk before the one it replaces goes: the power may)
     if ! mv --exchange -T "$1.kiwi-next" "$1" 2>/dev/null; then     # (coreutils 9.5 or later, in one step)
         rm -rf "$1.kiwi-old"; mv -T "$1" "$1.kiwi-old" && mv -T "$1.kiwi-next" "$1" || return 1
     fi
     rm -rf "$1.kiwi-next" "$1.kiwi-old"
 }
-declare -A bad=() seen=() stood=() swaps=()
+declare -A bad=() seen=() stood=() swaps=() full=()
 while read -r part from dir here kind; do
     [[ -n $dir ]] || continue
     [[ -z $only || $part == "$only" ]] || continue
@@ -147,28 +163,41 @@ while read -r part from dir here kind; do
     mkdir -p "$here"
     to=$here more=()
     if [[ $kind == frozen ]]; then
-        if ! mountpoint -q "$here"; then
+        # beside it, unless that cannot be: a folder that is a disk of its own, or a disk without room for a second copy
+        # (all of it may have changed, and the disk's other apps need some, too)
+        free=$(df --output=avail -k "$here" 2>/dev/null | tail -1 | tr -dc 0-9); size=$(du -sk "$here" 2>/dev/null | cut -f1)
+        if ! mountpoint -q "$here" && (( ${free:-0} > ${size:-0} + 1048576 )); then
             to=$here.kiwi-next more=(--link-dest="$here")
             if [[ ! -d $to ]]; then mkdir "$to"; chcon --reference="$here" "$to" 2>/dev/null || true; fi
             swaps[$part]+=$here$'\n'
+            # brought up to date while it runs first, so that the pause is short; again when that took long, for what
+            # changed meanwhile. How it went does not matter
+            for _ in 1 2 3; do
+                [[ -z $only ]] || break
+                began=$(ms); fetch "$dir/./" "$to" /dev/null "${more[@]}"
+                # what was written about then is looked at again with the app paused, whatever its time says: a file
+                # written twice within one tick of the clock has one time for both (no file here keeps its own then)
+                find "$to" -type f -newermt "@$(( began / 1000 - 60 ))" -exec touch -d @1 {} + 2>/dev/null
+                (( $(ms) - began > 15000 )) || break
+            done
+        else
+            rm -rf "$here.kiwi-next"        # (written in place, so never from a running database)
         fi
-        # brought up to date while it runs first, so that the pause is short; again when that took long, for what changed
-        # meanwhile. How it went does not matter
-        for _ in 1 2 3; do
-            [[ -z $only ]] || break
-            began=$(ms); fetch "$dir/./" "$to" /dev/null "${more[@]}"
-            (( $(ms) - began > 15000 )) || break
-        done
     fi
     began=$(ms)
-    if ! fetch "$dir/" "$to" "$d/state/$part.err" "${more[@]}"; then
+    fetch "$dir/" "$to" "$d/state/$part.err" "${more[@]}"; rc=$?
+    # a file that went while a busy folder was read (24) is no fault, where no database is
+    if [[ $rc != 0 && ! ( $rc == 24 && $kind != frozen ) ]]; then
         bad[$part]=1
         why=$(tail -1 "$d/state/$part.err")
-        # (what came stays for the next time, unless there is no room for it)
-        if [[ $to != "$here" ]] && grep -q "No space left" "$d/state/$part.err"; then rm -rf "$to"; why="no room for a second copy of $here"; fi
+        if grep -q "No space left" "$d/state/$part.err"; then
+            # not again every minute: the disk is full each time, for every app on it
+            rm -rf "$here.kiwi-next"; why="no room for another copy of $here"; full[$part]=1
+        fi
         [[ $why == "$(cat "$d/state/$part.said" 2>/dev/null)" ]] || { logger -t kiwi-standby "$part from $from: $why"; echo "$why" > "$d/state/$part.said"; }
     fi
-    [[ $kind != frozen ]] || stood[$part]=$(( ${stood[$part]:-0} + $(ms) - began ))
+    # (a machine that was not reached paused nothing)
+    [[ $kind != frozen || $rc == 255 ]] || stood[$part]=$(( ${stood[$part]:-0} + $(ms) - began ))
 done < "$d/pull.conf"
 for part in "${!seen[@]}"; do
     # (taken over here while this ran: it runs on what is here)
@@ -184,6 +213,7 @@ for part in "${!seen[@]}"; do
         echo "${stood[$part]}" > "$d/state/$part.pause"
         if (( wait > 60 )); then echo $(( $(date +%s) + wait - 30 )) > "$d/state/$part.next"; else rm -f "$d/state/$part.next"; fi
     fi
+    if [[ -n ${full[$part]:-} ]]; then echo $(( $(date +%s) + 3600 )) > "$d/state/$part.next"; fi
     [[ -n ${bad[$part]:-} ]] || { date +%s > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping"; }
 done
 [[ -n $only ]] || exit 0

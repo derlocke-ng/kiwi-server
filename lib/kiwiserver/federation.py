@@ -33,7 +33,7 @@ import re
 
 import yaml
 
-from . import fleetstate, util
+from . import config, fleetstate, util
 from .util import KiwiError
 
 FILE = "federation.yaml"
@@ -289,6 +289,10 @@ def field_problems(name, spec, card=True):
     domain = spec.get("domain")
     if not unset(domain) and not (_HOST.fullmatch(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):
         bad.append("domain is its name ending, like home or my.corp")
+    elif card and not unset(domain) and "." not in domain.strip(".") and config.public_domain(domain):
+        # (its DNS server would answer for every name under it: com, a review on 20 Dec 2026. One linked before stays)
+        bad.append("domain .%s is all of the Internet's names that end in it, not one network's: it needs a name ending of its own, "
+                   "like home or my.corp" % domain.strip(".").lower())
     if not unset(spec.get("dns")) and not (private(spec["dns"], False) if card else only(numbers, spec["dns"])):
         bad.append("dns is one private address, like 10.37.0.1")
     groups = spec.get("groups")
@@ -368,6 +372,10 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     foreign = [d for d in permitted if not under(d, theirs)]
     if foreign:
         return False, "its CA may sign names under .%s, which are not its own (.%s)" % (foreign[0], theirs or "?")
+    public = [d for d in permitted if config.public_domain(d)]
+    if public:
+        return False, ("its CA may sign names under .%s, a domain of the Internet: nobody here can tell whose it is. Its sites need "
+                       "a public certificate" % public[0])
     mine = [d for d in permitted if under(d, own) or under(own, d)]
     if mine:
         return False, "its CA may sign names under .%s, this network's own" % mine[0]

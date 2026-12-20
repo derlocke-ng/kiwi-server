@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Stop means stop:** *Update network* stopped while the control node updated itself started the network's update all the same, twenty minutes later. Nothing follows now, and the page says so.
 - **Retry:** a job keeps all it was asked for, and *Retry* runs the same again: a restore with its app and its snapshot, and "set up, never install" stays that. Until now Retry sent the machine's name only. Kiwi has it too, by the job's id.
 - **Jobs:** `/run` with several machines took the last one alone, and `/api/jobs` cut a list to 50. Both run them all now, or refuse.
 - **Security, linked networks:** a new link whose domain is a whole ending of the Internet (`com`, `kiwi`) says what that means: its DNS server answers your devices for every name that ends in it. A partner's CA for names of the Internet is no longer offered to your devices.

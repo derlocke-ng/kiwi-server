@@ -3369,7 +3369,11 @@ class Control:
                 # the hand-over before its end is written too: who sees the job ended sees the hand-over as it follows
                 if meta["action"] == "self-update":     # the network's update follows: after the restart, or later
                     with contextlib.suppress(OSError, ValueError):
-                        selfupdate.ended(self.dir, time.time())
+                        # (stopped by a person: they stopped Update network, of which this was the first step. It came
+                        # all the same, twenty minutes later: a review, 20 Dec 2026)
+                        # (one this node stopped itself, because it said nothing any more, failed: as any other)
+                        person = meta["state"] == "stopped" and not self._stopped[meta["id"]].startswith("control (")
+                        selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:

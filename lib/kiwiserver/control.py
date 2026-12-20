@@ -14,6 +14,7 @@ The fleet file rests encrypted the same way (fleet.yaml.age, for the store's rec
 it names every machine and may hold passwords. While the store is open, fleet.yaml is a link
 into RAM, as secrets/ is. What a job prints and what the machines said last stay in RAM too.
 """
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -449,7 +450,9 @@ class Control:
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
-        self._tokens = {}                     # token -> (controller, expires): who may sync
+        self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
+        self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
+        self._admins_looked = 0
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
@@ -763,9 +766,7 @@ class Control:
         for the controller the first run made, which holds its key already and proved nothing else yet."""
         if name not in dict(self.controllers()):
             return None
-        token = pysecrets.token_hex(32)
-        self._tokens[token] = (name, self.clock() + 600)
-        return token
+        return self._controller_token(name)
 
     # ---- a network that was lost, back from its copy ---------------------------------
     # The other thing a machine with nothing on it can do: take a copy of a network (backup.py)
@@ -1080,10 +1081,13 @@ class Control:
         with self.lock:                       # after the running job: it may be changing the store
             fleet = config.Fleet.load(self.fleet_path)
             data, name = backupmod.create_copy(fleet), backupmod.archive_name(fleet)
-        from . import recovery
-        recovery.record_copy(fleet, fetched=True)
         self.audit(user, "downloaded a network backup")
         return name, data
+
+    def network_copy_sent(self):
+        """The one just made went out to the browser (web.network_copy): Recovery counts it from now."""
+        from . import config, recovery
+        recovery.record_copy(config.Fleet.load(self.fleet_path), fetched=True)
 
     def incident_report(self, since, until, lang="de", user="admin"):
         """(file name, Markdown) of an incident report for [since, until] from the audit log (incident.py)."""
@@ -1736,8 +1740,6 @@ class Control:
             self._drop_move_key()
         finally:
             self.lock.release()
-        kept = {n for n, _k in self.store.ways()}
-        self._tokens = {t: v for t, v in self._tokens.items() if v[0] in kept}
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
         self.audit(user, "rekeyed the secret store to hybrid keys (classical and post-quantum combined)%s" % (
             "; to join as controller again: %s" % ", ".join(got["dropped"]) if got["dropped"] else ""), address=address)
@@ -2352,16 +2354,45 @@ class Control:
     def session(self, token):
         """The user a token belongs to, or None. A locked store has no sessions: the password opens it."""
         got = self._parts(token)
-        if not got or got[2] < self.clock() or self.locked():
+        if not got or got[2] < self.clock() or self.locked() or self._has_ended(got):
             return None
+        if got[0].startswith("account:"):
+            self._live[got[0]] = self.clock()
         return got[0]
 
     def refresh(self, token):
         """The token of a session that was just used, its idle end moved on; None when it has none."""
         got = self._parts(token)
-        if not got or got[1] is None or got[2] < self.clock() or self.locked():
+        if not got or got[1] is None or got[2] < self.clock() or self.locked() or self._has_ended(got):
             return None
         return self._token(got[0], got[1])
+
+    def _has_ended(self, got):
+        since = self._ended.get(got[0])
+        return since is not None and (got[1] is None or got[1] <= since)
+
+    def sessions_end(self, name, why=""):
+        """An account that may not manage the network any more: its logins here end now (they were good for up to
+        SESSION_HOURS: the security scan of 20 Dec 2026). Every login ends with the process, so this needs no file."""
+        who = "account:" + name
+        self._ended[who] = int(self.clock())
+        if self._live.pop(who, None) is not None:
+            self.audit("control", "ended the logins of %s%s" % (who, ": " + why if why else ""))
+
+    def admins_tick(self, now=False):
+        """Every ten minutes while an account is logged in here: is it still in the control page's admin group? What this
+        node itself changes ends a login at once (accounts); this finds what was changed at the accounts, by the command
+        line or by a directory. Accounts that do not answer end nobody's login."""
+        live = [u for u, t in self._live.items() if t > self.clock() - SESSION_IDLE_MINUTES * 60]
+        if self.locked() or not live or (not now and self._admins_looked > self.clock() - 600):
+            return
+        self._admins_looked = self.clock()
+        group = str((self.admin_client() or {}).get("group") or "admins")
+        people = self.accounts_read("list") or []
+        may = {(p.get("name") or [""])[0] for p in people if any(str(g).split("@")[0] == group for g in p.get("memberof") or [])}
+        for who in live:
+            if people and who[8:] not in may:
+                self.sessions_end(who[8:], "no longer in %s" % group)
 
     def csrf(self, token):
         """What a form of this session carries, so that only a page of ours can post for it: of the
@@ -2535,6 +2566,14 @@ class Control:
         was made for (a phone's name, its group, its one-time place on the VPN: phone_code)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        if str(user).startswith("account:"):        # a controller stays when its maker's login ends: looked at now
+            try:
+                self._live[user] = self.clock()
+                self.admins_tick(now=True)
+            except KiwiError:
+                pass                                # (the accounts do not answer: the login is what there is)
+            if user in self._ended and user not in self._live:
+                raise KiwiError("%s may not manage the network any more" % user[8:])
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
         code = "%s.%s" % (raw, fp)
@@ -2641,6 +2680,8 @@ class Control:
         (design/controllers.md, Rotation)."""
         if name == "control":
             raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (serve --set-password, then push)")
+        if name == "recovery":          # (the page hides it and /api refused it; the form's address took it: scan of 20 Dec 2026)
+            raise KiwiError("the recovery key cannot be removed: make a new one, which replaces it")
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
@@ -2648,7 +2689,6 @@ class Control:
             self._for_the_keys_now()
             if name in self.controller_kinds():
                 self.note_kind(name)
-        self._tokens = {t: v for t, v in self._tokens.items() if v[0] != name}
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
                          "A controller was lost or stolen)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
@@ -2662,15 +2702,24 @@ class Control:
         key = dict(self.controllers()).get(name)
         if not key:
             return None
-        token = pysecrets.token_hex(32)
-        self._tokens[token] = (name, self.clock() + 600)
-        return storemod.encrypt_to(key, token.encode())
+        return storemod.encrypt_to(key, self._controller_token(name).encode())
+
+    def _controller_token(self, name, body=None):
+        """Ten minutes as this controller. The token says whose it is and carries this process's mark over that and over
+        the controller's key, so nothing is kept for one that nobody uses (anyone on the controllers' network may ask
+        for a challenge), and a name given to another key later does not take it."""
+        body = body or "%s|%d|%s" % (name, int(self.clock()) + 600, pysecrets.token_hex(16))
+        mark = hmac.new(self._session_key, ("controller|%s|%s" % (body, dict(self.controllers()).get(name))).encode(), hashlib.sha256)
+        return base64.urlsafe_b64encode(("%s|%s" % (body, mark.hexdigest())).encode()).decode().rstrip("=")
 
     def controller(self, token):
-        name, expires = self._tokens.get(token or "", (None, 0))
-        if not name or expires < self.clock() or name not in dict(self.controllers()):
+        try:
+            body = base64.urlsafe_b64decode((token or "") + "=" * (-len(token or "") % 4)).decode().rsplit("|", 1)[0]
+            name, expires, _nonce = body.split("|")
+            good = int(expires) >= self.clock() and name in dict(self.controllers())
+        except ValueError:                  # (no token of ours; binascii.Error and UnicodeDecodeError are ValueErrors)
             return None
-        return name
+        return name if good and hmac.compare_digest(self._controller_token(name, body), token) else None
 
     def revision(self):
         from . import controlsync
@@ -3751,6 +3800,13 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
+        if words[:1] in (["delete"], ["disable"]) and len(words) > 1:
+            self.sessions_end(words[1], "%sd" % words[0])
+        elif words[:1] == ["member"] and len(words) > 3 and words[3] == "off" and \
+                words[1] == str((self.admin_client() or {}).get("group") or "admins"):
+            self.sessions_end(words[2], "no longer in %s" % words[1])
+        elif words[:1] == ["group"] or words[:1] == ["update"]:     # (a directory's: whoever it was, the next tick looks)
+            self._admins_looked = 0
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
                                   "update", "disable", "enable", "group"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
@@ -4230,6 +4286,8 @@ class Control:
         if self.locked() or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", person or ""):
             return None
         who = "account:" + person
+        if self._ended.get(who) == int(self.clock()):       # (put back within the second its logins ended)
+            self._ended[who] -= 1
         self.audit(who, "login", address=address)
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes
@@ -5149,7 +5207,7 @@ class Control:
     def forget_waiting(self, *names):
         """Take machines out of the book (a person said so, or the machine left the network)."""
         data = self.waiting()
-        if any(data.pop(n, None) for n in names):
+        if [n for n in names if data.pop(n, None) is not None]:     # (any() stopped at the first: the others waited on)
             self._write_waiting(data)
 
     def _note_applied(self, meta):
@@ -6161,8 +6219,15 @@ class Control:
             return []
 
     def _keep_orders(self, orders):
+        """What still waits stays, however many there are; of what is over, the last 500."""
         os.makedirs(self.run, mode=0o700, exist_ok=True)
-        util.write_text(self.orders_path, json.dumps(orders[-500:], indent=1) + "\n", 0o600)
+        over = [o for o in orders if not self._still(o)]
+        drop = {id(o) for o in over[:-500]}
+        util.write_text(self.orders_path, json.dumps([o for o in orders if id(o) not in drop], indent=1) + "\n", 0o600)
+
+    def _still(self, o):
+        from . import machineagent as agent
+        return o.get("state") in ("waiting", "sent") and self.clock() - int(o.get("at") or 0) <= agent.ORDER_AGE
 
     def order(self, host, what, target="", user="control"):
         """An order for a machine's agent: restart, start or stop one of its services, or update.
@@ -7419,6 +7484,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:                            # who is logged in with an account: still an admin?
+                    self.admins_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: who may still manage the network: %s" % e)
                 try:                            # first-run's admin account, once the Accounts app is set up
                     self.first_admin_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

@@ -24,6 +24,7 @@ import markupsafe
 from fastapi import FastAPI, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
 from . import addflow, addone
@@ -2925,6 +2926,15 @@ def make_app(control: Control):
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
     env.globals.update(hhmm=hhmm, checked_line=checked_line, place_name=place_name)
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None)
+    from . import bodylimit, machineagent
+    # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
+    BODY_LIMITS = [("/setup/restore", None),                    # counts for itself (upload)
+                   ("/api/report", machineagent.LIMIT), ("/api/machines/report", machineagent.LIMIT),
+                   ("/api/client-report", clientagentmod.LIMIT), ("/api/desktops/report", clientagentmod.LIMIT),
+                   ("/api/client/report", clientagentmod.LIMIT),
+                   ("/api/fleet", COPY_MAX), ("/api/state", COPY_MAX),      # a controller's, read once its token is checked
+                   ("/scim/", 2 << 20), ("/accounts/import", 4 << 20)]      # (each says in its own words what is too much)
+    app.add_middleware(bodylimit.BodyLimit, limits=BODY_LIMITS)
     PASSIVE = ("/setup/hoster/", "/machines/hoster/", "/static/", "/favicon", "/api/v1/events")
     V1_OWN = ("state", "ack", "events")      # /api/v1/ routes with no older name
 
@@ -2969,6 +2979,22 @@ def make_app(control: Control):
                     and not (request.headers.get("authorization") or "").startswith("Bearer "):
                 return JSONResponse({"error": "from this network, a controller's token only"}, status_code=403)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def own_pages_only(request: Request, call_next):
+        """A change over /api with the page's login comes from the page itself. The cookie is SameSite=Strict, and for a
+        browser another app under this machine's name is the same site: its page could have sent one along."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") \
+                and COOKIE in request.cookies and "authorization" not in request.headers:
+            came = urllib.parse.urlsplit(request.headers.get("origin") or "").hostname
+            here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
+            if request.headers.get("sec-fetch-site") in ("cross-site", "same-site") or (came and here and came != here):
+                return JSONResponse({"error": "from this page only"}, status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(413)
+    async def too_big(request: Request, exc):
+        return JSONResponse({"error": "too big"}, status_code=413)
 
     @app.middleware("http")
     async def keep_session(request: Request, call_next):
@@ -6232,14 +6258,7 @@ def make_app(control: Control):
     async def agent_report(request: Request):
         """A machine's agent says how the machine is (machineagent.py). No login: the report is signed
         with the machine's own key, which only the seed gives."""
-        from . import machineagent as agentmod
-        try:
-            size = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            size = 0
-        if size > agentmod.LIMIT:
-            return JSONResponse({"error": "too big"}, status_code=413)
-        body = await request.body()
+        body = await request.body()          # (machineagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         why = control.report(h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-boot") or "",
                              h.get("x-kiwi-sign") or "", body)
@@ -6305,14 +6324,7 @@ def make_app(control: Control):
         """A person's computer says how it is (clientagent.py). No login: signed with the client's
         own key, which only the seed gives. With X-Kiwi-Orders: which profile is its own, and its
         orders, one line each."""
-        from . import clientagent
-        try:
-            size = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            size = 0
-        if size > clientagent.LIMIT:
-            return JSONResponse({"error": "too big"}, status_code=413)
-        body = await request.body()
+        body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
         why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
@@ -7462,7 +7474,11 @@ def make_app(control: Control):
             ms, _st, _info = machines()
             return shared_backups(request, error="No network backup was made: %s" % e) if not classic(request) else page("backups.html", request, "/backups", machines=ms, error="No network backup was made: %s" % e)
         name = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
-        return Response(data, media_type="application/x-tar", headers={
+
+        async def sent():           # a download counts for Recovery once it has gone out, not when it was made
+            if not await request.is_disconnected():
+                await run_in_threadpool(control.network_copy_sent)
+        return Response(data, media_type="application/x-tar", background=BackgroundTask(sent), headers={
             "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
     @app.get("/backups")
@@ -8980,13 +8996,26 @@ def make_app(control: Control):
             return JSONResponse({"error": "refused"}, status_code=403)
         return {"name": name}
 
+    hellos = {}                 # address -> its hellos being answered now
+
     @app.post("/api/controller/hello")
     async def api_hello(request: Request):
         try:
             body = await request.json()
         except ValueError:
             body = {}
-        blob = control.challenge(str(body.get("name") or ""))
+        # an `age` of its own each time, for anyone on the controllers' network: not in the loop every page waits for, a few
+        # at a time for one address, and not more of them than leave threads for the pages
+        who = address(request)
+        if hellos.get(who, 0) >= 4 or sum(hellos.values()) >= 12:
+            return JSONResponse({"error": "too many at once: try again"}, status_code=429, headers={"Retry-After": "2"})
+        hellos[who] = hellos.get(who, 0) + 1
+        try:
+            blob = await run_in_threadpool(control.challenge, str(body.get("name") or "") if isinstance(body, dict) else "")
+        finally:
+            hellos[who] -= 1
+            if not hellos[who]:
+                del hellos[who]
         if blob is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
         return {"challenge": base64.b64encode(blob).decode()}

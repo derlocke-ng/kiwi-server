@@ -20,7 +20,7 @@ MB = 1048576
 
 
 def row(name, role="node", phase="applied", **more):
-    return dict({"name": name, "hostname": name + ".home", "role": role, "phase": phase, "modules": [], "sites": []}, **more)
+    return dict({"name": name, "hostname": name + ".home", "role": role, "phase": phase, "modules": [], "sites": [], "control_url": "https://control.home"}, **more)
 
 
 # the master is not set up yet: its own media (an ISO for the hoster, no address asked), a node that waits for it
@@ -160,7 +160,7 @@ class TestSteps(WebBase):
             steps, order, home = self.steps(dict(FIRST, hosts=hosts))
         self.assertEqual(order, ["kiwi"])
         self.assertEqual((steps["kiwi"]["title"], steps["kiwi"]["actions"]), ("It sets itself up now. That takes about five minutes.", []))
-        self.assertTrue(steps["kiwi"]["moves_to"].startswith("https://control.kiwi."))
+        self.assertEqual(steps["kiwi"]["moves_to"], "https://control.home")
         self.same_as_the_page(steps, home)
         self.assertIn("kiwi sets itself up", home)
         self.assertNotIn("No role has been applied", home)
@@ -233,9 +233,9 @@ class TestSteps(WebBase):
             [{"label": "Adopt it", "href": "/machines/add?kind=home&way=debian&address=192.168.1.41&name=lychee"}]))
         # the machine this page runs on: set up in place, and the page moves to its control name
         mango = steps["mango"]
-        self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.mango.home"))
+        self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.home"))
         self.assertEqual(mango["actions"][0], {"label": "Set it up", "job": {"action": "setup", "hosts": ["mango"], "only": True},
-                                               "confirm": "Set up mango now? The control page moves to https://control.mango.home, on "
+                                               "confirm": "Set up mango now? The control page moves to https://control.home, on "
                                                           "your VPN."})
         self.assertNotIn("moves_to", steps["lime"])
         self.assertNotIn("media_mb", mango)

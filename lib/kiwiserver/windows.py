@@ -465,6 +465,98 @@ def without_own_time(data, host, fleet_dir=None):
     return from_data(data, fleet_dir).get(host)
 
 
+# ---- one window for everything on a machine (backlog 264): its apps' weekly image update --------------------------------
+# kiwi-stack's `kiwi-stack update` (pull, restart, prune) has a timer of its own, by its role's weekly_update: Sunday
+# 00:00, each machine at its own fixed time within two hours. It did not look at the machine's maintenance window, so an
+# app restarted on a Sunday night although the window said Wednesday (the outside review of 20 Dec 2026, U4). Where the
+# fleet file chooses a window, the image update runs in it: the role's window step writes a drop-in for kiwi-stack's
+# timer (roles.window_file_lines). Where nobody chose one, and where weekly_update is set, nothing changes. Two masters
+# in use never update at the same time: they share their time in halves, the first master first.
+IMAGES_TIMER = "/etc/systemd/system/kiwi-stack-update.timer"
+IMAGES_DROPIN = IMAGES_TIMER + ".d/10-kiwi-window.conf"
+IMAGES_NEED = 30                # minutes an image update gets: before its window ends, before the other master's begins
+IMAGES_OWN = (6, 0, 120)        # kiwi-stack's own time: Sunday, 00:00, within two hours
+
+
+def chosen(host):
+    """Did the fleet file choose this machine's maintenance window (days or a time, in its own block or in Defaults)?
+    The built-in one, Sunday 03:30, is nobody's choice."""
+    mine = (getattr(host, "overrides", None) or {}).get("updates")
+    net = (getattr(getattr(host, "fleet", None), "defaults_raw", None) or {}).get("updates")
+    return any(isinstance(u, dict) and (u.get("days") is not None or u.get("time") is not None) for u in (mine, net))
+
+
+def _images_slot(host):
+    """(day, start in minutes, length in minutes, whether it is the machine's window) the weekly image update of a
+    machine has, or None where its role's weekly_update is set (also to nothing: never): that is kept exactly. Its
+    maintenance window where the fleet file chose one and its updates are on: the first of its days (every day: Sunday,
+    as before). Else kiwi-stack's own time."""
+    raw = getattr(host, "role_settings_raw", None) or {}
+    if "weekly_update" in raw:
+        return None
+    try:
+        w = parse(host.updates()) if chosen(host) else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        w = None
+    if not w:
+        return IMAGES_OWN + (False,)
+    days, start, length = w
+    return (IMAGES_OWN[0] if len(days) == 7 else min(days), start, length, True)
+
+
+def images(host):
+    """(systemd OnCalendar day and time, RandomizedDelaySec in minutes) for the weekly image update of a machine, or
+    None: kiwi-stack's timer as it is. Inside its maintenance window, so that it has IMAGES_NEED minutes left when it
+    starts last. Two masters in use whose times meet take turns within that time: the first master the first half,
+    the second the other; never both at once (docs/design/two-masters.md)."""
+    slot = _images_slot(host)
+    if slot is None:
+        return None
+    day, start, length, window = slot
+    half = None
+    masters = []
+    try:
+        masters = [m for m in host.fleet.masters()] if getattr(host, "role", "") == "master" and not getattr(host, "standby_of", None) else []
+    except (AttributeError, KeyError, TypeError):
+        masters = []
+    if len(masters) == 2 and host.name in [m.name for m in masters]:
+        other = next(m for m in masters if m.name != host.name)
+        theirs = _images_slot(other)
+        # (one time zone for both, as a network has it: clocks that differ are compared nowhere here)
+        same = str((getattr(host, "cfg", None) or {}).get("timezone")) == str((getattr(other, "cfg", None) or {}).get("timezone"))
+        if same and theirs is not None and _meet((day, start, length), theirs[:3]):
+            # the same time for both, the first master's: one half each
+            first = _images_slot(masters[0])
+            day, start, length, window = first
+            half = max(length // 2, IMAGES_NEED)
+            if host.name != masters[0].name:
+                total = start + half
+                day, start = (day + total // DAY) % 7, total % DAY
+            length = half
+    if not window and half is None:
+        return None                         # nobody chose a window, and no other master to keep clear of: as it is
+    spread = max(0, min(IMAGES_OWN[2], length - IMAGES_NEED))
+    return "%s *-*-* %02d:%02d:00" % (DAYS[day], start // 60, start % 60), spread
+
+
+def _meet(a, b):
+    """Do two weekly times (day, start, length) overlap?"""
+    sa, sb = a[0] * DAY + a[1], b[0] * DAY + b[1]
+    return any(s1 < s2 + b[2] and s2 < s1 + a[2] for s1 in (sa, sa + WEEK, sa - WEEK) for s2 in (sb,))
+
+
+def images_dropin(host):
+    """(the drop-in's text, whether it is written where it is not there yet) for kiwi-stack's weekly image update on
+    this machine. With a time of its own (images): its calendar and its delay. Else a drop-in that changes nothing,
+    written only where one is there: a window somebody chose and took back again."""
+    got = images(host)
+    if got is None:
+        return "# kiwi-server: its apps' weekly image update at kiwi-stack's own time (weekly_update)\n[Timer]\n", False
+    when, spread = got
+    return ("# kiwi-server: its apps' weekly image update inside its maintenance window (windows.images)\n"
+            "[Timer]\nOnCalendar=\nOnCalendar=%s\nRandomizedDelaySec=%dmin\n" % (when, spread)), True
+
+
 def words(updates):
     """A window as a person reads it ("Sunday from 05:30"), or ""."""
     from . import pieces

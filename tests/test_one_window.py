@@ -1,0 +1,138 @@
+"""One maintenance window for everything on a machine (backlog 264): its apps' weekly image update (kiwi-stack's timer,
+Sunday 00:00 within two hours) runs inside the machine's window where the fleet file chose one. Where nobody chose one,
+and where weekly_update is set, nothing changes. Two masters in use never update at the same time."""
+import os
+import shlex
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from kiwiserver import VERSION, roles as rolesmod, windows  # noqa: E402
+from test_kiwiserver import Base, write  # noqa: E402
+
+DROPIN = "/etc/systemd/system/kiwi-stack-update.timer.d/10-kiwi-window.conf"
+TIMER = "/etc/systemd/system/kiwi-stack-update.timer"
+WED = {"days": ["Wed"], "time": "03:30", "length_minutes": 90}
+
+
+class TestOneWindow(Base):
+    def net(self, updates=None, node=None, gate=None, gateb=None, masters=1, own=None):
+        """A network: a master (or two in use) and the node sh3. `updates`: Defaults' window; `node`: sh3's role block;
+        `own`: sh3's own settings."""
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"),
+              "[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n")
+        hosts = {"gate": dict({"role": "master", "master": self.master()}, **(gate or {})),
+                 "sh3": dict({"role": "node", "node": dict({"preset": "minimal"}, **(node or {}))}, **(own or {}))}
+        if masters == 2:
+            hosts["gate-b"] = dict({"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}, **(gateb or {}))
+        return self.fleet({"defaults": self.base_defaults(**({"updates": updates} if updates is not None else {})), "hosts": hosts})
+
+    def at(self, f, name="sh3"):
+        h = f.hosts[name]
+        self.prepare(h)
+        return windows.images(h)
+
+    def test_nobody_chose_a_window_and_nothing_changes(self):
+        f = self.net()
+        self.assertFalse(windows.chosen(f.hosts["sh3"]))
+        self.assertIsNone(self.at(f))
+        self.assertIsNone(self.at(f, "gate"))
+        self.assertIsNone(self.at(self.net(updates={"release": True})))             # (no day, no time: not a window chosen)
+        self.assertIsNone(self.at(self.net(updates={"enabled": False, "time": "02:00"})))       # its updates are off
+        text, make = windows.images_dropin(f.hosts["sh3"])
+        self.assertEqual((text.splitlines()[1:], make), (["[Timer]"], False))       # (changes nothing, and is not made)
+
+    def test_the_image_update_runs_inside_the_window_somebody_chose(self):
+        self.assertEqual(self.at(self.net(updates=WED)), ("Wed *-*-* 03:30:00", 60))     # started by 04:30: half an hour left
+        self.assertEqual(self.at(self.net(updates=WED), "gate"), ("Wed *-*-* 03:30:00", 60))
+        self.assertEqual(self.at(self.net(own={"updates": {"time": "22:15"}})), ("Sun *-*-* 22:15:00", 60))   # its own block
+        self.assertEqual(self.at(self.net(updates={"days": ["Sun", "Sat"], "time": "01:00"})), ("Sat *-*-* 01:00:00", 60))
+        self.assertEqual(self.at(self.net(updates={"days": [], "time": "01:00"})), ("Sun *-*-* 01:00:00", 60))    # every day: once a week
+        self.assertEqual(self.at(self.net(updates=dict(WED, length_minutes=20)))[1], 0)          # a short one: at its start
+        self.assertEqual(self.at(self.net(updates=dict(WED, length_minutes=600)))[1], 120)       # never later than kiwi-stack's two hours
+        text, make = windows.images_dropin(self.net(updates=WED).hosts["sh3"])
+        self.assertTrue(make)
+        self.assertEqual(text.splitlines()[1:], ["[Timer]", "OnCalendar=", "OnCalendar=Wed *-*-* 03:30:00", "RandomizedDelaySec=60min"])
+
+    def test_a_weekly_update_somebody_set_is_kept(self):
+        self.assertIsNone(self.at(self.net(updates=WED, node={"weekly_update": "Mon *-*-* 02:00"})))
+        self.assertIsNone(self.at(self.net(updates=WED, node={"weekly_update": ""})))            # never: as it says
+
+    def test_two_masters_never_update_at_the_same_time(self):
+        f = self.net(masters=2)                                     # nobody chose a window: kiwi-stack's two hours, in halves
+        self.assertEqual([m.name for m in f.masters()], ["gate", "gate-b"])
+        self.assertEqual(self.at(f, "gate"), ("Sun *-*-* 00:00:00", 30))
+        self.assertEqual(self.at(f, "gate-b"), ("Sun *-*-* 01:00:00", 30))
+        self.assertIsNone(self.at(f))                               # any other machine: as it was
+        f = self.net(updates=WED, masters=2)                        # one window for both: the first half, the second half
+        self.assertEqual(self.at(f, "gate"), ("Wed *-*-* 03:30:00", 15))
+        self.assertEqual(self.at(f, "gate-b"), ("Wed *-*-* 04:15:00", 15))
+        self.assertEqual(self.at(f), ("Wed *-*-* 03:30:00", 60))
+        f = self.net(updates={"days": ["Sun"], "time": "23:30", "length_minutes": 120}, masters=2)       # past midnight
+        self.assertEqual(self.at(f, "gate-b"), ("Mon *-*-* 00:30:00", 30))
+        f = self.net(updates=dict(WED, length_minutes=40), masters=2)       # too short for two: still one after the other
+        self.assertEqual((self.at(f, "gate"), self.at(f, "gate-b")), (("Wed *-*-* 03:30:00", 0), ("Wed *-*-* 04:00:00", 0)))
+        # windows that do not meet: each in its own
+        f = self.net(updates=WED, masters=2, gateb={"updates": {"days": ["Fri"], "time": "02:00"}})
+        self.assertEqual((self.at(f, "gate"), self.at(f, "gate-b")), (("Wed *-*-* 03:30:00", 60), ("Fri *-*-* 02:00:00", 60)))
+        # a weekly_update somebody set on one of them is kept, and the other one is as it would be alone
+        f = self.net(masters=2, gateb={"master": self.master(mesh_subnet="10.9.0.0/16", weekly_update="Mon *-*-* 02:00")})
+        self.assertEqual((self.at(f, "gate"), self.at(f, "gate-b")), (None, None))
+        # one master in use, and a standby master: as any machine
+        self.assertIsNone(self.at(self.net(), "gate"))
+
+    def test_the_times_of_two_masters_meet_or_not(self):
+        self.assertTrue(windows._meet((6, 0, 120), (6, 60, 120)))
+        self.assertFalse(windows._meet((6, 0, 120), (6, 120, 120)))
+        self.assertTrue(windows._meet((6, 23 * 60, 120), (0, 30, 60)))              # Sunday night into Monday
+        self.assertFalse(windows._meet((2, 210, 90), (4, 120, 90)))
+
+    # ---- on the machine: the role's window step writes kiwi-stack's timer a drop-in --------------------------------
+    def step(self, script, root):
+        lines = script.splitlines()
+        files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW[", "KS_WINDOW_ORDER="))]
+        fn = script[script.index("ks_update_window() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +
+              "\n" + fn + "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def script(self, f, name="sh3"):
+        h = f.hosts[name]
+        role = self.prepare(h)
+        return rolesmod.render_script(h, role, VERSION)
+
+    def test_the_window_step_writes_the_timers_drop_in(self):
+        root = os.path.join(self.tmp, "machine")
+        text = self.script(self.net(updates=WED))
+        self.assertEqual(self.step(text, root), "")                                 # no timer of kiwi-stack's here: nothing made
+        self.assertFalse(os.path.exists(root + DROPIN))
+        write(root + TIMER, "[Timer]\nOnCalendar=Sun *-*-* 00:00:00\nRandomizedDelaySec=2h\n")
+        said = self.step(text, root)
+        with open(root + DROPIN) as fh:
+            self.assertEqual(fh.read().splitlines()[1:], ["[Timer]", "OnCalendar=", "OnCalendar=Wed *-*-* 03:30:00", "RandomizedDelaySec=60min"])
+        self.assertEqual([x for x in said.splitlines() if x.startswith("systemctl")],
+                         ["systemctl daemon-reload", "systemctl try-restart kiwi-stack-update.timer"])
+        self.assertEqual(self.step(text, root), "")                                 # as it is already: nothing done
+        # the window taken back: the drop-in that is there changes nothing any more
+        plain = self.script(self.net())
+        self.assertIn("try-restart kiwi-stack-update.timer", self.step(plain, root))
+        with open(root + DROPIN) as fh:
+            self.assertEqual(fh.read().splitlines()[1:], ["[Timer]"])
+        # and where nobody ever chose one, none is made
+        other = os.path.join(self.tmp, "other")
+        write(other + TIMER, "[Timer]\n")
+        self.assertEqual(self.step(plain, other), "")
+        self.assertFalse(os.path.exists(other + DROPIN))
+
+    def test_weekly_update_never_has_no_drop_in(self):
+        text = self.script(self.net(updates=WED, node={"weekly_update": ""}))
+        self.assertNotIn("10-kiwi-window.conf", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

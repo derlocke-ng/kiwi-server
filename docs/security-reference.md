@@ -586,9 +586,21 @@ says how, and how fast you get an answer.
 ### Which versions get security fixes
 
 Only the newest release. A fix comes as a new release, so update to it. The
-control image `ghcr.io/derlocke-ng/kiwi-server-control:2` holds the newest
-release. It is rebuilt every Saturday, so it also has the newest security fixes
-of its Debian packages.
+control image of the newest release is built anew every Saturday, so it also
+has the newest security fixes of its Fedora packages. It is pushed under the
+release's own name, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`, and under
+`ghcr.io/derlocke-ng/kiwi-server-control:2`; the two names are always the same
+image. A control node's unit names the release, and the control node's machine
+takes the image built anew with its weekly image update.
+
+So the name of a release's image stands for the release's source code, which
+never changes under that name. The image itself changes: while a release is
+the newest one, its image is replaced every Saturday by one with the same code
+on newer Fedora packages, and its digest (the checksum that names one exact
+image) is another one then. The image of an older release is not built again.
+If you need one exact build, name the image by its digest
+(`…/kiwi-server-control@sha256:…`); an update never changes such an image.
 
 ### The SBOM of a release
 
@@ -603,7 +615,11 @@ JSON files that Syft makes:
 | `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
 
 They are made by the workflow `.github/workflows/sbom.yml`, after the release's
-control image is pushed.
+control image is pushed. The file of the control image follows the week's
+build: after every Saturday's build of the newest release's image, the workflow
+makes it anew and replaces the one on the release. So it lists what the image
+under the release's name holds now, not what it held when the release came
+out. The file of the source tree never changes.
 
 ### Scans of the control image
 

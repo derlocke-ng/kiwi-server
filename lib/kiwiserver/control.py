@@ -33,6 +33,7 @@ import time
 import yaml
 
 from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
+from . import shape as shapemod
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -62,6 +63,7 @@ ACTIONS = {
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
     "start-new": ("backups", True),     # a rebuilt machine whose backups wait: a new history instead
+    "start-anyway": ("backups", True),  # an app kept down after its restore broke off, started on what is there (module: the app)
     "backup-to": ("backups", True),     # a machine backs up to another one too, from now on (hosts: it, the other)
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
@@ -107,7 +109,7 @@ AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "u
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove",
-           "start-new", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
+           "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
@@ -381,22 +383,10 @@ def linked_apply(info, partners):
 
 
 def gateway_hosts(fleet):
-    """[(name, apps, LAN address, moving address)] of every machine, for clientagent.gateways_of: its apps, or its
-    preset's when it names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
-    from . import setup as setupmod
-    out = []
-    for h in fleet.hosts.values():
-        node = h.cfg.get(h.role) or {}
-        apps = node.get("modules")
-        if not apps:
-            preset = node.get("preset") or (fleet.defaults.get(h.role) or {}).get("preset")
-            try:
-                apps = setupmod.preset_modules(preset) if preset and h.role == "node" else []
-            except (KeyError, OSError, TypeError):
-                apps = []
-        out.append((h.name, list(apps or []), str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
-                    str((node.get("vip") or {}).get("address") or "").split("/")[0]))
-    return out
+    """[(name, apps, LAN address, moving address)] of every machine (clientagent.gateway_hosts)."""
+    from . import clientagent
+    return clientagent.gateway_hosts(fleet)
+
 
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
@@ -404,6 +394,12 @@ class Control:
         self.fleet_dir = os.path.dirname(self.fleet_path)
         self.dir = os.path.join(self.fleet_dir, "control")          # on disk: the salt, the audit log, the sync stamp
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        # the shape of what this folder keeps (shape.py): this release's from now on. A later one: a newer release wrote
+        # it, and this one may not read all of it (the own update's guard never starts an older release on it)
+        had, _has = shapemod.keep(self.dir)
+        if had > shapemod.SHAPE:
+            util.warn("control: this folder was written by a newer kiwi-server (shape %d, this release reads %d): "
+                      "update this control node" % (had, shapemod.SHAPE))
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
         mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
         self.run = run_dir or os.path.join(base, mine)
@@ -419,7 +415,10 @@ class Control:
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
-        self.newest_release = selfupdate.newest       # the latest kiwi-server release: Update network brings it here first
+        # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
+        # is: a later major is said on Home, and taken by nobody but a person
+        self.newest_release = lambda: selfupdate.newest(major=selfupdate.version(VERSION)[0])
+        self.newest_major = selfupdate.newest
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
@@ -1207,6 +1206,11 @@ class Control:
             self._saved[name] = hashlib.sha256(data).hexdigest()
             self._age[name] = util.sha256_file(path + ".age")
         self._note_files()
+        if os.path.exists(self._keys_note):
+            try:
+                self._for_the_keys_now()
+            except (KiwiError, OSError) as e:       # (a full disk: open all the same, and the note stays)
+                util.warn("control: the network's files are not encrypted for the store's new keys yet: %s" % e)
 
     # what _saved and _age say lies beside the open files, in RAM as they are: the open store outlives a restart of the
     # container (KIWI_STORE_RAM, 12 Dec 2026), and a process that did not know these two saved no change of the network's
@@ -1433,6 +1437,14 @@ class Control:
         for name in self._saved:
             self._saved[name] = ""
         self.save_fleet()
+        if os.path.exists(self._keys_note):
+            os.remove(self._keys_note)
+
+    @property
+    def _keys_note(self):
+        """There while the store's keys are changed and the fleet files are not encrypted for them yet: a power cut in
+        between, and the next opening does it (_open)."""
+        return os.path.join(self.dir, "keys-change")
 
     def _close(self):
         if not self._pushed():
@@ -1617,7 +1629,9 @@ class Control:
             self.audit(user, "a new recovery key refused: the password is not right", address=address)
             raise KiwiError("the password is not right: nothing changed")
         with self.lock:
+            util.write_text(self._keys_note, "", 0o600)
             self.store.new_recovery(secret=secret)
+            self._for_the_keys_now()        # (without them the new recovery key opened the store and not the network's settings)
         self._recovery_key = None
         self.audit(user, "a new recovery key", address=address)
         return True
@@ -2206,11 +2220,16 @@ class Control:
     RELEASE_EVERY = 6 * 3600        # how often the control node asks for the newest kiwi-server release
 
     def release_state(self):
-        """{running, newest, newer, asked}: the release this node runs and the newest one out (asked by release_tick)."""
+        """{running, newest, newer, major, asked, answered, silent}: the release this node runs and the newest one of
+        its major (asked by release_tick); `major`: a release of a later major that is out, else ""; `silent`: nobody
+        answered for two questions in a row, `answered` says since when (0: never since this page started)."""
         got = getattr(self, "_release", None) or {}
-        newest = got.get("newest") or ""
-        return {"running": VERSION, "newest": newest, "asked": got.get("asked", 0),
-                "newer": selfupdate.newer(VERSION, newest)}
+        newest, major = got.get("newest") or "", got.get("major") or ""
+        asked, answered = got.get("asked", 0), got.get("answered", 0)
+        return {"running": VERSION, "newest": newest, "asked": asked, "answered": answered,
+                "newer": selfupdate.takes(VERSION, newest),
+                "major": major if selfupdate.newer(VERSION, major) and not selfupdate.takes(VERSION, major) else "",
+                "silent": bool(asked) and asked - (answered or got.get("since", asked)) >= 2 * self.RELEASE_EVERY}
 
     def release_tick(self, now=None):
         """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Overview says so with Update network. With
@@ -2221,7 +2240,11 @@ class Control:
         got = getattr(self, "_release", None) or {}
         if now - got.get("asked", -1e12) >= self.RELEASE_EVERY:
             newest = self.newest_release()
-            self._release = got = {"newest": newest or got.get("newest") or "", "asked": now}
+            major = self.newest_major() if newest else ""
+            # (no answer: what it knew stays, and since when nobody answers is kept: Home says so after the second time)
+            self._release = got = {"newest": newest or got.get("newest") or "", "major": major or got.get("major") or "",
+                                   "asked": now, "answered": now if newest else got.get("answered", 0),
+                                   "since": got.get("since", now)}
         state = self.release_state()
         if not state["newer"] or self.locked() or getattr(self, "_release_started", "") == state["newest"]:
             return None
@@ -2360,6 +2383,11 @@ class Control:
             if self.locked():
                 with self.lock:
                     self._open(identity)
+                    if storemod.public_of(identity) != self._control_key():
+                        # a change of the password was cut off after its new key was listed and before the store was
+                        # encrypted for it: this password opened the store, so it stays the one
+                        self.store.replace("control", storemod.public_of(identity))
+                        self._for_the_keys_now()
                 self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
@@ -2980,6 +3008,12 @@ class Control:
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
+            notes = ()
+            if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
+                # other keys: a power cut before the last file, and the next opening encrypts what is here for the ones listed
+                notes = (self.store.changing, self._keys_note)
+                for note in notes:
+                    util.write_text(note, "", 0o600)
             for n in controlsync.ON_NODE:
                 path = os.path.join(self.fleet_dir, n)
                 if n in files:
@@ -2987,6 +3021,8 @@ class Control:
                     util.write_bytes(path, files[n], 0o644 if n == "secrets.recipients" else 0o600)
                 elif os.path.isfile(path):
                     os.remove(path)
+            for note in notes:
+                os.remove(note)
             new = controlsync.node_digest(self.fleet_dir)
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()
@@ -3334,6 +3370,10 @@ class Control:
                 raise KiwiError("not a backup's time: %r" % at)
             return (list(self.kiwi) + ["backups", self.fleet_path, hosts[0]] + ([module] if module else [])
                     + ["--restore"] + (["--at", at] if at else []))
+        if action == "start-anyway":
+            if len(hosts) != 1 or not MODULE.match(module or ""):
+                raise KiwiError("which app, on which machine?")
+            return list(self.kiwi) + ["backups", self.fleet_path, hosts[0], module, "--start-anyway"]
         if action == "remove":              # a machine leaves the network for good
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -3459,7 +3499,7 @@ class Control:
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
-            if to and selfupdate.newer(VERSION, to):
+            if to and selfupdate.takes(VERSION, to):
                 selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
@@ -5789,6 +5829,14 @@ class Control:
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
 
+    def _say_guard(self):
+        """What the guard of this node's own update did while no page answered (kiwi-own-guard on its machine: the image
+        before started again, or why it was not), in the audit log."""
+        result, text = shapemod.said(self.dir)
+        if result:
+            with contextlib.suppress(OSError, ValueError):
+                self.audit("control", "update", hosts=[os.environ.get("KIWI_CONTROL_HOST") or ""], result=result, error=text)
+
     def _say_cut(self):
         """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines
         it had not reached. Without it a cut update read as done (research, 13 Dec 2026)."""
@@ -6801,12 +6849,14 @@ class Control:
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
             hosts = gateway_hosts(fleet)
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent)
+            # (where it reports from: with more gateways than its kill switch takes, its own site's first, clientagent.own_first)
+            place = str(self._desk_facts(name).get("place") or "") if len(gateways) > clientagent.KS_GATEWAYS else ""
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent, place)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
         agent = str(self._desk_facts(name).get("agent") or "")
         agent = int(agent) if agent.isdigit() else None
-        got = self._read_once("client-profile:" + name, make, also=(agent,))
+        got = self._read_once("client-profile:" + name, make, also=(agent, str(self._desk_facts(name).get("place") or "")))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
@@ -8881,6 +8931,7 @@ class Control:
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
                 self._say_cut()                 # what this node's restart cut, said once
+                self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over
                     self.handed_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

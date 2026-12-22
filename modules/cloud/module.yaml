@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.3.3
+  version: 2.4.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -34,6 +34,7 @@ templates:
   accounts_service: kn-cloud-accounts.service.j2
   folders_service: kn-cloud-folders.service.j2
   db_start: db-start.sh.j2
+  apache_start: apache-start.sh.j2
   talk_script: cloud-talk.sh.j2
   talk_service: kn-cloud-talk.service.j2
   retention_script: cloud-retention.sh.j2
@@ -54,6 +55,7 @@ outputs:
   kiwi_config: { path: "nextcloud-aio-nextcloud/kiwi.config.php", mode: 0644 }
   nextcloud_before: { path: "nextcloud-aio-nextcloud/kiwi-before.sh", mode: 0644 }
   db_start: { path: "nextcloud-aio-database/kiwi-start.sh", mode: 0755 }
+  apache_start: { path: "nextcloud-aio-apache/kiwi-start.sh", mode: 0755 }
   folders_script: { path: "kiwi/cloud-folders.sh", mode: 0755, when: has_folders }
   folders_service: { kind: host_unit, name: kn-cloud-folders.service, when: has_folders }
   # the apps of its first start, when the app store did not answer then

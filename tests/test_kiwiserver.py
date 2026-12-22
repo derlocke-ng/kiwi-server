@@ -2968,7 +2968,7 @@ class TestModules(Base):
 
     def test_loader_and_resolution(self):
         ms = self.ms
-        self.assertEqual(len(ms.names()), 37)
+        self.assertEqual(len(ms.names()), 38)
         self.assertEqual(ms.resolve(["cloud"]), ["vpn-client", "reverse-proxy", "cloud"])
         self.assertEqual(ms.resolve(["dhcp-relay"]), ["dns", "dhcp-relay"])
         with self.assertRaises(KiwiError):
@@ -3971,7 +3971,7 @@ class TestModules(Base):
         the part, and SFTP's own folder does when it serves no download station's downloads."""
         script, d = self.backup_script(["accounts", "xmpp", "sftp"])
         got = self.backup_sources(script)
-        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/" + x for x in ("data", "signup", "names")])
         self.assertEqual(got[("FROZEN", "xmpp")], [d + "/kn-xmpp/hosts", d + "/kn-xmpp/join"])
         self.assertEqual(got[("BULK", "sftp")], [d + "/sftp"])                         # its own folder
         script, _d = self.backup_script(["sftp"], sftp={"sftp_dir": "/srv/share"})
@@ -3997,7 +3997,7 @@ class TestModules(Base):
             os.chmod(os.path.join(bindir, n), 0o755)
         path = os.path.join(self.tmp, "backup.sh")
         write(path, script)
-        data, signup = d + "/kn-accounts/data", d + "/kn-accounts/signup"
+        data, signup, names = (d + "/kn-accounts/" + x for x in ("data", "signup", "names"))
 
         def restore(*paths, answer=None):
             write(held, answer if answer is not None else json.dumps(
@@ -4013,10 +4013,10 @@ class TestModules(Base):
         self.assertEqual(len(asked), 1)
         self.assertIn("-v %s:/restore/source%s " % (data, data), asked[0])
         self.assertNotIn(signup, asked[0])
-        self.assertIn("snapshot aaaa1111 holds nothing of %s, left as it is" % signup, said)
+        self.assertIn("snapshot aaaa1111 holds nothing of %s %s, left as it is" % (signup, names), said)
         self.assertIn("--delete --exclude-xattr security.selinux", asked[0])
         self.assertTrue(os.path.isfile(os.path.join(d, "kiwi", "backup", "restored")))
-        rc, said, asked = restore(data, signup)
+        rc, said, asked = restore(data, signup, names)
         self.assertEqual(rc, 0, said)
         self.assertIn("-v %s:/restore/source%s " % (signup, signup), asked[0])
         self.assertNotIn("left as it is", said)
@@ -4110,7 +4110,7 @@ class TestModules(Base):
         self.assertEqual(got[("FROZEN", "immich")], ["immich_db", dumps + "/immich"])
         self.assertEqual(got[("FROZEN", "firefox-sync")], [d + "/kn-ffsync/db", dumps + "/firefox-sync"])
         self.assertEqual(got[("FROZEN", "btcpay")][-1], dumps + "/btcpay")
-        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])   # no database: no dump
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/" + x for x in ("data", "signup", "names")])   # no database: no dump
         for part, db in (("cloud", "nextcloud-aio-database"), ("immich", "kn-immich-db"), ("paperless", "kn-paperless-db"),
                          ("firefox-sync", "kn-ffsync-db"), ("btcpay", "kn-btcpay-db")):
             self.assertRegex(script, r"\n        %s\)\n            dump_postgres %s \|\| return 1\n" % (part, db))
@@ -4368,7 +4368,7 @@ class TestRouter(Base):
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
             script = fh.read()
         self.assertIn("KS_STACK=0", script)
-        self.assertNotIn("KS_FILES[stack/docker-compose.yml]=", script)   # no compose file, no wg-easy password on the media
+        self.assertNotRegex(script, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")   # no compose file, no wg-easy password on the media
         self.assertNotIn("KS_FILES[kiwi-stack]=", script)
         self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup", "-o", out]), 0)
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
@@ -6697,10 +6697,10 @@ class TestAccess(Base):
         files = r.bundle(node, r.prepare(node)).files
         compose = files["docker-compose.yml"][0] + files.get("kiwi/env/kn-hub.env", [""])[0]
         self.assertIn("HUB_ICE=stun:vpn.example.org:3478 turn:vpn.example.org:3478?transport=udp", compose)
-        self.assertIn("HUB_ICE_USERNAME=kiwi", compose)
-        password = fleet.hosts["gate"].module_settings["turn"]["password"]
-        self.assertTrue(password)
-        self.assertIn("HUB_ICE_CREDENTIAL=" + password, compose)
+        secret = fleet.hosts["gate"].module_settings["turn"]["secret"]       # the hub signs a login for each call with it
+        self.assertTrue(secret)
+        self.assertIn("HUB_ICE_SECRET=" + secret, compose)
+        self.assertNotIn("HUB_ICE_USERNAME", compose)
         other = fleet.hosts["quince"]                       # one named by hand stays
         files = r.bundle(other, r.prepare(other)).files
         compose = files["docker-compose.yml"][0] + files.get("kiwi/env/kn-hub.env", [""])[0]
@@ -7053,7 +7053,7 @@ class TestOnion(Base):
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/jabber", torrc)
         tor = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "xmpp")[1])
         at = nginx.index("server_name %s;" % tor)
-        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:at + 900])
+        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:].split("server {", 1)[0])
         # https at the addresses: Tor hands 443 over, the proxy has one certificate of the fleet's CA for them
         self.assertRegex(torrc, r"HiddenServicePort 443 [0-9.]+:8044")
         self.assertIn("listen 8044 ssl;", nginx)
@@ -15738,7 +15738,7 @@ class TestCli(Base):
         self.assertEqual(data["base"], json.loads(json.dumps(formmod.BASE_GROUPS)))
         self.assertEqual(data["base"][0][1][0]["path"], ["hostname"])
         rc, out, _ = self.run_cli("modules", "--porcelain")
-        self.assertEqual(len(json.loads(out)["modules"]), 37)
+        self.assertEqual(len(json.loads(out)["modules"]), 38)
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 
@@ -15994,7 +15994,7 @@ class TestCli(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("#!/usr/bin/env bash\n"), out[:80])   # the note went to stderr
         self.assertIn("KS_STACK=0", out)
-        self.assertNotIn("KS_FILES[stack/docker-compose.yml]=", out)
+        self.assertNotRegex(out, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")      # (kiwi-stack's lib names it in a function)
         self.assertIn("bare media", err)
         rc, out, err = self.run_cli("script", f.path, "gate", "--offline")
         self.assertEqual(rc, 0, err)

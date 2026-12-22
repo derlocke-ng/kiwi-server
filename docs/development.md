@@ -21,6 +21,13 @@ python3 -m unittest discover -s tests -v   # one after the other, each test name
 bash tests/cli.sh
 ```
 
+A pull request that changes only `docs/` and top-level `*.md` files runs the
+tests that read them (`python3 tests/run-parallel.py --docs`) and the version
+check, not the whole suite. A test that reads the documentation is named in
+`DOCS_TESTS` in `tests/run-parallel.py`; a run of every test fails when one is
+missing there. To run every check for such a pull request, give it the label
+`full-ci` or put `[full ci]` into its title, and start its checks again.
+
 What the suite cannot prove is a machine that boots, installs and runs a
 stack. [Testing on real hardware](testing-hardware.md) is the checklist for
 that; the drills are in

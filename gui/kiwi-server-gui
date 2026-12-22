@@ -845,7 +845,7 @@ class Form:
             only = False
         for s in sections:
             page, any_group = self.stack.get_child_by_name(s.ks_name), s.ks_name in self.todo      # (not built: not hidden)
-            if s.ks_name == "parts":        # "Add or remove…": there when the machine has a list of its own, as on
+            if s.ks_name == "parts":        # "Add or remove": there when the machine has a list of its own, as on
                 s.set_visible(not only or own_parts)    # the page; its groups are its own search's to show and hide
                 continue
             for g in [x for x in below(page) if isinstance(x, Adw.PreferencesGroup)]:
@@ -7408,19 +7408,6 @@ class ComputerJoinDialog(Adw.Dialog):
         return False
 
 
-def in_plain_words(text):
-    """What a problem line means and what to do, before the technical words."""
-    low = text.lower()
-    for key, plain in (
-            ("unreachable", "Unreachable. Is it powered on and online, and is this controller on your VPN?"),
-            ("waiting for unlock", "Its disk is encrypted and waits to be unlocked after a reboot."),
-            ("waiting for a reboot", "It installed OS updates and reboots by itself in its maintenance window. Nothing to do."),
-            ("not running", "A container on it stopped. Apply usually brings it back.")):
-        if key in low:
-            return "%s  (%s)" % (plain, text)
-    return text
-
-
 def likely_folder():
     """A folder something already syncs on this computer, with kiwi in it."""
     for base in ("~/Nextcloud", "~/Syncthing", "~/Sync", "~/Dropbox"):
@@ -9357,6 +9344,7 @@ class Window(Adw.ApplicationWindow):
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
             live["problems"] = [p for p in live["problems"] if p not in gone]
             live.setdefault("notes", []).extend("muted: " + p["text"] for p in gone)
+            live.setdefault("details", []).extend(uimod.muted(p) for p in gone)
             levels = {p.get("level") for p in live["problems"]}
             live["state"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
         self.mark_dirty()
@@ -9383,8 +9371,8 @@ class Window(Adw.ApplicationWindow):
     def attention_group(self, items, with_host):
         g = Adw.PreferencesGroup(title="Problems")
         for host, level, raw in items:
-            text = in_plain_words(raw)
             p = self.problem(host, raw)
+            text = uimod.in_words(p, "app") if p else raw
             hint = p.get("hint") or ""
             # the whole of it, and what to do on a line of its own (text from the machines: no markup)
             row = Adw.ActionRow(use_markup=False, title=host if with_host else text, title_lines=3, subtitle_lines=0,
@@ -10695,7 +10683,7 @@ class Window(Adw.ApplicationWindow):
                 b.set_title(h)
                 parts.append(b)
         if len(parts) == 1 and self.doc.hosts():
-            parts.append(caption("No machine is backed up yet: a machine backs up when it has the app Backup client "
+            parts.append(caption("No backups yet: a machine backs up when it has the app Backup client "
                                  "and another one has the app Backup server." if self.live else "Asking the machines…"))
             parts[-1].set_wrap(True)
             parts[-1].set_ellipsize(0)
@@ -12022,7 +12010,8 @@ class Window(Adw.ApplicationWindow):
         picture = self.picture()
         if picture:
             linked = Adw.PreferencesGroup(title="Network map", description="Every machine holds a link to the master. "
-                                          "A green line: the machine answers; a grey, broken one: it does not. Dashed: over "
+                                          "A green line: the machine answers; a grey, broken one: it does not, or is not "
+                                          "installed. Dashed: over "
                                           "the Internet, from another site. Violet dots: what a linked network may reach here; "
                                           "in violet below it, what it opens to you. Point at one to see its lines.")
             linked.add(Gtk.Frame(child=picture, css_classes=["card", "ks-picture"]))
@@ -12225,18 +12214,8 @@ class Window(Adw.ApplicationWindow):
         self.host_columns["overview"].show(parts)
 
     def stops_group(self, name):
-        """What this machine's stop does to its parts (`kiwi-server parts`): one sentence, and one per part."""
-        row_of = self.status.get(name) or {}
-        g = Adw.PreferencesGroup(title="Runbook", description=row_of.get("stops") or "")
-        for r in row_of.get("runbook") or []:       # what happens in which case, as the runbook says
-            g.add(plain_row(r.get("sentence") or "", "The runbook: defaults.runbook in the fleet file"))
-        each = Adw.ExpanderRow(title="Each app", subtitle="Changed in the fleet file: defaults.parts (need)")
-        for r in row_of.get("parts_table") or []:
-            line = Adw.ActionRow(title=r.get("part") or "", subtitle=(r.get("sentence") or "").split(": ", 1)[-1])
-            line.set_subtitle_lines(3)
-            each.add_row(line)
-        g.add(each)
-        return g
+        """What this machine's stop does to its parts and what is done in which case, as the page has it."""
+        return self.ui_draw([uimod.group("Runbook", uimod.runbook_rows(name, self.status.get(name) or {}))], {})[0]
 
     def move_group(self, name):
         """A part of this machine to another machine (`kiwi-server move`), and the parts another machine
@@ -12980,7 +12959,7 @@ class Window(Adw.ApplicationWindow):
             self.live = {}
         elif live:
             now = time.time()
-            before = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
+            before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
             self.live = {h["host"]: h for h in live["hosts"]}
             self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
             self.silent = live.get("silent") or []                 # its services that do not answer (Home: Services down)
@@ -12988,11 +12967,11 @@ class Window(Adw.ApplicationWindow):
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:
                         if (h, p["text"]) not in before:
-                            self.remember("%s: %s" % (h, in_plain_words(p["text"])), p.get("level") or "warn", p.get("hint") or "")
+                            self.remember("%s: %s" % (h, uimod.in_words(p, "app")), p.get("level") or "warn", p.get("hint") or "")
                 now_seen = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
-                for h, text in sorted(before - now_seen):
+                for h, text in sorted(set(before) - now_seen):
                     if h in self.live:
-                        self.remember("%s: OK again: %s" % (h, in_plain_words(text)), "ok")
+                        self.remember("%s: OK again: %s" % (h, uimod.problem_words(before[h, text], "app")[0]), "ok")
             self.last_seen.update({h: now for h, a in self.live.items() if a["ok"]})
             self.checked = now
         self.update_rows()

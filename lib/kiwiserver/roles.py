@@ -76,7 +76,12 @@ def resolve_settings(role, host, modset=None):
     client's exit becomes the custom OpenVPN config it fetched (riseup.py). Then the days its
     parts keep their logs, from privacy: (privacy.py)."""
     riseup.settle(host)
-    out = _resolver.resolve_settings(role, host, modset)
+    try:
+        out = _resolver.resolve_settings(role, host, modset)
+    except KiwiError as e:
+        if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):      # (its master issues it: the first set-up)
+            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
+        raise
     privacy.fill(host)
     return out
 

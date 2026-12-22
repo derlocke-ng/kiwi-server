@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.415.0 — Updates people do not notice
 
 - **Back within a second after a restart** (kiwi-modules 0.218.0): each container keeps its hardware address. The machine and the containers beside it went on sending to the old one for 25 to 45 seconds after every restart of the proxy, of a VPN server or of an app. Every container restarts once with this release.
 - **With one of two masters away,** a node and its containers ask the other master for the network's names (kiwi-modules 0.218.0). A page opened by name on a node failed for 5.7 seconds before when a master went down for an update, and not at all now.

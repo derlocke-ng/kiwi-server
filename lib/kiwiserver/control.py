@@ -34,6 +34,7 @@ import urllib.parse
 import yaml
 
 from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
+from . import shape as shapemod
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -405,6 +406,12 @@ class Control:
         self.fleet_dir = os.path.dirname(self.fleet_path)
         self.dir = os.path.join(self.fleet_dir, "control")          # on disk: the salt, the audit log, the sync stamp
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        # the shape of what this folder keeps (shape.py): this release's from now on. A later one: a newer release wrote
+        # it, and this one may not read all of it (the own update's guard never starts an older release on it)
+        had, _has = shapemod.keep(self.dir)
+        if had > shapemod.SHAPE:
+            util.warn("control: this folder was written by a newer kiwi-server (shape %d, this release reads %d): "
+                      "update this control node" % (had, shapemod.SHAPE))
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
         mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
         self.run = run_dir or os.path.join(base, mine)
@@ -420,7 +427,10 @@ class Control:
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
-        self.newest_release = selfupdate.newest       # the latest kiwi-server release: Update network brings it here first
+        # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
+        # is: a later major is said on Home, and taken by nobody but a person
+        self.newest_release = lambda: selfupdate.newest(major=selfupdate.version(VERSION)[0])
+        self.newest_major = selfupdate.newest
         self.status_minutes = status_minutes
         self.watch_seconds = watch_seconds
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
@@ -2189,11 +2199,16 @@ class Control:
     RELEASE_EVERY = 6 * 3600        # how often the control node asks for the newest kiwi-server release
 
     def release_state(self):
-        """{running, newest, newer, asked}: the release this node runs and the newest one out (asked by release_tick)."""
+        """{running, newest, newer, major, asked, answered, silent}: the release this node runs and the newest one of
+        its major (asked by release_tick); `major`: a release of a later major that is out, else ""; `silent`: nobody
+        answered for two questions in a row, `answered` says since when (0: never since this page started)."""
         got = getattr(self, "_release", None) or {}
-        newest = got.get("newest") or ""
-        return {"running": VERSION, "newest": newest, "asked": got.get("asked", 0),
-                "newer": selfupdate.newer(VERSION, newest)}
+        newest, major = got.get("newest") or "", got.get("major") or ""
+        asked, answered = got.get("asked", 0), got.get("answered", 0)
+        return {"running": VERSION, "newest": newest, "asked": asked, "answered": answered,
+                "newer": selfupdate.takes(VERSION, newest),
+                "major": major if selfupdate.newer(VERSION, major) and not selfupdate.takes(VERSION, major) else "",
+                "silent": bool(asked) and asked - (answered or got.get("since", asked)) >= 2 * self.RELEASE_EVERY}
 
     def release_tick(self, now=None):
         """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
@@ -2204,7 +2219,11 @@ class Control:
         got = getattr(self, "_release", None) or {}
         if now - got.get("asked", -1e12) >= self.RELEASE_EVERY:
             newest = self.newest_release()
-            self._release = got = {"newest": newest or got.get("newest") or "", "asked": now}
+            major = self.newest_major() if newest else ""
+            # (no answer: what it knew stays, and since when nobody answers is kept: Home says so after the second time)
+            self._release = got = {"newest": newest or got.get("newest") or "", "major": major or got.get("major") or "",
+                                   "asked": now, "answered": now if newest else got.get("answered", 0),
+                                   "since": got.get("since", now)}
         state = self.release_state()
         if not state["newer"] or self.locked() or getattr(self, "_release_started", "") == state["newest"]:
             return None
@@ -3435,7 +3454,7 @@ class Control:
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
-            if to and selfupdate.newer(VERSION, to):
+            if to and selfupdate.takes(VERSION, to):
                 selfupdate.hand_over(self.dir, user, VERSION, to, time.time())
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
@@ -5792,6 +5811,14 @@ class Control:
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
+
+    def _say_guard(self):
+        """What the guard of this node's own update did while no page answered (kiwi-own-guard on its machine: the image
+        before started again, or why it was not), in the audit log."""
+        result, text = shapemod.said(self.dir)
+        if result:
+            with contextlib.suppress(OSError, ValueError):
+                self.audit("control", "update", hosts=[os.environ.get("KIWI_CONTROL_HOST") or ""], result=result, error=text)
 
     def _say_cut(self):
         """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines
@@ -8745,6 +8772,7 @@ class Control:
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
                 self._say_cut()                 # what this node's restart cut, said once
+                self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over
                     self.handed_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

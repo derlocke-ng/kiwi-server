@@ -481,6 +481,14 @@ def home(net):
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
                                           dot="warn", buttons=[button("Update network", "update-all", "suggested")])],
                            key="release"))
+    if rel.get("major"):            # a later major: said, and never taken by Update network (a person starts it)
+        parts.append(group("Update", [row("kiwi-server %s is out" % rel["major"],
+                                          "A new major release. Update network stays on %s.x." % rel["running"].split(".")[0],
+                                          dot="warn", lines=2)], key="release-major"))
+    if rel.get("silent"):           # nobody says which release is the newest: a problem, with since when
+        parts.append(group("Update", [row("Newest release unknown", "%s (%s). Update network stays on %s." % (
+            "No answer for %s" % short(time.time() - rel["answered"]) if rel.get("answered") else "No answer since this page started",
+            "ghcr.io, api.github.com", rel["running"]), dot="bad", lines=2)], key="release-unknown"))
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))

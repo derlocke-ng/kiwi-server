@@ -3,7 +3,11 @@
 #   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and by no other
 #   :main                    by every change of main
 #   :<major>                 also once a week, the newest release's code on that week's Debian packages
-# A pull request only builds it (amd64). Until 22 Dec 2026 every merge pushed :<version> and :<major>: control nodes,
+# A pull request only builds it (amd64), and only when it changes how the image is made: the Containerfile, the script
+# that names its tags or this file. (Until 22 Dec 2026 also for web.py and control.py, the control app's two files
+# when the rule was written: 62 of 150 pull requests built an image that way, and the build says nothing about
+# them. It copies lib/ and compiles it, which ci.yml's check does for every file; its post-quantum job runs the tests
+# in this image.) Until 22 Dec 2026 every merge pushed :<version> and :<major>: control nodes,
 # which follow :<major>, got code that was in no release (the outside review of 20 Dec 2026, R1).
 name: control image
 
@@ -13,11 +17,16 @@ on:
     paths: ['lib/**', 'roles/**', 'modules/**', 'bin/**', 'data/**', 'kiwi.manifest',
             'container/Containerfile.control', '.github/workflows/control-image.yml']
   pull_request:
-    paths: ['lib/kiwiserver/web.py', 'lib/kiwiserver/control.py', 'container/Containerfile.control',
-            '.github/workflows/control-image.yml']
+    paths: ['container/Containerfile.control', 'tools/control-image-tags.sh', '.github/workflows/control-image.yml']
   schedule:
     - cron: '17 19 * * 6'     # Saturdays, before the machines' weekly image update (Sunday, 00:00 by default)
   workflow_dispatch:
+
+# a newer push to a pull request's branch ends the build of the one before; a build for main, the weekly one and one
+# started by hand (those that push the image) each have a group of their own and never wait for or end another
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

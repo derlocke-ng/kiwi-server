@@ -804,6 +804,12 @@ class Fleet:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
         self.errors += self._masters_problems() + self._exits_problems()
         self.warnings += self._groups_on_one()
+        if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
+            from . import clientagent
+            try:
+                self.warnings += clientagent.killswitch_problems(self)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of machine names")

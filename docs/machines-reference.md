@@ -929,6 +929,12 @@ does not run, and the machine agent looks once a minute, with its report.
   for one that was installed another way. The kill switch keeps the mode a person picked for as
   long as the file exists, so the agent replaces the file and never removes it while the desktop
   has a place on the VPN.
+- **The kill switch's limits.** kiwi-killswitch 0.4.4 takes 32 gateways in the file, 16 MAC
+  addresses at one gateway, 32 ranges and 8 DNS servers for one master, and refuses a file with
+  more. The file never has more: with more gateways than that, a desktop gets the gateway it
+  reports from behind first, then the others of that site, then the rest up to the limit.
+  `kiwi-server validate` warns when the network has more gateways, or more machines that hold
+  one moving address, than the kill switch takes.
 - **The kill switch's status.** The agent reads it when the kill switch sends its D-Bus signal
   `Changed`, when the kill switch starts or stops, and every 5 minutes. It follows the signals
   with `busctl`; while that does not work, it reads the status with every look.

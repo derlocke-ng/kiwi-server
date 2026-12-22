@@ -3,6 +3,7 @@ file version 2 from the profile, and the machine agent's looks and its watch run
 kiwi-killswitch, busctl, ip, curl, the tunnels' byte counters, the clock. With Auto-connect off the minute's report looks."""
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -138,12 +140,12 @@ class TestTheProfile(unittest.TestCase):
         gws = [MANGO, dict(MANGO, ip="10.79.0.31"), {"name": "medlar", "ip": "10.1.0.1", "macs": []}]
         v2 = clientagent.killswitch_masters("home", {"kind": "managed"}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
                                                                          ("crumble-b", "kiwi-home-b", b, "10.11.0.0/16")],
-                                            gws, {"mango": ["10.79.0.5:443"] * 2 + ["10.79.0.%d:443=x.home" % n for n in range(6, 12)]})
+                                            gws, {"10.79.0.30": ["10.79.0.5:443"] * 2 + ["10.79.0.%d:443=x.home" % n for n in range(6, 12)]})
         self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16", "10.20.0.0/16"], ["10.11.0.0/16"]])
         self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.1"])                    # (one outside its ranges is left out)
         for m in v2["masters"]:
             self.assertTrue(all(any(ipaddress.ip_address(r) in ipaddress.ip_network(n) for n in m["mesh"]) for r in m["dns"]))
-        self.assertEqual([g["name"] for g in v2["gateways"]], ["mango", "mango (10.79.0.31)"])    # no MAC: not trusted
+        self.assertEqual([g["name"] for g in v2["gateways"]], ["mango", "mango (10.79.0.31)"])    # no MAC: not trusted; a name once
         self.assertEqual(v2["gateways"][0]["check"], ["10.79.0.5:443", "10.79.0.6:443", "10.79.0.7:443", "10.79.0.8:443"])
         self.assertNotIn("check", v2["gateways"][1])
         self.assertEqual((v2["modes"], v2["default"], v2["locked"]), (["full"], "full", True))     # a managed desktop's
@@ -155,7 +157,7 @@ class TestTheProfile(unittest.TestCase):
         site is not this one."""
         f = network_folder()
         self.assertEqual(clientagent.gateway_checks(f, [MANGO, {"name": "quince", "ip": "192.168.5.1", "macs": ["x"]}]),
-                         {"mango": ["10.79.0.5:443"]})
+                         {"10.79.0.30": ["10.79.0.5:443"]})
         f.hosts["mango"].cfg["network"]["site"] = "office"
         self.assertEqual(clientagent.gateway_checks(f, [MANGO]), {})
         f.hosts["damson"].cfg["network"] = {"dhcp": True}                        # no static address: nothing to ask there
@@ -165,9 +167,9 @@ class TestTheProfile(unittest.TestCase):
         """Backlog 217: a site without the control node is recognised too. The gateway's reverse proxy answers at its own
         address with the machine's name and a certificate of the network's CA."""
         f = network_folder()
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"mango": ["10.79.0.5:443", "10.79.0.30:443=mango.home"]})
+        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"10.79.0.30": ["10.79.0.5:443", "10.79.0.30:443=mango.home"]})
         f.hosts["damson"].cfg["network"] = {"dhcp": True}                        # the control node elsewhere: its own page alone
-        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"mango": ["10.79.0.30:443=mango.home"]})
+        self.assertEqual(clientagent.gateway_checks(f, [MANGO_PAGE]), {"10.79.0.30": ["10.79.0.30:443=mango.home"]})
         body = clientagent.profile(f, "desk", gateways=[MANGO_PAGE])
         self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.30:443=mango.home mango"])
         v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
@@ -179,7 +181,93 @@ class TestTheProfile(unittest.TestCase):
         gws = clientagent.gateways_of(hosts, {"lime": "52:54:00:00:00:01", "papaya": "52:54:00:00:00:02"}.get)
         self.assertEqual(gws, [{"name": "lime or papaya", "ip": "10.79.0.2", "macs": ["52:54:00:00:00:01", "52:54:00:00:00:02"],
                                 "pages": ["lime"]}])
-        self.assertEqual(clientagent.gateway_checks(f, gws), {"lime or papaya": ["10.79.0.2:443=lime.home"]})
+        self.assertEqual(clientagent.gateway_checks(f, gws), {"10.79.0.2": ["10.79.0.2:443=lime.home"]})
+
+    def test_a_moving_address_one_machine_holds_has_its_check(self):
+        """It has that machine's name, as the machine's own gateway line has: the second of the two is renamed in the file,
+        and the checks went by the name, so that LAN was never recognised (the kill switch's session, 22 Dec 2026)."""
+        f = network_folder()
+        f.hosts["mango"].cfg["network"]["address"] = "10.79.0.30/24"
+        hosts = [("mango", ["gateway", "vip", "reverse-proxy"], "10.79.0.30", "10.79.0.1")]
+        gws = clientagent.gateways_of(hosts, {"mango": "52:54:00:04:d7:23"}.get)
+        self.assertEqual([(g["name"], g["ip"]) for g in gws], [("mango", "10.79.0.30"), ("mango", "10.79.0.1")])
+        body = clientagent.profile(f, "desk", gateways=gws)
+        v2 = json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))
+        self.assertEqual([(g["name"], g["check"]) for g in v2["gateways"]],
+                         [("mango", ["10.79.0.5:443", "10.79.0.30:443"]), ("mango (10.79.0.1)", ["10.79.0.5:443", "10.79.0.1:443"])])
+        self.assertEqual(lines_of(body, "gateway")[1],
+                         "10.79.0.1 52:54:00:04:d7:23 10.79.0.5:443,10.79.0.1:443=mango.home mango (10.79.0.1)")
+
+    def test_the_file_is_never_over_what_the_kill_switch_takes(self):
+        """One list over its limit and kiwi-killswitch refuses the whole file; a computer whose first file is refused is
+        protected by nothing (the kill switch's session, 22 Dec 2026). The largest valid file is written, and the network
+        is told which list, how many, and the limit."""
+        self.assertEqual((clientagent.KS_MASTERS, clientagent.KS_RANGES, clientagent.KS_RESOLVERS, clientagent.KS_GATEWAYS,
+                          clientagent.KS_MACS, clientagent.KS_CHECKS), (8, 32, 8, 32, 16, 4))      # kiwi-killswitch 0.4.4
+        many = ", ".join("10.%d.0.0/16" % n for n in range(20, 80))
+        conf = CONF_A.replace("0.0.0.0/0, ::/0", many).replace("DNS = 10.10.0.1", "DNS = " + ", ".join("10.10.0.%d" % n for n in range(1, 20)))
+        gws = [{"name": "g%d" % n, "ip": "10.79.%d.1" % n, "macs": ["52:54:00:00:%02x:%02x" % (n, m) for m in range(20)]} for n in range(40)]
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", conf, "10.10.0.0/16")], gws,
+                                            {g["ip"]: ["10.79.0.%d:443" % n for n in range(9)] for g in gws})
+        m = v2["masters"][0]
+        self.assertEqual((len(m["mesh"]), m["mesh"][0], len(m["dns"])), (32, "10.10.0.0/16", 8))     # its own VPN subnet first
+        self.assertEqual((len(v2["gateways"]), len(v2["gateways"][0]["macs"]), len(v2["gateways"][0]["check"])), (32, 16, 4))
+        self.assertLess(len(json.dumps(v2)), 64 * 1024)                          # (and under its 64 KiB)
+        # the desktop's own site first: the gateway it reports from behind, then that site's, then the others
+        f = network_folder()
+        for n in range(40):
+            f.hosts["g%d" % n] = host("g%d" % n, modules=["gateway"], address="10.79.%d.1/24" % n)
+            f.hosts["g%d" % n].cfg["network"]["site"] = "site-%d" % (n // 2)
+        import hashlib
+        place = hashlib.sha256(("%s\n%s" % (clientagent.salt(f), "52:54:00:00:27:00")).encode()).hexdigest()[:16]     # behind g39
+        body = clientagent.profile(f, "desk", gateways=gws, place=place)
+        named = [g["name"] for g in json.loads(base64.b64decode(lines_of(body, "killswitch")[0]))["gateways"]]
+        self.assertEqual((named[:3], len(named)), (["g39", "g38", "g0"], 32))
+        self.assertEqual(clientagent.own_first(f, gws[:5], place), gws[:5])      # (fewer than its limit: as given, wherever it is)
+
+    def test_the_network_is_told_what_is_over_the_kill_switchs_limits(self):
+        f = network_folder()
+        self.assertEqual(clientagent.killswitch_problems(f), [])
+        for n in range(33):
+            f.hosts["g%d" % n] = host("g%d" % n, address="10.79.%d.1/24" % n)
+            f.hosts["g%d" % n].cfg["node"] = {"modules": ["gateway"]}
+        for n in range(17):
+            f.hosts["v%d" % n] = host("v%d" % n, address="10.80.0.%d/24" % (n + 2))
+            f.hosts["v%d" % n].cfg["node"] = {"modules": ["vip"], "vip": {"address": "10.80.0.1/24"}}
+        said = clientagent.killswitch_problems(f)
+        self.assertEqual(len(said), 2)
+        self.assertIn("the network has 34 gateways", said[0])
+        self.assertIn("kiwi-killswitch takes 32 in a desktop's file", said[0])
+        self.assertIn("the moving address 10.80.0.1 is held by 17 machines, and kiwi-killswitch takes 16 MAC addresses", said[1])
+        f.raw["clients"] = {}                                                    # no desktops: nothing to say
+        self.assertEqual(clientagent.killswitch_problems(f), [])
+
+    def test_a_master_inside_another_masters_range_never_empties_the_file(self):
+        """10.0.0.0/8 and 10.20.0.0/16: the second master's ranges all lay in the first one's, its mesh became [] and the
+        kill switch refused the file. Each master's own VPN subnet is its own first; one that lies in another's is left out
+        of the file, with its connection, and the network is refused where it is checked and where a master is added."""
+        both = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16, 10.11.0.0/16")    # (a config that names both masters' ranges)
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", both, "10.10.0.0/16"),
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.11.0.0/16")], [])
+        self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16"], ["10.11.0.0/16"]])
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", CONF_A, "10.0.0.0/8"),
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.20.0.0/16")], [])
+        self.assertEqual([(m["name"], m["mesh"]) for m in v2["masters"]], [("crumble", ["10.0.0.0/8"])])
+        f = network_folder()
+        f.hosts["crumble"].role_settings_raw["mesh_subnet"] = "10.0.0.0/8"
+        f.defaults["master"]["mesh_subnet"] = "10.0.0.0/8"
+        f.hosts["crumble-b"].role_settings_raw["mesh_subnet"] = "10.20.0.0/16"
+        body = clientagent.profile(f, "desk", gateways=[MANGO])
+        self.assertEqual((lines_of(body, "master"), lines_of(body, "vpn_b")), (["a crumble 10.10.0.1 home"], []))
+        # the network itself is refused: where the fleet file is checked, and where a master is added
+        from kiwiserver import config, masters
+        fleet = NS(hosts=f.hosts, mesh_of=f.mesh_of)
+        said = config.Fleet._masters_problems(fleet)
+        self.assertEqual(len(said), 1)
+        self.assertIn("their VPN subnets overlap (10.0.0.0/8, 10.20.0.0/16)", said[0])
+        with mock.patch.object(masters, "used", lambda fleet, others=True: [("the VPN subnet of crumble", ipaddress.ip_network("10.0.0.0/8"))]):
+            with self.assertRaisesRegex(KiwiError, "10.20.0.0/16 overlaps the VPN subnet of crumble"):
+                masters.check_subnet(f, "10.20.0.0/16")
 
     def test_auto_connect_off_stays_off_and_keeps_the_file(self):
         """Its person's or the network's choice survives: the same file version 2, and the agent looks once a minute."""
@@ -828,6 +916,18 @@ class TestTheAgent(Harness):
         self.w("act.enp1s0", ACT + "8\n")                                      # the next LAN: checked, and now it signals
         self.watching(4, lambda: self.w("ks-signal", ""))
         self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))
+
+    def test_two_sites_with_the_same_router_address_are_told_apart_by_the_mac_address(self):
+        """192.168.1.1 at both: the first line with the address was taken for both, and the second site never matched
+        (the kill switch's session, 22 Dec 2026)."""
+        self.apply()
+        self.w("state/gateways", "10.79.0.30 52:54:00:00:00:99 10.79.0.5:443 quince\n"
+                                 "10.79.0.30 52:54:00:04:d7:23,52:54:00:04:d7:24 10.79.0.5:443 mango\n")
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.trusts()
+        self.at_home()                                                          # (the router there has mango's MAC address)
+        self.look(1000)
+        self.assertEqual(self.read("run/kiwi-client-watch/verified").split("|")[0], "mango")
 
     def test_the_gateways_own_page_is_asked_with_its_own_name(self):
         """Backlog 217: the second place to check, where the control node is not on the gateway's LAN."""

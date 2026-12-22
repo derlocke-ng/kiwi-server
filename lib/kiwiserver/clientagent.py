@@ -831,11 +831,13 @@ home_check() {  # the network's gateway on this LAN, when this agent checked it 
     [ -e "$st/ks.ok" ] || return 0
     read -r gw dev < <(ip -4 route show default table main 2>/dev/null \
         | awk '$1 == "default" && $2 == "via" {for (i = 4; i < NF; i++) if ($i == "dev") {print $3, $(i + 1); exit}}')
-    line=; [ -n "$gw" ] && [ -n "$dev" ] && line=$(awk -v ip="$gw" '$1 == ip {print; exit}' "$st/gateways" 2>/dev/null)
+    mac=; [ -n "$gw" ] && [ -n "$dev" ] \
+        && mac=$(ip neigh show "$gw" dev "$dev" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
+    # the network's gateway with this address and this MAC address: two sites may have their routers at one address
+    # (192.168.1.1 at both), and the first line with it was taken for both (the kill switch's session, 22 Dec 2026)
+    line=; [ -n "$mac" ] && line=$(awk -v ip="$gw" -v mac="$mac" '$1 == ip && index("," $2 ",", "," mac ",") {print; exit}' "$st/gateways" 2>/dev/null)
     if [ -z "$line" ]; then unverify; return 0; fi
     read -r _ macs checks name <<< "$line"
-    mac=$(ip neigh show "$gw" dev "$dev" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
-    case ",$macs," in *",$mac,"*) [ -n "$mac" ] ;; *) false ;; esac || { unverify; return 0; }
     act=$(nmcli -g GENERAL.CON-PATH device show "$dev" 2>/dev/null)
     case $act in /org/freedesktop/NetworkManager/ActiveConnection/*) ;; *) act= ;; esac
     case ${act##*/} in ""|*[!0-9]*) unverify; return 0 ;; esac
@@ -1758,74 +1760,147 @@ def auto_connect(block):
     return (block or {}).get("auto_connect", True) is not False
 
 
+# what kiwi-killswitch takes in its network file (0.4.4, its daemon's NetworkPolicy: MAX_MASTERS, MAX_LIST, MAX_DNS,
+# MAX_GATEWAYS, MAX_MACS, MAX_CHECKS; its docs/network-masters.md names the masters and the checks). One list over its
+# limit and it refuses the whole file, and a computer whose first file is refused is protected by nothing: the file is
+# never written over them (killswitch_masters), and the network is told (killswitch_problems)
+KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 32, 8, 32, 16, 4
+
+
 def killswitch_masters(network, block, masters, gateways, checks=None):
     """kiwi-killswitch's /etc/kiwi-killswitch/network.json, version 2 (its docs/network-masters.md), for a desktop with a
     place on the VPN: the modes it may use and its default, its masters, the network's gateways. `masters`: [(name,
     connection, WireGuard config, its VPN subnet)] in the profile's order, the first its group's exit (`prefer`); one or
-    two. Each master's ranges are those its config routes and its VPN subnet; one another master named first is left out
-    (the kill switch takes no range twice). Its resolvers are the config's, inside its ranges. No master has domains of its
-    own: each one's DNS answers every name of the network with addresses in its own VPN subnet (two-masters.md), so a name
-    tied to one master would go with it; the connections carry them (`search`). `checks` {gateway: ["ADDRESS:PORT"]}:
-    where the agent checks that a gateway's LAN is the network's own (gateway_checks); a gateway stands in for the VPN
-    only after that check, never by its address and MAC address alone, which any LAN can copy (security scan K1/K3,
-    22 Dec 2026). None without a master.
+    two. Each master's ranges are its VPN subnet and those its config routes; one another master has is left out (the
+    kill switch takes no range twice), and each master's own VPN subnet is its own before any config names it. A master
+    whose VPN subnet lies in another's has no range and is left out (config refuses such a network). Its resolvers are
+    the config's, inside its ranges. No master has domains of its own: each one's DNS answers every name of the network
+    with addresses in its own VPN subnet (two-masters.md), so a name tied to one master would go with it; the connections
+    carry them (`search`). `checks` {gateway's address: ["ADDRESS:PORT"]}: where the agent checks that a gateway's LAN is
+    the network's own (gateway_checks); a gateway stands in for the VPN only after that check, never by its address and
+    MAC address alone, which any LAN can copy (security scan K1/K3, 22 Dec 2026). Never more of anything than the kill
+    switch takes (KS_…): the first of each list. None without a master.
     A person's own computer: every mode is its person's to pick, it starts as it was added. A managed one: the network
     decides (`killswitch_mode` in its block, else `full`), locked, its people change nothing."""
     import ipaddress
+    masters = list(masters)[:KS_MASTERS]
     if not masters:
         return None
     modes, default, managed = _ks_modes(block, masters[0][2])
-    out, taken = [], []
-    for name, conn, text, subnet in masters:
+    own, taken = [], []
+    for _name, _conn, _text, subnet in masters:
+        try:
+            n = ipaddress.ip_network(str(subnet), strict=False)
+        except ValueError:
+            n = None
+        if n is not None and any(n.overlaps(t) for t in taken):
+            n = None
+        own.append(n)
+        taken += [n] if n is not None else []
+    out = []
+    for (name, conn, text, _subnet), mine in zip(masters, own):
+        if mine is None:
+            continue
         mesh, dns = [], []
-        for line in text.splitlines() + ["AllowedIPs = %s" % subnet]:
+        for line in text.splitlines():
             key, _eq, value = line.partition("=")
             key = key.strip().lower()
             if key == "allowedips":
                 mesh += [v.strip() for v in value.split(",") if v.strip() and ":" not in v and not v.strip().endswith("/0")]
             elif key == "dns":
                 dns += [v.strip() for v in value.split(",") if v.strip() and ":" not in v]
-        nets = []
+        nets = [mine]
         for m in mesh:
             try:
                 n = ipaddress.ip_network(m, strict=False)
             except ValueError:
                 continue
-            if n not in nets and not any(n.overlaps(t) for t in taken):
+            if len(nets) < KS_RANGES and not any(n.overlaps(t) for t in taken):
                 nets.append(n)
-        taken += nets
+                taken.append(n)
         ips = []
         for r in dns:
             try:
                 ip = ipaddress.ip_address(r)
             except ValueError:
                 continue
-            if any(ip in n for n in nets) and str(ip) not in ips:
+            if any(ip in n for n in nets) and str(ip) not in ips and len(ips) < KS_RESOLVERS:
                 ips.append(str(ip))
         out.append({"name": name, "vpn": conn, "mesh": [str(n) for n in nets], "dns": ips, "domains": []})
+    if not out:
+        return None
     gws, seen = [], set()
     for g in gateways:
-        if not g.get("macs"):
+        if not g.get("macs") or len(gws) >= KS_GATEWAYS:
             continue
         name = g["name"] if g["name"] not in seen else "%s (%s)" % (g["name"], g["ip"])     # (a name once)
         seen.add(name)
-        # (address and port only, each once, four at most: what the kill switch opens for the check; a name that came
-        # twice has none)
-        there = list(dict.fromkeys(c.partition("=")[0] for c in (checks or {}).get(name) or []))[:4]
-        gws.append(dict({"name": name, "ip": g["ip"], "macs": list(g["macs"])}, **({"check": there} if there else {})))
+        # (address and port only, each once: what the kill switch opens for the check)
+        there = list(dict.fromkeys(c.partition("=")[0] for c in (checks or {}).get(g["ip"]) or []))[:KS_CHECKS]
+        gws.append(dict({"name": name, "ip": g["ip"], "macs": list(g["macs"])[:KS_MACS]}, **({"check": there} if there else {})))
     return {"version": 2, "network": network, "modes": modes, "default": default, "locked": managed, "masters": out,
             "prefer": out[0]["name"], "gateways": gws}
 
 
+def gateway_hosts(fleet):
+    """[(name, apps, LAN address, moving address)] of every machine, for gateways_of: its apps, or its preset's when it
+    names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
+    from . import setup as setupmod
+    out, presets = [], {}
+    for h in fleet.hosts.values():
+        node = h.cfg.get(h.role) or {}
+        apps = node.get("modules")
+        if not apps:
+            preset = node.get("preset") or (fleet.defaults.get(h.role) or {}).get("preset")
+            if preset and h.role == "node" and preset not in presets:
+                try:
+                    presets[preset] = setupmod.preset_modules(preset)
+                except (KeyError, OSError, TypeError):
+                    presets[preset] = []
+            apps = presets.get(preset, []) if h.role == "node" else []
+        out.append((h.name, list(apps or []), str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
+                    str((node.get("vip") or {}).get("address") or "").split("/")[0]))
+    return out
+
+
+def killswitch_problems(fleet):
+    """What the network has more of than kiwi-killswitch takes in a desktop's file, in words: which list, how many, the
+    limit. The file is written all the same, with the first of each (killswitch_masters): never one it would refuse.
+    [] for a network without desktops."""
+    if not names(fleet):
+        return []
+    hosts, out = gateway_hosts(fleet), []
+    moving = {}
+    for name, apps, _lan, vip in hosts:
+        if "vip" in apps and vip:
+            moving.setdefault(vip, []).append(name)
+    n = sum(1 for _n, apps, lan, _v in hosts if "gateway" in apps and lan) + len(moving)
+    if n > KS_GATEWAYS:
+        out.append("the network has %d gateways (machines with the gateway app, and moving addresses), and kiwi-killswitch "
+                   "takes %d in a desktop's file: a desktop gets the gateway it stands behind and its site's first, then "
+                   "others up to %d, and takes no other for the network's own LAN" % (n, KS_GATEWAYS, KS_GATEWAYS))
+    for vip, held in sorted(moving.items()):
+        if len(held) > KS_MACS:
+            out.append("the moving address %s is held by %d machines, and kiwi-killswitch takes %d MAC addresses at one "
+                       "gateway: a desktop's file names %d of them, and takes the address for the network's own only "
+                       "while one of those holds it" % (vip, len(held), KS_MACS, KS_MACS))
+    if len(fleet.masters() if hasattr(fleet, "masters") else []) > KS_MASTERS:
+        out.append("the network has more than %d masters in use, and kiwi-killswitch takes %d in a desktop's file"
+                   % (KS_MASTERS, KS_MASTERS))
+    return out
+
+
 def gateway_checks(fleet, gateways):
-    """{gateway: ["ADDRESS:443" or "ADDRESS:443=NAME"]}: where the machine agent checks that a gateway's LAN is the network's
-    own (backlog 196, 18 Dec 2026). An address and a MAC address any LAN can copy, a certificate of the network's CA it
-    cannot, so the agent asks a machine of the network there, as Kiwi on a phone checks a site:
+    """{gateway's address: ["ADDRESS:443" or "ADDRESS:443=NAME"]}: where the machine agent checks that a gateway's LAN is
+    the network's own (backlog 196, 18 Dec 2026). An address and a MAC address any LAN can copy, a certificate of the
+    network's CA it cannot, so the agent asks a machine of the network there, as Kiwi on a phone checks a site:
     - the control page at the control node's static LAN address, where that address lies in the gateway's LAN and both
       stand at one site (with the control page's name);
     - the gateway's own page (backlog 217): its reverse proxy at the gateway's address, with the machine's own name NAME,
       which leads to the network's status page. So a site without the control node is recognised too.
-    A gateway without either is never taken for the network's own LAN: the VPN is used there too."""
+    A gateway without either is never taken for the network's own LAN: the VPN is used there too. By the gateway's
+    address, not its name: a moving address that one machine holds has that machine's name, as its own gateway line has
+    (the kill switch's session, 22 Dec 2026: that LAN was never recognised)."""
     import ipaddress
     from . import machineagent, unlock as unlockmod
     try:
@@ -1854,7 +1929,9 @@ def gateway_checks(fleet, gateways):
             if h.name in (g.get("pages") or ()) and re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", name):
                 there.append("%s:443=%s" % (g["ip"], name))
         if there:
-            out[g["name"]] = there[:4]
+            out.setdefault(str(g["ip"]), [])
+            out[str(g["ip"])] += [x for x in there if x not in out[str(g["ip"])]]
+            out[str(g["ip"])] = out[str(g["ip"])][:KS_CHECKS]
     return out
 
 
@@ -2004,11 +2081,36 @@ def with_range(data, mesh):
     return ("\n".join(out) + "\n").encode()
 
 
-def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None):
+def own_first(fleet, gateways, place):
+    """The gateways a desktop's file names when the network has more than kiwi-killswitch takes (KS_GATEWAYS): the one it
+    stands behind first (`place`, its report's sum of its router's MAC address), then those of that gateway's site, then
+    the others, in the order given. With fewer, and without a place, as given: the file stays the same wherever the
+    desktop is."""
+    gateways = [g for g in gateways if g.get("macs")]
+    if len(gateways) <= KS_GATEWAYS or not place:
+        return gateways
+    from . import unlock as unlockmod
+    s = salt(fleet)
+
+    def sites(g):
+        got = set()
+        for n in str(g.get("name") or "").split(" or "):
+            try:
+                got.add(unlockmod._site(fleet.hosts[n]))
+            except (AttributeError, KeyError, TypeError):
+                pass
+        return got
+    behind = [g for g in gateways if any(hashlib.sha256(("%s\n%s" % (s, m)).encode()).hexdigest()[:16] == place for m in g["macs"])]
+    here = set().union(*[sites(g) for g in behind]) if behind else set()
+    near = [g for g in gateways if g not in behind and sites(g) & here]
+    return behind + near + [g for g in gateways if g not in behind and g not in near]
+
+
+def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agent=None, place=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
-    which); every name is asked at the network's DNS in both."""
+    which); every name is asked at the network's DNS in both. `place`: where it reports from (own_first)."""
     import base64
     from . import connect as connectmod
     domain = str(fleet.defaults.get("domain") or "home")
@@ -2062,6 +2164,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         net = re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower())
         conn = connectmod.connection_name(domain)
         mine = [m for m in list(order)[:2] if os.path.isfile(at(m))]
+        gateways = own_first(fleet, list(gateways), place)
         if mine:
             texts = [with_range(util.read_bytes(at(m)), fleet.mesh_of(m)).decode(errors="replace") for m in mine]
             try:
@@ -2074,9 +2177,11 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
                 # (the network's domain: the agent asks each master's DNS server whether it stops in a moment, `leaves`)
                 lines.append("master %s %s %s %s" % (letter, m["name"], ",".join(m["dns"]) or "-", domain))
             for g in policy["gateways"]:        # (the agent's checks, with the name each one's certificate carries)
-                there = [c for c in checks.get(g["name"]) or [] if c.partition("=")[0] in g.get("check", ())]
+                there = [c for c in checks.get(g["ip"]) or [] if c.partition("=")[0] in g.get("check", ())]
                 lines.append("gateway %s %s %s %s" % (g["ip"], ",".join(g["macs"]), ",".join(there) or "-", g["name"]))
             lines.append("killswitch " + base64.b64encode(json.dumps(policy, sort_keys=True).encode()).decode())
+            if len(policy["masters"]) < len(mine):      # (a master the file leaves out: no connection to it either)
+                lines = [x for x in lines if not x.startswith(("vpn_b ", "vpn_next b "))]
             if not auto_connect(block):
                 lines.append("auto_connect off")
     if managed:         # a managed computer: logins with the network's accounts, sudo for its admins

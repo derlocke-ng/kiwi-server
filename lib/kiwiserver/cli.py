@@ -1053,6 +1053,10 @@ class Renderer:
                 m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
                 if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
                     vc["endpoint_named"] = True
+        if role.node_type != "master" and "mesh" in host.modules:
+            ends = self.standby_endpoints()     # the mesh app moves there itself, and follows a master's name (mesh 0.5.0)
+            if ends:
+                host.module_settings["mesh"]["standby_endpoints"] = ends
         from . import zone as zonemod
         view = zonemod.view(self, host, role)
         if view:

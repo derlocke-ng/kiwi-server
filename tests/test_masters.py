@@ -312,6 +312,7 @@ class TestMasters(Base):
         a, b = g.hosts["crumble"], g.hosts["crumble-b"]
         for h in (a, b):
             self.resolved(g, h.name)
+            h.module_settings["vpn-server"]["wg_easy"] = True       # (plain WireGuard keeps no state there)
         state = {"server": {"privateKey": "PRIV", "publicKey": wg_key(1), "address": "10.10.0.1"}, "clients": {}}
         write(g.resolve_path("secrets/wg-easy/crumble.json"), json.dumps(state))
         self.assertEqual(backup.other_masters_keys(b), [wg_key(1)])

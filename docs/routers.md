@@ -26,7 +26,7 @@ address. Only VPN addresses work. That is by design.
 kiwi-server writes the whole configuration as a uci script:
 
 ```sh
-# the router as a mesh client: its config from the master's wg-easy, in the routers group
+# the router as a mesh client: its config from the master's VPN server, in the routers group
 kiwi-server enroll fleet.yaml router --group routers                            # -> secrets/devices/router.conf
 kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf          # split: only the mesh
 kiwi-server openwrt fleet.yaml --wireguard secrets/devices/router.conf --full   # full: everything

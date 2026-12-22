@@ -146,6 +146,7 @@ class Base(unittest.TestCase):
              "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w"},
              "dns": {"pihole_password": "p"}}
         d.update(extra)
+        d["vpn-server"] = dict({"wg_easy": True}, **d["vpn-server"])        # (these tests talk to its API; the default is plain WireGuard)
         return d
 
     def prepare(self, host):
@@ -9073,6 +9074,13 @@ class TestStandby(Base):
         f = self.fleet_with_standby()
         r = cli.Renderer(f, self.roles, self.tmp, None, self.ms)
         self.assertEqual(r.standby_endpoints(), ["vpn.example.org:51820:41022", "192.168.7.70:51820:41022"])
+        node = next(h for h in f.hosts.values() if h.role == "node")        # the mesh app moves there itself, as the VPN client does
+        node.role_settings_raw = dict(node.role_settings_raw or {}, preset="minimal", modules=["mesh"], vpn_ip="10.8.0.7")
+        write(os.path.join(self.tmp, "secrets", node.hostname + ".conf"), "[Interface]\nPrivateKey = K\nAddress = 10.8.0.7/24\n[Peer]\n"
+              "PublicKey = P\nPresharedKey = S\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n")
+        os.chmod(os.path.join(self.tmp, "secrets", node.hostname + ".conf"), 0o600)
+        r.bundle(node, r.prepare(node))
+        self.assertEqual(node.module_settings["mesh"]["standby_endpoints"], r.standby_endpoints())
         bare = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "gate": {"role": "master", "target": "debian", "master": self.master()}}})
         self.assertEqual(cli.Renderer(bare, self.roles, self.tmp, None, self.ms).standby_endpoints(), [])
@@ -12020,7 +12028,7 @@ class TestManage(Base):
         script = re.sub(r"^dir=.*$", "dir=%s/kiwi/mesh" % root, script, flags=re.M)
         bindir = os.path.join(self.tmp, "bin")
         os.makedirs(bindir)
-        for cmd in ("systemctl", "networkctl", "ip", "nft"):
+        for cmd in ("systemctl", "networkctl", "ip", "nft", "wg"):
             write(os.path.join(bindir, cmd), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(bindir, cmd), 0o755)
         write(os.path.join(bindir, "install"), '#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\ncp "$1" "$2"\n')
@@ -12028,7 +12036,8 @@ class TestManage(Base):
         write(os.path.join(root, "mesh.sh"), script)
         net = os.path.join(self.tmp, "network")
         r2 = subprocess.run(["bash", os.path.join(root, "mesh.sh")], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"],
-                            KIWI_MESH_NETWORKD=net), capture_output=True, text=True)
+                            KIWI_MESH_NETWORKD=net, KIWI_MESH_CLOCK=os.path.join(self.tmp, "clock"), KIWI_MESH_CLOCK_WAIT="0",
+                            KIWI_MESH_LINK_WAIT="0"), capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         b_net = util.read_text(os.path.join(net, "50-kiwi-mesh-b.network"))
         self.assertIn("Address=10.8.0.7/32", b_net)                                  # its one address, on both
@@ -12036,8 +12045,9 @@ class TestManage(Base):
         self.assertIn("Destination=10.8.0.2/32\nPreferredSource=10.8.0.7", b_net)    # the second master through its own tunnel
         self.assertIn("Destination=10.9.0.0/16\nPreferredSource=10.8.0.7", b_net)    # its range for phones: answered through it
         b_dev = util.read_text(os.path.join(net, "50-kiwi-mesh-b.netdev"))
-        for line in ("Name=kiwi-mesh-b", "PublicKey=PUBb", "Endpoint=b.example:51820", "AllowedIPs=10.8.0.0/16,10.9.0.0/16"):
+        for line in ("Name=kiwi-mesh-b", "PublicKey=PUBb", "AllowedIPs=10.8.0.0/16,10.9.0.0/16"):
             self.assertIn(line, b_dev)
+        self.assertNotIn("Endpoint", b_dev)                                         # mesh.sh connects it, once the clock is right
         self.assertNotIn("0.0.0.0/0", b_dev)                                        # the machine's own Internet stays
         self.assertNotIn("KEY10.8.0.7", b_dev)                                      # the key in a file of its own
         self.assertEqual(util.read_text(os.path.join(net, "kiwi-mesh-b.key")), "KEY10.8.0.7")

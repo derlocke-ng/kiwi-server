@@ -54,7 +54,7 @@ class PeersTest(unittest.TestCase):
     def test_plain_is_only_a_vpn_server_with_wg_easy_off(self):
         self.assertTrue(wgplain.plain(self.m))
         self.assertFalse(wgplain.plain(master(Fleet(self.tmp), wg_easy=True)))
-        self.assertFalse(wgplain.plain(master(Fleet(self.tmp), wg_easy=None)))     # (not set: wg-easy, as before)
+        self.assertTrue(wgplain.plain(master(Fleet(self.tmp), wg_easy=None)))      # (not set: plain WireGuard)
         node = types.SimpleNamespace(name="n", modules=["vpn-client"], module_settings={"vpn-server": {"wg_easy": False}})
         self.assertFalse(wgplain.plain(node))
         self.assertEqual(wgplain.owner(self.standby), "gate")

@@ -1,6 +1,6 @@
 """The master's VPN server without wg-easy (docs/design/wireguard-plain.md, decided by the owner on 12 Dec 2026).
 
-With vpn-server's `wg_easy` off the master runs plain WireGuard. Its peers are kept here, in the network's data, in the
+A master runs plain WireGuard unless vpn-server's `wg_easy` is on. Its peers are kept here, in the network's data, in the
 same file and shape the fleet kept as wg-easy's copy (`secrets/wg-easy/<master>.json`: {server: {privateKey,
 publicKey, address}, clients: {id: {name, address, privateKey, publicKey, preSharedKey, enabled, ...}}}), so a master
 that switches has nothing to convert. Its `wg0.conf` is rendered from that file into `secrets/wg-easy/<name>.conf`,
@@ -28,9 +28,9 @@ ALLOWED = "0.0.0.0/0, ::/0"
 
 
 def plain(host):
-    """Whether this master (or standby) runs plain WireGuard: its vpn-server's wg_easy is off."""
+    """Whether this master (or standby) runs plain WireGuard: always, unless its vpn-server's wg_easy is on."""
     vs = (getattr(host, "module_settings", None) or {}).get("vpn-server") or {}
-    return "vpn-server" in (getattr(host, "modules", None) or []) and vs.get("wg_easy") is False
+    return "vpn-server" in (getattr(host, "modules", None) or []) and not vs.get("wg_easy")
 
 
 def owner(host):

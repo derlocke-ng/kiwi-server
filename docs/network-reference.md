@@ -11,8 +11,8 @@ of them a peer). The words are explained in [words.md](words.md).
 
 ## Joining the VPN
 
-One command per machine or device, through the API of the master's VPN server (wg-easy) over
-an SSH tunnel to the master:
+One command per machine or device (where the master runs wg-easy: through its API, over an SSH
+tunnel):
 
 ```bash
 kiwi-server enroll fleet.yaml papaya                     # a fleet host: secrets/papaya.home.conf, picked up at the next render

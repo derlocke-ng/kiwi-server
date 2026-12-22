@@ -29,6 +29,8 @@ class OneAddress(Base):
         if two:
             hosts["gate-b"] = {"role": "master", "target": "debian", "master": self.master(**{
                 "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn-b.example.org", "wg_password": "w"}})}
+        for m in ("gate", "gate-b")[:1 + two]:      # (wg-easy's API stands in for a master, unless the test asks for plain WireGuard)
+            hosts[m]["master"]["vpn-server"]["wg_easy"] = vs.get("wg_easy", True)
         return self.fleet({"defaults": dict(self.base_defaults(), master=dict({"mesh_subnet": "10.8.0.0/16"},
                                                                               **({"vpn-server": vs} if vs else {}))), "hosts": hosts})
 

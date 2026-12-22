@@ -20,7 +20,7 @@ can run on the master if you want it there; none does by default.
 | role | what the machine becomes | modules |
 |---|---|---|
 | `bare` | the base system: admin user, SSH, updates | — |
-| `master` | the master: the VPN server (wg-easy), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
+| `master` | the master: the VPN server (WireGuard), whose default route is the VPN client (gluetun to Mullvad or any VPN provider: multihop, two hops to the Internet), Pi-hole and Tor in the VPN server's network namespace, a subnet of isolated devices on the VPN; nginx for the admin services and for TLS passthrough of public names to the nodes. By default it keeps no data of yours | vpn-client, vpn-server, dns, tor |
 | `node` | a node: any set of apps behind the VPN client. `preset: gateway` makes a gateway node (Pi-hole with DHCP, policy routing through the VPN, nginx, Portainer; downloads and SFTP are the apps `downloader` and `sftp`, added where wanted); `preset: cloud` is Nextcloud and Vaultwarden behind nginx; `preset: minimal` is the VPN client and nginx to build on | per preset; `modules:` replaces the list |
 | `node-gw`, `node-cloud` | the gateway and cloud presets as roles of their own, for fleet files that use them | as above |
 

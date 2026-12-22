@@ -332,13 +332,16 @@ def script(win):
                         raise RuntimeError("a smartphone's Group offers %s" % names)
                     if area.manage.get_title() != "Controller":
                         raise RuntimeError("a smartphone's switch is called %r, not Controller" % area.manage.get_title())
-                    if area.manage.get_active() or not area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in the default group may manage the network: %s" % area.manage.get_active())
+                    if area.manage.get_active() or not area.traffic.get_visible() or area.tunnel_choice.get_visible():
+                        raise RuntimeError("a smartphone in the default group: may manage %s, tunnel choice asked %s"
+                                           % (area.manage.get_active(), area.tunnel_choice.get_visible()))
                     area.group.set_selected(area.groups.index("admins"))
                     yield 200
-                    if not area.manage.get_active() or area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s"
-                                           % (area.manage.get_active(), area.traffic.get_visible()))
+                    if not area.manage.get_active() or not area.traffic.get_visible() or not area.tunnel_choice.get_visible() \
+                            or area.tunnel_choice.get_active():         # (an admin says so; off as it starts)
+                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s, tunnel choice asked %s, on %s"
+                                           % (area.manage.get_active(), area.traffic.get_visible(), area.tunnel_choice.get_visible(),
+                                              area.tunnel_choice.get_active()))
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]

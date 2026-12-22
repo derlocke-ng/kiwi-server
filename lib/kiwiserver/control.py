@@ -2972,6 +2972,12 @@ class Control:
         self.reload_if_pushed()
         return new
 
+    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
+    def role_of(self, who):
+        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
+        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
+        return "admin"
+
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
 

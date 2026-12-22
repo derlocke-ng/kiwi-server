@@ -6,7 +6,8 @@
 
 A place is a `do` of kiwiserver.ui, as a row's button has it: a path (/backups, /hosts/quince?tab=settings&section=mod:cloud) or
 something that opens a dialog (move:papaya, snapshots:papaya). Pictures are numbered in the order given; `*-whole.png` is a
-place's whole content. Nothing real is asked; what would change something is not for here.
+place's whole content. KIWI_SHOTS_ON_VPN=1: as on a computer that is on the network's VPN. Nothing real is asked; what
+would change something is not for here.
 """
 import os
 import re
@@ -17,6 +18,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.argv = [os.path.join(HERE, "app-shots.py")] + sys.argv[1:]
 shots = runpy.run_path(os.path.join(HERE, "app-shots.py"), run_name="app_shots")
 gui, shot, settled, whole, BASE = shots["gui"], shots["shot"], shots["settled"], shots["whole"], shots["BASE"]
+
+if os.environ.get("KIWI_SHOTS_ON_VPN"):         # (the made-up services open for nobody: Home would say "Not on VPN")
+    gui.Window.on_network = property(lambda _win: True, lambda _win, _found: None)
 
 
 def script(win):

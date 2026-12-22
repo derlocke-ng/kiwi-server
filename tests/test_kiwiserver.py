@@ -6092,7 +6092,8 @@ class TestSshCa(Base):
         from kiwiserver import machineagent
         self.assertIn("ssh_cert() {", machineagent.SCRIPT)
         # its files reach the disk before they take the old ones' place (a power cut left an agent of 0 bytes, XFS)
-        self.assertIn("kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s", machineagent.INSTALL)
+        self.assertIn("kiwi_put %(path)s 0755", machineagent.INSTALL)
+        self.assertIn('kiwi_sync "$1.new" && mv -f "$1.new" "$1"', machineagent.INSTALL)      # (kiwi_put: on the disk first)
         self.assertIn("kiwi_put %(dir)s/facts.sh", machineagent.INSTALL)
         self.assertNotIn("cat > %(dir)s/", machineagent.INSTALL)
         from kiwiserver import unitsh

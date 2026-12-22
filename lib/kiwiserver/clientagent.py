@@ -2061,6 +2061,7 @@ def killswitch_words(row):
     rows(). Its report says it (`killswitch`): none on a managed desktop, a network file it refused, one too old; and, on
     a managed desktop, why its machine agent could not install or update it."""
     said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
+    managed = (row or {}).get("kind") == "managed"          # (Enforce again is a managed desktop's)
     what, _sep, why = said.partition(": ")
     if what == "missing":
         if why:
@@ -2078,10 +2079,12 @@ def killswitch_words(row):
         return "Kill switch too old", "warn", info
     if said == "stopped":
         return ("Kill switch not running", "bad",
-                "Its service was stopped there. A managed desktop's agent starts it while its firewall rules are loaded, else Enforce again does.")
+                "Its service was stopped there. " + ("Its agent starts it while its firewall rules are loaded, else Enforce again does."
+                                                     if managed else "Its person starts it: sudo systemctl start kiwi-killswitchd"))
     if said.startswith("aside"):          # (since when, by the agent's clock: the rest of the fact, for whoever shows a time)
         return ("Kill switch set aside", "bad",
-                "Root ran kiwi-killswitch panic there: nothing protects it. Enforce again ends that on a managed desktop.")
+                "Root ran kiwi-killswitch panic there: nothing protects it. " + (
+                    "Enforce again ends that." if managed else "A mode picked in the kill switch ends that."))
     return None
 
 

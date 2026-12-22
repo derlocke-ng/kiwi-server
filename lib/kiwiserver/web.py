@@ -1093,7 +1093,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
 {% if exit_master %}<dt>Exit{{ info("Full tunnel: all its traffic goes through the VPN and out through the master its group exits by (the first master, unless the group names another), and through the other while that one is unreachable. Its machine agent moves it.") }}</dt><dd>through {{ exit_master }}</dd>{% endif %}
-{% set kw = killswitch_words({"facts": f}) %}{% if kw %}<dt>Kill switch{{ info(kw[2]) }}</dt><dd><span class="badge {{ kw[1] }}">{{ kw[0] }}</span></dd>{% endif %}
+{% set kw = killswitch_words({"facts": f, "kind": "managed" if managed else ""}) %}{% if kw %}<dt>Kill switch{{ info(kw[2]) }}</dt><dd><span class="badge {{ kw[1] }}">{{ kw[0] }}</span></dd>{% endif %}
 <dt>Disk</dt><dd>{% if f.crypt %}encrypted{% if f.clevis %}, NBDE: bound to the network's Tang servers{% else %}, LUKS password only{% endif %}{% elif f.crypt == 0 %}not encrypted{% else %}-{% endif %}</dd>
 {% set u = f.updates %}<dt>OS updates</dt><dd>{{ "-" if not u else "one staged, applied at the next reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0") else u ~ " waiting" }}</dd>
 <dt>Machine agent</dt><dd>{% if f.agent %}version {{ f.agent }}{% if not takes %} (takes no jobs: a new enrolment code renews it){% endif %}{% else %}-{% endif %}</dd>

@@ -1853,7 +1853,7 @@ def cmd_remove(args):
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
-        for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "renewed", "hold",
+        for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases"):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
@@ -2535,7 +2535,8 @@ def stack_only(fleet, name, script):
         return False
     st = fleet_state(fleet)
     told, system = (st.get("rendered") or {}).get(name), (st.get("rendered_system") or {}).get(name)
-    return bool(told and system) and system == _system_print(script) and not _same_as_told(script, told)
+    # ("failed": its last apply stopped half-way, Control._note_role_failed: the whole role again)
+    return bool(told and system) and told != "failed" and system == _system_print(script) and not _same_as_told(script, told)
 
 
 def record_rendered(fleet, name, script):
@@ -2552,7 +2553,7 @@ def record_rendered(fleet, name, script):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "renewed")     # notes of applies and renders: no input of one
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed")     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):

@@ -449,6 +449,7 @@ class Renderer:
         self._partners = {}
         self._leases = None     # lease.links: the parts that run by a permission
         self._admin = {}        # hostname -> the full names of its admin pages
+        self._words = {}        # hostname -> {name: word} of its sites that are not named after it (names.words)
         self.aliases = set()     # VPN names that send on to a public name (no service of their own)
         self._told = set()      # (machine, service): what was said once about a hidden service
 
@@ -616,7 +617,7 @@ class Renderer:
                             "updating", "also_moving"))
 
     # and what it found of the network's names: each machine's fingerprint holds what it reads of them (names_print)
-    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin", "_waits"))
+    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin", "_waits", "_words"))
 
     def scan_print(self, names=True):
         """A fingerprint of what the fleet-wide look found (records, masters, neighbours, relays…):
@@ -654,7 +655,7 @@ class Renderer:
         return {"view": view, "ask": ask, "records": sorted((ip, n) for ip, n in self._records if n in keep),
                 "lan": sorted((m, str(ip), site) for m, ip, site in self._node_lan if m in ips),
                 "mesh_only": sorted(n for n in self._mesh_only if n in keep),
-                "names": self._names.get(host.hostname), "admin": self._admin.get(host.hostname),
+                "names": self._names.get(host.hostname), "admin": self._admin.get(host.hostname), "words": self._words.get(host.hostname),
                 "aliases": sorted(a for a in self.aliases if a in keep), "addresses": sorted({ip for ip, _n in self._records})}
 
     def _scan(self):
@@ -755,6 +756,8 @@ class Renderer:
                                          "proxy_protocol": p["proxy_protocol"], "proto": proto})
         self._exposed = exposed
         self._mesh_only = mesh_only
+        words = namesmod.words(self.fleet, self.ms)
+        self._words = {h: {n: words[n] for n in names if n in words} for h, names in self._names.items()}
         # rings that machines at another site reach only through the master: it relays them over the
         # mesh and keeps no key; such a machine finds them at the master's public address
         self._relays = {}
@@ -1002,7 +1005,7 @@ class Renderer:
         if role.node_type != "master" and "reverse-proxy" in host.modules:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
-            words = {n: w for n, w in namesmod.words(self.fleet, self.ms).items() if n in (self._names.get(host.hostname) or [])}
+            words = self._words.get(host.hostname) or {}
             rules = accessmod.node_rules(everyone, host.name, host.hostname, pages, words)
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{

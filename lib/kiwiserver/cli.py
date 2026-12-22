@@ -2054,7 +2054,8 @@ def cmd_list(args):
                           # built-in ones (module.yaml)
                           "pages": pages,
                           # the spare control node: where its page is, and the machines that can be it (spare.py)
-                          **({"spare_url": sparemod.url(fleet, ms), "spare_choices": sparemod.candidates(fleet, roles)}
+                          **({"spare_url": sparemod.url(fleet, ms), "spare_at": agentmod.places(sparemod.machine(fleet)) if sparemod.machine(fleet) else [],
+                              "spare_choices": sparemod.candidates(fleet, roles)}
                              if sparemod.MODULE in ms.modules else {}),
                           "connectable": sorted({(m.name, m.accounts["label"]) for m in r.ms.modules.values()
                                                  if getattr(m, "accounts", None) and m.name not in CONNECTABLE}),
@@ -5549,8 +5550,24 @@ def control_spare(args, fleet_dir, key):
     """control spare NETWORK [MACHINE|off]: on the control node where there is one, else in the network file here."""
     from . import controlsync, partmove
     want = None if args.link is None else "" if args.link in ("off", "none") else args.link
+    if args.gone:
+        if not to_control_node(fleet_dir):
+            raise KiwiError("this network has no control node to ask")
+        util.say("automatic jobs start on the control node" if controlsync.gone_api(fleet_dir, key) else "the control node acts already")
+        return
     if to_control_node(fleet_dir):
-        got = controlsync.spare_api(fleet_dir, want, key)
+        try:
+            got = controlsync.spare_api(fleet_dir, want, key)
+        except KiwiError as e:
+            fleet, _roles, ms = load(args)
+            h = sparemod.machine(fleet)
+            if want is not None or h is None or not util.named(e, "control-node-silent", "does not answer"):
+                raise
+            # the control node is silent: its spare says how it is, and can take over
+            url = sparemod.url(fleet, ms)
+            said = controlsync.spare_says(controlsync.spare_way(fleet_dir, url, agentmod.places(h)))
+            got = {"machine": h.name, "url": url, "silent": True, "ready": bool(said.get("ready")) and not said.get("taking"), "choices": [],
+                   "level": "warn", "words": "the control node does not answer. This spare last heard from it %s" % (said.get("heard") or "?")}
     else:
         fleet, roles, ms = load(args)
         for h in fleet.hosts.values():
@@ -5574,6 +5591,93 @@ def control_spare(args, fleet_dir, key):
         util.say("no spare control node%s" % (": it can be %s" % ", ".join(got["choices"]) if got.get("choices") else ""))
     else:
         util.say("%s is the spare control node%s" % (got["machine"], ": " + got["words"] if got.get("words") else ""))
+
+
+def control_take_over(args, fleet_dir, key):
+    """control take-over NETWORK [--force]: asks the spare control node, with the control page's password. Works while the
+    control node does not answer: the spare's address comes from the network data here."""
+    from . import controlsync
+    fleet, _roles, ms = load(args)
+    h = sparemod.machine(fleet)
+    if h is None:
+        raise KiwiError("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet))
+    password = getpass.getpass("control page's password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
+    controlsync.take_over(api, password, args.force)
+    was = None
+    while True:
+        got = controlsync.spare_says(api)
+        if got.get("error"):
+            raise KiwiError(got["error"] + (": --force takes over without its newest changes" if got.get("busy") else ""))
+        if not got.get("taking"):
+            break
+        if got.get("step") and got["step"] != was:
+            was = got["step"]
+            util.say(was)
+        time.sleep(1)
+    util.say("%s is the control node now. Its page: %s" % (h.name, agentmod.url(fleet, ms)))
+
+
+def control_charge(args, fleet_dir):
+    """control charge NETWORK register|look|hand|undo|finish|swap|forget: the steps of a takeover that reach a machine, or
+    the fleet file. JSON for the process that asked."""
+    from . import charge as chargemod, controlsync, partmove, takeover
+    fleet, roles, ms = load(args)
+    for h in fleet.hosts.values():
+        settings_errors(roles, ms, h)
+    old, op = agentmod.control_host(fleet), args.link
+    masters = [h for h in fleet.hosts.values() if h.role in roles and roles[h.role].node_type == "master"]
+
+    def told(number, name):
+        ways = {}
+        for h in masters:
+            try:
+                ways[h.name] = remote.reach(h, args.ssh)
+            except (KiwiError, OSError):
+                pass
+        return chargemod.register(remote.run, ways, number, name)
+    if op == "register":
+        return {"all": [h.name for h in masters], "said": told(args.number or 0, args.name)}
+    if op == "swap":
+        if args.name not in fleet.hosts:
+            raise KiwiError("%s is no machine of this network" % args.name)
+        me = fleet.hosts[args.name]
+        if old is not None and old.name == me.name:
+            return {"changed": False}
+        data = sparemod.swapped(fleet.raw, fleet, old.name if old else "", me.name)
+        namesmod.assign(config.Fleet(fleet.path, copy.deepcopy(data)), ms)
+        accounts = os.path.join(fleet_dir, "secrets", "accounts")
+        for part in ("control", "control-page"):        # its page's clients at the network's accounts: the name is the same
+            src, dst = (os.path.join(accounts, "%s-%s.json" % (n, part)) for n in (old.name if old else "", me.name))
+            if os.path.isfile(src) and not os.path.exists(dst):
+                util.write_text(dst, util.read_text(src), 0o600)
+        partmove.write_fleet(fleet, data)
+        return {"changed": True, "before": old.name if old else ""}
+    if op == "forget":
+        h = fleet.hosts.get(args.name)
+        if h is None:
+            return {"state": "gone"}
+        return {"state": remote.run(remote.reach(h, args.ssh), sparemod.FORGET % {"dir": shlex.quote(controlsync.remote_dir(h))},
+                                    None, timeout=60).decode().strip() or "?"}
+    me = os.environ.get("KIWI_CONTROL_HOST") or args.name or ""
+    if old is None or old.name == me:
+        return {"state": "none", "old": "", "numbers": []}
+    if op == "hand":
+        out = {"old": old.name, "at": agentmod.places(old), "numbers": [],
+               "urls": [u for u in (sparemod.url(fleet, ms), agentmod.url(fleet, ms)) if u]}
+        try:
+            out.update(takeover.hand(old, remote.reach(old, args.ssh), args.dir, args.force, remote.run))
+        except (KiwiError, OSError) as e:
+            out.update(state="silent", why=(str(e).splitlines() or ["?"])[-1][:200])
+        out["numbers"] = [k[0] for k in told(chargemod.LOOK, "look").values() if k]
+        return out
+    script = takeover.UNDO if op == "undo" else takeover.FINISH if op == "finish" else None
+    if script is None:
+        raise KiwiError("control charge NETWORK register|hand|undo|finish|swap|forget")
+    named = {"unit": takeover.UNIT, "dir": shlex.quote(controlsync.remote_dir(old))}
+    if op == "finish":
+        named["charge"] = shlex.quote(json.dumps({"role": chargemod.SPARE, "number": args.number, "name": args.name}, sort_keys=True))
+    return {"state": remote.run(remote.reach(old, args.ssh), script % named, None, timeout=120).decode().strip()}
 
 
 def cmd_control(args):
@@ -5605,7 +5709,18 @@ def cmd_control(args):
     if args.action == "diff":       # this copy against the other side's, before saying which counts
         st = store.Store.for_fleet(fleet_path)
         k = key or store.keyring_key(st.store_id())
-        if args.ssh or not (controlsync.remote_of(fleet_dir) or folder):
+        if args.unsent:                 # a control node that was replaced, and what it never sent (takeover.keep_unsent)
+            fleet, roles, ms = load(args)
+            h = sparemod.machine(fleet)
+            if h is None:
+                raise KiwiError("this network has no spare control node")
+            settings_errors(roles, ms, h)
+            tgt, there = remote.reach(h, args.ssh), controlsync.remote_dir(h) + "/unsent"
+            newest = remote.run(tgt, "ls -1 %s 2>/dev/null | sort -n | tail -n 1" % shlex.quote(there)).decode().strip()
+            if not re.fullmatch(r"\d+-[0-9a-f]+", newest):
+                raise KiwiError("%s keeps no changes that were never sent" % h.name)
+            got = controlsync._fetch(tgt, there + "/" + newest)
+        elif args.ssh or not (controlsync.remote_of(fleet_dir) or folder):
             fleet, roles, ms = load(args)
             for x in fleet.hosts.values():
                 if x.role in roles:
@@ -5667,6 +5782,12 @@ def cmd_control(args):
     if args.action == "spare":          # the spare control node (spare.py): which machine, how old its data is; MACHINE or off
         control_spare(args, fleet_dir, key)
         return
+    if args.action == "take-over":      # a person: the spare becomes the control node (takeover.py)
+        control_take_over(args, fleet_dir, key)
+        return
+    if args.action == "charge":         # who is the control node (charge.py, takeover.py): run by the control node and its spare
+        print(json.dumps(control_charge(args, fleet_dir)))
+        return
     if args.action == "spare-send":     # the control node's own, every minute (Control.spare_tick)
         fleet, roles, ms = load(args)
         h = sparemod.machine(fleet)
@@ -5675,7 +5796,8 @@ def cmd_control(args):
             return
         settings_errors(roles, ms, h)
         try:
-            did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name)
+            did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name,
+                                number=args.number or 0)
             print(json.dumps({"machine": h.name, "did": did}))
         except (KiwiError, OSError) as e:
             print(json.dumps({"machine": h.name, "why": (str(e).strip().splitlines() or ["it does not answer"])[-1][:200]}))
@@ -5988,13 +6110,18 @@ def cmd_serve_public(args):
 
 def cmd_serve(args):
     """The control node's pages and API (needs fastapi, uvicorn; the control image has them)."""
-    from . import control as controlmod
-    if os.environ.get("KIWI_CONTROL_SPARE") and not args.set_password:      # the spare control node (spare.py): it waits
-        from . import spareweb
-        util.say("the spare control node: its page on http://%s" % args.listen)
-        sys.stdout.flush()
-        spareweb.serve(os.path.dirname(os.path.abspath(args.fleet)), args.listen)
-        return
+    from . import charge as chargemod, control as controlmod
+    if not args.set_password:
+        from . import takeover
+        folder = os.path.dirname(os.path.abspath(args.fleet))
+        takeover.settle(folder)             # a takeover cut off: finished, or as if it had not begun
+        if chargemod.read(folder)["role"] == chargemod.SPARE:       # the spare control node (spare.py): it waits
+            from . import spareweb
+            takeover.tidy(folder)
+            util.say("the spare control node: its page on http://%s" % args.listen)
+            sys.stdout.flush()
+            spareweb.serve(os.path.abspath(args.fleet), args.listen)
+            return
     os.environ.pop(util.NAMES_ASKED, None)      # the node reads its jobs' output as it is said; a command asks itself
     c = controlmod.Control(args.fleet, kiwi_cmd=[sys.executable, "-m", "kiwiserver"],
                            status_minutes=args.status_minutes)
@@ -11367,7 +11494,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
-                                      "scim", "spare", "spare-send"],
+                                      "scim", "spare", "spare-send", "charge", "take-over"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
@@ -11393,6 +11520,9 @@ def build_parser():
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "
                         "--at is its old name")
+    s.add_argument("--gone", action="store_true", help="spare: the other control node is off or gone: automatic jobs start on this one")
+    s.add_argument("--unsent", action="store_true", help="diff: against the changes the spare keeps, which it had as the control node and never sent")
+    s.add_argument("--number", type=int, help=argparse.SUPPRESS)       # (charge, spare-send: the control node's own)
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")

@@ -30,7 +30,7 @@ ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
 # what the control node knows besides the network's settings: who did what, what waits, who asked for what
-STATE = (".kiwi-state.json",) + tuple("control/" + n for n in (
+STATE = (".kiwi-state.json", ".kiwi-state-times.json") + tuple("control/" + n for n in (
     "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json",
     "moved.json", "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json",
     "first-admin.json", "watch.json", "ca.pem"))
@@ -157,6 +157,7 @@ def _sums(files):
 # On the spare's machine, as root. Asked each minute: does it have this state, whole? Then the control node's word that it is
 # the newest goes in (stdin); else "want", and PUT brings it
 TICK = r'''cd %(dir)s 2>/dev/null || { echo none; exit 0; }
+if grep -qs '"role": "acting"' control/charge; then cat > /dev/null; echo acting; exit 0; fi
 umask 077
 n=$(cat spare/now 2>/dev/null)
 if [ "$n" = %(digest)s ] && (cd "spare/$n" && sha256sum -c --status SUMS) 2>/dev/null; then
@@ -164,7 +165,7 @@ if [ "$n" = %(digest)s ] && (cd "spare/$n" && sha256sum -c --status SUMS) 2>/dev
 else
     cat > /dev/null; echo want
 fi'''
-PUT = r'''set -e; umask 077; cd %(dir)s; install -d -m 0700 spare; rm -rf spare/.in; mkdir spare/.in
+PUT = r'''set -e; umask 077; cd %(dir)s; ! grep -qs '"role": "acting"' control/charge; install -d -m 0700 spare; rm -rf spare/.in; mkdir spare/.in
 tar -xz --no-same-owner -C spare/.in; mv spare/.in/about.json spare/about.new
 (cd spare/.in && sha256sum -c --status SUMS)
 [ "$(sha256sum < spare/.in/SUMS | cut -d' ' -f1)" = %(digest)s ]
@@ -195,17 +196,23 @@ def stage(fleet_dir, work, identity=None, now=None):
     return digest
 
 
-def send(host, tgt, work, url="", me="", now=None, run=remote.run):
-    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", or "none": its
-    container is not there yet."""
+def net_digest(folder):
+    """What the network data in `folder` is, without the audit log and what else changes all the time: to tell whether the
+    spare has the last change."""
+    return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
+
+
+def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
+    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", "none": its
+    container is not there yet, or "acting": it is a control node by its own file (charge.py)."""
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest,
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
-    if said[:1] in (["none"], ["kept"]):
+    if said[:1] in (["none"], ["kept"], ["acting"]):
         return said[0]
     if run(tgt, PUT % names, controlsync.pack(dict(files, **{ABOUT: about})), timeout=300).decode().split()[-1:] != ["kept"]:
         raise KiwiError("%s did not take the network data" % host.name)
@@ -226,7 +233,7 @@ def received(fleet_dir):
         about = about if isinstance(about, dict) else {}
     except (OSError, ValueError):
         about = {}
-    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest,
+    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
            "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     return dict(out, wrong=wrong(out["dir"], digest))
 
@@ -264,11 +271,50 @@ def heard(at, now=None):
     return "%d s ago" % s
 
 
+# The spare's data goes from a machine that is the spare no more; a control node keeps its own
+FORGET = r'''cd %(dir)s 2>/dev/null || { echo gone; exit 0; }
+if grep -qs '"role": "acting"' control/charge; then echo acting; exit 0; fi
+rm -rf spare && sync -f . && echo gone'''
+
+
+def swapped(raw, fleet, old, new):
+    """The fleet file's data once `new` is the control node: it has the app with its settings, and `old` is the spare
+    ("" or a machine that is gone: there is none)."""
+    data = copy.deepcopy(raw)
+    was, now = fleet.hosts.get(old), fleet.hosts[new]
+    there = data["hosts"][new].setdefault(now.role, {})
+    mods = [str(x) for x in there.get("modules") or now.modules or []]
+    settings = None
+    if was is not None and old != new:
+        block = data["hosts"][old].setdefault(was.role, {})
+        theirs = [str(x) for x in block.get("modules") or was.modules or []]
+        block["modules"] = [m for m in theirs if m not in ("control", MODULE)] + [MODULE]
+        settings = block.pop("control", None)
+        block.pop(MODULE, None)
+    there["modules"] = [m for m in mods if m not in ("control", MODULE)] + ["control"]
+    there.pop(MODULE, None)
+    if settings is not None:
+        there["control"] = settings
+
+    def named(x):           # a rule that names the page by its machine (access.py)
+        if isinstance(x, dict):
+            return {k: named(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [named(v) for v in x]
+        return "control." + new if x == "control." + old else x
+    return named(data)
+
+
 def said(state, now=None):
     """What the control node says of its spare, ("", "warn" or "bad", words). `state`: Control.spare_state()."""
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
+    if state.get("unsent"):
+        sent += "; it keeps changes of %s that never came here" % ", ".join(
+            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):
         return "warn", "not set up yet"
+    if state.get("acting"):
+        return "warn", "it still acts as the control node: %s" % sent
     return "", sent

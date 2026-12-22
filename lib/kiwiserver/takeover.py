@@ -1,0 +1,319 @@
+"""The spare control node takes over (docs/design/control-twice.md), started by a person with the control page's password.
+
+On the spare, in this order:
+
+1. The password opens the received data, in RAM.
+2. The control node is asked over SSH. When it answers it hands over: no job runs there, it stops, its newest data comes
+   here. Stopped it starts again by itself after BACK minutes, whatever happens here.
+3. The data goes into .taking, whole, on the disk.
+4. control/charge says "acting" with a higher number: the one step that decides. Before it, a restart leaves the spare as it
+   was, and the control node goes on. After it, a restart finishes the rest (settle), and the control node before learns
+   the higher number from here or from a master (charge.py) and becomes the spare.
+5. The files go to their place; the one before is told, when it answers; this process starts anew as the control node.
+"""
+import contextlib
+import io
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+
+from . import charge as chargemod, controlsync, spare, store as storemod, util
+from .util import KiwiError
+
+TAKING = ".taking"
+LIST = "LIST"
+BACK = 15               # minutes after which the control node that was stopped for a handover starts again
+UNIT = "kn-control.service"
+STATE = spare.STATE
+# On the control node's machine, as root: its jobs, then it stops, and its newest data comes as a tar behind one line
+HAND = r'''cd %(dir)s 2>/dev/null || { echo none; exit 0; }
+busy=$(cat /dev/shm/kn-control/working 2>/dev/null | head -c 300 | tr '\n' ' ')
+if [ -n "$busy" ] && [ %(force)d = 0 ] && systemctl is-active --quiet %(unit)s; then echo "busy $busy"; exit 0; fi
+systemctl stop kiwi-control-back.timer 2>/dev/null; systemctl reset-failed kiwi-control-back.service 2>/dev/null
+systemd-run --quiet --collect --on-active=%(back)dmin --unit=kiwi-control-back systemctl start %(unit)s || { echo "failed its way back could not be set"; exit 0; }
+systemctl stop %(unit)s || { systemctl start %(unit)s; echo "failed it did not stop"; exit 0; }
+echo handed; for f in %(files)s; do [ -f "$f" ] && echo "$f"; done | tar -cz -T -'''
+UNDO = r'''systemctl start %(unit)s && { systemctl stop kiwi-control-back.timer 2>/dev/null; echo started; }'''
+# It is the spare now: said on its disk first, then nothing of the open store stays, then it starts as the spare
+FINISH = r'''cd %(dir)s || exit 1; umask 077; mkdir -p control
+printf '%%s\n' %(charge)s > control/charge.new && sync control/charge.new && mv -f control/charge.new control/charge && sync control || exit 1
+rm -f control/auto.key control/auto.jwe control/auto.jwe.json; rm -rf /dev/shm/kn-control/* /dev/shm/kn-control/.[!.]*
+systemctl restart %(unit)s; systemctl stop kiwi-control-back.timer 2>/dev/null; echo spare'''
+
+
+def ram():
+    return os.environ.get("KIWI_STORE_RAM") or os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
+
+
+# ---- the files on this disk ------------------------------------------------------------------
+def lay_out(fleet_dir, files):
+    """`files` ({path in the network folder: bytes}) into .taking, whole on the disk; nothing counts yet."""
+    folder = os.path.join(fleet_dir, TAKING)
+    shutil.rmtree(folder, ignore_errors=True)
+    for name, data in dict(files, **{LIST: "".join(n + "\n" for n in sorted(files)).encode()}).items():
+        path = os.path.join(folder, "files" if name != LIST else "", name)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = util.tmp_name(path)
+        util.write_bytes(tmp, data, 0o644 if name == storemod.RECIPIENTS else 0o600)
+        util.settle(tmp, path)
+
+
+def settle(fleet_dir):
+    """At every start, before anything is read: a takeover cut off is finished when this machine is the control node by its
+    charge, and forgotten when it is not. True when files were moved."""
+    folder = os.path.join(fleet_dir, TAKING)
+    if not os.path.isdir(folder):
+        return False
+    done = False
+    if chargemod.read(fleet_dir)["role"] == chargemod.ACTING:
+        try:
+            listed = util.read_text(os.path.join(folder, LIST)).split("\n")[:-1]
+        except OSError:
+            listed = None           # (moved in already: only the folder is left)
+        if listed is not None:
+            for name in list(controlsync.ON_NODE) + [n[:-4] for n in controlsync.ON_NODE if n.endswith(".yaml.age")]:
+                if name not in listed:      # an older file of this machine's own time as the control node
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(fleet_dir, name))
+            for name in listed:
+                src, path = os.path.join(folder, "files", name), os.path.join(fleet_dir, name)
+                if os.path.exists(src):     # (moved before the restart: in its place)
+                    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                    util.settle(src, path)
+                    done = True
+            os.remove(os.path.join(folder, LIST))
+    shutil.rmtree(folder, ignore_errors=True)
+    return done
+
+
+def tidy(fleet_dir):
+    """At the start of a spare: nothing here opens the network's data, on the disk or in RAM (a control node that stood
+    down and was cut off in the middle of it)."""
+    for name in ("auto.key", "auto.jwe", "auto.jwe.json"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(fleet_dir, "control", name))
+    st = storemod.Store(fleet_dir)
+    if st.exists() and st.is_open():
+        st.lock()
+    for name in ("fleet.yaml", "federation.yaml"):
+        if os.path.islink(os.path.join(fleet_dir, name)):
+            os.remove(os.path.join(fleet_dir, name))
+
+
+# ---- what a control node that is replaced had and never sent -----------------------------------
+UNSENT = "unsent"
+
+
+def keep_unsent(fleet_dir, work, acked, now=None):
+    """The network data here into unsent/<time>, encrypted as it is, when the spare never had it (`acked`: what it confirmed
+    last, spare.net_digest). Before the charge changes; done twice it keeps one."""
+    digest = spare.net_digest(fleet_dir)
+    try:
+        files, _all = spare.bundle(fleet_dir, work, now)
+    except KiwiError:
+        return ""
+    folder = os.path.join(fleet_dir, UNSENT)
+    if digest == acked or any(n.endswith("-" + digest[:12]) for n in (os.listdir(folder) if os.path.isdir(folder) else [])):
+        return ""
+    name = "%d-%s" % (int(time.time() if now is None else now), digest[:12])
+    fresh = os.path.join(folder, "." + name)
+    shutil.rmtree(fresh, ignore_errors=True)
+    for rel, data in files.items():
+        os.makedirs(os.path.dirname(os.path.join(fresh, rel)), mode=0o700, exist_ok=True)
+        util.write_bytes(os.path.join(fresh, rel), data, 0o600)
+    os.rename(fresh, os.path.join(folder, name))
+    return name
+
+
+def unsent(fleet_dir):
+    """The times of what was kept, newest first."""
+    folder = os.path.join(fleet_dir, UNSENT)
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    return sorted((int(n.split("-")[0]) for n in names if n[:1].isdigit()), reverse=True)
+
+
+# ---- over SSH, run by the command line (control charge NETWORK hand|undo|finish) ------------------
+def hand(host, tgt, out, force, run):
+    """The control node's machine `host` hands over: {state: handed, busy, failed or none, why}; its data into `out`."""
+    names = {"dir": shlex.quote(controlsync.remote_dir(host)), "unit": UNIT, "back": BACK, "force": 1 if force else 0,
+             "files": " ".join(controlsync.ON_NODE + STATE)}
+    said = run(tgt, HAND % names, None, timeout=240)
+    line, _nl, data = said.partition(b"\n")
+    state, _s, why = line.decode(errors="replace").partition(" ")
+    if state != "handed":
+        return {"state": state if state in ("busy", "failed", "none") else "failed", "why": why}
+    unpack(data, out)
+    return {"state": "handed", "why": ""}
+
+
+def unpack(data, out):
+    """A tar of the control node's files into `out`: the known names only."""
+    known = set(controlsync.ON_NODE + STATE)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for info in tar:
+            if info.isfile() and info.name in known:
+                path = os.path.join(out, info.name)
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                util.write_bytes(path, tar.extractfile(info).read(), 0o600)
+
+
+# ---- the whole of it, on the spare --------------------------------------------------------------
+class Taker:
+    """One takeover at a time, in a thread of its own; `state()` for the page and the API. `again`: starts this process anew."""
+
+    def __init__(self, fleet_path, me, kiwi=None, clock=time.time, again=None):
+        self.path = os.path.abspath(fleet_path)
+        self.dir, self.me, self.clock = os.path.dirname(self.path), me, clock
+        self.kiwi = kiwi or [sys.executable, "-m", "kiwiserver"]
+        self.again = again or (lambda: os.execv(sys.executable, [sys.executable, "-m", "kiwiserver"] + sys.argv[1:]))
+        self.failures = {}
+        self.step, self.error, self.busy, self.done = "", "", "", False
+        self.lock = threading.Lock()
+
+    def state(self):
+        return {"taking": self.lock.locked() or self.done, "step": self.step, "error": self.error, "busy": self.busy}
+
+    def start(self, password, address="?", anyway=False):
+        """Checks the password, then takes over in the background. KiwiError: why not."""
+        now = self.clock()
+        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        self.failures[address] = recent
+        if len(recent) >= 5:
+            raise util.NamedError("too-many-tries", "too many wrong passwords: wait ten minutes")
+        if self.done or not self.lock.acquire(blocking=False):
+            raise util.NamedError("taking-over", "it takes over already")
+        tmp = None
+        try:
+            tmp = tempfile.mkdtemp(prefix="take-", dir=ram())
+            self.step, self.error, self.busy = "Opening the network data", "", ""
+            net = os.path.join(tmp, "net")
+            got = spare.received(self.dir)
+            if got is None:
+                raise KiwiError("no network data came here yet")
+            if got["wrong"]:
+                raise KiwiError("the network data here cannot be used: %s" % got["wrong"])
+            files = {n: util.read_bytes(os.path.join(got["dir"], n)) for n in controlsync.ON_NODE + (spare.STATE_FILE,)
+                     if os.path.isfile(os.path.join(got["dir"], n))}
+            try:
+                opened(net, files, password)
+            except KiwiError:
+                recent.append(now)
+                raise util.NamedError("wrong-password", "wrong password")
+            t = threading.Thread(target=self._run, args=(tmp, net, password, got, anyway), daemon=True)
+            t.start()
+            return t
+        except BaseException:
+            self.step = ""
+            self._clean(tmp)
+            self.lock.release()
+            raise
+
+    @staticmethod
+    def _clean(tmp):
+        if tmp:                     # (all of it is in RAM: the open copies too, Aside)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _run(self, tmp, net, password, got, anyway):
+        handed = committed = False
+        try:
+            self.step = "Asking %s" % (got["control"] or "the control node")
+            said = self._cli(net, "hand", "--dir", os.path.join(tmp, "out"), *(["--force"] if anyway else []))
+            handed = said.get("state") == "handed"
+            if said.get("state") in ("busy", "failed") and not anyway:
+                self.busy = said["state"]
+                raise KiwiError("%s answers and does not hand over: %s" % (said.get("old") or "the control node", said.get("why") or "?"))
+            source = net
+            if handed:
+                self.step = "Taking its newest network data"
+                source = os.path.join(tmp, "newest")
+                out = os.path.join(tmp, "out")
+                files = {n: util.read_bytes(os.path.join(out, n)) for n in controlsync.ON_NODE + STATE if os.path.isfile(os.path.join(out, n))}
+                try:
+                    opened(source, files, password)
+                except KiwiError:
+                    raise KiwiError("the newest network data does not open with this password: was it changed a moment ago?")
+            files = {n: util.read_bytes(os.path.join(source, n)) for n in controlsync.ON_NODE + STATE if os.path.isfile(os.path.join(source, n))}
+            old = said.get("old") or got["control"]
+            if old and old != self.me:
+                files[chargemod.HOLDERS] = (json.dumps({old: {"urls": said.get("urls") or [got["url"]], "at": said.get("at") or [],
+                                                              "dropped": False}}, sort_keys=True) + "\n").encode()
+            number = 1 + max([chargemod.read(self.dir)["number"], int(got.get("number") or 0)] + [int(n) for n in said.get("numbers") or []])
+            self.step = "Becoming the control node"
+            lay_out(self.dir, files)
+            chargemod.write(self.dir, chargemod.ACTING, number, self.me, before=old, free=False, since=int(self.clock()))
+            committed = True
+            settle(self.dir)
+            if handed:
+                with contextlib.suppress(KiwiError, OSError, ValueError):       # (else it learns the number when it starts again)
+                    if self._cli(net, "finish", "--number", str(number), "--name", self.me).get("state") == "spare":
+                        chargemod.write(self.dir, **dict(chargemod.read(self.dir), free=True))
+            self.done = True
+            self._open(password)
+        except (KiwiError, OSError, ValueError, KeyError) as e:
+            if committed:           # it is the control node: the start finishes what is left
+                util.warn("control: after taking over: %s" % e)
+                self.done = True
+            else:
+                self.error, self.step = (str(e).splitlines() or ["?"])[-1][:300], ""
+                shutil.rmtree(os.path.join(self.dir, TAKING), ignore_errors=True)
+                if handed:
+                    with contextlib.suppress(KiwiError, OSError, ValueError):   # (else its own timer starts it)
+                        self._cli(net, "undo")
+        finally:
+            self._clean(tmp)
+            self.lock.release()
+        if self.done:
+            self.again()
+
+    def _open(self, password):
+        """The store in its place, open in RAM, as after a login: the process that follows finds it open."""
+        from . import control
+        c = control.Control(self.path)
+        c.store.recover_move()
+        c._open(c._password_key(password))
+        c.audit("admin", "this spare control node took over")
+
+    def _cli(self, net, what, *more):
+        r = subprocess.run(self.kiwi + ["control", "charge", os.path.join(net, "fleet.yaml"), what] + list(more) + ["--porcelain"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, cwd=net, timeout=900, env=dict(os.environ, KIWI_FROM_APP="1", KIWI_NO_FORWARD="1"))
+        if r.returncode:
+            raise KiwiError(util.failed(r.stderr, "it was not asked", 300))
+        return json.loads(r.stdout)
+
+
+class Aside(storemod.Store):
+    """A copy of the store, open in a folder of its own beside it: the store's usual place in RAM goes by its id, and the one
+    in its place on this disk has the same."""
+
+    def _home_runtime(self):
+        return os.path.join(self.dir + ".ram", "kiwi-server-%s" % self.store_id())
+
+
+def opened(net, files, password):
+    """`files` as a network folder in RAM, its store open: the key the password makes. KiwiError: it is not the password."""
+    for name, data in files.items():
+        if name != spare.STATE_FILE:
+            os.makedirs(os.path.dirname(os.path.join(net, name)), mode=0o700, exist_ok=True)
+            util.write_bytes(os.path.join(net, name), data, 0o600)
+    st = Aside(net)
+    identity = storemod.password_identity(password.strip(), util.read_text(os.path.join(net, "control", "salt")).strip(), pq=st.pq())
+    st.unlock(identity)
+    for name in ("fleet.yaml", "federation.yaml"):
+        if os.path.isfile(os.path.join(net, name + ".age")):
+            util.write_bytes(os.path.join(net, name), storemod.decrypt_file(identity, os.path.join(net, name + ".age")), 0o600)
+    if spare.STATE_FILE in files:
+        path = os.path.join(net, spare.STATE_FILE)
+        util.write_bytes(path, files[spare.STATE_FILE], 0o600)
+        with tarfile.open(fileobj=io.BytesIO(storemod.decrypt_file(identity, path))) as tar:
+            for info in tar:
+                if info.isfile() and info.name in STATE:
+                    os.makedirs(os.path.dirname(os.path.join(net, info.name)), mode=0o700, exist_ok=True)
+                    util.write_bytes(os.path.join(net, info.name), tar.extractfile(info).read(), 0o600)
+    return identity

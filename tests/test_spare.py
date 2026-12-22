@@ -181,7 +181,7 @@ class TestData(StoreBase):
             if "spare-send" not in argv:
                 return real(argv, **kw)
             asked.append(argv)
-            self.assertTrue(os.path.isfile(os.path.join(argv[-1], "out", spare.SUMS)))
+            self.assertTrue(os.path.isfile(os.path.join(argv[argv.index("--dir") + 1], "out", spare.SUMS)))
             return subprocess.CompletedProcess(argv, 0, json.dumps(said[len(asked) - 1]), "")
         with mock.patch.object(self.c, "fleet_info", lambda fresh=False: info), mock.patch.object(controlmod.subprocess, "run", run):
             self.assertEqual(self.c.spare_state()["words"], "no network data sent yet")
@@ -373,7 +373,7 @@ class TestPage(unittest.TestCase):
         from kiwiserver import spareweb
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        _server, self.port = serve_app(self, spareweb.make_app(self.tmp, clock=lambda: 5000.0), log_level="error")
+        _server, self.port = serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), clock=lambda: 5000.0), log_level="error")
 
     def ask(self, method, path, body=None):
         import http.client

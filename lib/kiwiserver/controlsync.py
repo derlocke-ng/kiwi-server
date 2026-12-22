@@ -589,6 +589,45 @@ def scim_api(fleet_dir, what=None, key=None):
     return dict(state if status == 200 and isinstance(state, dict) else {}, **({"token": out["token"]} if out.get("token") else {}))
 
 
+def spare_way(fleet_dir, url, at):
+    """The spare control node's own page (spareweb.py): by its name, else at one of its addresses `at`."""
+    ca = os.path.join(fleet_dir, CA)
+    for address in [None] + list(at):
+        api = Api(url, ca if os.path.isfile(ca) else None, address)
+        try:
+            status, got = api.call("GET", "/api/spare", timeout=8)
+        except KiwiError:
+            continue
+        if status == 200 and got.get("spare"):
+            return api
+    raise util.NamedError("spare-silent", "the spare control node does not answer at %s" % url)
+
+
+def spare_says(api):
+    """{taking, step, error, busy, …} of a spare; {} once it is the control node (its page asks who is there, or starts)."""
+    try:
+        status, got = api.call("GET", "/api/spare", timeout=20)
+    except KiwiError:
+        return {}
+    return got if status == 200 and got.get("spare") else {}
+
+
+def take_over(api, password, anyway=False):
+    """The spare takes over, in the background there. KiwiError: why it does not."""
+    status, got = api.call("POST", "/api/spare/take", {"password": password, "anyway": bool(anyway)}, timeout=120)
+    if status != 202:
+        raise KiwiError((got or {}).get("error") or "the spare control node refused (%d)" % status)
+
+
+def gone_api(fleet_dir, key=None):
+    """A person says that the other control node is off (POST /api/charge/again): True when this one had waited."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/charge/again", {})
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return bool(out.get("again"))
+
+
 def spare_api(fleet_dir, machine=None, key=None):
     """The control node's spare (GET /api/spare): {machine, url, words, sent, choices}; `machine`: that one from now on, ""
     for none (POST)."""

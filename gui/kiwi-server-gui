@@ -11281,7 +11281,8 @@ class Window(Adw.ApplicationWindow):
             "luks": lambda: self.show_luks(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
-            "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
+            "add-controller": self.move_dialog,
+            "invites": lambda: self.select_scope(":controllers"),       # (they are a group there)
             "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),
             "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
             "store-dialog": lambda: LockDialog(self).present(self),

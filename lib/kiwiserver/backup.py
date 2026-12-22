@@ -725,6 +725,17 @@ def prune_note(fleet, host, now=None):
     return ("warn" if days * 86400 > PRUNE_LATE else None, "pruned %s; %s" % (ago, timer))
 
 
+def prune_words(fleet, host, now=None):
+    """(line,) for a machine's page: when this backup server was last pruned."""
+    now = now if now is not None else time.time()
+    when, failed = last_prune(read_prune(fleet), host)
+    if not when:
+        return ("Never pruned from here",)
+    days = (now - when) / 86400
+    ago = "today" if days < 1 else util.count(days, "day") + " ago"
+    return ("The last one failed, %s" % ago if failed else "Last pruned %s" % ago,)
+
+
 # ---- a master's WireGuard identity ------------------------------------------------------
 #
 # Its data backup goes over the mesh, and the mesh is that identity: a new master could

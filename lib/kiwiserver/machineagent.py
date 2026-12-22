@@ -931,6 +931,12 @@ def vpn_address(host):
         return ""
 
 
+def places(host):
+    """Where a machine answers: its fixed LAN address and its VPN one."""
+    lan = lan_address(host)
+    return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
+
+
 def addresses(fleet, host=None):
     """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
     its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same

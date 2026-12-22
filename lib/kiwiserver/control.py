@@ -454,6 +454,7 @@ class Control:
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._down_lock = threading.Lock()    # _down
+        self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
         self._reads = {}                      # what a `--porcelain` read worked out, until the fleet changes (_read_once)
         self._gen = 0                         # counted up with every job that ends: nothing kept outlives one
@@ -3508,17 +3509,32 @@ class Control:
             yield
             return
         said = None
+        masters = []
+        if meta["action"] in self.GOING:        # the masters in use, when there are two (asked before the queue is held)
+            from . import machtable
+            masters = [m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})]
         with self._turns:
             while meta["id"] not in self._stopped:
                 # (a job whose thread died before its turn holds nobody up)
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
-                if not n:
-                    self._going[meta["id"]] = me["machines"]
+                hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
+                    meta["refused"] = refused
                     break
-                if n != said:
-                    said = n
-                    meta.update(position=n, waits="%d job%s before it" % (n, "" if n == 1 else "s"))
+                if not n and not hold:
+                    self._going[meta["id"]] = me["machines"]
+                    # from now: the other master's restart waits for this one (a job of several machines takes each
+                    # down at its own turn, and says so then)
+                    if meta["action"] in self.GOING and len(meta["hosts"]) == 1:
+                        self._goes_down(meta["hosts"][0], self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
+                    if me.get("came"):          # its command asks the master it waited for before it goes (careful.master_back)
+                        meta["waited_for"] = sorted(me["came"])
+                    break
+                now = "%d job%s before it" % (n, "" if n == 1 else "s") if n else hold
+                if now != said:
+                    said = now
+                    meta.update(position=n, waits=now)
                     self._write(meta)
                 self._turns.wait(self.QUEUE_TICK)
             self._queue.remove(me)
@@ -3531,6 +3547,60 @@ class Control:
             with self._turns:
                 self._going.pop(meta["id"], None)
                 self._turns.notify_all()
+
+    def _other_master(self, meta, me, masters):
+        """The hold of a job that takes a master in use down (a restart, a power-off) while the other one is down on
+        purpose and coming back: (words, "") while it waits, until that one has reported from another boot; never both
+        away at once (docs/design/two-masters.md). ("", why) when that one is not back after the time a planned restart
+        may take: this job fails with `why` and nothing is done. Asked again then, it goes: the other one's restart is
+        a fault by now, and a person decides. A restart that did not happen after all (its job failed or was stopped)
+        ends the hold. ("", "") for any other job. Called with _turns held."""
+        if meta["action"] not in self.GOING or not set(meta["hosts"]) & set(masters):
+            return "", ""
+        from . import watchdog
+        now, waits, late = self.clock(), [], []
+        with self._down_lock:
+            down = {n: dict(e) for n, e in self._down.items()}
+        held = me.setdefault("held", {})        # the other master -> (since when it is down, the boot it went down from)
+        for m in masters:
+            if m in meta["hosts"]:
+                continue
+            e = down.get(m)
+            if e and e["why"] != "poweroff" and now - e["at"] <= watchdog.PLANNED_WAIT:
+                held[m] = (e["at"], e["boot"])
+                waits.append(m)
+            elif m in held:                     # no longer down on purpose
+                at, boot = held[m]
+                if (self._boots.get(m) != boot) if boot else self._reported_at.get(m, 0) > at + 60:
+                    del held[m]                 # it reported from another boot: back, as far as this node hears
+                    me.setdefault("came", set()).add(m)
+                elif now - at <= watchdog.PLANNED_WAIT:
+                    del held[m]                 # its restart did not happen (its job failed or was stopped): it is up
+                else:
+                    late.append(m)              # its time ran out
+        if waits:
+            return "until %s is back" % " and ".join(waits), ""
+        if late:
+            mine = ", ".join(h for h in meta["hosts"] if h in masters)
+            return "", ("%s is not %s: %s is not back from its restart after %d minutes, and %s carries the network alone. "
+                        "Asked again, it is done" % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
+                                                     " and ".join(late), watchdog.PLANNED_WAIT // 60, mine))
+        return "", ""
+
+    def _down_from_jobs(self):
+        """At start: the machines a kept job restarted that have not reported since are down on purpose still (down()):
+        this node's restart forgot them, and the other master's restart went ahead (docs/design/jobs.md)."""
+        from . import watchdog
+        d = os.path.join(self.dir, "jobs")
+        for f in sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []:
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                j = json.loads(util.read_text(os.path.join(d, f)))
+                if j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
+                        and 0 <= time.time() - float(j["ended"]) < watchdog.PLANNED_WAIT:
+                    for h in j.get("hosts") or []:
+                        if h != os.environ.get("KIWI_CONTROL_HOST"):        # (its own restart: it is back, _restarted_jobs)
+                            self._down[h] = {"why": "reboot", "by": j.get("person") or j.get("user") or "", "job": j["id"],
+                                             "at": int(self.clock() - (time.time() - float(j["ended"]))), "boot": None}
 
     def queue(self):
         """The waiting jobs in their order: [{id, action, hosts, user, person, priority, asked, position, waits}]."""
@@ -3596,9 +3666,10 @@ class Control:
         # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
         # waited takes neither and ends at once
         with self._turn(meta), \
-                (contextlib.nullcontext() if free or meta["id"] in self._stopped
+                (contextlib.nullcontext() if free or meta["id"] in self._stopped or meta.get("refused")
                  else self.lock if mine is EVERY else self.lock.machines(mine)), \
                 self._working_on(meta):
+            refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
             meta.update(state="running", started=self.clock())
             self._write(meta)
             if meta["action"] in self.GOING and not refuse:
@@ -3621,6 +3692,8 @@ class Control:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
                             if meta["user"] == "control":   # nobody asked for it: no master is "asked for by itself"
                                 env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
+                            if meta.get("waited_for"):      # the master its restart waited for: asked before it goes (cmd_power)
+                                env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
@@ -7308,6 +7381,9 @@ class Control:
             back = e if e and (boot != e["boot"] if e["boot"] else self.clock() - e["at"] > 60) else None
             if back:
                 del self._down[name]
+        if back:
+            with self._turns:               # (a job that waits for this machine: the other master's restart)
+                self._turns.notify_all()
         if back and back.get("job"):
             self._job_back(back["job"])
 

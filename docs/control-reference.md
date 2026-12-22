@@ -1078,6 +1078,12 @@ release; when GitHub does not answer, the update runs as before.
   jobs on other machines, but never one that needs the same machine. Unlock, power on and a
   restart at the hosting provider never wait. A waiting job's page says how many jobs are
   before it, and **Stop** takes it out of the queue before it begins.
+- **Two masters in use are never restarted at the same time.** *Restart* or *Power off* for one
+  master waits while the other one is restarting: its job says "until crumble is back" and
+  starts when that master has reported again and its VPN server and Pi-hole answer. If it is
+  not back after 10 minutes, the job fails and nothing is done. Start it again to restart the
+  master in any case. Kiwi Server and `kiwi-server power` send a master's restart to the
+  control node, so the same holds there.
 - **An apply works on all its machines at once.** The masters still go one after the other,
   then the machines that run a DNS server or a Tang server, then the rest. For a small control
   node or a thin uplink, `kiwi-server apply … --at-once 8` (or `KIWI_AT_ONCE=8` in its

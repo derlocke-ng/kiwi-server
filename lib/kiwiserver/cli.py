@@ -10401,6 +10401,26 @@ def cmd_power(args):
         return
     if not args.yes:
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
+    in_use = [m.name for m in fleet.masters()]
+    if host.name in in_use and len(in_use) > 1:
+        # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
+        # where a master's restart waits until the other one is back, also from Kiwi Server and the command line (a
+        # review, 22 Dec 2026: only the page's button waited)
+        if not args.ssh and forward_to_control(fleet, "poweroff" if args.action == "off" else "reboot", [host.name], ""):
+            return
+        # the master its turn waited for reported again: its VPN server and its Pi-hole first (its report can come
+        # before them where it reaches the control node without its own VPN server)
+        from . import careful as carefulmod
+        for name in [n for n in os.environ.get("KIWI_WAITED_FOR", "").split() if n in in_use and n != host.name]:
+            other = fleet.hosts[name]
+            util.say("%s reported again: asking its VPN server and its Pi-hole before %s goes" % (name, host.name))
+            try:
+                bad = carefulmod.master_back(other, remote.reach(other), ("", []))
+            except KiwiError as e:
+                bad = ["%s does not answer (%s)" % (name, str(e).splitlines()[-1][:80])]
+            if bad:
+                raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Asked again, it is done"
+                                % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name))
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)

@@ -7414,6 +7414,8 @@ def make_app(control: Control):
             out["dns_search"] = split_domains() if made.get("split") else ""
         if made.get("invite"):
             out["invite_qr"] = control.qr_svg(made["invite"])
+        if made.get("link") or made.get("invite"):          # GET /api/controllers/waiting names it: "this is your code"
+            out["id"] = control.invite_id(made.get("link") or made.get("invite"))
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # the computers that manage the network, as the Computers page lists them: names and the page's words, no keys
@@ -9342,7 +9344,8 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
-            return {"link": control.new_invite(base_url(request), who)}
+            link = control.new_invite(base_url(request), who)
+            return {"link": link, "id": control.invite_id(link)}      # (id: GET /api/controllers/waiting names it)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 

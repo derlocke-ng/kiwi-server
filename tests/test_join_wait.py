@@ -118,6 +118,12 @@ class TestJoinWaitsApi(StoreBase):
 
     def test_join_waits_hello_says_so_and_a_yes_lets_it_in(self):
         code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
+        st, other = self.call("POST", "/api/invite", {}, token="tok")             # the device that makes a code knows its id
+        self.assertEqual((st, other["id"]), (200, self.c.invite_id(other["link"])))
+        self.assertIn(other["id"], [i["id"] for i in self.c.invites_out()])
+        mine = self.c.invite_id("https://control.test/#join=%s&as=pixel&group=admins" % code)
+        self.assertNotIn(mine, ("", other["id"]))
+        self.assertEqual(self.c.invite_id("https://control.test/#join=nope"), "")
         key = storemod.keygen(self.c.store.pq())[1]
         fp = storemod.fingerprint(key)
         self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "", "key": key, "client": "kiwi-app"}),
@@ -125,7 +131,7 @@ class TestJoinWaitsApi(StoreBase):
         self.assertEqual(self.call("POST", "/api/controller/hello", {"name": "pixel"}), (403, {"error": "waits", "fingerprint": fp}))
         self.assertEqual(self.call("GET", "/api/controllers/waiting")[0], 401)
         st, got = self.call("GET", "/api/controllers/waiting", token="tok")
-        self.assertEqual([(w["name"], w["fingerprint"], w["again"]) for w in got["waiting"]], [("pixel", fp, False)])
+        self.assertEqual([(w["name"], w["fingerprint"], w["again"], w["invite"]) for w in got["waiting"]], [("pixel", fp, False, mine)])
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token="tok")[0], 400)
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token="tok"),
                          (200, {"name": "pixel", "allowed": True}))

@@ -2618,6 +2618,12 @@ class Control:
                         "phone": bool((j.get("meta") or {}).get("bootstrap"))}
                        for j in self._joins.values() if j["expires"] >= now), key=lambda x: -x["made"])
 
+    def invite_id(self, link):
+        """The id of the invite in a link or QR code (`#join=CODE…`), as `invites_out` and `joining` give it; "" when it is
+        not out: with it the device that made a code finds the request that came with it."""
+        code = str(link or "").partition("#join=")[2].split("&")[0]
+        return (self._joins.get(hashlib.sha256(code.encode()).hexdigest()) or {}).get("id") or ""
+
     def withdraw_invite(self, invite_id, user="admin"):
         """An invite that is out, void now. A phone's one-time place on the VPN goes with it (sweep_phone_codes).
         KiwiError when there is no such invite."""

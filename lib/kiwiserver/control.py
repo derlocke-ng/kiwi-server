@@ -428,6 +428,7 @@ class Control:
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
+        self._role_failed = {}                # machine -> whether its last report said its role failed (_note_role_failed)
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
@@ -1078,7 +1079,7 @@ class Control:
                         rolesmod.resolve_settings(roles[h.role], h, ms)
                 if "control" in (h.modules or []) or "control" in ((h.role_settings_raw or {}).get("modules") or []):
                     was = (said.get("applied") or {}).pop(h.name, None)
-                    for key in ("installed_media", "renewed", "rendered", "rendered_system", "rendered_data"):
+                    for key in ("installed_media", "renewed", "rendered", "rendered_system", "rendered_data", "role_failed"):
                         (said.get(key) or {}).pop(h.name, None)
                     said.setdefault("lost", {})[h.name] = was or 1
                     if "backup" in (h.modules or []):       # it waits for its backups, and never starts an empty history
@@ -6787,6 +6788,7 @@ class Control:
         self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
         self._note_runs(name, engine)
+        self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
         tmp = "%s.%d.tmp" % (path, threading.get_ident())
@@ -6845,6 +6847,36 @@ class Control:
             return
         self._pieces_stamp = None
         self.publish()
+
+    def _note_role_failed(self, name, body):
+        """A machine says its last apply failed: it does not have what it was sent. This node's own machine counts as
+        applied when its apply starts, for that goes on without the page (cli.cmd_apply); failed later, it stayed
+        "applied" and the next change was measured against what it never got (the outside review of 20 Dec 2026, U6).
+        Its fingerprint is put aside while the role is failed, so it counts as changed, and comes back when the role
+        is in after all (a retry on the machine itself, which nobody else notes)."""
+        from . import fleetstate
+        failed = re.search(rb"^role_failed=\S", body, re.M) is not None
+        if not failed and self._role_failed.get(name) is False:
+            return                  # (while it says failed it is looked at each time: a retry notes its fingerprint at its start)
+        try:
+            had = fleetstate.read(self.fleet_dir)
+            told, aside = (had.get("rendered") or {}).get(name), (had.get("role_failed") or {}).get(name)
+
+            def note(state):
+                if failed:
+                    state.setdefault("role_failed", {})[name] = told
+                    state.setdefault("rendered", {})[name] = "failed"
+                else:
+                    state["role_failed"].pop(name, None)
+                    if told == "failed":
+                        state["rendered"][name] = aside
+            if (failed and told not in (None, "failed")) or (not failed and aside is not None):
+                fleetstate.change(self.fleet_dir, note)
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.run, "fleet.json"))         # (the page's list of machines is read anew)
+            self._role_failed[name] = failed
+        except (OSError, ValueError, KeyError):
+            pass                    # tried again with its next report
 
     def _note_runs(self, name, engine):
         """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Network backup:** what `backup.extra` names and is not there is said, when the backup is made and under Recovery; it was left out without a word. One larger than the control page takes (64 MB) says how it is restored.
+- **Restoring a network** that was cut off, by a full disk or a power cut, goes on with the same command. It refused, for its own half-written files.
+- **Install media that cannot encrypt the disk** say what helps: with too little memory they told people to switch the TPM on.
+- **The control node's own machine, an apply that fails:** it counted as applied from the moment its apply started, and stayed so when that failed later. Now it counts as changed again, and its next apply is a whole one (the outside review of 20 Dec 2026).
+
+## 2.413.0 — Install media with a key of their own
+
 - **Joining, prepared and still off:** a new controller waits until a device that is already in allows it, with a fingerprint to compare on both screens. The same code used a second time shows as a second request beside the first. It is switched on once a Kiwi that knows it is out (docs/design/controllers.md).
 - **Settings, a refused save** no longer forgets a password the secret store keeps, and a password the store did not take is not saved (it stayed in the fleet file while the page said saved). From the outside review of 20 Dec 2026.
 - **Data disks:** one that is not there changes nothing in the boot configuration; before, the disks after it were gone from it at the next start, and their apps started on empty folders.

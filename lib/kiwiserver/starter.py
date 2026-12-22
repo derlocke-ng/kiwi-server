@@ -218,11 +218,12 @@ cannot_encrypt() {  # why this machine's disk cannot be encrypted here; nothing 
 }
 
 choose_encryption() {   # the disk is encrypted, or the person typed PLAIN (or pressed the page's button)
-    local why n t pids=() i=0 lines
+    local why todo="Switch the TPM on" n t pids=() i=0 lines
     why=$(cannot_encrypt)
     [ -n "$why" ] || return 0
+    case $why in *"4 GB of memory"*) todo="Give it 4 GB of memory" ;; esac
     lines=("kiwi: this machine's disk cannot be encrypted: $why." \
-           "Encrypted is how Kiwi installs. Switch the TPM on and start the machine again from the starter stick," \
+           "Encrypted is how Kiwi installs. $todo and start the machine again from the starter stick," \
            "or type PLAIN and press Enter to install WITHOUT encryption: everything on this disk could then be read by whoever takes it.")
     mkdir -p "$PAGE_DIR"
     rm -f "$PAGE_DIR/yes"

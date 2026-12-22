@@ -19,6 +19,7 @@ answers at the mesh address only), `moving` (a part kept ready on another machin
 the same on every master). `-`: none. Sorted: the same network makes the same text. No secret is in it.
 """
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -35,6 +36,7 @@ _TEXT = re.compile(r'^[ !#-\[\]-~]{1,255}$')        # printable, without a quote
 _MACHINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
 _SITE = re.compile(r"^[A-Za-z0-9.-]+$")             # a site as kiwi-stack's view and its stack.env both take it
 REPORTS = "KIWI_AGENT_REPORTS"                      # the control node's reports of its agents (Control._env)
+HELD = "zones-held.json"                             # beside them: who held a zone at its last report before this control node started
 ON_MACHINE = "/var/lib/kiwi-server/engine/names"    # where a machine's agent keeps the zone (machineagent.SCRIPT's zone_take)
 
 
@@ -58,15 +60,27 @@ def holds(name, reports=None):
     """Does this machine's agent hold a zone? Its last report to the control node says one (`kiwi-engine names SUM`; the
     control node's reports, KIWI_AGENT_REPORTS). Any zone it took: it takes a newer one at its next report, and asking for
     the newest would move a server back to the records at every change of a name. False without the reports (an apply
-    from a computer: the render keeps the records)."""
+    from a computer: the render keeps the records). A machine that has not reported since the control node started: what
+    it said before (HELD). The reports are in memory, and an update of the network starts right after the control node's
+    own: it rendered every container without its name servers and the next one with them, and each restarted Nextcloud
+    (kiwi2, 22 Dec 2026)."""
     reports = (os.environ.get(REPORTS) or "") if reports is None else reports
     if not reports or not _MACHINE.match(name or ""):
         return False
     try:
         body = util.read_text(os.path.join(reports, name + ".txt"))
     except OSError:
-        return False
+        return name in held(reports)
     return bool(piecesmod.said(body)["names"])
+
+
+def held(folder):
+    """The machines HELD names in `folder` (the reports', or the control node's own on its disk): names only."""
+    try:
+        got = json.loads(util.read_text(os.path.join(folder, HELD)))
+    except (OSError, ValueError):
+        return []
+    return [str(n) for n in got] if isinstance(got, list) else []
 
 
 def view(r, host, role):

@@ -427,6 +427,8 @@ class Control:
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
+        self._held_lock = threading.Lock()    # for the list of them on the disk (_keep_held)
+        self._held_before()
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._role_failed = {}                # machine -> whether its last report said its role failed (_note_role_failed)
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
@@ -5163,8 +5165,10 @@ class Control:
                 if os.path.exists(path):
                     os.remove(path)
             if not desktops:
-                for kept in (self._boots, self._reported_at, self._engine_said, self._host_keys_asked, self._noted):
+                for kept in (self._boots, self._reported_at, self._engine_said, self._host_keys_asked, self._noted,
+                             self._names_held):
                     kept.pop(n, None)
+                self._keep_held(n, False)
 
     def _write(self, meta):
         """A job's state into its file; kept in memory when the RAM disk refuses it, so that its thread goes on to its
@@ -6826,6 +6830,27 @@ class Control:
         self._pieces_stamp = None
         self.publish()
 
+    def _held_before(self):
+        """Who held a zone before this node started, for the renders until each machine reports again (zone.holds): from
+        the disk beside the reports, which are in memory."""
+        from . import zone
+        names = zone.held(self.dir)
+        if names:
+            os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
+            util.write_text(os.path.join(self.reports_dir, zone.HELD), json.dumps(names) + "\n", 0o600)
+            self._names_held.update({n: True for n in names})
+
+    def _keep_held(self, name, held):
+        """`name` in or out of the list _held_before reads, on the disk and beside the reports."""
+        from . import zone
+        with self._held_lock:
+            for folder in (self.dir, self.reports_dir):
+                had = zone.held(folder)
+                if (name in had) != held:
+                    os.makedirs(folder, mode=0o700, exist_ok=True)
+                    util.write_text(os.path.join(folder, zone.HELD),
+                                    json.dumps(sorted(set(had) | {name} if held else set(had) - {name})) + "\n", 0o600)
+
     def _names_seen(self, name, engine):
         """A machine says it holds a zone now, or no longer (its first one taken; one installed anew): its pieces are made
         again, moved or as before (zone.view, zone.asks; backlog 4, 18 Dec 2026). Not at its first report since this node
@@ -6834,6 +6859,7 @@ class Control:
         held = bool((engine or {}).get("names"))
         was = self._names_held.get(name)
         self._names_held[name] = held
+        self._keep_held(name, held)
         if was is None or was == held:
             return
         zone = pieces.read_names(self.pieces_dir)

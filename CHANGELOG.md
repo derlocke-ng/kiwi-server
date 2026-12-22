@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An update of the network no longer restarts parts that did not change:** the control node forgot at its own restart which machines ask the network's DNS servers for names. The update that follows wrote every container without them and the next one with them again, and Nextcloud, Accounts and the proxy restarted each time.
 - **A machine without a TPM 2.0** can be set to install without disk encryption where people are: *Disk encryption* under its settings, Next install. The installer named a line of the network file. Its secrets still need a yes of their own.
 - **A machine that is not installed yet** was listed as "not encrypted", though its install media encrypt the disk.
 

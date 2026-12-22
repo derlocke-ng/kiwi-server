@@ -182,7 +182,7 @@ Backups and network backups are encrypted before they leave a machine; see
 - **Warm standby** on a second machine: {% for r in f.ready %}{{ r.part }} of {{ r.machine }} on {{ r.on }}{{ ", " if not loop.last }}{% endfor %}.
 {% endif %}
 {% if f.ring_machines %}
-- **Disks unlock automatically (NBDE)** after a power cut through the Tang servers on {{ f.ring_machines|names("and") }}.
+- **Disks unlock automatically (network unlock, NBDE)** after a power cut through the Tang servers on {{ f.ring_machines|names("and") }}.
 {% endif %}
 {% if f.control %}
 - **Watched:** the control node checks every machine every ten minutes and sends notifications

@@ -687,7 +687,8 @@ with that CA certificate; polkit asks for the password of the desktop's user. A 
 once, within a day. kiwi-server need not be on the desktop. A new code: the desktop's page, its
 menu, *Enrolment code*.
 
-**Or from a controller:**
+**Or from a controller** that is joined to the control node (`install` and `invite` get the enrolment there;
+elsewhere they say that it has to join first):
 
 ```bash
 kiwi-server client add fleet.yaml desk --vpn

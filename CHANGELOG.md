@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The control node's own machine, an apply that fails:** it counted as applied from the moment its apply started, and stayed so when that failed later. Now it counts as changed again, and its next apply is a whole one (the outside review of 20 Dec 2026).
+
 ## 2.413.0 — Install media with a key of their own
 
 - **Joining, prepared and still off:** a new controller waits until a device that is already in allows it, with a fingerprint to compare on both screens. The same code used a second time shows as a second request beside the first. It is switched on once a Kiwi that knows it is out (docs/design/controllers.md).

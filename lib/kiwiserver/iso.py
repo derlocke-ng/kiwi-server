@@ -17,11 +17,12 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import time
 from urllib.parse import urlparse
 
-from . import thin, util
+from . import datadisk, thin, util
 from .util import KiwiError
 from .targets import debian as debian_target
 
@@ -273,8 +274,9 @@ if [ -n "$src" ]; then
 fi
 # a disk on USB is never chosen by itself: a backup disk left plugged in must not be erased
 # when the machine's own disk is not seen (set disk: to install on a USB disk on purpose)
-mapfile -t disks < <(lsblk -dnbpo NAME,TYPE,RM,RO,SIZE,TRAN | awk -v live="$live" \
-    '$2=="disk" && $3==0 && $4==0 && $5>=8000000000 && $1!=live && $1!~/zram|loop/ && $6!="usb" {print $1}')
+# nor is one of the machine's data disks (KIWI_DATA: datadisk.MEDIA_SH, for a machine that has some)
+mapfile -t disks < <(lsblk -dnbpo NAME,TYPE,RM,RO,SIZE,TRAN | awk -v live="$live" -v data="${KIWI_DATA:-}" \
+    '$2=="disk" && $3==0 && $4==0 && $5>=8000000000 && $1!=live && $1!~/zram|loop/ && $6!="usb" && !index(data, " " $1 " ") {print $1}')
 if [ "${#disks[@]}" -ne 1 ]; then
     {
         echo
@@ -339,6 +341,12 @@ def customize_args(host, ign_path, poweroff=True):
     pre_text = guard_script(host, mid)          # first of all: this media installed the machine already?
     if getattr(host, "unlock_standin", False):
         pre_text += TPM_CHECK_SCRIPT.replace("@HOST@", host.name).split("\n", 1)[1]
+    data = datadisk.media_sh(host)
+    if data:            # before anything is erased: the disk to install on is none of the machine's data disks
+        pre_text += data + (
+            "if ! kiwi_data_disks %s; then\n    for t in /dev/console /dev/tty1 /dev/ttyS0; do\n"
+            "        printf '\\nkiwi-server: %s is not installed: %%s.\\n%s.\\n' \"$KIWI_WHY\" > \"$t\" 2>/dev/null || true\n"
+            "    done\n    exit 1\nfi\n" % (shlex.quote(str(disk)), host.name, datadisk.MEDIA_TODO % host.name))
     if disk == "auto":
         pre_text += AUTO_DISK_SCRIPT.split("\n", 1)[1]
     else:

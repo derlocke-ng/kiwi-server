@@ -1745,7 +1745,7 @@ class DisksDialog(Adw.Dialog):
         for d in got.get("drives") or []:
             if d.get("is") == "usb":
                 continue
-            on_it = d.get("what") if d.get("is") in ("empty", "has-data") else {"system": "the system", "data": "a data disk"}.get(d.get("is"), "")
+            on_it = d.get("what") if d.get("is") in ("empty", "has-data", "unreadable") else {"system": "the system", "data": "a data disk"}.get(d.get("is"), "")
             row = long_row(d.get("title") or d.get("name") or "Disk", " · ".join(x for x in (on_it, d.get("type_name") or d.get("path")) if x))
             if d.get("ways"):
                 b = Gtk.Button(label="Use for data…", valign=Gtk.Align.CENTER)

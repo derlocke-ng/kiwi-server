@@ -9377,7 +9377,8 @@ def cmd_disks(args):
     out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
                                    "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
                                    "done 2>/dev/null; %s; for d in $(lsblk -dnpo NAME 2>/dev/null); do "
-                                   "echo \"signs $d $(wipefs -n \"$d\" 2>/dev/null | grep -c .)\"; done; true"
+                                   "if dd if=\"$d\" of=/dev/null bs=1M count=8 iflag=direct 2>/dev/null && s=$(wipefs -n \"$d\" 2>/dev/null); then "
+                                   "echo \"signs $d $(printf '%%s' \"$s\" | grep -c .)\"; else echo \"signs $d unreadable\"; fi; done; true"
                                    % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid")).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
@@ -9392,6 +9393,8 @@ def cmd_disks(args):
             byid.append(tuple(ln.split()[1:]))
         elif ln.startswith("signs ") and len(ln.split()) == 3 and ln.split()[2].isdigit():
             signs[ln.split()[1]] = int(ln.split()[2])       # (what the role's own test of an empty disk looks at)
+        elif ln.startswith("signs ") and ln.endswith(" unreadable") and len(ln.split()) == 3:
+            signs[ln.split()[1]] = -1
     drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
                             bypath, signs, facts.by_id(byid))
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows

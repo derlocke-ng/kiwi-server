@@ -25,7 +25,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl")
+TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl", "blockdev", "dd", "chattr")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -124,7 +124,7 @@ class OnTheMachine(unittest.TestCase):
         self.disks = {}
         self.env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"], FAKE_LUKS=self.state,
                         FAKE_MAPPER=os.path.join(self.t, "mapper"), KS_ETC=os.path.join(self.t, "etc"), KS_SBIN=os.path.join(self.t, "sbin"),
-                        KS_SYSTEMD_DIR=os.path.join(self.t, "units"), KIWI_DATA_RUN=os.path.join(self.t, "run"))
+                        KS_SYSTEMD_DIR=os.path.join(self.t, "units"), KS_PLACE_DIR=os.path.join(self.t, "place"), KIWI_DATA_RUN=os.path.join(self.t, "run"))
         self.put(tang=True)
 
     def p(self, name):
@@ -574,7 +574,7 @@ class TestTheRole(OnTheMachine):
         os.remove(os.path.join(self.t, "mapper", unlock.data_name(at)))
         r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("does not open: its Tang servers do not answer from here now", r.stdout)
+        self.assertIn("does not open: its Tang servers do not give its key from here now", r.stdout)
 
     def test_an_apply_while_the_unit_opens_the_same_disk(self):
         """Right after a start both open it, and the one that came second said that the Tang servers do not answer
@@ -656,6 +656,205 @@ class TestTheRole(OnTheMachine):
         self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "table")) or os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
 
 
+class TestInstalledAnew(OnTheMachine):
+    """The review of #1003: a new installation has a new system disk, no table, no key file and no Clevis, and its data
+    disk opens with the LUKS password of the installation before."""
+    run_role = TestTheRole.run_role
+
+    def drop(self, tool, script=None):
+        path = os.path.join(self.t, "bin", tool)
+        os.remove(path)
+        if script:
+            write(path, script)
+            os.chmod(path, 0o755)
+
+    def swap(self, root=""):
+        write(os.path.join(self.t, "bin", "lsblk"), "#!/bin/sh\n[ -z '%s' ] || printf '/dev/mapper/root\\n%%s\\n' '%s'\n" % (root, root))
+        os.chmod(os.path.join(self.t, "bin", "lsblk"), 0o755)
+        return subprocess.run(["sh", "-c", self.here(luks.SWAP_SCRIPT)], input="one-time\nnew-password\n%s\n" % PW, env=self.env,
+                              capture_output=True, text=True, timeout=60).stdout.split()
+
+    def test_the_one_time_password_goes_from_the_system_disk_whichever_disk_is_listed_first(self):
+        for data, system in (("a", "s"), ("s", "a")):
+            self.put(**{data: {"slots": [PW], "fs": "xfs"}, system: {"slots": ["one-time"], "fs": "ext4"}})
+            self.assertEqual(self.swap(), ["swapped", self.dev(system)])
+            self.assertTrue(self.opens(system, "new-password") and not self.opens(system, "one-time"))
+            self.assertTrue(self.opens(data, PW))                               # the data disk as it was
+            os.remove(self.state)
+        # neither key opens the system disk: a data disk that opens with the password on record is no answer
+        self.put(a={"slots": [PW], "fs": "xfs"}, s={"slots": ["another"], "fs": "ext4"})
+        self.assertEqual(self.swap(root=self.dev("s").replace("/tmp", "/dev/../tmp"))[:1], ["none"])
+
+    def test_the_password_of_the_installation_before_stays_until_the_data_disk_has_the_new_one(self):
+        text = util.read_text(luks.__file__)
+        body = text[text.index("def swap("):text.index("def renew(")]
+        self.assertLess(body.index("keep_earlier(host, _read(key_path))"), body.index("util.settle(next_path, key_path)"))
+
+    def test_the_role_brings_clevis_where_a_disk_needs_it(self):
+        at = self.p("data")
+        self.put(a={"slots": [PW], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
+        real = util.read_text(os.path.join(self.t, "bin", "clevis"))
+        self.drop("clevis")
+        write(os.path.join(self.t, "clevis"), real)
+        os.makedirs(os.path.join(self.t, "only"))
+        for tool in ("sh", "bash", "cat", "tr", "sed", "awk", "grep", "realpath", "install", "chmod", "mv", "rm", "mkdir", "rmdir", "ls", "sync", "tee",
+                     "timeout", "sleep", "mktemp", "cut", "head", "base64", "env", "dirname", "uname", "cp"):
+            os.symlink(shutil.which(tool), os.path.join(self.t, "only", tool))
+        self.env["PATH"] = os.path.join(self.t, "bin") + ":" + os.path.join(self.t, "only")       # (this computer may have a clevis)
+        apt = "#!/bin/sh\necho \"$*\" >> %s/apt\ncase \"$*\" in *clevis-luks*) cp %s/clevis %s/bin/clevis; cp %s/clevis %s/bin/clevis-luks-unlock; chmod 755 %s/bin/clevis*;; esac\n"
+        write(os.path.join(self.t, "bin", "apt-get"), apt % ((self.t,) * 6))
+        os.chmod(os.path.join(self.t, "bin", "apt-get"), 0o755)
+        r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.disk("a")["mounted"], at)
+        self.assertIn("install -y -q clevis clevis-luks", util.read_text(os.path.join(self.t, "apt")))
+
+    def test_a_person_opens_it_before_the_first_role(self):
+        at = self.p("data")
+        self.put(tang=False, a={"slots": [OLD], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
+        r = subprocess.run(["sh", "-c", self.here(unlock.OPEN_DATA_SCRIPT)], input="%s\n1\n%s\n%s %s\n%s %s\n" % (PW, OLD, at, self.dev("a"), self.p("no"), "/nowhere"),
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.splitlines()[:4], ["data %s opened" % at, "now %s open new" % at, "data %s missing" % self.p("no"), "now %s missing new" % self.p("no")])
+        r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})     # and the role goes on, its Tang servers still away
+        self.assertEqual((r.returncode, self.disk("a")["mounted"]), (0, at), r.stdout + r.stderr)
+
+    def test_a_disk_that_cannot_be_read_is_never_formatted(self):
+        """It shows no filesystem and no signature, as an empty one does."""
+        at = self.p("data")
+        for way in ("tang", "file", ""):
+            self.put(a={"slots": ["somebody"], "fs": "xfs", "unreadable": True})
+            self.key_file(at, "k")
+            r = self.run_role([(self.dev("a"), at, "xfs", bool(way))], {at: way} if way else {})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("cannot be read: nothing was done to it", r.stdout)
+        # and in an encrypted disk that opens: what is in it cannot be read, or is nothing this knows
+        for more in ({"unreadable": True}, {}):
+            self.put(a={"slots": ["k"], "fs": ""})
+            s = json.loads(util.read_text(self.state))
+            s["disks"][self.dev("a")].update(more, open=unlock.data_name(at))
+            write(self.state, json.dumps(s))
+            write(os.path.join(self.t, "mapper", unlock.data_name(at)), "")
+            s["disks"][self.dev("a")]["unreadable"] = False
+            r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "file"})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("nothing was done to it", r.stdout)
+        self.assertFalse([c for c in self.calls() if c.startswith("mkfs") or "luksFormat" in c])
+        lsblk = json.dumps({"blockdevices": [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "size": 10 ** 12}]})
+        from kiwiserver import datadisk
+        d = facts.disks_of(lsblk, {}, {"/dev/sdb": -1}, {"/dev/sdb": "ata-B"})[0]
+        self.assertEqual((d["is"], datadisk.ways(d, [])[0], datadisk.what_is_on(d)), ("unreadable", [], "cannot be read"))
+        self.assertEqual(facts.disks_of(lsblk, {}, {"/dev/sdb": 0}, {"/dev/sdb": "ata-B"})[0]["is"], "empty")
+
+
+class TestTheInstallMedia(unittest.TestCase):
+    """The installer looks for the machine's data disks and erases none (datadisk.MEDIA_SH; the review of #1003)."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="kiwi-media-")
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        for n in ("sda", "sdb"):
+            os.makedirs(os.path.join(self.t, "sys/devices", n, n + "1"))
+            write(os.path.join(self.t, "sys/devices", n, n + "1", "partition"), "1")
+            os.makedirs(os.path.join(self.t, "sys/class/block"), exist_ok=True)
+            for x, to in ((n, "../../devices/" + n), (n + "1", "../../devices/%s/%s1" % (n, n))):
+                os.symlink(to, os.path.join(self.t, "sys/class/block", x))
+                os.makedirs(os.path.join(self.t, "dev/disk/by-id"), exist_ok=True)
+                write(os.path.join(self.t, "dev", x), "")
+        os.makedirs(os.path.join(self.t, "dev/disk/by-uuid"))
+
+    def link(self, name, to):
+        path = os.path.join(self.t, "dev/disk", name)
+        if os.path.islink(path):
+            os.unlink(path)
+        os.symlink(os.path.join(self.t, "dev", to), path)
+
+    def ask(self, disk, *mounts):
+        from kiwiserver import datadisk
+        host = mock.Mock(cfg={"mounts": list(mounts), "disk": disk})
+        host.name = "papaya"
+        dev = os.path.realpath(self.t) + "/dev"
+        sh = datadisk.media_sh(host).replace("/dev/disk/", dev + "/disk/")
+        r = subprocess.run(["sh", "-c", sh + 'kiwi_data_disks "$1" && echo "ok$KIWI_DATA" || echo "stop $KIWI_WHY"', "sh", disk.replace("/dev/", dev + "/")],
+                           env=dict(os.environ, KIWI_SYS=self.t + "/sys", KIWI_DEV="/dev"), capture_output=True, text=True, timeout=60)
+        return r.stdout.strip()
+
+    def test_the_disk_to_install_on_is_none_of_the_data_disks(self):
+        by_id, by_uuid = "/dev/disk/by-id/ata-DATA /mnt/data xfs", "UUID=1-2 /mnt/data2"
+        self.link("by-id/ata-DATA", "sda")
+        self.link("by-id/ata-SYSTEM", "sdb")
+        self.link("by-uuid/1-2", "sda1")                                        # (a kept disk: its filesystem in a partition)
+        for line in (by_id, by_uuid):
+            self.assertEqual(self.ask("/dev/sdb", line), "ok /dev/sda")
+            self.assertEqual(self.ask("auto", line), "ok /dev/sda")             # (left out of the disks to choose from)
+            self.assertIn("is a data disk of this machine now", self.ask("/dev/sda", line))
+        self.link("by-id/ata-DATA", "sdb")                                      # the names of that day are the other way round
+        self.assertEqual(self.ask("/dev/sda", by_id), "ok /dev/sdb")
+        self.assertIn("is a data disk", self.ask("/dev/sdb", by_id))
+        # one that is not found: a name that changes says nothing then; one that stays does
+        for disk in ("auto", "/dev/sda"):
+            self.assertIn("is not found here", self.ask(disk, "/dev/disk/by-id/ata-GONE /mnt/data xfs"))
+            self.assertIn("is not found here", self.ask(disk, "/dev/sdb /mnt/data"))
+        self.assertEqual(self.ask("/dev/disk/by-id/ata-SYSTEM", "/dev/disk/by-id/ata-GONE /mnt/data xfs"), "ok")
+
+    def test_both_installers_ask_it_first(self):
+        from kiwiserver import datadisk, iso
+        host = mock.Mock(cfg={"mounts": ["/dev/disk/by-id/ata-DATA /mnt/data xfs"], "disk": "/dev/disk/by-id/ata-DATA"})
+        host.name = "papaya"
+        with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
+            datadisk.media_sh(host)
+        self.assertEqual(datadisk.media_sh(mock.Mock(cfg={"mounts": [], "disk": "auto"})), "")
+        self.assertIn('!index(data, " " $1 " ")', iso.AUTO_DISK_SCRIPT)
+
+
+class TestTheAppsOfADisk(OnTheMachine):
+    """An app whose folder is on a data disk that is not there does not start, and starts when the disk comes."""
+    look = lambda self, *a: TestTheOpener.look(self, *a)       # noqa: E731
+
+    def test_they_start_when_the_disk_is_mounted_late(self):
+        at = self.p("data")
+        write(os.path.join(self.t, "stack"), "#!/bin/sh\necho \"$*\" >> %s/stack.log\n" % self.t)
+        os.chmod(os.path.join(self.t, "stack"), 0o755)
+        self.env["KIWI_STACK_BIN"] = os.path.join(self.t, "stack")
+
+        def stack(state):
+            write(os.path.join(self.t, "bin", "systemctl"), "#!/bin/sh\ncase \"$*\" in *ActiveState*) echo %s;; *) echo \"$*\" >> %s/stack.log;; esac\n" % (state, self.t))
+            os.chmod(os.path.join(self.t, "bin", "systemctl"), 0o755)
+            path = os.path.join(self.t, "stack.log")
+            said = util.read_text(path).splitlines() if os.path.exists(path) else []
+            if said:
+                os.remove(path)
+            return said
+        for state, want in (("active", ["up"]), ("failed", ["reset-failed kiwi-stack.service", "start --no-block kiwi-stack.service"]), ("inactive", [])):
+            self.put(tang=False, a={"slots": [PW], "clevis": {"1": {"cfg": "{}", "key": "k"}}, "at": at})
+            shutil.rmtree(os.path.join(self.t, "mapper"))
+            os.makedirs(os.path.join(self.t, "mapper"))
+            self.table((at, "uuid-a", "tang"))
+            stack(state)
+            self.look("--once")
+            self.assertEqual(stack(state), [], state)                           # not there yet: nothing is started
+            self.put(tang=True)
+            self.look("--once")
+            self.assertEqual(stack(state), want, state)
+            self.look("--once")
+            self.assertEqual(stack(state), [], state)                           # once, not with every look
+
+    def test_nothing_is_written_at_its_place_while_it_is_not_mounted(self):
+        at = self.p("data")
+        self.put(a={"fs": "xfs", "fs_uuid": "1-2"})
+        r = TestTheRole.run_role(self, [(self.dev("a"), at, "", False)], {})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls("chattr"), ["chattr +i %s/place/data" % self.t])
+        order = [c.split()[0] for c in self.calls() if c.split()[0] in ("chattr", "mount")]
+        self.assertEqual(order[-1], "mount")                                    # before the disk is mounted there
+        # files that are there already would be hidden
+        os.makedirs(at, exist_ok=True)
+        write(os.path.join(at, "written-by-an-app"), "x")
+        self.put(a={"fs": "xfs", "fs_uuid": "1-2"})
+        r = TestTheRole.run_role(self, [(self.dev("a"), at, "", False)], {})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("holds files on the system disk", r.stdout)
+
+
 class TestAPersonOpensThem(OnTheMachine):
     """unlock.OPEN_DATA_SCRIPT and open_data: a running machine whose Tang servers are away (`unlock MACHINE --data`)."""
 
@@ -691,13 +890,13 @@ class TestAPersonOpensThem(OnTheMachine):
         self.assertNotIn("data %s " % a, r.stdout)                                  # an open one is left alone
 
     def test_what_a_person_is_told(self):
-        host = mock.Mock()
+        host = mock.Mock(target="debian", cfg={"unlock": {"rings": []}, "debian": {"encrypt": True}, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"]})
         host.name = "x"
         with mock.patch.object(luks, "current_key", return_value=PW), mock.patch.object(luks, "earlier_keys", return_value=[OLD]), \
                 mock.patch.object(remote, "run") as run, mock.patch.object(util, "say") as say:
             run.return_value = b"data /mnt/data opened\nnow /mnt/data ok tang\n"
             self.assertEqual(unlock.open_data(host, "core@x"), 1)
-            self.assertEqual(run.call_args[0][2].decode(), "%s\n1\n%s\n" % (PW, OLD))
+            self.assertEqual(run.call_args[0][2].decode(), "%s\n1\n%s\n/mnt/data /dev/disk/by-id/ata-A\n" % (PW, OLD))
             self.assertNotIn(PW, run.call_args[0][1])
             self.assertIn("/mnt/data is open", say.call_args[0][0])
             run.return_value = b"data /mnt/data refused\nnow /mnt/data locked tang\n"

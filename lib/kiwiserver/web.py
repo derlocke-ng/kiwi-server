@@ -1444,8 +1444,8 @@ disk: it is mounted before the containers start and never erased.</p>
 its Data disks now. Apply mounts it.<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply">
 <input type="hidden" name="host" value="{{ name }}"><button>Apply {{ name }}</button></form></div>{% endif %}{% endif %}
 {% if drives %}<div class="scroll"><table class="tbl" id="drives"><thead><tr><th>Disk</th><th>Its name</th><th>On it</th><th></th></tr></thead><tbody>
-{% for d in drives %}<tr><td>{{ d.title }}</td><td><code class="sm">{{ d.type_name or d.path }}</code></td><td>{{ d.what if d.is in ("empty", "has-data") else {"system": "the system", "data": "a data disk"}.get(d.is, d.is) }}</td>
-<td class="acts">{% if d.ways %}<a class="btn" href="/hosts/{{ name }}/disks/use?disk={{ d.type_name|urlencode }}">Use for data…</a>{% elif d.is in ("empty", "has-data") %}<span class="muted small">{{ d.why }}</span>{% endif %}</td></tr>
+{% for d in drives %}<tr><td>{{ d.title }}</td><td><code class="sm">{{ d.type_name or d.path }}</code></td><td>{{ d.what if d.is in ("empty", "has-data", "unreadable") else {"system": "the system", "data": "a data disk"}.get(d.is, d.is) }}</td>
+<td class="acts">{% if d.ways %}<a class="btn" href="/hosts/{{ name }}/disks/use?disk={{ d.type_name|urlencode }}">Use for data…</a>{% elif d.is in ("empty", "has-data", "unreadable") %}<span class="muted small">{{ d.why }}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% if disks %}<div class="scroll"><table class="tbl"><thead><tr><th>Disk</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Label</th><th>Mounted at</th><th></th></tr></thead><tbody>
 {% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>

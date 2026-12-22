@@ -832,7 +832,7 @@ def machine_overview(m, first=""):
 
 # what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
 TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
-DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn")}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
 
 
 def size_word(n):

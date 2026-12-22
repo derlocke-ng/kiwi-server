@@ -56,8 +56,8 @@ def title(drive):
 
 def what_is_on(drive):
     """What a disk holds, in words: what erasing it would lose."""
-    if drive.get("is") == "empty":
-        return "empty"
+    if drive.get("is") in ("empty", "unreadable"):
+        return {"empty": "empty", "unreadable": "cannot be read"}[drive["is"]]
     holds = [h for h in drive.get("holds") or [] if h.get("fstype")]
     # (how many it has, not how many of them the report lists: a disk with 100 partitions was shown as one with 32)
     parts = drive.get("parts") if isinstance(drive.get("parts"), int) else len([h for h in drive.get("holds") or [] if h.get("type") == "part"])
@@ -100,6 +100,8 @@ def ways(drive, mounts):
         return [], "a USB drive is no disk for data"
     if is_ == "data" or _in_use(drive, mounts):
         return [], "it is a data disk already"
+    if is_ == "unreadable":
+        return [], "it cannot be read: check the disk and its cable"
     if is_ == "empty":
         if not _STABLE.match(drive.get("id") or ""):
             return [], "it has no name that stays (no /dev/disk/by-id or by-path entry), so it cannot be told from another disk later"
@@ -215,3 +217,50 @@ def why_plain(cfg, system_plain):
     if system_plain:
         return "this machine's system disk is not"
     return "this machine has encryption off" if cfg.get("encryption", True) is False else ""
+
+
+# Install media and the data disks. An installer erases the disk it is told, and /dev/sda can be another disk at each
+# start (the review of #1003). So it looks for the machine's data disks first, by the names of them that stay, and stops
+# before anything is erased when the disk to install on is one of them, or when that cannot be told: one of them is not
+# found and the disk to install on is named by a name that changes, or by nothing (auto). In a POSIX shell: Debian's
+# installer has busybox. It sets KIWI_DATA (the whole disks, " /dev/sda /dev/sdb "); 1: stopped, why is in KIWI_WHY.
+MEDIA_SH = r"""kiwi_whole() {     # DEVICE: the whole disk it is on
+    kw=$(readlink -f "$1"); kw=${kw##*/}
+    if [ -e "${KIWI_SYS:-/sys}/class/block/$kw/partition" ]; then kw=$(readlink -f "${KIWI_SYS:-/sys}/class/block/$kw"); kw=${kw%/*}; kw=${kw##*/}; fi
+    echo "${KIWI_DEV:-/dev}/$kw"
+}
+kiwi_data_disks() {     # the disk to install on, or auto
+    KIWI_DATA=" "; KIWI_WHY=; kd_gone=
+    udevadm settle --timeout=30 2>/dev/null || true
+    for kd in @DISKS@; do
+        if [ -e "$kd" ]; then KIWI_DATA="$KIWI_DATA$(kiwi_whole "$kd") "; else kd_gone="$kd_gone $kd"; fi
+    done
+    if [ "$1" != auto ] && [ -e "$1" ]; then
+        case "$KIWI_DATA" in *" $(kiwi_whole "$1") "*) KIWI_WHY="$1 is a data disk of this machine now"; return 1 ;; esac
+    fi
+    case $1 in */disk/by-*) return 0 ;; esac
+    [ -z "$kd_gone" ] || { KIWI_WHY="its data disk$kd_gone is not found here, so the disk to install on cannot be told from it"; return 1; }
+}
+"""
+MEDIA_TODO = ("Nothing was erased. Name the install disk by its /dev/disk/by-id/ name in the settings of %s and make the install "
+              "media again, or plug its data disk in")
+_LINKS = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid", "PARTLABEL": "by-partlabel"}
+
+
+def media_sh(host):
+    """MEDIA_SH for this machine's data disks; "" when it has none."""
+    from . import config
+    links = []
+    for dev, _at, _f, _e in config.mounts_of(host.cfg):
+        key, _, value = dev.partition("=")
+        if key in _LINKS:
+            links.append("/dev/disk/%s/%s" % (_LINKS[key], value))
+        elif dev.startswith("/dev/disk/by-"):
+            links.append(dev)
+        elif dev.startswith("/dev/"):       # (a name that changes tells nothing: as one that is not found)
+            links.append("/dev/disk/by-id/unknown:" + dev.rsplit("/", 1)[-1])
+    if not links:
+        return ""
+    if str(host.cfg.get("disk") or "") in links:
+        raise KiwiError("%s: its install disk is one of its data disks (%s): the install media would erase it" % (host.name, host.cfg["disk"]))
+    return MEDIA_SH.replace("@DISKS@", " ".join(shlex.quote(x) for x in links))

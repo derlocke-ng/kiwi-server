@@ -1638,25 +1638,39 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False):
 
 # A person's step on a machine that runs, while its Tang servers are away: its locked data disks opened with its LUKS
 # password. stdin: as DATA_SCRIPT's first lines (the password, how many earlier ones, those). Nothing of a disk's key
-# slots changes and nothing is kept on the machine. stdout, a line per locked disk: "data PLACE opened|refused|missing",
-# then "now PLACE STATE WAY" of every data disk.
+# slots changes and nothing is kept on the machine. After them "PLACE DISK" a line, as the machine's settings name its data
+# disks: one installed anew has no table before its first role, which has to find the disk open when its Tang servers are
+# away. stdout, a line per locked disk: "data PLACE opened|refused|missing", then "now PLACE STATE WAY" of every data disk
+# (STATE open: opened, and mounted by the next apply).
 OPEN_DATA_SCRIPT = luks._PRELUDE + r"""
 table=%s
 IFS= read -r pw; IFS= read -r nold
 printf %%s "$pw" > "$d/pw0"
 i=0; while [ "$i" -lt "${nold:-0}" ]; do i=$((i + 1)); IFS= read -r o; printf %%s "$o" > "$d/pw$i"; done
+cat > "$d/named"
 exec </dev/null
-[ -s "$table" ] || exit 0
+: > "$d/rows"
+[ ! -s "$table" ] || cat "$table" > "$d/rows"
+while read -r at disk; do
+    [ -n "$disk" ] || continue
+    at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
+    grep -q "^$name " "$d/rows" && continue
+    case $disk in /dev/*) dev=$disk ;; *) dev=$(findfs "$disk" 2>/dev/null) ;; esac
+    if [ ! -b "$dev" ]; then echo "$name none $at new" >> "$d/rows"; continue; fi
+    [ "$(blkid -c /dev/null -o value -s TYPE "$dev" 2>/dev/null)" = crypto_LUKS ] || continue
+    echo "$name $(blkid -c /dev/null -o value -s UUID "$dev") $at new" >> "$d/rows"
+done < "$d/named"
 while read -r name uuid at way <&3; do
     if [ -z "$name" ] || [ "$uuid" = - ] || [ -e "/dev/mapper/$name" ]; then continue; fi
     dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
-    [ -b "$dev" ] || { echo "data $at missing"; continue; }
+    [ -b "$dev" ] || { echo "data $at missing"; [ "$way" != new ] || echo "now $at missing new"; continue; }
     said=refused
     for k in "$d"/pw*; do
         if [ -s "$k" ] && cryptsetup open --key-file="$k" "$dev" "$name" >/dev/null 2>&1; then said=opened; break; fi
     done
     echo "data $at $said"
-done 3< "$table"
+    [ "$way" != new ] || echo "now $at $([ "$said" = opened ] && echo open || echo locked) new"
+done 3< "$d/rows"
 %s --once >/dev/null 2>&1
 sed 's/^/now /' /run/kiwi-server/data-disks 2>/dev/null
 true
@@ -1670,14 +1684,17 @@ def open_data(host, tgt):
     if not pw:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     before = [p for p in luks.earlier_keys(host) if p and p != pw]
-    said = remote.run(tgt, OPEN_DATA_SCRIPT, ("\n".join([pw, str(len(before))] + before) + "\n").encode()).decode(errors="replace")
+    from . import config
+    way = data_way(host)
+    named = ["%s %s" % (at, dev) for dev, at, _f, enc in config.mounts_of(host.cfg, system_plain=not way) if enc and way]
+    said = remote.run(tgt, OPEN_DATA_SCRIPT, ("\n".join([pw, str(len(before))] + before + named) + "\n").encode()).decode(errors="replace")
     rows = [ln.split() for ln in said.splitlines()]
     opened = [r[1] for r in rows if r[:1] == ["data"] and r[2:] == ["opened"]]
     for at in opened:
-        util.say("%s: its data disk at %s is open" % (host.name, at))
+        util.say("%s: its data disk at %s is open%s" % (host.name, at, ": the next apply mounts it" if ["now", at, "open", "new"] in rows else ""))
     bad = ["%s %s" % (r[1], {"locked": "does not open with its LUKS password", "missing": "is not there",
                              "unmounted": "is open and does not mount"}.get(r[2], r[2]))
-           for r in rows if r[:1] == ["now"] and len(r) > 2 and r[2] != "ok"]
+           for r in rows if r[:1] == ["now"] and len(r) > 2 and r[2] not in ("ok", "open")]
     if bad:
         raise KiwiError("%s: its data disk at %s" % (host.name, "; at ".join(bad)))
     if not opened:

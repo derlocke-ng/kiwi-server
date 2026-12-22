@@ -95,6 +95,10 @@ SWAP_SCRIPT = _PRELUDE + SYSTEM_DISKS + r'''
 IFS= read -r once; IFS= read -r next; IFS= read -r current
 printf %s "$once" > "$d/once"; printf %s "$next" > "$d/next"; printf %s "$current" > "$d/current"
 opens() { cryptsetup open --test-passphrase --key-file="$2" "$1" >/dev/null 2>&1; }
+# The one-time and the next key on every disk first. The password on record comes after them, and only on the disk the
+# system runs from when that can be told: after a new installation there is no table of the data disks yet, and one of
+# them opens with the password on record. Listed first, it was taken for the system disk, which then kept the one-time
+# password of its install media while another one was shown (the review of #1003)
 for dev in $(luks_devs); do
     if opens "$dev" "$d/once"; then
         if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
@@ -106,7 +110,13 @@ for dev in $(luks_devs); do
         echo "swapped $dev"; exit 0
     fi
     if opens "$dev" "$d/next"; then echo "already $dev"; exit 0; fi
-    if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
+done
+[ -s "$d/current" ] || { echo none; exit 0; }
+root=$(findmnt -nro SOURCE / 2>/dev/null | sed 's/\[.*//')
+under=" $(lsblk -nrspo NAME "$root" 2>/dev/null | tr '\n' ' ') "
+for dev in $(luks_devs); do
+    case $under in *" /dev/"*) case $under in *" $dev "*) ;; *) continue ;; esac ;; esac
+    if opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
 done
 echo none
 '''
@@ -290,6 +300,9 @@ def swap(host, tgt, keep=lambda: None):
     if state not in ("swapped", "already"):
         raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
                         "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
+    from . import unlock
+    if unlock.data_rows(host):          # a data disk of the installation before still has that one's password: it opens it,
+        keep_earlier(host, _read(key_path))     # and unlock.data_disks puts the new one in its place
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())

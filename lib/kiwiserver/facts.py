@@ -430,7 +430,7 @@ def disks_of(text, bypath=None, signs=None, byid=None):
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
     nothing with a UUID, and nothing wipefs finds where it was asked, `signs`: {path: its signatures}), has-data
-    (anything else that is not mounted), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or
+    (anything else that is not mounted), unreadable (it gives read errors, `signs` -1: never offered), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or
     /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and filesystems, [{name,
     type, fstype, label, size, uuid}]; `mark`: the mark of what is on it (datadisk.mark_of; "" when nothing on it
     has a UUID). Not loop, zram, CD drives or device-mapper devices themselves."""
@@ -460,6 +460,8 @@ def disks_of(text, bypath=None, signs=None, byid=None):
             is_ = "usb"
         elif mounts:
             is_ = "data"
+        elif (signs or {}).get(path) == -1:
+            is_ = "unreadable"      # (it gives read errors, and then shows nothing, as an empty one does)
         elif len(all_) == 1 and not fs and not ids and not (signs or {}).get(path):
             is_ = "empty"           # (as the role tells an empty disk: no filesystem, and nothing for wipefs)
         else:

@@ -653,6 +653,17 @@ class TestDebian(Base):
         self.assertIn('$6!="usb"', iso.AUTO_DISK_SCRIPT)                          # nor on CoreOS
         self.assertIn("d-i grub-installer/bootdev string default", ps)
 
+    def test_the_installer_erases_no_data_disk(self):
+        disk = "/dev/disk/by-id/ata-DATA"
+        _h, ps, files = self.make(disk="auto", mounts=[disk + " /mnt/data xfs"])
+        self.assertIn("guard.sh; X=$(sh /cdrom/kiwi-server/data-disks.sh auto); D=$(for d in $(list-devices disk); do case \"$X\" in *\" $d \"*) continue ;; esac; grep", ps)
+        self.assertIn(disk, files["data-disks.sh"][0])
+        _h, ps, files = self.make(disk="/dev/sda", mounts=[disk + " /mnt/data xfs"])
+        self.assertIn("d-i partman/early_command string sh /cdrom/kiwi-server/guard.sh; sh /cdrom/kiwi-server/data-disks.sh /dev/sda\n", ps)
+        self.assertEqual(subprocess.run(["sh", "-n"], input=files["data-disks.sh"][0], text=True).returncode, 0)
+        with self.assertRaisesRegex(KiwiError, "is one of its data disks"):
+            self.make(disk=disk, mounts=[disk + " /mnt/data xfs"])
+
     def test_literal_passphrase_is_kept_and_warned_about(self):
         h, ps, _files = self.make(debian={"encrypt": True, "passphrase": "secret-pass"})
         self.assertIn("d-i partman-crypto/passphrase password secret-pass\n", ps)

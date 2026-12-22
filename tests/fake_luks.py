@@ -186,6 +186,8 @@ def blkid(args, s):
             print(inner["fs"] if want == "TYPE" else inner.get("fs_uuid") or "")
         return 0
     d = disk(s, dev)
+    if d.get("unreadable"):
+        return 2
     if want == "TYPE":
         value = "crypto_LUKS" if d.get("luks") else d.get("fs") or ""
     else:
@@ -213,7 +215,12 @@ def main():
         if rc == 0:
             print(os.path.realpath(dev))
     elif tool == "wipefs":
-        d = disk(s, args[-1])
+        inner = next((x for x in s["disks"].values() if x.get("open") and args[-1].endswith("/" + x["open"])), None)
+        d = {"fs": inner.get("fs"), "unreadable": inner.get("unreadable")} if inner is not None else disk(s, args[-1])
+        if d.get("unreadable"):
+            sys.stderr.write("wipefs: error: %s: probing initialization failed: Input/output error\n" % args[-1])
+            save(s)
+            sys.exit(1)
         if "-n" in args and (d.get("fs") or d.get("luks") or d.get("signs")):
             print("0x0 something")
         rc = 0
@@ -233,7 +240,23 @@ def main():
     elif tool == "curl":            # does a Tang server answer
         rc = 0 if s.get("tang") else 7
     elif tool == "umount":
+        if os.path.islink(args[-1]):        # (a bind mount: below)
+            os.unlink(args[-1])
+            os.mkdir(args[-1])
         rc = 0
+    elif tool == "mount" and args[0] == "--bind":
+        os.rmdir(args[2])
+        os.symlink(args[1], args[2])
+        rc = 0
+    elif tool == "chattr":
+        rc = 0
+    elif tool in ("blockdev", "dd"):        # is it there, can it be read
+        dev = next((a[3:] for a in args if a.startswith("if=")), args[-1])
+        d = next((x for x in s["disks"].values() if x.get("open") and dev.endswith("/" + x["open"])), None) or disk(s, dev)
+        rc = 1 if d.get("unreadable") else 0
+        if tool == "blockdev":
+            print(4194304)
+            rc = 0
     elif tool == "mount":
         look = opt(args, "-o")
         if look:                    # a look, read-only

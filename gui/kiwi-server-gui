@@ -13396,7 +13396,7 @@ class Window(Adw.ApplicationWindow):
     def after_spawn(self, rc, said="", args=()):
         """`said`: what the job said last (a Said: with the names said with it, for told)."""
         self._job_ok = rc == 0
-        what = self._busy_msg
+        what = getattr(self, "_busy_msg", "")
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)

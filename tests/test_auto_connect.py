@@ -32,7 +32,7 @@ V1 = ('{"default": "full", "dns": ["10.10.0.1"], "domains": ["home"], "gateways"
 def host(name, role="node", modules=(), address=None, mesh=None):
     net = {"dhcp": False, "address": address} if address else {"dhcp": True}
     return NS(name=name, hostname=name + ".home", role=role, standby_of=None, modules=list(modules), fleet=None,
-              role_settings_raw={"modules": list(modules), **({"mesh_subnet": mesh} if mesh else {})}, cfg={"network": net})
+              role_settings={}, role_settings_raw={"modules": list(modules), **({"mesh_subnet": mesh} if mesh else {})}, cfg={"network": net})
 
 
 class Fleet:

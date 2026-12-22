@@ -20477,7 +20477,7 @@ if args[0] == "enroll":
         started = []
         with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: (started.append((action, list(hosts))), "j1")[1]):
             body = self.ask("/add/phone", {"name": "annas-pixel", "group": "admins", "manage": "yes", "csrf": tok})[1]
-        self.assertIn("the first phone code needs the group kiwi-join on papaya, sorbet: they take it now", body)
+        self.assertIn("The first phone code needs the group kiwi-join on papaya, sorbet: they take it now", body)
         self.assertEqual(started, [("apply", ["papaya", "sorbet"])])
         calls = util.read_text(os.path.join(self.c.fleet_dir, "kiwi-calls.log"))
         self.assertIn("access %s kiwi-join --new control.papaya --peers no --internet no --admin no" % self.c.fleet_path, calls)
@@ -26133,7 +26133,7 @@ class TestFirstRunPage(StoreBase):
             body = self.ask(path, cookie=cookie)[1]
             self.assertNotIn("← ", body, path)
             at = body.index('<header class="hb">')
-            main = body[body.index("<main>"):]
+            main = body[body.index("<main"):]
             self.assertNotIn("<h1", main, path)                          # the bar's title is the page's one heading
             return body[at:body.index("</header>", at)], main
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))

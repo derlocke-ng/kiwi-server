@@ -19,6 +19,7 @@ today is in the [documentation](../README.md).
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
+| [Renumbering a network](renumber.md) | another VPN subnet or domain for the whole network, with both valid until the finish (designed, not built; the preview exists) |
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |

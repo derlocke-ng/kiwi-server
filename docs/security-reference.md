@@ -588,6 +588,14 @@ release's own name, for example
 image. A control node's unit names the release, and the control node's machine
 takes the image built anew with its weekly image update.
 
+So the name of a release's image stands for the release's source code, which
+never changes under that name. The image itself changes: while a release is
+the newest one, its image is replaced every Saturday by one with the same code
+on newer Fedora packages, and its digest (the checksum that names one exact
+image) is another one then. The image of an older release is not built again.
+If you need one exact build, name the image by its digest
+(`…/kiwi-server-control@sha256:…`); an update never changes such an image.
+
 ### The SBOM of a release
 
 An SBOM (software bill of materials) lists every component a piece of software
@@ -598,7 +606,7 @@ JSON files that Syft makes:
 | File | What it lists |
 |---|---|
 | `kiwi-server-<version>.cdx.json` | the source tree at the release tag, with the kiwi-modules, kiwi-stack and kiwi-template releases it carries |
-| `kiwi-server-control-<version>.cdx.json` | the control image of that version: its Fedora packages and Python packages |
+| `kiwi-server-control-<version>.cdx.json` | the control image of that version as it was first built: its Fedora packages and Python packages. An image built anew on a Saturday has newer versions of some Fedora packages than this file lists. |
 
 They are made by the workflow `.github/workflows/sbom.yml`, after the release's
 control image is pushed.

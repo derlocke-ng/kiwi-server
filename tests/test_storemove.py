@@ -1015,10 +1015,16 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(st.old_files(), [])
         self.assertNotIn("Pre-rekey store", self.ask("/controllers")[1])
 
+    def encrypted(self):
+        """The network's file as it lies on a control node: encrypted beside the store, not in the clear."""
+        util.write_bytes(self.f.path + ".age", store.encrypt_bytes(self.c.store.recipients, util.read_bytes(self.f.path)), 0o600)
+        os.remove(self.f.path)
+
     def test_a_new_recovery_key_on_the_page(self):
         """The research of 13 Dec 2026 (D2), the owner's yes: a new recovery key only in Kiwi Server; a network started
         with a phone had none. Shown, typed back with the page password, then in place; the old one opens the old
         backups only."""
+        self.encrypted()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         st = self.c.store
         before = self.c.recovery_key()                      # (the one it has now: its secret is known here)
@@ -1073,6 +1079,7 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertTrue(c.reset_password(key, "a password after the reset"))
 
     def test_a_new_recovery_key_and_the_power_goes_before_the_settings_are_encrypted_for_it(self):
+        self.encrypted()
         self.assertTrue(self.c.login(self.PW))
         key = self.c.recovery_key()
         with mock.patch.object(self.c, "_for_the_keys_now", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -1086,6 +1093,7 @@ class TestStoreMovePage(Moves, WebBase):
     def test_a_change_of_the_password_cut_off_leaves_one_that_works(self):
         """The power goes at each write: a password that opens the store logs in again and can be changed. (Between the store's
         two writes none opens it: the recovery key sets one.)"""
+        self.encrypted()
         self.assertTrue(self.c.login(self.PW))
         key = self.c.recovery_key()
         self.c.recovery_set(self.PW, typed=key[-8:])

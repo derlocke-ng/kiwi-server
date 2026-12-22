@@ -302,8 +302,8 @@ _HEALTHCHECK_UNIT = re.compile(r"^(libpod-healthcheck-)?[0-9a-f]{64}(-startup)?(
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
-BACKUP_BAD = 3 * 86400       # three nights missed: as Home says it (one judge for every place: the research of 13 Dec 2026,
-                             # Home said bad after 3 days and the machine after 7)
+BACKUP_BAD = 3 * 86400       # three nights missed: as Overview says it (one judge for every place: the research of 13 Dec 2026,
+                             # Overview said bad after 3 days and the machine after 7)
 CLOCK_MARGIN = 600                 # seconds a set-back clock is still named after the time has caught up
 FRAGMENT_SHOWN = 3600              # seconds for which packets cut into pieces are named
 BACKUP_FULL_SOON = 30              # days of free space left on a backup node before it is a problem
@@ -525,9 +525,14 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
+    near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
+            if line.startswith("kiwi-engine near "):
+                words = line.split()
+                if len(words) == 4 and words[3] in ("direct", "master"):
+                    near[words[2][:63]] = words[3]
             continue
         if key == "disk":
             parts = value.split()
@@ -635,6 +640,7 @@ def parse(data, local_now=None):
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
+        **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -798,9 +804,9 @@ HINTS = {
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
 # (the page's /run, the app's command). One table for the page, the app and the phone.
-_BREAKS = {"label": "Recovery", "page": "/recovery", "app": "recovery"}
+_BREAKS = {"label": "Recovery plan", "page": "/recovery", "app": "recovery"}
 _UNLOCK = {"label": "Unlock disk", "run": "unlock"}
-_RINGS = {"label": "NBDE", "page": "/unlock", "app": "unlock-picture"}
+_RINGS = {"label": "Disk unlock", "page": "/unlock", "app": "unlock-picture"}
 _BACKUPS = {"label": "Backups", "page": "/backups", "app": "backups"}
 # fwupd's firmware updates on the machine (firmware.py): with the Secure Boot problem only while fwupd offers
 # the update of its signature database; the page and the app ask first, with the updates and what restarts
@@ -962,7 +968,7 @@ def assess(f, quiet=(), now=None):
     for s in f.get("services", []):
         if s.get("asleep"):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
-            notes.append(Note("its Tang server %s is off: automated unlocking is off" % ring, "Tang server %s off" % ring, "Automated unlocking is off")
+            notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
                          if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
         elif s["stack"] and not s["running"]:
             if booting and s["state"] in ("inactive", "activating", "created", "missing"):
@@ -1113,6 +1119,14 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
+        direct = sorted(n for n, way in f["near"].items() if way == "direct")
+        through = sorted(n for n, way in f["near"].items() if way != "direct")
+        if direct:
+            notes.append(Note("direct connection to %s" % ", ".join(direct), "Direct connection", "To %s" % listed(direct)))
+        if through:
+            notes.append(Note("through a master to %s at its site: no answer on the LAN" % ", ".join(through),
+                              "Through a master", "To %s: no answer on the LAN" % listed(through)))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
         at, what = time.strftime("%H:%M", time.localtime(a["at"])), str(a["what"])
         notes.append(Note("the runbook, %s: %s" % (at, what), "Runbook, %s" % at, *((what,) if len(what) <= 50 else ("An act ran", what))))

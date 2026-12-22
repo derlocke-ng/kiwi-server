@@ -36,9 +36,9 @@ there.
   customize --dest-device <disk> --dest-ignition <host>.ign`. No network is
   needed for the install; Ignition is embedded for the installed system.
   The disk is encrypted. When the machine's Tang servers answer at build time,
-  Clevis binds the disk to them (NBDE, Network-Bound Disk Encryption: Tang
+  Clevis binds the disk to them (network unlock, NBDE: Tang
   servers on other machines unlock the disk at boot, see
-  [Security](security-reference.md#nbde)). Otherwise its TPM stands in until the first
+  [Security](security-reference.md#disk-unlock)). Otherwise its TPM stands in until the first
   apply binds the Tang servers (or leaves only its LUKS password). The install checks for a TPM 2.0
   and 4 GB of memory first and stops with what to do when one is missing;
   *Disk encryption* off (its settings, Next install; `encryption: false` in the
@@ -104,7 +104,7 @@ The install media take one disk, the system disk (`disk`), and erase it. A
 machine with a second disk for the data says so in its settings ("Data disks"
 in Kiwi Server, the desktop app for controllers, and on the control page), or in
 the fleet file. *Disks it has*, next to Data disks, lists
-the disks the machine sees; a filesystem that is not mounted gets *Use it as a data disk*,
+the disks the machine sees; a filesystem that is not mounted gets *Add data disk*,
 which adds its line (Apply mounts it):
 
 ```yaml
@@ -163,8 +163,29 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. An older machine gets the current reboot rules
+timer is off while updates are. A window moved to an earlier day of the week
+does not reboot the machine when the change arrives: its next reboot is in the
+next window. An older machine gets the current reboot rules
 below on its next apply.
+
+**The apps' images** are updated once a week by a timer of their own
+(`kiwi-stack update`: pull, restart what changed, prune). Its usual time is Sunday
+00:00, each machine at its own fixed time within the two hours after.
+
+- Where the network file sets a maintenance window (`updates.days` or
+  `updates.time`, in `defaults` or for the machine), the image update runs inside
+  that window: on its first day, from its start, and so that 30 minutes are left
+  when it starts last. A window for every day gives Sunday.
+- Where nobody set a window, the time stays Sunday 00:00.
+- `weekly_update` in the role's settings (**Weekly image update**) is kept
+  exactly: another time, or empty for never.
+- Two masters in use do not start their image updates at the same time. When
+  their times meet, the first master has the first half and the second master the
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
+  minutes at least before the other one starts; an update that takes longer than
+  its half can still meet the other one's.
+- A machine whose time changes does not catch up on a run it "missed" under the
+  new time: its next image update is the next time in the window.
 
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them
@@ -205,7 +226,7 @@ What keeps a reboot from taking a machine away:
   overlaps, `kiwi-server validate`, the machine's Settings and Kiwi Server warn.
   Two machines that unlock each other's disks keep their times, with the same
   warning; an `updates.time` of its own for one of them settles it. To keep a
-  machine at the time Defaults have (03:30, say) when its window would move,
+  machine at the time Network settings have (03:30, say) when its window would move,
   type that time in its Settings: it is saved on the machine, and the field
   says "Kept at 03:30 on purpose".
 - **Not in the middle of a backup.** While the machine's nightly backup, its
@@ -395,10 +416,18 @@ servers, the Tang servers it runs answering, its services and containers healthy
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
 **Update network** on the control page runs `apply --update --careful --reboot` over every machine.
 
+With two masters in use, a careful apply never takes both away at once. The second master's turn
+comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
+that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+one that has left by then is not waited for), and it has reported to the control node. If it is
+not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back: it carries the network alone. The control node updates it once both answer again and
+the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
+
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
-settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
+settings and **Apply all** on Overview under *Not applied yet*. Kiwi Server has the same
 two actions on the machine's page. Machines that a newer kiwi-server release has steps for, and
-nothing else, get one quiet line on Home and in Kiwi Server's overview, with **Update network**.
+nothing else, get one quiet line on Overview, on the page and in Kiwi Server, with **Update network**.
 
 **The reverse proxy is asked first.** Before an apply writes anything of a machine's apps,
 nginx tests the config it would get, in a throwaway container on the machine. If nginx refuses
@@ -515,7 +544,7 @@ the control node does not see.
 A machine's audit log in Kiwi Server and its *Audit log* tab on the control page show one list:
 what the machine remembers and what was done through the control node (by whom), each
 thing once, by day, newest first. **Changes**, **Backups** and **Problems**
-narrow it down. The network's **Audit log** is the same list for all machines.
+narrow it down. The network's **Activity** is the same list for all machines.
 
 ### A shell on a machine
 
@@ -679,7 +708,7 @@ next.
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like
-`control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
+`control.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
 app on the desktop (*Enrol…*; any case, with or without the dashes). The control page proves
 itself with the code: it sends the network's CA certificate with a sum that only the control
 page and the holder of the code can make, and only then Kiwi Agent fetches the machine agent
@@ -801,7 +830,7 @@ clients:
 install media are made with: its operating system, keyboard, time zone and language, the disk
 it goes on (every disk, or one), whether its LUKS password is network-managed or user-set, its
 LAN (an address by DHCP, or a static IP address), a Wi-Fi it joins, and an *Admin SSH key*.
-Then its menu, *Install media*, *Make install media*, and *Fetch the install media*; write the
+Then its menu, *Install media*, *Make install media*, and *Fetch install media*; write the
 file to a USB stick. The control node makes them.
 
 **Its LUKS password.** By default it is network-managed: 16 lowercase letters and digits, the
@@ -875,7 +904,7 @@ bind` at the desktop installs Clevis and its initramfs support (Phoenix Desktop 
 gives the initramfs the network, and asks for the LUKS password. From then on the machine agent
 keeps the Clevis binding as the network says (other Tang servers, new Tang keys) without the LUKS
 password, and unbinds it when `unlock:` goes. The LUKS password always unlocks the disk too.
-Switching a desktop's automated unlocking on and off on the control page, as a machine's: not
+Switching a desktop's network unlock on and off on the control page, as a machine's: not
 built yet.
 
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the

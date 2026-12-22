@@ -83,7 +83,7 @@ def after_apply(server, tgt):
     lines = "".join("%s %s %s\n" % (r, "stopped" if r in off else "running", container(server, r)) for r in rings)
     remote.run(tgt, STATE_SCRIPT, lines.encode())
     if off:
-        util.say("%s: automated unlocking off, Tang server%s stopped: %s" % (server.name, "s" if len(off) > 1 else "", ", ".join(sorted(off))))
+        util.say("%s: network unlock off, Tang server%s stopped: %s" % (server.name, "s" if len(off) > 1 else "", ", ".join(sorted(off))))
 
 
 def own(fleet, host):
@@ -221,7 +221,7 @@ def without(fleet, server, servers):
         names, need = [str(r) for r in block.get("rings") or []], int(block.get("threshold") or 1)
         left = [r for r in names if r not in gone]
         if left != names and left and len(left) < need:
-            words.append("%s needs %d Tang servers at boot, and %s ran one of them: give it another one before its next reboot (NBDE in its "
+            words.append("%s needs %d Tang servers at boot, and %s ran one of them: give it another one before its next reboot (Disk unlock in its "
                          "settings)" % (h.name, need, server.name))
         elif left != names:
             via = {r: v for r, v in (block.get("via") or {}).items() if r not in gone}
@@ -235,11 +235,11 @@ def without(fleet, server, servers):
                 words.append("%s was unlocked by %s: it waits for its LUKS password at boot from now on. Apply takes the old binding off "
                              "its disk" % (h.name, server.name))
             out[h.name] = block or None
-        for key, what in (("switch", "its automated unlocking is switched by a Tang server on %s"),
+        for key, what in (("switch", "its dedicated Tang server runs on %s"),
                           ("control", "its secret store opens with a Tang server on %s")):
             value = block.get(key)
             if any(str(r) in gone for r in (value if isinstance(value, list) else [value] if value else [])):
-                words.append("%s: %s: choose another one (NBDE in its settings)" % (h.name, what % server.name))
+                words.append("%s: %s: choose another one (Disk unlock in its settings)" % (h.name, what % server.name))
     return out, words
 
 

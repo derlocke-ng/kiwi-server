@@ -110,7 +110,7 @@ PLAIN_CARD = ("On: accepted. Whoever takes the SD card or eMMC can read its pass
 STATIC = "A free address in your LAN, like 192.168.1.30. Empty: DHCP."
 
 # each form's button, and what follows it
-GO = {"stick": "Adopt", "debian": "Adopt", "master": "Add the master", "router": "Add to VPN"}
+GO = {"stick": "Adopt", "debian": "Adopt", "master": "Add master", "router": "Add to VPN"}
 NEXT = {"media": "Next, on its page: its install media.", "board": "Next, on its page: its disk image.",
         "bare": "Next, on its page: its install media. Its role later.", "master": "Next, on its page: its install."}
 

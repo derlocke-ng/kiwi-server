@@ -784,7 +784,11 @@ class TestUpdateIsUpdateNetwork(Home):
     def test_apply_update_is_as_before(self):
         argv = ["apply", F, "--update", "papaya"]
         self.assertEqual(self.rewrite(*argv), argv)
-        self.assertIs(parse(argv)["fn"], cli.cmd_apply)
+        self.assertIs(parse(argv)["fn"], cli.cmd_apply_or_preview)               # (cmd_apply, unless --dry-run asks for its preview)
+        with mock.patch.object(cli, "cmd_apply", return_value=None) as applied, mock.patch.object(cli, "cmd_plan") as preview:
+            args = PARSER.parse_args(argv)
+            args.fn(args)
+        self.assertEqual((applied.call_count, preview.call_count), (1, 0))
         self.assertEqual(self.rewrite("update"), ["update", self.net])           # the default network, as any command
 
 

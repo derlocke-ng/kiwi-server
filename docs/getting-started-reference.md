@@ -201,9 +201,9 @@ machines you name.
 
 ## Look before a change
 
-`--dry-run` makes a command say what it would do. Nothing is changed, also
-when `--yes` stands beside it. `--yes` does a step without asking first. Both
-stand on the same commands:
+`--dry-run` makes a command say what it would do. Nothing is changed on a machine,
+in the fleet file or at a hosting provider, also when `--yes` stands beside it.
+`--yes` does a step without asking first. Both stand on the same commands:
 
 | Command | With `--dry-run` it says |
 |---|---|
@@ -223,6 +223,10 @@ stand on the same commands:
 kiwi-server apply ~/kiwi/fleet.yaml papaya --dry-run
 kiwi-server remove ~/kiwi/fleet.yaml fig --dry-run
 ```
+
+`apply --dry-run` and `update --dry-run` render what each machine would get, as
+`preview` does. For that, a certificate that is missing is made on this
+controller, and on a network that has none yet its CA.
 
 With the fleet file left out, a command with `--dry-run` runs straight away,
 as the commands that read do.

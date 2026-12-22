@@ -88,9 +88,10 @@ class TestTheBootSystemsLog(unittest.TestCase):
         o = bootopen.resolve(boot([login(START + 40)], log=filled), KNOWN)          # one before that; another may have followed
         self.assertEqual((o["by"], o["full"], bootopen.words(o)[1]), (["pixel"], True, "LUKS password · SSH log was full"))
         self.assertEqual(ui.opened_row({"opened": o})["dot"], "warn")
-        # what Clevis said is not in that log: known all the same
+        # what Clevis said is not in that log: known all the same, and that a login may be missing is said with it
         o = bootopen.resolve(boot(log=filled, said="kept 20.51"), KNOWN, bound=("infra",), answers=[("crumble", "infra", 4919)])
-        self.assertEqual((o["how"], o["by"], "full" in o), ("tang", ["crumble"], False))
+        self.assertEqual((o["how"], o["by"], bootopen.words(o)[1]), ("tang", ["crumble"], "Tang server · SSH log was full"))
+        self.assertEqual(ui.opened_row({"opened": o})["dot"], "warn")
 
     def test_an_address_of_its_own_tunnel_is_none(self):
         self.assertEqual(boot([login(START + 40, address="127.0.0.1")])["from"], "")
@@ -312,6 +313,18 @@ class TestWhoItWas(unittest.TestCase):
     def test_a_key_nobody_knows_and_a_console(self):
         b = {"at": 1000, "took": 60, "kept": True, "full": False, "sure": True, "clevis": False, "opened": 1050, "key": OTHER, "from": "192.0.2.9"}
         self.assertEqual(bootopen.resolve(b, KNOWN), {"at": 1050, "how": "password", "by": [], "key": OTHER, "from": "192.0.2.9", "stranger": True})
+        # said whoever opened the disk: a Tang server, a TPM, a person, and with logins missing
+        clevis, seen = dict(b, clevis=True, opened=1030), [("crumble", "infra", 1029)]
+        for got, title, sub in ((bootopen.resolve(clevis, KNOWN, bound=("infra",), answers=seen), "Unlocked by crumble", "Tang server · SSH key not on record"),
+                                (bootopen.resolve(clevis, KNOWN, tpm=True), "Unlocked by its TPM", "SSH key not on record"),
+                                (bootopen.resolve(b, KNOWN, told=(1055, "alex")), "Unlocked by alex", "LUKS password · SSH key not on record"),
+                                (bootopen.resolve(dict(b, full=True), KNOWN, told=(1055, "alex")), "Unlocked by alex",
+                                 "LUKS password · SSH key not on record · SSH log was full"),
+                                (bootopen.resolve(b, KNOWN), "Unlocked over SSH", "LUKS password · SSH key not on record")):
+            self.assertEqual((got["stranger"], got["key"], bootopen.words(got)), (True, OTHER, (title, sub)))
+            self.assertEqual(ui.opened_row({"opened": got})["dot"], "warn")
+        for key in (PRINT, "SHA256:n", "SHA256:t", ""):
+            self.assertNotIn("stranger", bootopen.resolve(dict(clevis, key=key), KNOWN, bound=("infra",), answers=seen))
         self.assertEqual(self.who(bound=()), ("console", [], 1060))
         self.assertEqual(self.who(), ("console", [], 1060))                     # bound, and Clevis said nothing
         self.assertEqual(self.who(bound=(), sure=False), ("console", [], 1060))
@@ -326,6 +339,8 @@ class TestWhoItWas(unittest.TestCase):
             r = ui.opened_row({"opened": dict(o, at=time.time() - 7200, key=OTHER)})
             self.assertTrue(r["title"].startswith("Unlocked") and r["sub"].endswith("2 h ago"), r)
         self.assertIsNone(ui.opened_row({"opened": None}))
+        r = ui.opened_row({"opened": {"how": "tang", "by": ["crumble-in-the-cellar", "lychee-in-the-office"], "at": time.time()}})
+        self.assertEqual((r["title"], r["info"]), ("Unlocked at boot", "Unlocked by crumble-in-the-cellar and lychee-in-the-office."))
 
 
 @unittest.skipUnless(AGE, "age not installed")
@@ -413,6 +428,18 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.damson("two", "boot_line=" + login(at, key=OTHER, address="192.0.2.9"), bound=0)
         item = timeline.merge(log=self.log()[:1])[0]
         self.assertEqual((item["what"], item["who"]), ("Unlocked the disk · SSH key not on record", "192.0.2.9"))
+
+    def test_a_key_nobody_knows_is_in_the_log_whoever_unlocked_it(self):
+        at = int(time.time()) - 60
+        line = "boot_line=" + login(at, key=OTHER, address="192.0.2.9")
+        self.report("crumble", "x", "uptime=9000", "luks=none", "tang_opened=infra %d" % (time.time() - 70))
+        self.damson("one", line)
+        item = timeline.merge(log=self.log()[:1])[0]
+        self.assertEqual((item["what"], item["who"]), ("Unlocked the disk · Tang server · SSH key not on record", "crumble"))
+        self.c._unlocked("damson", at + 5, "pixel")             # run here or told: in the log already, without what the machine kept
+        self.damson("two", line, bound=0)
+        e = self.log()[0]
+        self.assertEqual((len(self.log()), e["how"], e["by"], e["stranger"], e["key"], e["address"]), (2, "password", "pixel", True, OTHER, "192.0.2.9"))
 
     def test_the_job_that_restarted_it_says_it_and_the_machines_row(self):
         self.report("damson", "zero", "uptime=9000", "luks=0")

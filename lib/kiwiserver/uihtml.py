@@ -313,7 +313,7 @@ def table(p, ctx):
             ' data-several="%s"' % esc(_js([power.ONE, power.EACH, power.WAITS, power.CONTROL])) if b["do"] == "ticked:reboot" else "",
             esc(b["label"])) for b in bar["machines"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"])))
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"]))) if bar else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:

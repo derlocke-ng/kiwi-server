@@ -21,8 +21,10 @@ if [ "${KIWI_NONET:-}" != 1 ]; then
     echo "add-shots: neither bwrap nor unshare can cut Chromium off from the network here" >&2; exit 77
 fi
 in=$(cd "$1" && pwd); out=$(mkdir -p "$2" && cd "$2" && pwd); size=${3:-1280x2600}
-links=$(ip -o link show | awk -F': ' '{print $2}' | tr '\n' ' ')
-[ "$links" = "lo " ] || { echo "add-shots: this namespace has more than lo: $links" >&2; exit 2; }
+# nothing but lo is up and no way leads out (the kernel puts its fallback tunnels, down and without an address, into every
+# new namespace once a tunnel module is loaded: ip6tnl0)
+up=$(ip -o link show up | awk -F': ' '$2 != "lo" {print $2}' | tr '\n' ' '); ways=$({ ip route show table all; ip -6 route show table all; } | grep -v ' dev lo ' || true)
+[ -z "$up$ways" ] || { echo "add-shots: this namespace has a way out: $up$ways" >&2; exit 2; }
 prof=$(mktemp -d "$XDG_RUNTIME_DIR/chromium.XXXXXX")
 for f in "$in"/[0-9][0-9]-*.html; do
     b=$(basename "$f" .html)

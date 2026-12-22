@@ -29,6 +29,7 @@ SLACK = 60                  # seconds two machines' clocks may differ
 OPEN_AT_END = 120           # a login that ended longer before the switch than this did not open the disk
 ANSWERED = (-30, 15)        # a Tang server's answer, seconds from Clevis's word that the disk is open (its clock's error in it)
 FILLED = "SSH log was full"      # (words)
+UNKNOWN_KEY = "SSH key not on record"
 WAIT = 300                  # so long the control node waits for the report of the Tang server that opened it
 MOST = 20                   # logins and answers read at most
 
@@ -223,7 +224,8 @@ def keys(fleet):
 def resolve(boot, known, bound=(), threshold=1, tpm=False, answers=(), machines=None, told=None, waited=False):
     """Who opened it: {at, how, by, with an SSH login key and from, with a
     controller's own key `controller`, with one nobody here knows `stranger`, with logins missing `full`}, or None while that is
-    not known yet. how: tang, tpm, password (over SSH), console, full (a login may be missing), unknown ("": its logins were
+    not known yet. The last two whoever opened it: a login with a key nobody knows is said also where a Tang server or a
+    person did. how: tang, tpm, password (over SSH), console, full (a login may be missing), unknown ("": its logins were
     not kept). `known`: keys(). `bound`: the Tang servers its disk is bound to; `answers`: [(machine, Tang server, when)] of
     every machine; `machines`: {address: machine}; `told`: (when, who) of an unlock the control node ran or was told of;
     `waited`: nothing more will come. That it was a Tang server is the machine's own word (Clevis's): the servers' logs say
@@ -231,6 +233,10 @@ def resolve(boot, known, bound=(), threshold=1, tpm=False, answers=(), machines=
     end = boot["at"] + boot["took"]
     kind, name = known.get(boot["key"]) or ("", "") if boot["key"] else ("", "")
     ssh = {"key": boot["key"], "from": boot["from"]} if boot["key"] else {}
+    if boot["key"] and not kind:
+        ssh["stranger"] = True
+    if boot["full"]:
+        ssh["full"] = True
     if boot["clevis"]:
         got = {(m, ring) for m, ring, t in answers if ring in bound and ANSWERED[0] <= t - boot["opened"] <= ANSWERED[1]}
         own = [name] if kind == "tang" else []          # (it logged in to bring its Tang server along)
@@ -238,17 +244,16 @@ def resolve(boot, known, bound=(), threshold=1, tpm=False, answers=(), machines=
             return None                                 # (another one's report is still to come)
         servers = sorted({m for m, _ring in got}) or own
         if tpm and not servers:
-            return {"at": boot["opened"], "how": "tpm", "by": []}
+            return dict(ssh, at=boot["opened"], how="tpm", by=[])
         return dict(ssh, at=boot["opened"], how="tang", by=servers)
-    more = {"full": True} if boot["full"] else {}
     if told and here(boot, told[0]):
         return dict(ssh, at=int(told[0]), how="password", by=[told[1]])
     if boot["key"]:
         by = [name] if kind == "controller" else [(machines or {}).get(boot["from"])] if kind == "network" else []
-        return dict(ssh, at=boot["opened"], how="password", by=[x for x in by if x], **more,
-                    **({"controller": name} if kind == "controller" else {} if kind else {"stranger": True}))
-    if more:
-        return dict(more, at=end, how="full", by=[])
+        return dict(ssh, at=boot["opened"], how="password", by=[x for x in by if x],
+                    **({"controller": name} if kind == "controller" else {}))
+    if boot["full"]:
+        return dict(ssh, at=end, how="full", by=[])
     if boot["kept"] and (boot["sure"] or not (bound or tpm)):
         return {"at": end, "how": "console", "by": []}
     return {"at": end, "how": "" if not boot["kept"] else "unknown", "by": []}
@@ -263,15 +268,17 @@ def words(o):
     """(who, how) in words: the title of its line on the machine's page and what stands under it."""
     from .unlock import _either
     by, how = _either(o["by"], "and") if o.get("by") else "", o.get("how")
+
+    def also(*said):
+        return " · ".join([x for x in said if x] + ([UNKNOWN_KEY] if o.get("stranger") else []) + ([FILLED] if o.get("full") else []))
     if how == "tang":
-        return ("Unlocked by %s" % by if by else "Unlocked automatically"), "Tang server%s" % ("s" if len(o.get("by") or ()) > 1 else "")
+        return ("Unlocked by %s" % by if by else "Unlocked automatically"), also("Tang server%s" % ("s" if len(o.get("by") or ()) > 1 else ""))
     if how == "tpm":
-        return "Unlocked by its TPM", ""
+        return "Unlocked by its TPM", also()
     if how == "console":
         return "Unlocked at its console", "LUKS password"
     if how == "full":
         return "Unlocked at boot", FILLED
     if how == "password":
-        said = "Key not on record" if o.get("stranger") else "LUKS password"
-        return "Unlocked by %s" % by if by else "Unlocked over SSH", " · ".join([said] + ([FILLED] if o.get("full") else []))
+        return "Unlocked by %s" % by if by else "Unlocked over SSH", also("LUKS password")
     return "Unlocked at boot", "By a Tang server or at its console" if how == "unknown" else ""

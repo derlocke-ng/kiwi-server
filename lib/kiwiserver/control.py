@@ -32,7 +32,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
+from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -492,6 +492,11 @@ class Control:
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
+        self._spare_net = None                # the network data it was sent last, encrypted (_spare_files)
+        self._forgot = {}                     # a machine that was the spare -> when it was last told to forget
+        # which of the two is the control node, and whether this one may act by itself (charge.py)
+        self.charge = chargemod.Charge(self.fleet_dir, os.environ.get("KIWI_CONTROL_HOST") or "control", self._masters_told,
+                                       self.stand_down, clock)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
@@ -2972,6 +2977,12 @@ class Control:
         self.reload_if_pushed()
         return new
 
+    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
+    def role_of(self, who):
+        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
+        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
+        return "admin"
+
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
 
@@ -3428,6 +3439,8 @@ class Control:
         """A new job's id: when it was made, and six hex digits."""
         return time.strftime("%Y%m%d-%H%M%S-") + pysecrets.token_hex(3)
 
+    AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
+
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
               self_first=True, job=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
@@ -3441,6 +3454,9 @@ class Control:
         self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        why_not = self.charge.holds() if user in self.AUTOMATIC or self.charge.over is not None else ""
+        if why_not:
+            raise util.NamedError("not-in-charge", why_not)
         for h in hosts:
             if not HOST.match(h):
                 raise KiwiError("not a machine's name: %r" % h)
@@ -3651,11 +3667,29 @@ class Control:
             return None if not mine else EVERY if any(m is EVERY for m in mine) else set().union(*mine)
         self._working[meta["id"]] = self._machines_of(meta)
         self._busy = union()
+        self._note_working(meta)
         try:
             yield
         finally:
             self._working.pop(meta["id"], None)
             self._busy = union()
+            self._note_working()
+
+    def forget_working(self):
+        """At the start of the page: no job of it runs yet, whatever the process before left."""
+        self._note_working()
+
+    def _note_working(self, meta=None):
+        """Into the machine's memory, for the spare that wants to take over: a job runs here (takeover.HAND)."""
+        base = os.environ.get("KIWI_STORE_RAM")
+        if not base or not os.path.isdir(base):
+            return
+        path = os.path.join(base, "working")
+        with contextlib.suppress(OSError):
+            if meta is not None:
+                util.write_text(path, "%s %s" % (meta["action"], " ".join(meta.get("hosts") or [])) + "\n", 0o600)
+            elif not self._working and os.path.exists(path):
+                os.remove(path)
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
     SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "poweroff", "firmware", "firmware-now", "service", "desk-build",
@@ -4163,8 +4197,10 @@ class Control:
         if got.get("machine") != name:
             got = {}
         out = {"spare": False, "machine": name, "url": info.get("spare_url") or "", "sent": got.get("sent") or 0,
-               "none": got.get("did") == "none", "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
+               "none": got.get("did") == "none", "acting": got.get("did") == "acting",
+               "unsent": (self.charge.said(name) or {}).get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
         out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
+        out["holds"] = self.charge.holds()
         return out
 
     def set_spare(self, name, user="admin"):
@@ -4173,29 +4209,62 @@ class Control:
         was = self.spare_name()
         if name == was:
             return None
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if self.charge.over is not None:
+            raise util.NamedError("not-in-charge", self.charge.holds())
+        may = (self.fleet_info(fresh=True) or {}).get("spare_choices") or []
+        if name and name not in may:        # (before it is anybody's argument, and before the audit log names it)
+            raise KiwiError("%s cannot be the spare control node: %s" % (name, "it can be %s" % ", ".join(may) if may else
+                                                                         "that takes a second node with containers"))
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["control", "spare", self.fleet_path, name or "off", "--porcelain"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode:
                 raise KiwiError(util.failed(r.stderr, "not saved"))
             self.save_fleet()
+        if was:             # a person says that it is none any more: nobody waits for its word (it is still asked)
+            had = chargemod.holders(self.fleet_dir).get(was)
+            if had:
+                chargemod.note_holder(self.fleet_dir, was, had.get("urls") or [], had.get("at") or [], dropped=True)
         self.audit(user, "the spare control node is %s" % (name or "none"), hosts=[n for n in (name, was) if n])
         self.fleet_info(fresh=True)
         return self.start("apply", [n for n in (name, was) if n], user=user)
+
+    def _spare_files(self):
+        """The network data for the spare, all of one moment: read with the lock, as export() does. While a job holds it: the
+        files on the disk if they are still those of the last time, else None (a job writes the secret store and the network
+        file one after the other, and the spare would keep the pair if this node died between the two)."""
+        if self.lock.acquire(timeout=self.EXPORT_WAIT):
+            try:
+                if not self.locked() and not self._pushed():
+                    self.save_fleet()
+                self._spare_net = spare.net_files(self.fleet_dir)
+                return self._spare_net
+            finally:
+                self.lock.release()
+        return self._spare_net if spare.net_files(self.fleet_dir) == self._spare_net else None
 
     def spare_tick(self):
         """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
         not sent: nobody could take over with it."""
         name = self.spare_name()
+        self._forget_others(name)
         if not name:
             self._spare = {}
             return
         work = os.path.join(self.run, "spare")
         os.makedirs(work, mode=0o700, exist_ok=True)
+        files = self._spare_files()
+        if files is None:                   # a job is at it: the spare keeps what it has until that ended
+            return
         got = {}
         try:
-            spare.stage(self.fleet_dir, work, self._key(), self.clock())
-            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work], capture_output=True,
+            info = self.fleet_info() or {}
+            chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
+            spare.stage(self.fleet_dir, work, self._key(), self.clock(), files)
+            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work,
+                                                  "--number", str(self.charge.now()["number"])], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
             got = json.loads(r.stdout) if r.returncode == 0 else {"why": util.failed(r.stderr, "it was not asked", 200)}
         except (KiwiError, OSError, ValueError, subprocess.SubprocessError) as e:
@@ -4204,23 +4273,154 @@ class Control:
         now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
         if got.get("did") in ("kept", "sent"):
             now["sent"] = int(self.clock())
+            has, path = spare.net_digest(os.path.join(work, "out")), os.path.join(self.dir, "spare-has")
+            if not os.path.isfile(path) or util.read_text(path).strip() != has:
+                util.write_text(path, has + "\n", 0o600)
         if now["why"] and not before.get("why"):
             util.warn("control: the spare control node %s: %s" % (name, now["why"]))
         self._spare = now
 
     def spare_loop(self, stop):
         """The spare's own timer: the look at the machines may take minutes, and a change should not wait for it."""
-        seen, at = None, 0
-        while not stop.wait(self.SPARE_LOOK):
+        seen, at, asked = None, 0, None
+        while not stop.is_set():
             try:
-                if self.locked():
+                if (asked is None or time.monotonic() - asked >= self.SPARE_EVERY) and self.restored() is None:
+                    asked = time.monotonic()        # (also while the store is closed: the spare is asked without a key)
+                    self.ca_pem()
+                    self.charge.tick(os.path.join(self.dir, "ca.pem"))
+                if self.locked() or self.charge.over is not None:
+                    stop.wait(self.SPARE_LOOK)
                     continue
+                self.name_me()
                 mark = self._rev_disk()
                 if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
                     seen, at = mark, time.monotonic()
                     self.spare_tick()
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the spare control node: %s" % e)
+            stop.wait(self.SPARE_LOOK)
+
+    @staticmethod
+    def _page_urls(info):
+        """The names the spare's certificate has: its own page's, and the control page's."""
+        return [info.get("spare_url") or ""] + [h["control_url"] for h in info.get("hosts") or [] if h.get("control_url")]
+
+    def _forget_others(self, name):
+        """A machine that is the spare no more loses the data it had: until it says so, it is asked whether it took over."""
+        known = {h["name"] for h in (self.fleet_info() or {}).get("hosts") or []}
+        for other, entry in chargemod.holders(self.fleet_dir).items():
+            if other == name or other == "?":
+                continue
+            if other in known:
+                if self.clock() - self._forgot.get(other, 0) < 600:
+                    continue
+                self._forgot[other] = self.clock()
+                try:
+                    if self._charge_cli("forget", "--name", other).get("state") != "gone":
+                        continue
+                except (KiwiError, OSError, ValueError, subprocess.SubprocessError):
+                    continue
+            chargemod.forget_holder(self.fleet_dir, other)
+
+    def _charge_cli(self, what, *more):
+        r = subprocess.run(list(self.kiwi) + ["control", "charge", self.fleet_path, what] + list(more) + ["--porcelain"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+        if r.returncode:
+            raise KiwiError(util.failed(r.stderr, "no answer", 200))
+        return json.loads(r.stdout)
+
+    def _masters_told(self, number, name):
+        """Charge's masters: {all, said}; None while they cannot be asked."""
+        if self.locked():
+            return None
+        try:
+            got = self._charge_cli("register", "--number", str(number), "--name", name)
+            return {"all": list(got["all"]), "said": {m: tuple(k) if k else None for m, k in got["said"].items()}}
+        except (KiwiError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+            util.warn("control: the masters were not asked who the control node is: %s" % e)
+            return None
+
+    def name_me(self):
+        """After this machine took over: the network's settings name it as the control node, and the one before as its spare.
+        Its pieces, the DNS record and every machine's follow from there, as after any change."""
+        charge, me = self.charge.now(), os.environ.get("KIWI_CONTROL_HOST") or ""
+        if not me or not charge["number"] or charge["role"] != chargemod.ACTING:
+            return False
+        hosts = (self.fleet_info() or {}).get("hosts") or []
+        if not hosts or me not in [h["name"] for h in hosts] or any(h["name"] == me and "control" in (h.get("modules") or []) for h in hosts):
+            return False
+        with self.lock:
+            got = self._charge_cli("swap", "--name", me)
+            self.save_fleet()
+        self._remember_number(charge["number"])
+        if got.get("changed"):
+            self.audit("control", "%s is the control node now%s" % (me, ", %s its spare" % got["before"] if got.get("before") else ""),
+                       hosts=[n for n in (me, got.get("before")) if n])
+        self._pieces_stamp = None
+        self.fleet_info(fresh=True)
+        return True
+
+    def _remember_number(self, number):
+        """Into what the network backup keeps too (.kiwi-state.json)."""
+        from . import fleetstate
+        fleetstate.change(self.fleet_dir, lambda st: st.update(control_number=int(number)))
+
+    def _restored_counts(self):
+        """A restored network's control node is the one, whatever its spare or the one before knew: with a number above theirs
+        (charge._raise). Nothing for a network that never had a spare."""
+        from . import fleetstate
+        number = fleetstate.read(self.fleet_dir).get("control_number")
+        number, info = number if isinstance(number, int) else 0, self.fleet_info() or {}
+        name = self.spare_name()
+        if name:
+            chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
+        if name or number:
+            chargemod.write(self.fleet_dir, chargemod.ACTING, number + 1, self.charge.me, before="", free=not name, since=int(self.clock()),
+                            restored=True)
+
+    def stand_down(self, theirs):
+        """The machine `theirs` took over: this one ends what it does and becomes the spare. What the other never got is kept
+        beside (takeover.keep_unsent). The charge is written before the store closes: cut off here, the start goes on."""
+        from . import takeover
+        self.charge.over = chargemod.rank(theirs)       # from now on no job begins
+        util.warn("control: %s is the control node now: this one becomes its spare" % theirs["name"])
+        for jid in list(self._procs):
+            self.stop(jid, "control", why="%s is the control node now" % theirs["name"])
+        until = time.monotonic() + self.STOP_WAIT + 5
+        while self._procs and time.monotonic() < until:
+            time.sleep(0.2)
+        alone = self.lock.acquire(timeout=self.STOP_WAIT + 5)       # (a person's change under way ends first; never for ever)
+        try:
+            with contextlib.suppress(KiwiError, OSError):
+                if not self.locked():
+                    self.save_fleet()
+                    self.store.sync()
+            self.audit("control", "%s took over: this machine is the spare control node now" % theirs["name"])
+            has = os.path.join(self.dir, "spare-has")
+            work = os.path.join(self.run, "spare")
+            os.makedirs(work, mode=0o700, exist_ok=True)
+            with contextlib.suppress(OSError):
+                takeover.keep_unsent(self.fleet_dir, work, util.read_text(has).strip() if os.path.isfile(has) else "", self.clock())
+            chargemod.write(self.fleet_dir, chargemod.SPARE, *chargemod.rank(theirs))
+            with contextlib.suppress(KiwiError, OSError):
+                takeover.tidy(self.fleet_dir)
+        finally:
+            if alone:
+                self.lock.release()
+        self.start_anew()
+
+    @staticmethod
+    def start_anew():
+        os.execv(sys.executable, [sys.executable, "-m", "kiwiserver"] + sys.argv[1:])
+
+    def act_again(self, user="admin"):
+        """A person: this control node goes on although another one took over or nobody confirms it (that one is gone)."""
+        if not self.charge.holds():
+            return False
+        self.audit(user, "said that this is the control node: %s" % self.charge.holds())
+        self.charge.gone()
+        return True
 
     def _rev_disk(self):
         """The encrypted network data on this disk, by time and size."""
@@ -4432,6 +4632,12 @@ class Control:
 
     def has_accounts(self):
         return any("accounts" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
+
+    def accounts_wait(self):
+        """The machine of the accounts while it is not installed yet, else "": nothing is asked of it then."""
+        from . import machtable
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
+                     if "accounts" in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say
@@ -4730,11 +4936,13 @@ class Control:
             return {"state": "locked"}
         if not self.has_accounts():
             return {"state": "none", "emergency_only": self.password_emergency()}
+        if self.accounts_wait():
+            return {"state": "waits", "host": self.accounts_wait(), "emergency_only": self.password_emergency()}
         from . import ui as uimod
         try:
             people = uimod.account_people(self.accounts_read("list"))
         except KiwiError as e:
-            return {"state": "down", "why": str(e).splitlines()[-1][:80], "emergency_only": self.password_emergency()}
+            return {"state": "down", "why": str(e).splitlines()[-1], "emergency_only": self.password_emergency()}
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
@@ -5536,7 +5744,7 @@ class Control:
 
     def _opening_logged(self, name, got, boot):
         """The opening in the audit log and the restart's job. An unlock run here, or one its controller told (unlocks_told), is
-        in the log already."""
+        in the log already: once more only with a key nobody knows, or an SSH log that was full."""
         from . import bootopen, unlock
         told, by = self._unlock_told.get(name), unlock._either(got["by"], "and") if got["by"] else ""
         if got["how"] in ("", "unknown") or self.clock() - got["at"] > 86400:     # (a start of days ago: before this node kept them)
@@ -5546,12 +5754,12 @@ class Control:
                 self._job_note(j["id"], "unlocked", {"at": got["at"], "by": by, "how": got["how"]}, "%s: unlocked by %s" % (name, by), got["at"])
         if by:
             self._several_note(name, {"at": got["at"], "by": by, "how": got["how"]})
-        if told and bootopen.here(boot, told[0]):
+        if told and bootopen.here(boot, told[0]) and not (got.get("stranger") or got.get("full")):
             return
         self.audit(got.get("controller") or "control", "disk unlocked", hosts=[name], when=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(got["at"])),
-                   how="stranger" if got.get("stranger") else got["how"], **({"by": by} if by and not got.get("controller") else {}),
+                   how=got["how"], **({"by": by} if by and not got.get("controller") else {}),
                    **({"address": got["from"]} if got.get("from") else {}), **({"key": got["key"]} if got.get("key") else {}),
-                   **({"full": True} if got.get("full") else {}))
+                   **{k: True for k in ("stranger", "full") if got.get(k)})
 
     def _unlocked(self, name, at, by):
         """A machine's disk was opened at its boot: it starts now, and waits for nobody. Every page went on asking for its
@@ -6147,6 +6355,7 @@ class Control:
         """The restored network reaches the machines: their pieces are made from it, as after any change."""
         if self.restored() is None:
             return False
+        self._restored_counts()
         os.remove(os.path.join(self.dir, self.RESTORED))
         self.audit(user, "the restored network reaches the machines now (published)")
         self._pieces_stamp = None
@@ -6169,6 +6378,7 @@ class Control:
                     return
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
+                self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -6178,7 +6388,8 @@ class Control:
                     util.warn("control: the machines' bundles: %s" % (r.stderr.strip().splitlines() or ["?"])[-1][:300])
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
-                self._pieces_stamp = stamp
+                if self._pieces_stamp is making:
+                    self._pieces_stamp = stamp
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -6277,6 +6488,57 @@ class Control:
             return None
         at = int(self.clock())
         return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
+
+    def _near_data(self):
+        """What the neighbours are worked out from besides the reports, kept while the fleet's files stay: the fleet, the
+        VPN groups (the first master's) and the groups of the local network."""
+        from . import config
+        key = (self._gen, self._rev())
+        hit = self.__dict__.get("_near_kept")
+        if hit and hit[0] == key:
+            return hit[1]
+        fleet = config.Fleet.load(self.fleet_path)
+        first = (fleet.masters() or [None])[0]
+        raw = (getattr(first, "role_settings_raw", None) or {}) if first is not None else {}
+        groups = dict(((fleet.defaults.get("master") or {}).get("vpn-server") or {}).get("groups") or {})
+        groups.update((raw.get("vpn-server") or {}).get("groups") or {})
+        value = (fleet, groups, dict((fleet.defaults.get("lan") or {}).get("groups") or {}))
+        self._near_kept = (key, value)
+        return value
+
+    def near_text(self, name):
+        """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
+        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN. "" without one."""
+        from . import near
+        fleet, groups, lan_groups = self._near_data()
+        told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
+        return near.text(near.neighbours(fleet, told, name, groups, lan_groups))
+
+    def near_line(self, name):
+        """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
+        (near.py; docs/design/one-address.md). SUM `-`: none, and the machine drops the ones it had. None for a machine
+        whose mesh app listens for nobody (its report names no port): nothing is said to it. What the line names is kept
+        until the machine fetched it: another machine's report in between must not change it under its checksum."""
+        from . import near
+        if self.locked():
+            return None
+        fleet, _groups, _lan = self._near_data()
+        got = self._fresh_said(name)
+        if name not in fleet.hosts or not got or not got["port"]:
+            return None
+        key = self._agent_keys().get(name)
+        if not key:
+            return None
+        text = self.near_text(name)
+        total = near.total(text)
+        self.__dict__.setdefault("_near_told", {})[name] = (total, text)
+        at = int(self.clock())
+        return "near %s %d %s" % (total, at, near.signature(key, name, total, at))
+
+    def _fresh_said(self, name):
+        from . import machineagent as agent, near
+        got = agent.fresh_report_at(self.reports_dir, name, self.clock())
+        return near.said(got[0]) if got else None
 
     TANG_ASK = 60       # a Tang server's answer counts this many seconds (opens_line; every machine reports once a minute)
 
@@ -6427,7 +6689,7 @@ class Control:
             if blob is None:
                 return None, "no zone yet"
             return (blob, pieces.signature(key, blob)), None
-        if kind == "secret":
+        if kind in ("secret", pieces.NEAR):     # (its neighbours hold pre-shared keys: where its secrets go, and nowhere else)
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)
                 said = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt"))).get("encryption")
@@ -6439,6 +6701,12 @@ class Control:
             why = atrest.refusal(host, state)
             if why:
                 return None, why
+        if kind == pieces.NEAR:             # sealed with its key, as its secrets bundle is; the ones its last line named
+            total, text = self.__dict__.get("_near_told", {}).get(name) or ("-", "")
+            if not text:
+                return None, "no neighbours for this machine now"
+            blob = pieces.seal(key, text.encode())
+            return (blob, pieces.signature(key, blob)), None
         blob = pieces.read(self.pieces_dir, name, kind)
         if blob is None:
             return None, "no bundle for this machine yet"
@@ -6939,7 +7207,7 @@ class Control:
     def netboot_state(self, name):
         """A machine's reinstall over the network, for its page and Kiwi (GET /api/machines/NAME/netboot): what
         netboot_states says (state none when nothing) and whether a reinstall can be asked for as things are: `can`,
-        `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
+        `cant_line` (its few words, for its ⋮) and `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
         to Tang servers, no MAC address known, the machine is the netboot node itself ...). `node` and `mac`: the
         ones a reinstall would use, while nothing is under way. NamedError no-such-machine; KiwiError: the store is
         closed."""
@@ -6966,17 +7234,18 @@ class Control:
             except (OSError, ValueError):
                 seen = {}
             return seen.get("encryption") or "", seen.get("swap") or ""
-        cant = None
+        cant = line = None
         if name == os.environ.get("KIWI_CONTROL_HOST"):
             cant = ("%s runs this control node: reinstalling it would wipe the network data it keeps while the job runs "
                     "on it" % name)
+            line = "It runs the control node"
         else:
             try:
                 node, mac = netbootmod.check(fleet, host, lambda h: mods.get(h.name) or [], said=said)
                 row.update(node=row["node"] or node.name, mac=row["mac"] or mac)
             except KiwiError as e:
-                cant = str(e)
-        return dict(row, can=cant is None, cant_why=cant)
+                cant, line = getattr(e, "cli", None) or str(e), getattr(e, "page", None)
+        return dict(row, can=cant is None, cant_why=cant, cant_line=line)
 
     def netboot_request(self, name, user, restart=False, hours=None):
         """Reinstall it over the network, as the CLI does with a control node: a netboot job (its installer made here,
@@ -7733,7 +8002,8 @@ class Control:
                     if busy is not None and wait is not self.lock and (busy is EVERY or row["host"] in busy):
                         kept.add(row["host"])
                         continue
-                    row["seen"] = self.clock()
+                    row["seen"] = self.clock()                      # (looked at; `answered`: when it last said something)
+                    row["answered"] = row["seen"] if row.get("ok") else (rows.get(row["host"]) or {}).get("answered") or 0
                     rows[row["host"]] = row
                     seen.append(row["host"])
                     if row["host"] not in order:
@@ -7766,6 +8036,10 @@ class Control:
             try:                            # where each reports from: kept, and in the listing when it changed
                 if self.note_sites(data):
                     self.fleet_info(fresh=True)
+                    # the machines' pieces follow it (their Tang server's address, their resolver): made again now, not with the
+                    # next job, which the network's stamp waited for (backlog 195)
+                    self._pieces_stamp = None
+                    self.publish()
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: where the machines report from was not kept: %s" % e)
             try:                            # a machine that is back gets the apply that waited for it
@@ -7978,6 +8252,9 @@ class Control:
         except (OSError, ValueError):
             acks = {}
         out = []
+        why = self.charge.holds()
+        if why:
+            out.append({"key": "control:charge", "text": "%s: no automatic jobs here" % why, "since": self.charge.now().get("since") or 0, "by": ""})
         for key, item in sorted((self.health().get("items") or {}).items()):
             if item.get("emergency") and item.get("told"):
                 ack = acks.get(key) or {}
@@ -8619,6 +8896,13 @@ class Control:
                         stop.wait(30)
                     continue
                 self.reload_if_pushed()
+                if self.charge.holds():         # another machine may be the control node: it looks and tells, and does nothing
+                    if now - last_status >= self.status_minutes * 60:
+                        last_status = now
+                        self.refresh_status()
+                        self.tell()
+                    stop.wait(5)
+                    continue
                 self.sweep_soon()               # a phone's one-time place on the VPN, when its time is up: beside this
                 try:                            # a rotation's steps the control node takes by itself (rotate-ca-vpn.md)
                     self.rotation_tick()

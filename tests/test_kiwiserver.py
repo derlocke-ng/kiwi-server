@@ -8580,8 +8580,13 @@ class TestCompletion(unittest.TestCase):
     PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "bash-completion", "kiwi-server")
 
     def complete(self, *words):
-        script = ('source %s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
-                  % (shlex.quote(self.PATH), " ".join(shlex.quote(w) for w in words), len(words) - 1))
+        # what the commands and actions take is kiwi-server's to say (`kiwi-server completion`): this checkout's answer
+        from kiwiserver import cli as climod
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            climod.main(["completion"])
+        script = ('source %s; _KIWI_SERVER_TABLE=%s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
+                  % (shlex.quote(self.PATH), shlex.quote(said.getvalue()), " ".join(shlex.quote(w) for w in words), len(words) - 1))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
 
     def test_every_command_of_the_help(self):
@@ -8608,7 +8613,8 @@ class TestCompletion(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")                                   # not the whole help
 
     def test_rotate_offers_its_kinds(self):
-        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""), ["ssh", "seed", "ring", "ca", "wireguard"])
+        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", ""),
+                         ["ssh", "seed", "ring", "ca", "wireguard", "vpn-key", "luks"])
 
 
 class TestMovePlan(Base):

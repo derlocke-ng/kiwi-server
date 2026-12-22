@@ -1,6 +1,6 @@
 """Bash completion follows the commands' actions: it asks kiwi-server once per shell what each command and action
-takes (kiwi-server completion), offers the action words, and after an action only that action's options. With a
-kiwi-server that cannot say, it offers what it offered before."""
+takes (kiwi-server completion), offers the action words, and after an action only that action's options. It keeps no
+list of options or actions of its own."""
 import contextlib
 import io
 import os
@@ -40,7 +40,7 @@ class TestCompletionOfActions(unittest.TestCase):
 
     def complete(self, *words, table=True):
         """What TAB offers after `words`, in a folder that holds a fleet.yaml; `table`: kiwi-server said what it takes
-        (False: an older one that has no `completion`)."""
+        (False: it could not be asked)."""
         script = ('cd %s; source %s; _KIWI_SERVER_TABLE=%s; _kiwi_server_machines() { echo papaya fig; }; '
                   'COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; printf "%%s\\n" "${COMPREPLY[@]}"'
                   % (shlex.quote(self.tmp), shlex.quote(SCRIPT), '$(cat %s)' % shlex.quote(self.table) if table else '""',
@@ -81,7 +81,13 @@ class TestCompletionOfActions(unittest.TestCase):
         # at the end: after the machine, after the container
         self.assertEqual(self.complete("kiwi-server", "power", "fleet.yaml", "papaya", ""), ["off", "restart"])
         self.assertEqual(self.complete("kiwi-server", "power", "papaya", "re"), ["restart"])
-        self.assertEqual(self.complete("kiwi-server", "ring", "fleet.yaml", "papaya", "w"), ["window"])
+        self.assertEqual(self.complete("kiwi-server", "ring", "fleet.yaml", "lime-tang", "w"), ["window"])
+        self.assertEqual(self.complete("kiwi-server", "ring", "lime-tang", ""), ["off", "on", "window"])
+        self.assertEqual(self.complete("kiwi-server", "ring", "fleet.yaml", ""), [])     # a Tang server's name: no machine's
+        # a new name that says the action itself: no second one after its machine
+        self.assertEqual(self.complete("kiwi-server", "machine", "restart", "papaya", ""), ["papaya", "fig"])
+        self.assertEqual(self.complete("kiwi-server", "machine", "off", "fleet.yaml", "papaya", ""), ["papaya", "fig"])
+        self.assertEqual(self.complete("kiwi-server", "machine", "restart", "pa"), ["papaya"])
         self.assertEqual(self.complete("kiwi-server", "container", "fleet.yaml", "papaya", "kn-nginx", "g"), ["go-back"])
         self.assertEqual(self.complete("kiwi-server", "power", "fleet.yaml", "pa"), ["papaya"])     # the machine first
 
@@ -110,12 +116,20 @@ class TestCompletionOfActions(unittest.TestCase):
         # before the action is typed: what the command takes whatever the action
         self.assertEqual(sorted(self.complete("kiwi-server", "secrets", "--")), ["--help", "--quiet"])
 
-    def test_without_the_table_it_offers_what_it_did(self):
-        self.assertEqual(self.complete("kiwi-server", "device", "", table=False), ["add", "remove", "qr", "seen"])
-        self.assertEqual(self.complete("kiwi-server", "rotate", "fleet.yaml", "", table=False), ["ssh", "seed", "ring", "ca", "wireguard"])
-        self.assertIn("--porcelain", self.complete("kiwi-server", "secrets", "open", "--", table=False))
-        self.assertIn("--idle", self.complete("kiwi-server", "status", "--", table=False) + ["--idle"])
-        self.assertEqual(self.complete("kiwi-server", "secrets", "", table=False), [])
+    def test_it_keeps_no_list_of_its_own(self):
+        """What kiwi-server takes is asked of it: when it cannot be asked, no option and no action is made up."""
+        for words in (["secrets", ""], ["secrets", "open", "--"], ["status", "--"], ["device", ""], ["toolchain", ""],
+                      ["rotate", "fleet.yaml", ""], ["sshca", "fleet.yaml", ""]):
+            self.assertEqual(self.complete("kiwi-server", *words, table=False), [], words)
+        self.assertEqual(self.complete("kiwi-server", "--", table=False), ["--help", "--version"])
+        self.assertEqual(self.complete("kiwi-server", "stat", table=False), ["status"])     # the commands, as ever
+        self.assertEqual(self.complete("kiwi-server", "status", "fleet.yaml", "pa", table=False), ["papaya"])
+        with open(SCRIPT) as fh:
+            script = fh.read()
+        for word in ('opts="', "ssh seed ring", "init sign trust", "status build", "add remove qr seen"):
+            self.assertNotIn(word, script)
+        self.assertEqual(self.complete("kiwi-server", "toolchain", ""), ["status", "build"])
+        self.assertEqual(self.complete("kiwi-server", "sshca", "fleet.yaml", ""), ["init", "sign", "trust"])
 
     def test_the_table_is_asked_once_a_shell(self):
         fake = os.path.join(self.tmp, "bin")

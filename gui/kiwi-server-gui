@@ -9132,6 +9132,7 @@ class Window(Adw.ApplicationWindow):
         self.compact = compact
         self.host_tabs.set_policy(Adw.ViewSwitcherPolicy.NARROW if compact else Adw.ViewSwitcherPolicy.WIDE)
         self.m_update.set_visible(not compact)
+        self.m_bar.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
         self.m_every.set_menu_model(self.m_menus[1 if compact else 0])
         self.update_header()
         if self.area_of(self.current_scope) == "machines":
@@ -9453,24 +9454,21 @@ class Window(Adw.ApplicationWindow):
         # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar for the ticked ones comes up at the foot when
         # something is ticked; at the foot, the rows do not jump under the pointer as they did when it came and went on top)
         self.m_bar = Gtk.Box(spacing=8, hexpand=True)
-        self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True)     # (wraps: its one line was the widest thing of the window)
+        bar = uimod.ticked_bar()
+        self.m_bar_label = Gtk.Label(xalign=0, wrap=True, hexpand=True, width_chars=18)     # (wraps: its one line was the widest thing of the window)
         self.m_bar.append(self.m_bar_label)
-        self.m_bar_buttons = []
-        for label, tip, then, style in (
-                ("Check now", "A status check of the ticked machines", self.poll, None),
-                ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
-                ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, None)):
-            b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
-            b.connect("clicked", lambda _b, then=then: then())
-            self.m_bar.append(b)
-            self.m_bar_buttons.append(b)
-        self.m_desk_buttons = []            # for the ticked desktops: what their agents take
-        for label, tip, what in (("Update OS", "The ticked desktops' OS update, now", "update"),
-                                 ("Apply profile", "The network's CA and VPN set up again on the ticked desktops", "profile")):
-            b = Gtk.Button(label=label, tooltip_text=tip, visible=False)
-            b.connect("clicked", lambda _b, w=what: self.desk_order(sorted(self.ticked_desks), w))
-            self.m_bar.append(b)
-            self.m_desk_buttons.append(b)
+        # its buttons from kiwiserver.ui (ticked_bar), as the control page has them; they wrap in a narrow window
+        self.m_bar_buttons, self.m_desk_buttons = [], []        # for the ticked machines, for the ticked desktops
+        wraps = (Adw.WrapBox(child_spacing=8, line_spacing=6, valign=Gtk.Align.CENTER) if hasattr(Adw, "WrapBox") else      # (libadwaita 1.7)
+                 Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=6, max_children_per_line=12))
+        for mine, buttons in ((self.m_bar_buttons, bar["machines"]), (self.m_desk_buttons, bar["desktops"])):
+            for x in buttons:
+                b = Gtk.Button(label=x["label"], tooltip_text=x["tip"])
+                b.connect("clicked", lambda _b, x=x: self.ui_then(x["do"], x["label"], x.get("ask"))())
+                b.ks_do = x["do"]
+                wraps.append(b)
+                mine.append(b)
+        self.m_bar.append(wraps)
         self.m_actionbar = Gtk.ActionBar(revealed=False)
         self.m_actionbar.set_center_widget(Adw.Clamp(child=self.m_bar, maximum_size=1040, tightening_threshold=760, hexpand=True))
         self.m_body = Column()
@@ -10343,17 +10341,16 @@ class Window(Adw.ApplicationWindow):
         n, d = len(self.ticked), len(getattr(self, "ticked_desks", ()))
         said = [x for x in ("%d machine%s" % (n, "" if n == 1 else "s") if n else "",
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
-        self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else
-                                   "Tick machines to check, preview or apply several at once, desktops to update them:")
+        self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else uimod.ticked_bar()["hint"])
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
         for b in self.m_bar_buttons:
             b.set_sensitive(bool(n))
         pending = any(self.apply_pending(h) for h in self.ticked)
-        self.m_bar_buttons[-1].set_label("Apply" if pending or not n else "Apply again")
-        self.m_bar_buttons[-1].set_tooltip_text("Sets the ticked machines up the way the settings say now" if pending or not n
-                                                else APPLY_AGAIN)
-        (self.m_bar_buttons[-1].add_css_class if pending else self.m_bar_buttons[-1].remove_css_class)("suggested-action")
-        for b in getattr(self, "m_desk_buttons", []):
+        apply = next(b for b in self.m_bar_buttons if b.ks_do == "ticked:apply")
+        apply.set_label("Apply" if pending or not n else "Apply again")
+        apply.set_tooltip_text("Sets the ticked machines up the way the settings say now" if pending or not n else APPLY_AGAIN)
+        (apply.add_css_class if pending else apply.remove_css_class)("suggested-action")
+        for b in self.m_desk_buttons:
             b.set_visible(bool(d))
         if getattr(self, "m_actionbar", None) is not None:
             self.m_actionbar.set_revealed(bool(n or d))
@@ -11391,7 +11388,7 @@ class Window(Adw.ApplicationWindow):
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
-                      "desk-remove")
+                      "desk-remove", "ticked:apply", "ticked:update")         # (these two name the ticked machines)
 
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
@@ -11416,7 +11413,7 @@ class Window(Adw.ApplicationWindow):
 
     def ui_then(self, do, label="", ask=None):
         then = self.ui_action(do, label)
-        if then is None or not ask or do.split(":")[0] in self.UI_ASKS_ITSELF:
+        if then is None or not ask or do in self.UI_ASKS_ITSELF or do.split(":")[0] in self.UI_ASKS_ITSELF:
             return then
         return lambda: self.ui_ask(ask, then)
 

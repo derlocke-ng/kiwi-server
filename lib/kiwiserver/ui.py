@@ -942,6 +942,28 @@ def counts(net):
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
+def ticked_bar():
+    """The bar for what is ticked on Machines: what can be done with several machines, and with several desktops. Both
+    sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026)."""
+    return {"hint": "Select several to act on:",
+            "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
+                         dict(button("Preview", "ticked:plan"),
+                              tip="Shows what Apply would change on the ticked machines. Changes nothing."),
+                         dict(button("Apply", "ticked:apply", ask=["Apply to the ticked machines now?",
+                                                                   "Apps that changed restart for a moment.", "Apply"]),
+                              tip="Sets the ticked machines up the way the settings say now"),
+                         # (one machine or a few, the control node too: Update network for just these, 13 Dec 2026)
+                         dict(button("Update", "ticked:update", ask=["Update the ticked machines?", "OS and apps, one after the other; a reboot "
+                                                                     "where an update needs it.", "Update"]),
+                              tip="OS and app updates of the ticked machines, one after the other")],
+            "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
+                         dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
+                                                                            "minutes to save. Only managed desktops restart.", "Restart"]),
+                              tip="The ticked managed desktops restart: a new system image starts with it"),
+                         dict(button("Apply profile", "ticked:desk-profile"),
+                              tip="The network's CA and VPN set up again on the ticked desktops")]}
+
+
 def machines(net, q="", now=None):
     """Machines: the counts (each a filter), the filter, what to do for every machine, the bar for the ticked ones, and
     the table: the masters, then each site with its machines and the people's desktops that stand there (machtable)."""
@@ -990,22 +1012,7 @@ def machines(net, q="", now=None):
                       {"label": "Build all media…", "line": "An install medium for every machine", "do": "build-all"},
                       {"label": "Defaults", "line": "What every machine takes unless it sets its own",
                        "do": "/settings"}],
-             "bar": {"hint": "Select several to act on:",
-                     "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
-                                  dict(button("Preview", "ticked:plan"),
-                                       tip="Shows what Apply would change on the ticked machines. Changes nothing."),
-                                  dict(button("Apply", "ticked:apply"), tip="Sets the ticked machines up the way the settings say now"),
-                                  # (one machine or a few, the control node too: Update network for just these, 13 Dec 2026)
-                                  dict(button("Update", "ticked:update", ask=["Update the ticked machines?",
-                                                                              "OS and apps, one after the other; a reboot "
-                                                                              "where an update needs it.", "Update"]),
-                                       tip="OS and app updates of the ticked machines, one after the other")],
-                     "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
-                                  dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
-                                                                                     "minutes to save. Only managed desktops restart.", "Restart"]),
-                                       tip="The ticked managed desktops restart: a new system image starts with it"),
-                                  dict(button("Apply profile", "ticked:desk-profile"),
-                                       tip="The network's CA and VPN set up again on the ticked desktops")]}}
+             "bar": ticked_bar()}
     parts = [table]
     if t["filtered"] and (t["shown"] or t["desks"]):
         parts.append({"kind": "note", "text": "%d of %d shown. This view has its own address: bookmark it." % (t["shown"], t["all"]),

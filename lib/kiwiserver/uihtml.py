@@ -309,11 +309,9 @@ def table(p, ctx):
     bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
-            asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"])
-            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
-        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["machines"]),
+        "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"])))
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:

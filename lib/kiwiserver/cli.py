@@ -11129,20 +11129,52 @@ The same commands by what they act on (the names above keep working; kiwi-server
                                                 the apps (move, switchover, warm-standby, parts)
   kiwi-server disk list|unlock <machine>        a machine's disks (disks, unlock)
 
-options:  -o/--output-dir DIR   --cache DIR   --toolchain auto|native|container
+options, where a command reads them (kiwi-server <command> --help says which):
+          -o/--output-dir DIR   --cache DIR   --toolchain auto|native|container   --image IMAGE
           --porcelain (JSON)    --quiet       --verbose
 """
 
 
+# The common options, and the commands each means something for: a command's --help shows those (the review of
+# 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
+# runs. tests/test_cli_common.py holds each row to what the command's handler reads.
+COMMON = {
+    "output_dir": "access adopt apply build bundle check connect list move mtu netboot next old-data onion openwrt preview "
+                  "ram-watch remove render renumber script status switchover take-in update vps",
+    "cache": "build desktop netboot render",
+    "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
+                 "take-in toolchain update",
+    "porcelain": "access ai backups ca control desktop device disks doctor firmware history list logins masters modules "
+                 "move mtu nbde netboot network notify onion parts power preview recovery renumber roles rotate runbook "
+                 "secrets show sources status targets toolchain unlock update validate vps warm-standby",
+    "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
+}
+COMMON["image"] = COMMON["toolchain"]
+COMMON["verbose"] += " " + COMMON["toolchain"]
+COMMON = {dest: frozenset(names.split()) for dest, names in COMMON.items()}
+SAY_NOTHING = frozenset(("help", "names", "qr", "targets", "version"))       # print their answer, and no line beside it
+
+
 def build_parser():
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("-o", "--output-dir")
-    common.add_argument("--cache")
-    common.add_argument("--toolchain", choices=("auto", "native", "container"), default="auto")
-    common.add_argument("--image")
-    common.add_argument("--porcelain", action="store_true")
-    common.add_argument("--quiet", action="store_true")
-    common.add_argument("-v", "--verbose", action="store_true")
+    def common(s, name):
+        def text(dest, words):
+            return words if name in COMMON[dest] else argparse.SUPPRESS
+        s.add_argument("-o", "--output-dir", metavar="DIR",
+                       help=text("output_dir", "rendered files and install media into DIR (default: output/ beside the fleet "
+                                               "file; rendered files in memory while the secret store is open)"))
+        s.add_argument("--cache", metavar="DIR",
+                       help=text("cache", "where downloaded install images are kept (default: ~/.cache/kiwi-server)"))
+        s.add_argument("--toolchain", choices=("auto", "native", "container"), default="auto",
+                       help=text("toolchain", "the build tools: the ones installed here, the ones in the container image, "
+                                              "or auto (the default): installed ones first"))
+        s.add_argument("--image", metavar="IMAGE",
+                       help=text("image", "the container image with the build tools (default: %s)" % tcmod.IMAGE))
+        s.add_argument("--porcelain", action="store_true", help=text("porcelain", "the answer as JSON, for a program"))
+        s.add_argument("--quiet", action="store_true",
+                       help=argparse.SUPPRESS if name in SAY_NOTHING else "leave out the lines that start with ::")
+        s.add_argument("-v", "--verbose", action="store_true",
+                       help=text("verbose", "the settings of each too" if name in ("modules", "roles")
+                                 else "show the command line of each build tool"))
 
     p = argparse.ArgumentParser(prog="kiwi-server", add_help=False, usage=USAGE)
     p.add_argument("-h", "--help", action="store_true")
@@ -11154,8 +11186,9 @@ def build_parser():
         line = next((ln.strip() for ln in USAGE.splitlines() if ln.strip().startswith("kiwi-server %s " % name)
                      or ln.strip() == "kiwi-server %s" % name), "kiwi-server %s" % name)
         usage, _, desc = line.partition("   ")
-        s = sp.add_parser(name, parents=[common], add_help=True, usage=usage.strip() + " [options]",
+        s = sp.add_parser(name, add_help=True, usage=usage.strip() + " [options]",
                           description=desc.strip() or None, **kw)
+        common(s, name)
         s.set_defaults(fn=fn)
         return s
 

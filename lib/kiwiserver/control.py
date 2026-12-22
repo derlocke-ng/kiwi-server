@@ -2687,12 +2687,6 @@ class Control:
         person = self.controller_persons().get(controller) or ""
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
 
-    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
-    def role_of(self, who):
-        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
-        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
-        return "admin"
-
     def set_person(self, controller, person, user="admin"):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was."""
         person = str(person or "").strip().lower()
@@ -2959,6 +2953,12 @@ class Control:
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()
         return new
+
+    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
+    def role_of(self, who):
+        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
+        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
+        return "admin"
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days

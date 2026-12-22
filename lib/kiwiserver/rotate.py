@@ -21,7 +21,7 @@ import shlex
 import subprocess
 import time
 
-from . import certs, config, remote, sshca, util
+from . import certs, config, remote, sshca, timeline, util
 from .util import KiwiError
 
 STATE = "secrets/rotation.json"
@@ -128,7 +128,7 @@ def begin(fleet, why=""):
         os.replace(ca, ca + OLD)
         os.replace(ca + ".pub", ca + OLD + ".pub")
         sshca.init(fleet)               # the new one is trusted beside the old from here on
-    state["ssh"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "done": [],
+    state["ssh"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "done": [],
                     "keys": keys, "ca": had_ca}
     _save(fleet, state)
     return state
@@ -220,7 +220,7 @@ def finish(fleet, state):
         for p in (ca + OLD, ca + OLD + ".pub"):
             if os.path.isfile(p):
                 os.remove(p)
-    state.setdefault("last", {})["ssh"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    state.setdefault("last", {})["ssh"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     state["ssh"] = None
     _save(fleet, state)
 
@@ -352,7 +352,7 @@ def seed_begin(fleet, ms, why=""):
         fleet.change_pins(keep)
         if not begun:
             was = seed_id(old)
-            state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "from": was, "done": []}
+            state["seed"] = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "from": was, "done": []}
             _save(fleet, state)
         util.write_bytes(path + OLD, old, 0o600)
         util.write_bytes(path, os.urandom(32), 0o600)       # at no moment none: the next command would make one
@@ -462,7 +462,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         old = fleet.resolve_path("secrets/seed") + OLD
         if os.path.isfile(old):
             os.remove(old)
-        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=state["seed"]["from"])
+        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seed_from=state["seed"]["from"])
         state["seed"] = None
         _save(fleet, state)
         keep()
@@ -500,7 +500,7 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
     disks, control = ring_hosts(fleet, name)
     if not rings.get(name):
         unlockmod.rotate_ring(server, name)
-        rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why}
+        rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why}
         _save(fleet, state)
         say("the Tang server %s on %s has new Tang keys; the old ones unlock what was bound to them until every machine has changed"
             % (name, server.name))
@@ -524,7 +524,7 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
             % (", ".join(entry["pending"]), name))
         return list(entry["pending"])
     unlockmod.finish_ring(server, name)
-    state.setdefault("last", {})["ring:" + name] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    state.setdefault("last", {})["ring:" + name] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     rings[name] = None
     _save(fleet, state)
     say("every machine of %s is on the new Tang keys: the old ones are gone" % name)
@@ -582,7 +582,7 @@ def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, wai
         return labels
     if finish:
         certs.finish_rotation(d)
-        state.setdefault("last", {})["ca"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        state.setdefault("last", {})["ca"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         state["ca"] = None
         _save(fleet, state)
         say("the old CA is gone: only the new one is trusted from the next pieces, profiles and syncs on. A phone or a "
@@ -590,11 +590,11 @@ def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, wai
         return []
     if certs.under_way(d):
         say("a rotation of the CA is under way since %s: both CAs are trusted. Finish it (--finish) once every machine, "
-            "desktop and linked network has the new one; --undo goes back" % ((state.get("ca") or {}).get("begun") or "?")[:16])
+            "desktop and linked network has the new one; --undo goes back" % timeline.said_at((state.get("ca") or {}).get("begun") or "?"))
         return []
     kind = certs.ca_key_kind(key_type or tls.get("ca_key"))
     labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
-    state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S"), "why": why, "kind": kind}
+    state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "kind": kind}
     _save(fleet, state)
     say("a new CA (%s) beside the old one, which signed a cross certificate for it; %d certificates of the machines "
         "issued again by the new one" % (certs.CA_KEYS[kind][2], len(labels)))
@@ -773,7 +773,7 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     standbys = [x for x in fleet.hosts.values() if getattr(x, "standby_of", None) == master]
 
     def stamp():
-        return time.strftime("%Y-%m-%dT%H:%M:%S")
+        return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
     if cancel:
         if not entry:
@@ -828,7 +828,7 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
             raise util.Worded("announce the new WireGuard key first: kiwi-server rotate <network> wireguard %s" % master,
                               "announce the new WireGuard key of %s first" % master)
         if entry.get("switched"):
-            say("%s has its new WireGuard key since %s" % (master, entry["switched"][:16]))
+            say("%s has its new WireGuard key since %s" % (master, timeline.said_at(entry["switched"])))
             return plain_devices(fleet, entry["new"])
         copy = _wg_copy(fleet, master)
         if os.path.isfile(copy):        # the old private key, for the way back (--back)
@@ -857,8 +857,8 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         return devices
     if entry:
         say("the new WireGuard key of %s is announced since %s%s" % (
-            master, entry["begun"][:16], "; switched %s: the control node finishes it by itself a day after every machine "
-            "and desktop answers through it (--finish: now)" % entry["switched"][:16] if entry.get("switched") else
+            master, timeline.said_at(entry["begun"]), "; switched %s: the control node finishes it by itself a day after every machine "
+            "and desktop answers through it (--finish: now)" % timeline.said_at(entry["switched"]) if entry.get("switched") else
             ": %s (--switch: now)" % (
                 "the control node switches it in its maintenance window (%s) once every machine and desktop has it" % window
                 if window and entry.get("switch") == "window" else
@@ -1099,7 +1099,8 @@ def plan(fleet, control_ways=(), ms=None):
     if left:
         rows.append(("SSH keys of the machines", "under way: %s still on the old ones" % ", ".join(left), "rotate ssh"))
     elif fleet_keys(fleet) or sshca.exists(fleet):
-        rows.append(("SSH keys of the machines", "rotated %s" % last["ssh"][:10] if last.get("ssh") else "never rotated", "rotate ssh"))
+        rows.append(("SSH keys of the machines", "rotated %s" % timeline.said_at(last["ssh"], "%Y-%m-%d") if last.get("ssh")
+                     else "never rotated", "rotate ssh"))
     if fleet_keys(fleet):
         rows.append(("The network's SSH key on machines outside the network", "not reached by rotate ssh",
                      "by hand: the new %s into their authorized_keys" % ", ".join(k + ".pub" for k in fleet_keys(fleet))))
@@ -1115,7 +1116,7 @@ def plan(fleet, control_ways=(), ms=None):
         stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")}
                       | {"%s.%s" % (m, x.key) for _h, m, x, _e in generated_each(fleet, ms)})
         when = ("under way: %s still on the old ones" % ", ".join(waits) if waits
-                else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
+                else "rotated %s" % timeline.said_at(last["seed"], "%Y-%m-%d") if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
         desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
@@ -1146,9 +1147,9 @@ def plan(fleet, control_ways=(), ms=None):
     for m in sorted(x.name for x in fleet.hosts.values()
                     if "vpn-server" in (x.modules or []) and not getattr(x, "standby_of", None)):
         e = wg.get(m)
-        when = ("switched %s, still announced" % e["switched"][:16] if e and e.get("switched") else
-                "announced %s, not switched" % e["begun"][:16] if e else
-                "rotated %s" % last["wireguard:" + m][:10] if last.get("wireguard:" + m) else "never rotated")
+        when = ("switched %s, still announced" % timeline.said_at(e["switched"]) if e and e.get("switched") else
+                "announced %s, not switched" % timeline.said_at(e["begun"]) if e else
+                "rotated %s" % timeline.said_at(last["wireguard:" + m], "%Y-%m-%d") if last.get("wireguard:" + m) else "never rotated")
         rows.append(("The WireGuard key of the master %s" % m, when, "rotate wireguard %s" % m))
     from . import unlock as unlockmod
 
@@ -1164,12 +1165,12 @@ def plan(fleet, control_ways=(), ms=None):
     for r in sorted(set(served) | (named - {"operator"})):
         waits = ring_pending(fleet, r, state)
         when = ("under way: %s still on the old keys" % ", ".join(waits) if waits or (state.get("rings") or {}).get(r)
-                else "rotated %s" % last["ring:" + r][:10] if last.get("ring:" + r) else "never rotated")
+                else "rotated %s" % timeline.said_at(last["ring:" + r], "%Y-%m-%d") if last.get("ring:" + r) else "never rotated")
         rows.append(("The Tang keys of the Tang server %s" % r, when, "rotate ring %s" % r))
     c = ca_state(fleet, state)
     rows.append(("The network's CA certificate%s" % (" (%s)" % c["kind"] if c["kind"] else ""),
-                 "under way since %s: both trusted" % (c["begun"] or "?")[:16] if c["under_way"] else
-                 "rotated %s" % c["last"][:10] if c["last"] else "never rotated",
+                 "under way since %s: both trusted" % timeline.said_at(c["begun"] or "?") if c["under_way"] else
+                 "rotated %s" % timeline.said_at(c["last"], "%Y-%m-%d") if c["last"] else "never rotated",
                  "rotate ca --finish" if c["under_way"] else "rotate ca"))
     outside = [(n, w) for n, w in (("secrets/netcup.token", "the hosting provider's API token"),)
                if os.path.isfile(fleet.resolve_path(n))]

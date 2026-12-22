@@ -536,7 +536,7 @@ class TestThePage(StoreBase):
         self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")      # (review, 8)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media fetched")
         st, to, _c = self.form("/hosts/n/media/drop", {"csrf": self.csrf, "back": "media"}, self.cookie)
-        self.assertEqual((st, to), (303, "/hosts/n/install-media"))
+        self.assertEqual((st, to.partition("?answer=")[0]), (303, "/hosts/n/install-media"))
         self.assertFalse(os.path.exists(iso))
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media removed")
 

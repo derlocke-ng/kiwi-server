@@ -30,7 +30,9 @@ DOCS = os.path.join(ROOT, "docs")
 # The tests that read the documentation (docs/, a top-level *.md), by the beginning of their ids: what a pull request
 # runs that changes nothing else (--docs; ci.yml, tools/ci-docs-only.sh). A run of every test checks the list against
 # what the tests did: one that read the documentation and is not named here fails the run, and is named.
-DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_route", "test_short_texts.DocsWordsTest.")
+DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_route", "test_short_texts.DocsWordsTest.",
+              "test_cli_dry_run.TestNothingIsChanged.test_apply_says_what_its_dry_run_leaves_alone",
+              "test_manifest_pictures.TestPictures.test_they_are_there_and_small_enough")
 
 
 def tests(suite, out):

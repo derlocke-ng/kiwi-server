@@ -783,7 +783,14 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     if address:
         remote["address"] = address
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(remote) + "\n", 0o600)
-    pull_api(fleet_dir, "fleet.yaml", key=secret)
+    try:
+        pull_api(fleet_dir, "fleet.yaml", key=secret)
+    except KiwiError as e:
+        if util.error_name(e) != "role":
+            raise
+        raise util.NamedError("role", "joined as controller %s. The network data comes once an admin has set its person to an admin's "
+                                      "account (control page, Controllers): then kiwi-server control pull %s"
+                                      % (got["name"], os.path.join(fleet_dir, "fleet.yaml")))
     return got["name"]
 
 
@@ -1610,6 +1617,9 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
         if status == 200 and (out or {}).get("revision") == then:
             return (None if changed_here else 0), api
     status, out = api.call("GET", "/api/fleet")
+    if status == 403 and isinstance(out, dict) and out.get("error") == "role":
+        raise util.NamedError("role", "the network's data is an admin's: this controller's person has another role, or none is set "
+                                      "(control page, Controllers). Nothing changed here")
     if status != 200 or not out.get("files"):
         raise KiwiError("the control node holds no network data, or refused (%s)" % _said(status, out))
     if out["revision"] == then and st.exists():

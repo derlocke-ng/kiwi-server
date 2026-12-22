@@ -969,6 +969,12 @@ class Store:
         sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
         self._set_ways(keep, sid)
 
+    def set_ways(self, ways):
+        """The keys that open the store, as a whole: encrypted anew for them once, whatever joins and leaves."""
+        if not ways:
+            raise KiwiError("nothing would open the secret store")
+        self._set_ways(ways, self.store_id())
+
     # ---- the file on disk: another computer may have saved it since it was opened ----------
 
     def _file_digest_path(self):

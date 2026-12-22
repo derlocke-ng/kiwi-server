@@ -547,8 +547,17 @@ class WhoHasWhichRoleTest(WebBase):
 
     def afresh(self):
         """The network as before its first person."""
+        def anew(got):
+            keys = {n: {k: e[k] for k in ("key", "keys")} for n, e in got["controllers"].items() if "key" in e}
+            got.clear()
+            got.update(controllers=keys)
         with self.c.lock:
-            self.c._whose_put(lambda got: (got.clear(), got.update(controllers={})))
+            self.c._whose_put(anew)
+        self.c.keys_follow()
+
+    def said(self, n):
+        """The audit log's last lines, without those of who opens the secret store (they follow a person or a switch)."""
+        return [e for e in self.c.audit_tail(n + 12) if "the secret store" not in e["what"]][:n]
 
     def read(self, listed=PEOPLE):
         with mock.patch.object(self.c, "accounts_read", lambda *a: listed):
@@ -747,7 +756,7 @@ class WhoHasWhichRoleTest(WebBase):
         status, got = switch("pixel", "lime", True)
         self.assertEqual((status, rows(got)), (200, {"desktop": None, "control": None, "recovery": None, "pixel": None, "fig": None,
                                                      "lime": True}))             # (a shared one says it, no other)
-        self.assertEqual([(e["user"], e.get("person"), e["what"]) for e in self.c.audit_tail(1)], [("pixel", "anna", "lime: admin here on")])
+        self.assertEqual([(e["user"], e.get("person"), e["what"]) for e in self.said(1)], [("pixel", "anna", "lime: admin here on")])
         self.assertIs(json.loads(util.read_text(os.path.join(self.c.dir, "controller-persons.json")))["controllers"]["lime"]["admin"], True)
         # the account it names has its own role in full: an admin is one, nobody else is more than they are
         self.assertEqual(roles(), ["admin", "admin", "operator", "viewer", "", ""])
@@ -778,7 +787,7 @@ class WhoHasWhichRoleTest(WebBase):
         # the page's login turns it off: at the next request an operator at most
         self.c.set_admin_here("lime", False, "admin")
         self.assertEqual((roles()[0], self.get("/api/fleet", token("lime", "anna"))[0]), ("operator", 403))
-        self.assertEqual([e["what"] for e in self.c.audit_tail(1)], ["lime: admin here off"])
+        self.assertEqual([e["what"] for e in self.said(1)], ["lime: admin here off"])
         # another person, or removed: off for whoever is shared under that name next
         for undo in (lambda: self.c.set_person("lime", "olga"), lambda: self.c.remove("lime")):
             self.c.set_admin_here("lime", True, "admin")
@@ -816,6 +825,133 @@ class WhoHasWhichRoleTest(WebBase):
             self.c.set_person("lime", "olga", "lime", True)                     # (nor its own to one who is no admin)
         self.c.set_person("pixel", "olga", "admin")                             # the page's login may
         self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})
+
+    # ---- only an admin's controller opens the secret store ----
+    def with_key(self, name):
+        if not os.path.isfile(self.c.fleet_path + ".age"):          # the fleet file encrypted, as it lies on a control node
+            self.c.lock_store()
+            util.write_bytes(self.c.fleet_path + ".age", storemod.encrypt_bytes(self.c.store.recipients, util.read_bytes(self.c.fleet_path)), 0o600)
+            os.remove(self.c.fleet_path)
+            self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        secret, public = storemod.keygen(self.c.store.pq())
+        self.c.store.add(name, public)
+        self.c._for_the_keys_now()
+        return secret
+
+    def opens(self, secret):
+        """How many of the network's two encrypted files this key opens, as they lie on the disk."""
+        n = 0
+        for path in (self.c.store.file, self.c.fleet_path + ".age"):
+            try:
+                storemod.decrypt_file(secret, path)
+                n += 1
+            except util.KiwiError:
+                pass
+        return n
+
+    def proves(self, name, secret):
+        """A controller's login as it does it: the challenge opened with its key, the token taken by the API."""
+        path = os.path.join(self.tmp, "challenge.age")
+        util.write_bytes(path, self.c.challenge(name), 0o600)
+        status, got = self.get("/api/me", {"Authorization": "Bearer " + storemod.decrypt_file(secret, path).decode()})
+        return status, got.get("role")
+
+    def test_the_recipients_follow_the_roles(self):
+        olga, anna, kiosk = self.with_key("olgas-phone"), self.with_key("annas-laptop"), self.with_key("kiosk")
+        self.read()
+        self.assertEqual([self.opens(k) for k in (olga, anna, kiosk)], [2, 2, 2])           # (no roles yet)
+        self.c.set_person("annas-laptop", "anna")               # roles count from here: who has no person opens nothing
+        self.assertEqual([self.opens(k) for k in (olga, anna, kiosk)], [0, 2, 0])
+        self.c.set_person("olgas-phone", "olga")
+        self.c.set_person("kiosk", "*")
+        self.assertEqual([self.opens(k) for k in (olga, anna, kiosk)], [0, 2, 0])
+        self.assertEqual(self.proves("olgas-phone", olga), (200, "operator"))               # it proves itself all the same
+        self.assertEqual(self.proves("annas-laptop", anna), (200, "admin"))
+        self.c.set_admin_here("kiosk", True)
+        self.assertEqual(self.opens(kiosk), 2)
+        self.c.set_admin_here("kiosk", False)
+        self.assertEqual(self.opens(kiosk), 0)
+        # a role that changes at the accounts: the next tick, both ways
+        self.read(people(olga=["admins"], anna=["operators"]))
+        self.c.keys_follow()
+        self.assertEqual([self.opens(k) for k in (olga, anna)], [2, 0])
+        self.assertEqual((self.proves("olgas-phone", olga)[1], self.proves("annas-laptop", anna)[1]), ("admin", "operator"))
+        self.c.set_roles(False)
+        self.assertEqual([self.opens(k) for k in (olga, anna, kiosk)], [2, 2, 2])
+        self.assertFalse([n for n, e in self.c._whose()["controllers"].items() if "key" in e])
+        log = util.read_text(os.path.join(self.c.dir, "audit.jsonl"))
+        self.assertIn("olgas-phone does not open the secret store any more", log)
+        self.assertIn("olgas-phone opens the secret store", log)
+
+    def test_the_recipients_stay_while_a_role_is_not_known(self):
+        anna = self.with_key("annas-laptop")
+        self.read()
+        self.c.set_person("annas-laptop", "anna")
+        was = self.c.store.ways()
+        os.remove(self.c._roles_file())
+        self.c._roles, self.c._roles_read, self.c._roles_said = None, 0, {}      # the roles lost, the accounts do not answer
+        self.c.keys_follow()
+        self.assertEqual(self.c.store.ways(), was)
+        self.assertEqual(self.opens(anna), 2)
+
+    def test_a_change_of_recipients_cut_off_in_the_middle(self):
+        olga = self.with_key("olgas-phone")
+        self.read()
+        self.c.set_person("pixel", "anna")
+        self.c.set_roles(False)
+        self.assertEqual(self.opens(olga), 2)
+        for where in ("set_ways", "_for_the_keys_now", "_whose_put"):
+            with self.subTest(where):
+                at, calls = self.c.store if where == "set_ways" else self.c, []
+
+                def cut(*a, _real=getattr(at, where), _where=where, _calls=calls, **kw):
+                    _calls.append(1)
+                    if _where == "_whose_put" and len(_calls) < 3:      # (first the roles, then what is under way, then done)
+                        return _real(*a, **kw)
+                    raise util.KiwiError("the power went")
+                with mock.patch.object(at, where, cut):
+                    self.c.set_roles(True)
+                self.assertTrue(calls)
+                self.assertTrue(self.c._whose().get("reseal"))
+                self.assertEqual(self.proves("olgas-phone", olga)[0], 200)      # a controller all the while
+                self.c.keys_follow()
+                self.assertEqual(self.opens(olga), 0)
+                self.assertFalse(self.c._whose().get("reseal"))
+                self.c.set_roles(False)
+                self.assertEqual(self.opens(olga), 2)
+
+    def test_a_controller_that_joins_opens_nothing_until_its_person_is_an_admin(self):
+        self.with_key("annas-laptop")
+        self.read()
+        self.c.set_person("pixel", "anna")
+        secret, public = storemod.keygen(self.c.store.pq())
+        link = self.c.new_invite("https://control.x", "admin")
+        self.assertEqual(self.c.join(link.partition("#join=")[2], "tablet", public), "tablet")
+        if "tablet" not in dict(self.c.controllers()):
+            self.c.answer_join("tablet", True)
+        self.assertNotIn("tablet", dict(self.c.store.ways()))
+        self.assertEqual((self.opens(secret), self.proves("tablet", secret)[0]), (0, 200))
+        self.c.set_person("tablet", "anna")
+        self.assertEqual((self.opens(secret), self.proves("tablet", secret)), (2, (200, "admin")))
+        self.c.set_person("tablet", "vik")
+        self.assertEqual((self.opens(secret), self.proves("tablet", secret)), (0, (200, "viewer")))
+        self.c.remove("tablet")
+        self.assertNotIn("tablet", dict(self.c.controllers()))
+        self.assertIsNone(self.c.challenge("tablet"))
+
+    def test_the_boot_systems_key_goes_with_the_role(self):
+        import base64
+        from kiwiserver import config, unlock
+        line = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + b"k" * 32).decode()
+        self.with_key("olgas-phone")
+        self.read()
+        self.c.set_person("pixel", "anna")
+        self.c.set_roles(False)
+        with mock.patch.object(self.c, "start", lambda *a, **kw: "job"):
+            self.c.set_unlock_key("olgas-phone", line)
+            self.assertIn("olgas-phone", unlock.controller_keys(config.Fleet.load(self.c.fleet_path)))
+            self.c.set_roles(True)
+        self.assertNotIn("olgas-phone", unlock.controller_keys(config.Fleet.load(self.c.fleet_path)))
 
     def roles_of(self, *names):
         return [self.c.role_of(n, controller=True) for n in names or ("pixel", "lime", "fig")]
@@ -883,7 +1019,7 @@ class WhoHasWhichRoleTest(WebBase):
     def test_roles_stay_on_until_an_admin_turns_them_off(self):
         self.read()
         self.c.set_person("lime", "anna")
-        self.assertEqual([(e["user"], e["what"]) for e in self.c.audit_tail(2)],
+        self.assertEqual([(e["user"], e["what"]) for e in self.said(2)],
                          [("admin", "controllers' roles on"), ("admin", "lime: anna's")])
         self.c.set_person("fig", "-")
         self.c.remove("lime")                                           # the only one with a person: gone
@@ -896,7 +1032,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(switch("pixel", False), (403, {"error": "role", "needs": "admin"}))
         csrf = self.c.csrf(self.admin.partition("=")[2])
         self.assertEqual(self.ask("/controllers/roles", {"on": "off", "csrf": csrf}), (303, "/controllers"))
-        self.assertEqual(self.c.audit_tail(1)[0]["what"], "controllers' roles off: every controller is an admin")
+        self.assertEqual(self.said(1)[0]["what"], "controllers' roles off: every controller is an admin")
         self.assertEqual((self.roles_of("pixel", "fig"), self.c.controller_persons()["pixel"]), (["admin"] * 2, "olga"))
         # off stays off: another person does not turn them on again
         self.c.set_person("fig", "anna")

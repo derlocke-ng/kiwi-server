@@ -1760,6 +1760,8 @@ class Control:
                        for n, k in stay.items()}
                 self._whose_put(lambda got: [e.update(keys=sorted(set(e.get("keys") or []) | {new[n]}))
                                              for n, e in got["controllers"].items() if n in new])
+            listed = {n for n, _k in self.store.ways()}
+            aside = [n for n, _k in self.controllers() if n not in listed and n not in stay]
             also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
                     for n in self._saved if os.path.isfile(self._fleet_file(n))}
             got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
@@ -1770,6 +1772,7 @@ class Control:
                     self._age[n] = util.sha256_file(self._fleet_file(n) + ".age")
             self._note_files()
             self._drop_move_key()
+            got = dict(got, dropped=list(got["dropped"]) + aside)       # (a key that only proves a controller is of the old kind too)
         finally:
             self.lock.release()
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring held the old password's key
@@ -2481,7 +2484,17 @@ class Control:
     # an invite made on the page lets one computer in; a controller proves who it is by opening
     # a challenge encrypted to its key, and may then fetch and replace the encrypted fleet.
     def controllers(self):
-        return self.store.ways() if self.store.exists() else []
+        """[(name, public key)]: every key that proves a controller. Those that open the secret store (its recipients), and
+        those that only prove whose they are, kept in the record of whose the controllers are (keys_follow)."""
+        return self._with_aside(self._whose()) if self.store.exists() else []
+
+    def _with_aside(self, whose):
+        ways = self.store.ways()
+        names, keys, pq = {n for n, _k in ways}, {k for _n, k in ways}, any(storemod.is_pq(k) for _n, k in ways)
+        # (one of the other kind is from before a rekey: it joins again, as the recipients that did not come along)
+        return ways + [(n, str(e["key"])) for n, e in sorted(((whose or {}).get("controllers") or {}).items())
+                       if e.get("key") and n not in names and e["key"] not in keys and storemod.is_public(str(e["key"]))
+                       and storemod.is_pq(str(e["key"])) == pq]
 
     # ---- a controller's watch (backlog 74): which machines wait for their unlock, read with a token of its own --------
     # Kiwi keeps its controller key behind its lock; the watch token, which reads this one list only, it keeps where no
@@ -2684,8 +2697,9 @@ class Control:
     # Kept in the secret store beside the controllers' keys (secrets/controllers.json), so it goes where they go: into the
     # network backup, to a restored control node, to the other controllers. A copy lies in the control node's own folder
     # for while the store is closed. {"roles": true once they count, false when an admin turned them off, "controllers":
-    # {name: {"person": account, "*" or "-", "keys": [sums of the keys it is about], "admin": Admin here}}}. An entry counts only for a
-    # controller with that key: another one that gets the name later never has its person.
+    # {name: {"person": account, "*" or "-", "keys": [sums of the keys it is about], "admin": Admin here, "key": its public
+    # key while it does not open the store}}, "reseal": true while the files are being encrypted for other keys}. An entry
+    # counts only for a controller with that key: another one that gets the name later never has its person.
     WHOSE = "controllers.json"
 
     def _persons_file(self):
@@ -2755,7 +2769,7 @@ class Control:
         got = self._whose()
         got = {"roles": True, "controllers": {}} if got is None else json.loads(json.dumps(got))
         change(got)
-        sums = self._key_sums()
+        sums = self._key_sums(got)
         got["controllers"] = {n: e for n, e in got["controllers"].items() if n in sums and sums[n] in (e.get("keys") or [])}
         try:
             util.write_text(path, json.dumps(got, sort_keys=True) + "\n", 0o600)
@@ -2768,9 +2782,109 @@ class Control:
             raise
         self._whose_copy()
 
-    def _key_sums(self):
+    def _key_sums(self, whose=None):
         """{controller: the sum of its key}."""
-        return {n: hashlib.sha256(str(k).encode()).hexdigest() for n, k in self.controllers()}
+        return {n: self._key_sum(k) for n, k in (self._with_aside(whose) if whose is not None else self.controllers())}
+
+    @staticmethod
+    def _key_sum(key):
+        return hashlib.sha256(str(key).encode()).hexdigest()
+
+    # ---- only an admin's controller opens the secret store --------------------------------------------------------------
+    # The network's data is encrypted for its recipients. A controller whose person is no admin is none of them: its key
+    # is kept beside the record of whose it is, and proves it at each login (challenge), which needs no more.
+    def _should_open(self, name, whose):
+        """Is this controller a recipient of the network's data? None: not known now, it stays what it is."""
+        if name in ("control", "recovery"):
+            return True
+        if whose is None:
+            return None
+        if not self.roles_on(whose):
+            return True
+        person = self.controller_persons(whose).get(name) or ""
+        if person == self.SHARED:
+            return name in self.admin_here(whose)
+        if person in ("", self.NOBODY):
+            return False
+        self.role_groups()
+        return self.account_role(person) == "admin" if self._roles_read or person in self._roles_said else None
+
+    def _follow_due(self):
+        """([controllers that become recipients], [those that end being one], an interrupted change to finish?)."""
+        whose = self._whose()
+        ways = {n for n, _k in self.store.ways()}
+        add, drop = [], []
+        for n, _k in self.controllers():
+            want = self._should_open(n, whose)
+            if want is True and n not in ways:
+                add.append(n)
+            elif want is False and n in ways:
+                drop.append(n)
+        return add, drop, bool((whose or {}).get("reseal"))
+
+    def _keys_follow(self):
+        """The recipients as the roles have it, under self.lock and with the store open: (added, dropped). The record says
+        first what is under way, so a power cut in the middle is finished by the next tick."""
+        add, drop, reseal = self._follow_due()
+        if not (add or drop or reseal) or self._pushed():
+            return [], []
+        ways = self.store.ways()
+        if "control" not in dict(ways):         # (a store this node could not open again)
+            return [], []
+        keys = dict(self.controllers())
+
+        def under_way(got):
+            got["reseal"] = True
+            for n in drop:
+                e = got["controllers"].setdefault(n, {})
+                e.update(key=keys[n], keys=sorted(set(e.get("keys") or []) | {self._key_sum(keys[n])}))
+        self._whose_put(under_way)
+        if add or drop:
+            self.store.set_ways([(n, k) for n, k in ways if n not in drop] + [(n, keys[n]) for n in add])
+        self._for_the_keys_now()
+
+        def done(got):
+            got.pop("reseal", None)
+            now = {n for n, _k in self.store.ways()}
+            for n, e in got["controllers"].items():
+                if n in now:
+                    e.pop("key", None)
+        self._whose_put(done)
+        return add, drop
+
+    def keys_follow(self, wait=5):
+        """After a change of a role, a person or a switch, and at every tick: the recipients follow. What cannot be done now
+        (a job runs, the store is closed) the next tick does; until then the role refuses what the key would open."""
+        if self.locked() or not self.store.exists():
+            return
+        if any(self._follow_due()):
+            if not self.lock.acquire(timeout=wait):
+                return
+            try:
+                add, drop = self._keys_follow()
+            finally:
+                self.lock.release()
+            for n in add:
+                self.audit("control", "%s opens the secret store: an admin's controller" % n, host=n)
+            for n in drop:
+                self.audit("control", "%s does not open the secret store any more: not an admin's controller. What it saw before "
+                                      "it knows" % n, host=n)
+        self._boot_keys_follow()
+
+    def _boot_keys_follow(self):
+        """A controller that does not open the store has no key in the boot systems either (the unlock kit is an admin's)."""
+        from . import config, unlock
+        aside = {n for n, _k in self.controllers()} - {n for n, _k in self.store.ways()}
+        if aside:
+            for n in sorted(aside & set(unlock.controller_keys(config.Fleet.load(self.fleet_path)))):
+                self.set_unlock_key(n, None, user="control")
+
+    def _follow_now(self):
+        """keys_follow right after a change here; what goes wrong is said, and tried again by the tick."""
+        try:
+            self.keys_follow()
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: who opens the secret store was not changed yet: %s" % e)
 
     def controller_persons(self, whose=None):
         """{controller: account, "*" or "-"}; one that nobody was asked about yet is not in it."""
@@ -2800,6 +2914,7 @@ class Control:
                 self._stays_admin(user, self.controller_persons(whose).get(user))
             self._whose_put(lambda got: got.update(roles=bool(on)))
         self.audit(user, "controllers' roles %s" % ("on" if on else "off: every controller is an admin"))
+        self._follow_now()
 
     def _roles_known(self):
         """The accounts' roles read once, for a network that never did: roles are about to count for the controllers."""
@@ -2842,10 +2957,13 @@ class Control:
             if whose is not None and self.controller_persons(whose).get(controller, "") == person and not first:
                 return
 
+            sums = self._key_sums()
+
             def change(got):
-                got["controllers"].pop(controller, None)
-                if person:
-                    got["controllers"][controller] = {"person": person, "keys": [self._key_sums()[controller]]}
+                aside = (got["controllers"].pop(controller, None) or {}).get("key")
+                if person or aside:
+                    got["controllers"][controller] = dict({"keys": [sums[controller]]}, **dict(
+                        {"person": person} if person else {}, **({"key": aside} if aside else {})))
                 if first:
                     got["roles"] = True
             self._whose_put(change)
@@ -2853,6 +2971,7 @@ class Control:
                                                   self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
         if first:
             self.audit(user, "controllers' roles on")
+        self._follow_now()
 
     # ---- a shared controller where admins work (docs/design/controllers.md, Roles) --------------------------------
     # What a shared controller names is its own word, so an account named there is an operator at most. A computer that
@@ -2879,6 +2998,16 @@ class Control:
                 return
             self._whose_put(lambda got: got["controllers"][controller].update(admin=bool(on)))
         self.audit(user, "%s: admin here %s" % (controller, "on" if on else "off"))
+        self._follow_now()
+
+    def _let_in(self, name, key):
+        """A new controller's key, under self.lock. Once roles count it has no person yet, so its key proves it and opens
+        nothing until an admin sets one; before that it is an admin's, a recipient of the network's data."""
+        if self.roles_on():
+            self._whose_put(lambda got: got["controllers"].update({name: {"key": key, "keys": [self._key_sum(key)]}}))
+        else:
+            self.store.add(name, key)
+            self._for_the_keys_now()
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2932,8 +3061,7 @@ class Control:
         self._joins.pop(hit, None)              # used
         self._join_tries.pop(address, None)
         with self.lock:
-            self.store.add(name, key)
-            self._for_the_keys_now()
+            self._let_in(name, key)
             # what it is, where that is known: a phone's QR code or the Kiwi app says so, Kiwi Server says so
             self.note_kind(name, "phone" if meta.get("bootstrap") or client == "kiwi-app" else
                            "computer" if client == "kiwi-server" else "")
@@ -3012,8 +3140,7 @@ class Control:
         if other:
             raise storemod.KindError(other)
         with self.lock:
-            self.store.add(name, w["key"])
-            self._for_the_keys_now()
+            self._let_in(name, w["key"])
             self.note_kind(name, "phone" if w["meta"].get("bootstrap") or w["client"] == "kiwi-app" else
                            "computer" if w["client"] == "kiwi-server" else "")
         self.audit(user, "allowed %s to manage the network" % name, host=name, fingerprint=w["fingerprint"])
@@ -3037,8 +3164,11 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
-            self.store.remove(name)
-            self._for_the_keys_now()
+            if name in dict(self.store.ways()):
+                self.store.remove(name)
+                self._for_the_keys_now()
+            elif name not in dict(self.controllers()):
+                raise util.NamedError("no-such-controller", "no such controller: %s" % name)
             if name in self.controller_kinds():
                 self.note_kind(name)
             self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
@@ -8400,6 +8530,7 @@ class Control:
                     util.warn("control: the backup servers' prune: %s" % e)
                 try:                            # who is at work with an account: the role it has now
                     self.roles_tick()
+                    self.keys_follow()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 try:                            # first-run's admin account, once the Accounts app is set up

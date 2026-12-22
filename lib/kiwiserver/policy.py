@@ -77,7 +77,7 @@ def sentence(r):
     if r["where"] == "here":
         what = "runs on %s only, away while %s is" % (m, m)
     elif r["copies"] == "standby":
-        what = "away while %s is; its warm standby is on %s, for a switchover while %s runs" % (m, r["standby"], m)
+        what = "away while %s is, until you start it on its warm standby %s" % (m, r["standby"])
     else:
         what = "away while %s is; back from its backups if %s is installed anew" % (m, m)
     return "%s: %s.%s" % (p, what, {"must": " The network needs it.", "wait": " It can wait.", "normal": ""}[r["need"]])

@@ -188,8 +188,21 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             ok=$(cat "/etc/kiwi-server/standby/state/$p.ok" 2>/dev/null); age=-1
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
             kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0)"
+            [ ! -s "/etc/kiwi-server/standby/state/$p.half" ] || kv standby_half "$p"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
+        # what this machine held itself when it began to keep a part ready, beside the copy for 14 days (partstandby.PULL)
+        awk '{print $1, $4 ? $4 : $3}' /etc/kiwi-server/standby/pull.conf | while read -r p h; do
+            for k in "$h".kept-* "$h"/.kiwi-kept-*; do [ -e "$k" ] && kv standby_kept "$p $(stat -c %Y "$k") $k"; done
+        done | head -n 20
+    fi
+    # the parts it took over from a machine that was away (kiwi-server switch --gone), and its own parts that another
+    # machine keeps ready: whether each may run here since the last boot (kiwi-standby, partstandby.py)
+    for f in /etc/kiwi-server/standby/state/*.taken; do
+        [ -s "$f" ] && kv standby_has "$(basename "$f" .taken) $(head -c 200 "$f" | cut -d' ' -f1)"
+    done
+    if [ -x /usr/local/sbin/kiwi-standby ]; then
+        /usr/local/sbin/kiwi-standby lines 2>/dev/null | head -n 40 | while read -r line; do kv gate "$line"; done
     fi
     for c in "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/acme"/*/fullchain.pem; do
         [ -f "$c" ] || continue
@@ -522,6 +535,7 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, stood, acted, restarts, out_extra, tests, firmware_found = [], {}, [], {}, {}, [], []
+    half, own_data, took, gate = set(), [], [], []       # the parts another machine keeps ready, and those kept ready here
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
@@ -612,11 +626,25 @@ def parse(data, local_now=None):
             p = value.split()
             if len(p) == 2 and p[1].isdigit():
                 stood[p[0]] = int(p[1])
+        elif key == "standby_half":             # (before the part's own line) its database was cut off while it was written
+            half.add(value.strip())
+        elif key == "standby_kept":             # PART WHEN PATH: what it held itself before it kept the part ready
+            p = value.split(" ", 2)
+            if len(p) == 3 and p[1].isdigit() and p[2].startswith("/") and len(own_data) < 20:
+                own_data.append({"part": p[0], "at": int(p[1]), "path": p[2].strip()[:300]})
+        elif key == "standby_has":              # PART HOSTNAME: taken over from a machine that was away
+            p = value.split()
+            if len(p) == 2:
+                took.append({"part": p[0], "from": p[1]})
+        elif key == "gate":                     # PART open|closed STANDBY CONTAINER...: may it run here since the last boot?
+            p = value.split()
+            if len(p) >= 4 and p[1] in ("open", "closed"):
+                gate.append({"part": p[0], "waits": p[1] == "closed", "standby": p[2], "containers": p[3:]})
         elif key == "standby":
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
                 kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
-                             "pause": stood.get(p[0], 0)})
+                             "pause": stood.get(p[0], 0), **({"half": True} if p[0] in half else {})})
         else:
             raw[key] = value.strip()
     services = []
@@ -704,8 +732,14 @@ def parse(data, local_now=None):
         out["onion"] = onion
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
-    if kept:
-        out["standby"] = kept
+    if kept:            # (copied: when that was, by the machine's own clock)
+        out["standby"] = [dict(k, copied=remote_now - k["age"]) if remote_now and k["age"] is not None else k for k in kept]
+    if gate:
+        out["gate"] = gate
+    if took:
+        out["standby_has"] = took
+    if own_data:
+        out["standby_kept"] = own_data
     if acted:
         out["runbook"] = acted
     if restarts:
@@ -794,6 +828,7 @@ HINTS = {
     "restore-test": "Its backups may not restore that app. An app whose test failed once is tested again the next day.",
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again.",
+    "standby-waits": "It starts when its standby or the control node says that it runs nowhere else. Start anyway: only if you know that.",
     "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or mute "
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
@@ -840,6 +875,10 @@ ACTIONS = {
                    {"label": "Restart", "do": "container:restart:{target}:{host}", "more": True},
                    {"label": "Log", "do": "container:logs:{target}:{host}", "more": True}],
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
+    # an app with a warm standby after a restart, and nobody says that it still runs here (partstandby.py, "Never twice")
+    "standby-waits": [{"label": "Start anyway…", "do": "container:start-anyway:{target}:{host}",
+                       "ask": ["Start {who} on {host} anyway?", "Only if it does not run on its warm standby. If it runs on both, the "
+                                                                 "changes of one are lost.", "Start"]}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -914,6 +953,7 @@ WORDS = {
     "restore-test": ("Restore test failed", ""),
     "certificate": ("Certificate expires", ""),
     "standby-old": ("Replica too old", ""),
+    "standby-waits": ("{who} waits", "Standby and control node silent"),
     "disk-plain": ("Disk not encrypted", "Readable by whoever has it"),
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
@@ -965,7 +1005,20 @@ def assess(f, quiet=(), now=None):
         problems.append(bad("the role failed: %s" % f["role_failed"], "role-failed"))
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
+    waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
+    for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
+        if g.get("runs_on"):
+            notes.append(Note("%s runs on %s now: this machine becomes its warm standby with its next apply" % (g["part"], g["runs_on"]),
+                              "%s on %s" % (g["part"], g["runs_on"]), "Its next apply makes it the warm standby"))
+        elif g["waits"]:
+            said = "%s waits: neither %s, its warm standby, nor the control node has said that it still runs here" % (g["part"], g["standby"])
+            if booting:
+                notes.append(Note(said, "%s starting" % g["part"], "It asks %s and the control node first" % g["standby"]))
+            else:
+                problems.append(dict(bad(said, "standby-waits", who=g["part"], target=g["containers"][0]), who=g["part"]))
     for s in f.get("services", []):
+        if s["name"] in waiting and not s["running"]:
+            continue
         if s.get("asleep"):
             ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
             notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
@@ -1191,6 +1244,11 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
+    for k in f.get("standby_kept") or []:
+        # what this machine wrote before the part went to the other one, beside the copy it keeps now (partstandby.PULL)
+        until = time.strftime("%d %b", time.localtime(k["at"] + 14 * 86400))
+        notes.append(Note("its own data of %s from before the switchover is in %s until %s" % (k["part"], k["path"], until),
+                          "Old data kept", "%s, until %s" % (k["part"], until), k["path"]))
     for o in f.get("onion") or []:
         if not o["ok"]:
             notes.append(Note("the onion service %s did not answer through Tor at the last status check" % o["service"],

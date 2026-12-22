@@ -47,8 +47,8 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(conf, "runtime podman\n/srv/db frozen kn-db\n/srv/files bulk\n/home/user/docker/kn-vault frozen kn-vault\n")
 
     def test_the_key_can_only_read_the_folders_kept_ready(self):
-        line = ps.authorized_line("ssh-ed25519 AAAAkey kiwi-standby-medlar")
-        self.assertEqual(line, 'command="/usr/local/sbin/kiwi-standby-send",restrict ssh-ed25519 AAAAkey kiwi-standby')
+        line = ps.authorized_line("ssh-ed25519 AAAAkey kiwi-standby-medlar", "medlar")
+        self.assertEqual(line, 'command="/usr/local/sbin/kiwi-standby-send medlar",restrict ssh-ed25519 AAAAkey kiwi-standby')
         conf = os.path.join(self.tmp, "send.conf")
         with open(conf, "w") as fh:
             fh.write("runtime podman\n/srv/db frozen kn-db kn-db2\n/srv/files bulk\n")
@@ -255,7 +255,7 @@ class TestStandby(unittest.TestCase):
             os.makedirs(x, exist_ok=True)
         with open(os.path.join(d, "pull.conf"), "w") as fh:
             fh.write(conf)
-        for n, text in dict({"logger": "exit 0", "rsync": rsync}, **more).items():
+        for n, text in dict({"logger": "exit 0", "ssh": "exit 0", "rsync": rsync}, **more).items():      # (ssh: the machine takes its word)
             with open(os.path.join(bindir, n), "w") as fh:
                 fh.write("#!/bin/bash\n" + text + "\n")
             os.chmod(os.path.join(bindir, n), 0o755)
@@ -370,8 +370,9 @@ class TestStandby(unittest.TestCase):
                 fh.write("PRIVATE\n")
             with open(os.path.join(self.tmp, "secrets", "standby", n + "_ed25519.pub"), "w") as fh:
                 fh.write("ssh-ed25519 AAAApub kiwi-standby-%s\n" % n)
-        medlar = types.SimpleNamespace(name="medlar", hostname="medlar.home", cfg={"keep_ready": {"paste": "lychee"}})
-        lychee = types.SimpleNamespace(name="lychee", hostname="lychee.home", cfg={})
+        medlar = types.SimpleNamespace(name="medlar", hostname="medlar.home", cfg={"keep_ready": {"paste": "lychee"}},
+                                       role_settings_raw={"modules": ["paste", "git"]})
+        lychee = types.SimpleNamespace(name="lychee", hostname="lychee.home", cfg={}, role_settings_raw={"modules": []})
         fleet.hosts = {"medlar": medlar, "lychee": lychee}
         ran = []
 
@@ -384,7 +385,7 @@ class TestStandby(unittest.TestCase):
         ps.after_apply(fleet, medlar, "core@medlar", {}, None, render, runner=runner)
         send = next(x for x in ran if "send.conf" in x[1] and "authorized_keys" in x[1])
         self.assertIn("vol:privatebin_data bulk", send[1])                       # looked up on the machine itself
-        self.assertIn('command="/usr/local/sbin/kiwi-standby-send",restrict ssh-ed25519 AAAApub kiwi-standby', send[2].decode())
+        self.assertIn('command="/usr/local/sbin/kiwi-standby-send lychee",restrict ssh-ed25519 AAAApub kiwi-standby', send[2].decode())
         self.assertEqual(json.load(open(os.path.join(self.tmp, "secrets", "standby", "medlar.volumes"))),
                          {"privatebin_data": "/var/lib/containers/storage/volumes/privatebin_data/_data"})
         del ran[:]

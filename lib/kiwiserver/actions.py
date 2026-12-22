@@ -189,6 +189,7 @@ ACTIONS = {
         "stop": ("", "stop it", "--ssh"),
         "start": ("", "start it", "--ssh"),
         "logs": ("", "its last lines of log", "--lines --raw --save --ssh"),
+        "start-anyway": ("", "start an app that waits for its warm standby's word after a restart, without it", "--ssh"),
         "go-back": ("", "back to its previous image, where its update kept a failing new one", "--ssh"),
         "forget": ("", "drop that note: the next update takes the newest image", "--ssh"),
     },

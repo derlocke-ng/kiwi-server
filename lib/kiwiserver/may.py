@@ -74,14 +74,15 @@ JOBS = {
     "unlock": "jobs", "wake": "jobs", "reboot": "jobs", "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
     # a container restarted, stopped, started, its log; back to the image before an update, or that note let go
-    "service": {"": "jobs", "go-back": "updates", "forget": "updates"},
+    # (start-anyway: an app that may run on its warm standby already)
+    "service": {"": "jobs", "go-back": "updates", "forget": "updates", "start-anyway": "settings"},
     "update": "updates", "self-update": "updates", "firmware": "updates", "firmware-now": "updates",
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
     "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
     "backup-to": "settings", "prune": "settings", "mtu-write": "settings", "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
-    "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
+    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
     "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",

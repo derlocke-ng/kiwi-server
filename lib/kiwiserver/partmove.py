@@ -228,7 +228,9 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     if gone:
         notes.append("should %s be reachable again, it still runs its old copy of %s until it is applied: apply it, or "
                      "install it anew" % (src_name, part))
-    elif old_days is None or standby or not (backup or part == STORE):
+    elif standby:
+        pass                    # (the two stay a pair: it keeps the part ready there, over that data)
+    elif old_days is None or not (backup or part == STORE):
         notes.append("%s's data stays on %s's disk after the move, unused: delete it there when the app runs well on %s"
                      % (part, src_name, dst_name))
     else:

@@ -24319,7 +24319,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(api("GET", move, token="nope")[0], 401)
             # no part: the machine's parts, where one can go (set up, of its kind), what is kept ready of it
             code, got = api("GET", move)
-            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b],
+            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b], "starts": [],
                                                  "standby": [{"part": "cloud", "ready_on": b, "age": 42}]}))
             self.assertEqual(api("GET", move, token=None, cookie=cookie), (200, got))          # the page's login too
             self.assertEqual(api("GET", "/api/v1/hosts/%s/move" % a), (200, got))
@@ -24328,7 +24328,7 @@ class TestFirstRunPage(StoreBase):
             code, got = api("GET", move + "?part=%s&to=%s" % (part, b))
             self.assertEqual(code, 200)
             self.assertEqual(got, {"part": part, "name": plan["name"], "steps": plan["steps"], "notes": plan["notes"],
-                                   "stops": [], "targets": [b], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
+                                   "stops": [], "targets": [b], "starts": [], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
             self.assertIn("makes one last backup", self.ask("/hosts/%s/move?part=%s&to=%s" % (a, part, b), cookie=cookie)[1])
             got = api("GET", move + "?part=%s&to=%s&gone=1" % (part, b))[1]
             self.assertEqual(got["notes"][-1], "from its newest backup")
@@ -26486,7 +26486,7 @@ class TestRecovery(Base):
             with self.assertRaises(SystemExit):
                 cli.main(["switch", f.path, "vault", "papaya", "--yes"])
             self.assertIn("papaya is unreachable", buf.getvalue())
-            self.assertIn("install it anew under its name", buf.getvalue())
+            self.assertIn("With --gone it starts on lychee with the copy there", buf.getvalue())
             self.assertFalse(any("stop" in sc for _t, sc in ran if _t == "core@papaya"))
             away, ran[:] = False, []
             err = io.StringIO()

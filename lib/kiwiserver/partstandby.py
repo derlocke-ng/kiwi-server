@@ -19,6 +19,18 @@ current, minute by minute, and can take the part over.
   move does: its secrets pinned, its name kept), the standby is applied and starts it with the
   data it has, the machines that answer for names learn the new place. The machine it left
   gets the change the moment it answers again (an apply that waits), and then no longer runs it.
+- `kiwi-server switch FLEET PART --gone`: a person starts the part on its standby although the machine
+  that runs it does not answer (backlog 291). What was written after the copy is lost.
+
+Never twice. The units of a part are enabled: a machine that comes back starts them at its boot, whatever
+happened meanwhile. So the units of a part with a standby have a condition (`kiwi-standby`, GATE): a file in
+/run, gone after every boot. It is there again when one of the two that know says that the part is still this
+machine's: its standby, with its minute's call, or the control node, in its answer to the machine's report. Neither
+says so once the part went to the standby (`taken` there, `standby_taken` in what the network remembers, both on
+the disk before the part starts anywhere else). Nobody can be asked: the part waits, and says so; a person on
+the machine may start it all the same (`kiwi-standby start PART --anyway`).
+What this does not see: a machine that never went down and only lost its connection still runs the part. It stops
+it as soon as one of the two reaches it.
 
 Folders and named volumes are both followed. A folder lies at the same place on both machines;
 a volume lies where each machine's container runtime keeps it, so each machine looks its own up
@@ -27,9 +39,11 @@ a volume lies where each machine's container runtime keeps it, so each machine l
 import json
 import os
 import re
+import shlex
 import subprocess
+import time
 
-from . import remote, unitsh, util
+from . import fleetstate, remote, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/standby"
@@ -38,6 +52,85 @@ PULL_PATH = "/usr/local/sbin/kiwi-standby-pull"
 UNIT = "kiwi-standby"
 MARK = "kiwi-standby"       # the comment of its lines in root's authorized_keys
 SSHD = "/etc/ssh/sshd_config.d/00-kiwi-standby.conf"
+GATE_PATH = "/usr/local/sbin/kiwi-standby"
+DROPIN = "50-kiwi-standby.conf"     # the condition of a part's units, in /etc/systemd/system/UNIT.service.d
+MAY = "/run/kiwi-server/may"        # a file per part that may run here: in RAM, so none after a boot
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")      # a container's name, as a shell script may have it
+QUIET = 180                 # seconds without a word from a machine before a part of it may start elsewhere: three reports
+
+GATE = r'''#!/bin/bash
+# kiwi-server: the apps of this machine that another one keeps ready (partstandby.py, "Never twice"). After a boot such an
+# app waits here until its warm standby or the control node says that it still runs on this machine: it may have been
+# started there while this one was away, and it must never run twice.
+#   kiwi-standby                         each app, and whether it may run here
+#   kiwi-standby start APP [--anyway]    a person starts it although nobody could be asked
+# (open, close: what its standby and the control node say. gate.conf: runtime R, then APP STANDBY UNIT... a line)
+d=${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby}
+run=${KIWI_GATE_RUN:-/run/kiwi-server}
+conf=$d/gate.conf
+app=${2:-}
+line() { awk -v a="$app" '$1 == a && $1 != "runtime"' "$conf" 2>/dev/null | head -n 1; }
+rt=$(awk '$1 == "runtime" {print $2}' "$conf" 2>/dev/null)
+[[ -r $d ]] || { echo "kiwi-standby: as root (sudo kiwi-standby)" >&2; exit 1; }
+known() {       # sets standby and units; a container's name is taken for its app
+    [[ $app == *[!a-zA-Z0-9_.-]* || -n $(line) ]] || app=$(awk -v u="$app" '$1 != "runtime" {for (i = 3; i <= NF; i++) if ($i == u) print $1}' "$conf" 2>/dev/null | head -n 1)
+    [[ $app =~ ^[a-z0-9-]+$ ]] && read -r _ standby units < <(line) && [[ -n $units ]] && return 0
+    echo "kiwi-standby: no app $app with a warm standby on this machine" >&2; exit 1
+}
+# (docker starts its containers itself at a boot, before anybody can be asked: no gate there, and kiwi-server starts the app
+# of such a machine nowhere else while it is away)
+closed() { [[ $rt != docker && ! -e $run/may/$app ]]; }
+allow() {       # WHO
+    local u start=()
+    mkdir -p "$run/may" && exec 8>"$run/may/.lock" && flock 8 || return 1
+    closed || return 0
+    echo "$(date +%s) $1" > "$run/may/$app"
+    for u in $units; do [[ -e $run/stopped/$u ]] || start+=("$u.service"); done
+    logger -t kiwi-standby "$app may run here ($1): it starts" 2>/dev/null
+    # (queued, not waited for: a large app takes minutes, and who said so waits at the other end)
+    (( ! ${#start[@]} )) || systemctl start --no-block "${start[@]}"
+}
+case ${1:-show} in
+show|lines)     # (lines: for the machine's report)
+    while read -r app standby units; do
+        [[ -n $units && $app != runtime ]] || continue
+        how=open; closed && how=closed
+        if [[ ${1:-} == lines ]]; then echo "$app $how $standby $units"
+        elif [[ $how == closed ]]; then echo "$app waits: neither $standby, its warm standby, nor the control node said that it runs here"
+        else echo "$app may run here (warm standby: $standby)"; fi
+    done < "$conf" ;;
+open)
+    known; allow "${3:-kiwi-server}" ;;
+close)          # it runs elsewhere now: never here, until somebody says otherwise
+    known
+    rm -f "$run/may/$app"
+    was=''
+    for u in $units; do
+        if [[ $rt == docker ]]; then
+            [[ $(docker inspect -f '{{.State.Running}}' "$u" 2>/dev/null) != true ]] || { was=1; docker stop "$u" >/dev/null 2>&1; }
+        else
+            case $(systemctl is-active "$u.service" 2>/dev/null) in active|activating|reloading) was=1; systemctl stop --no-block "$u.service" ;; esac
+        fi
+    done
+    [[ -z $was ]] || logger -t kiwi-standby "$app runs on $standby now (${3:-kiwi-server}): stopped here" 2>/dev/null
+    exit 0 ;;
+start)
+    known
+    if ! closed; then
+        echo "$app may run here already. How it is: sudo kiwi-stack status"; exit 0
+    fi
+    if [[ ${3:-} != --anyway ]]; then
+        echo "$app waits: neither $standby, its warm standby, nor the control node said that it still runs here."
+        echo "Was it started on $standby while this machine was away? Then it would run twice, each with changes the other"
+        echo "does not have, and one side's changes are lost when the two find each other again."
+        echo "Sure that it does not run on $standby:  sudo kiwi-standby start $app --anyway"
+        exit 1
+    fi
+    allow "a person, without a word from $standby or the control node" && echo "$app starts" ;;
+*)
+    sed -n '5,6s/^# *//p' "$0"; exit 2 ;;
+esac
+'''
 
 SEND = r'''#!/bin/bash
 # kiwi-server: gives a part's data to the machine that keeps it ready (partstandby.py). This is the
@@ -45,9 +138,20 @@ SEND = r'''#!/bin/bash
 # rsync, one at a time, and do nothing else here. A folder marked "frozen" (a database lives in
 # it) is read with its containers paused, unless it is asked for as FOLDER/./ : the first of two reads,
 # while everything runs.
+# Beside that, three words, for the parts that its own machine ($1, from the forced command) keeps ready: "here" (does this
+# machine answer?), "may PART" (it does not run the part, so it may run here) and "no PART" (it runs the part now).
 set -f
 conf=/etc/kiwi-server/standby/send.conf
 cmd=${SSH_ORIGINAL_COMMAND:-}
+if [[ $cmd == here ]]; then exit 0; fi
+if [[ $cmd =~ ^(may|no)\ ([a-z0-9-]+)$ ]]; then
+    verb=${BASH_REMATCH[1]} part=${BASH_REMATCH[2]}
+    if [[ -z ${1:-} ]] || ! grep -q "^$part $1 " /etc/kiwi-server/standby/gate.conf 2>/dev/null; then
+        echo "kiwi-standby: $part is not kept ready by ${1:-this key}" >&2; exit 1
+    fi
+    if [[ $verb == may ]]; then exec /usr/local/sbin/kiwi-standby open "$part" "said by $1, its warm standby"; fi
+    exec /usr/local/sbin/kiwi-standby close "$part" "said by $1, its warm standby"
+fi
 # what rsync asks its other side for when it only reads: its flags, and of the long options none but
 # these two (--remove-source-files, --files-from and the like are refused with the rest)
 if ! [[ $cmd =~ ^rsync\ --server\ --sender\ -[A-Za-z0-9.]+((\ --numeric-ids|\ --timeout=[0-9]+)*)\ \.\ (/[A-Za-z0-9._/-]+/)$ ]] \
@@ -108,6 +212,28 @@ fetch() { # FOLDER-THERE FOLDER-HERE ERRORS [MORE...]
         "root@$from:$1" "$2/" 2>"$3"
 }
 ms() { echo $(( $(date +%s%N) / 1000000 )); }
+tell() { # HOST WORD [PART]: one word to the machine that runs a part (its sender knows three)
+    timeout 25 ssh -n -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+        -o ConnectTimeout=10 -o IdentitiesOnly=yes "root@$1" "${@:2}" >/dev/null
+}
+declare -A there=()
+if [[ -z $only ]]; then
+    # a part this machine took over while the other one was away (kiwi-server switch --gone): told until it has heard it,
+    # so that it stops the part if it ran on without a connection
+    for f in "$d"/state/*.tell; do
+        [[ -s $f ]] || continue
+        part=${f##*/}; part=${part%.tell}
+        if tell "$(cat "$f")" no "$part" 2>/dev/null; then
+            logger -t kiwi-standby "$part: $(cat "$f") knows that it runs here now"; rm -f "$f"
+        fi
+    done
+    # and a part that is still the other one's: said every minute. After a boot it starts there with this word
+    while read -r part from _; do
+        [[ -n $from && -z ${there[$part]:-} && ! -e $d/state/$part.taken ]] || continue
+        if tell "$from" may "$part" 2>"$d/state/$part.word"; then there[$part]=yes; date +%s > "$d/state/$part.seen"
+        else there[$part]=no; fi
+    done < "$d/pull.conf"
+fi
 # A database's folder is made beside the one that is here (FOLDER.kiwi-next; what did not change is linked, not copied) and
 # takes its place when the whole part has come. So what is here is of one moment at any time: written in place, a copy that
 # broke off, or whose machine died in the middle, left half an old and half a new database (tried 20 Dec 2026: with 1.2 GB
@@ -182,6 +308,15 @@ while read -r part from dir here kind; do
             done
         else
             rm -rf "$here.kiwi-next"        # (written in place, so never from a running database)
+            # cut off in the middle it is half an old and half a new one: marked until a whole one came. A machine that
+            # does not answer writes nothing, and is not asked
+            if [[ ${there[$part]:-} == no ]]; then
+                bad[$part]=1; cp -f "$d/state/$part.word" "$d/state/$part.err" 2>/dev/null
+                why=$(tail -1 "$d/state/$part.err" 2>/dev/null); why=${why:-$from does not answer}
+                [[ $why == "$(cat "$d/state/$part.said" 2>/dev/null)" ]] || { logger -t kiwi-standby "$part from $from: $why"; echo "$why" > "$d/state/$part.said"; }
+                continue
+            fi
+            date +%s > "$d/state/$part.half"
         fi
     fi
     began=$(ms)
@@ -214,7 +349,7 @@ for part in "${!seen[@]}"; do
         if (( wait > 60 )); then echo $(( $(date +%s) + wait - 30 )) > "$d/state/$part.next"; else rm -f "$d/state/$part.next"; fi
     fi
     if [[ -n ${full[$part]:-} ]]; then echo $(( $(date +%s) + 3600 )) > "$d/state/$part.next"; fi
-    [[ -n ${bad[$part]:-} ]] || { date +%s > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping"; }
+    [[ -n ${bad[$part]:-} ]] || { date +%s > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping" "$d/state/$part.half"; }
 done
 [[ -n $only ]] || exit 0
 [[ -n ${seen[$only]:-} ]] || { echo "$only has no replica here" >&2; exit 1; }
@@ -261,8 +396,65 @@ if [ -d /etc/ssh/sshd_config.d ]; then
     printf '# kiwi-server: root may sign in only with a key that has a forced command (the standby link)\nPermitRootLogin forced-commands-only\n' > %(sshd)s
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true
 fi
+%(gate_set)s
 cat /etc/ssh/ssh_host_ed25519_key.pub
 '''
+# The gate of the parts named (gate.conf), and none for any other: the condition in each unit's drop-in, which does not
+# restart it. A part that has none yet runs here now, as the apply that brings this says: it may, first of all. One that lost
+# its standby starts as any other again; when it waited, now ("free": the parts that are this machine's all the same).
+SET_GATE = r'''(
+umask 022
+sd=${KIWI_SYSTEMD_DIR:-/etc/systemd/system} may=%(may)s new=
+cat > %(dir)s/gate.conf.new <<'KIWI_EOF'
+%(gate)sKIWI_EOF
+free=" %(free)s "
+rt=$(sed -n 's/^runtime //p' %(dir)s/gate.conf.new)
+cat > %(path)s.new <<'KIWI_EOF'
+%(script)sKIWI_EOF
+chmod 0755 %(path)s.new && mv -f %(path)s.new %(path)s
+mkdir -p "$may"
+while read -r part standby units; do
+    [ -n "$units" ] || continue
+    grep -q "^$part " %(dir)s/gate.conf 2>/dev/null || echo "$(date +%%s) an apply" > "$may/$part"
+    [ "$rt" != docker ] || continue
+    for u in $units; do
+        f=$sd/$u.service.d/%(dropin)s
+        text="# kiwi-server: after a boot $part waits here until $standby, its warm standby, or the control node says that it runs here (kiwi-standby)
+[Unit]
+ConditionPathExists=$may/$part"
+        [ "$(cat "$f" 2>/dev/null)" = "$text" ] || { mkdir -p "${f%%/*}"; printf '%%s\n' "$text" > "$f.new" && mv -f "$f.new" "$f"; new=1; }
+    done
+done < %(dir)s/gate.conf.new
+was=
+for f in "$sd"/*.service.d/%(dropin)s; do
+    [ -e "$f" ] || continue
+    u=${f%%.service.d/*}; u=${u##*/}
+    [ "$rt" = docker ] || ! grep -Eq "^[^ ]+ [^ ]+ (.* )?$u( |\$)" %(dir)s/gate.conf.new || continue
+    p=$(sed -n "s|^ConditionPathExists=$may/||p" "$f")
+    case "$free" in *" $p "*) [ -e "$may/$p" ] || was="$was $u.service" ;; esac
+    gone="${gone:-} $p"; rm -f "$f"; rmdir "${f%%/*}" 2>/dev/null; new=1
+done
+[ -z "$new" ] || systemctl daemon-reload
+# said to who logs in on the machine, also when it reaches nobody
+at=${KIWI_PROFILE_DIR:-/etc/profile.d}/kiwi-standby.sh
+if [ "$rt" != docker ] && grep -qv "^runtime " %(dir)s/gate.conf.new; then
+    { echo "# kiwi-server: the apps here that wait after a boot until their warm standby or the control node was heard (kiwi-standby)"
+      echo 'case $- in *i*) if [ -r /run/kiwi-server ] && [ -x /run/kiwi-server ]; then'
+      grep -v "^runtime " %(dir)s/gate.conf.new | while read -r part standby _; do
+          echo "[ -e $may/$part ] || echo '$part waits: neither $standby, its warm standby, nor the control node answers. More: sudo kiwi-standby start $part'"
+      done
+      echo 'fi ;; esac'; } > "$at.new" && mv -f "$at.new" "$at"
+else rm -f "$at"; fi
+# shellcheck disable=SC2086
+[ -z "$was" ] || systemctl start --no-block $was
+for p in ${gone:-}; do grep -q "^$p " %(dir)s/gate.conf.new || rm -f "$may/$p"; done
+mv -f %(dir)s/gate.conf.new %(dir)s/gate.conf
+sed -n 's/^\([^ ]*\) .*/\1/p' %(dir)s/gate.conf | grep -vx runtime | while read -r part; do
+    [ "$rt" = docker ] || echo "kiwi-gate $part"
+done
+) || echo "kiwi-standby: its gate could not be set" >&2
+'''
+CLEAR_GATE = "[ -e %(dir)s/gate.conf ] || exit 0\n" + SET_GATE + "rm -f %(path)s %(dir)s/gate.conf\n"
 REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
                "[ -f /root/.ssh/authorized_keys ] && { grep -v ' %s$' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.new || true; "
                "chmod 600 /root/.ssh/authorized_keys.new; mv /root/.ssh/authorized_keys.new /root/.ssh/authorized_keys; }; "
@@ -272,8 +464,7 @@ REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
 # the standby machine: its key (stdin), whose host keys to trust, what to fetch, the timer
 # (written, read by systemd, its timer started anew and a fetch started only for what differs: unitsh)
 INSTALL_PULL = "set -eu\n" + unitsh.PRELUDE + NEED_RSYNC + r'''install -d -m 0700 %(dir)s %(dir)s/state
-# a mark of an older release's take by itself (lease.py): the copy is fetched again
-rm -f %(dir)s/state/*.taken %(dir)s/state/*.next
+rm -f %(dir)s/state/*.next
 key=$(cat)
 umask 077
 printf '%%s\n' "$key" | kiwi_put %(dir)s/key
@@ -297,6 +488,11 @@ if [ -e %(dir)s/pull.conf ]; then
         [ "$kind" != frozen ] || grep -qF " $here frozen" %(dir)s/pull.conf.made || rm -rf "$here.kiwi-next"
     done < %(dir)s/pull.conf
 fi
+# a part it took over (kiwi-server switch) that is another machine's again, and kept ready here: fetched again
+for f in %(dir)s/state/*.taken; do
+    [ -e "$f" ] || continue; p=${f##*/}; p=${p%%.taken}
+    ! grep -q "^$p " %(dir)s/pull.conf.made || rm -f "$f" %(dir)s/state/$p.tell
+done
 new=
 kiwi_put %(dir)s/pull.conf < %(dir)s/pull.conf.made; new=$new$kiwi_wrote
 rm -f %(dir)s/pull.conf.in %(dir)s/pull.conf.made
@@ -322,6 +518,217 @@ REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/
                "rm -rf %s %s/pull.conf %s/key %s/known_hosts /etc/systemd/system/%s.service /etc/systemd/system/%s.timer; "
                "systemctl daemon-reload; systemctl reset-failed %s.service 2>/dev/null || true"
                % (PULL_PATH, UNIT, UNIT, DIR, PULL_PATH, DIR, DIR, DIR, UNIT, UNIT, UNIT))
+
+
+# ---- a part started on its standby while its machine does not answer (kiwi-server switch --gone) -----------------
+# What the standby knows of its copy, before anything is done: `ok` when the last whole one was fetched, `half` when a
+# database is being written in place (it was cut off there), `seen` when the machine last answered its word, `taken` when it
+# has the part already; and whether that machine answers it now: its word, a ping, its SSH port
+LOOK = r'''d=%(dir)s p=%(part)s
+for k in ok half seen taken; do [ -s "$d/state/$p.$k" ] && echo "kiwi-$k $(head -c 60 "$d/state/$p.$k" | cut -d" " -f1)"; done
+[ ! -s "$d/state/$p.was-ok" ] || echo "kiwi-ok $(cat "$d/state/$p.was-ok")"
+echo "kiwi-now $(date +%%s)"
+for a in %(addresses)s; do
+    ping -c 2 -W 2 "$a" >/dev/null 2>&1 && { echo kiwi-sees; exit 0; }
+    timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$a" %(port)d 2>/dev/null && { echo kiwi-sees; exit 0; }
+done
+exit 0
+'''
+# The one step that decides on the standby: under the lock of its fetches, which bring the machine its word. A word that
+# arrived a moment ago means that the machine is back and may run the part: nothing is taken. Else the part is taken, on
+# the disk, and from then on it never says that word again; its lines wait beside pull.conf for a way back (UNSEAL)
+SEAL = r'''d=%(dir)s p=%(part)s from=%(host)s
+if [ -s "$d/state/$p.taken" ]; then echo kiwi-taken; exit 0; fi
+systemctl stop %(unit)s.timer %(unit)s.service 2>/dev/null
+back() { systemctl start %(unit)s.timer 2>/dev/null; }
+exec 9>/run/kiwi-standby.lock
+flock -w 180 9 || { echo "kiwi-no another copy still runs"; back; exit 0; }
+grep -q "^$p $from " "$d/pull.conf" 2>/dev/null || { echo "kiwi-no it keeps no copy of $p of $from"; back; exit 0; }
+seen=$(cat "$d/state/$p.seen" 2>/dev/null || echo 0)
+if [ $(( $(date +%%s) - seen )) -lt %(quiet)d ] || timeout 15 ssh -n -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" \
+        -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes "root@$from" here 2>/dev/null; then
+    echo "kiwi-no $from answers again"; back; exit 0
+fi
+grep "^$p " "$d/pull.conf" > "$d/state/$p.lines"
+[ ! -e "$d/state/$p.ok" ] || mv -f "$d/state/$p.ok" "$d/state/$p.was-ok"
+echo "$from" > "$d/state/$p.tell"
+echo "$from $(date +%%s) %(units)s" > "$d/state/$p.taken.new"
+sync "$d/state/$p.taken.new" "$d/state/$p.tell" 2>/dev/null || sync
+mv -f "$d/state/$p.taken.new" "$d/state/$p.taken" && sync "$d/state" 2>/dev/null
+sed -i "/^$p /d" "$d/pull.conf"
+back
+echo kiwi-taken
+'''
+UNSEAL = r'''d=%(dir)s p=%(part)s
+[ -e "$d/state/$p.taken" ] || exit 0
+systemctl stop %(unit)s.timer 2>/dev/null
+exec 9>/run/kiwi-standby.lock; flock -w 60 9
+grep -q "^$p " "$d/pull.conf" 2>/dev/null || cat "$d/state/$p.lines" >> "$d/pull.conf" 2>/dev/null
+[ ! -e "$d/state/$p.was-ok" ] || mv -f "$d/state/$p.was-ok" "$d/state/$p.ok"
+rm -f "$d/state/$p.tell" "$d/state/$p.lines" "$d/state/$p.taken"
+systemctl start %(unit)s.timer 2>/dev/null
+exit 0
+'''
+
+
+def look_script(part, addresses, port):
+    return LOOK % {"dir": DIR, "part": shlex.quote(part), "addresses": " ".join(shlex.quote(a) for a in addresses), "port": int(port)}
+
+
+def looked(text):
+    """{ok, half, seen, taken, now, sees} of what LOOK prints: times by the standby's clock, None where it has none."""
+    out = {"ok": None, "half": None, "seen": None, "taken": None, "now": None, "sees": False}
+    for line in (text or "").splitlines():
+        w = line.split()
+        if w == ["kiwi-sees"]:
+            out["sees"] = True
+        elif len(w) == 2 and w[0].startswith("kiwi-") and w[0][5:] in out:
+            out[w[0][5:]] = int(w[1]) if w[1].isdigit() else w[1] if w[0] == "kiwi-taken" else None
+    return out
+
+
+def seal_script(part, host, units):
+    return SEAL % {"dir": DIR, "part": shlex.quote(part), "host": shlex.quote(host), "unit": UNIT, "quiet": QUIET,
+                   "units": " ".join(u for u in units if NAME.match(u))}
+
+
+def unseal_script(part):
+    return UNSEAL % {"dir": DIR, "part": shlex.quote(part), "unit": UNIT}
+
+
+# What the network remembers of a part that changed to its standby, until the machine it left has its role without it:
+# state["standby_taken"]["MACHINE/PART"] = {to, at, gone, copied, seen, units, done, settled, tries, tried}. Written to the
+# disk before the part starts on the standby: while it is there the control node never says that the part may run on that
+# machine, whatever its fleet file says (it is written at the end of the job, and a restart in the middle loses it).
+TAKEN = "standby_taken"
+GATED = "standby_gate"      # {machine: [its parts that wait after a boot]}: as its last apply set it up
+TRIES = 3                   # how often the control node goes on by itself with a start that was cut off
+
+
+def taken(state, machine, part):
+    got = (state.get(TAKEN) or {}).get("%s/%s" % (machine, part))
+    return got if isinstance(got, dict) else None
+
+
+def takes(state):
+    """[(machine it left, part, record)], in order."""
+    out = []
+    for key, rec in sorted((state.get(TAKEN) or {}).items()):
+        machine, _s, part = key.partition("/")
+        if part and isinstance(rec, dict):
+            out.append((machine, part, rec))
+    return out
+
+
+def begin(state, machine, part, **rec):
+    """The part goes to its standby from now on. What an earlier try noted stays (when the copy was made, how often)."""
+    book = state.setdefault(TAKEN, {})
+    key = "%s/%s" % (machine, part)
+    had = book.get(key) if isinstance(book.get(key), dict) else {}
+    book[key] = dict(had, **{k: v for k, v in rec.items() if v is not None or k not in had})
+
+
+def forget(state, machine, part):
+    book = state.get(TAKEN) or {}
+    book.pop("%s/%s" % (machine, part), None)
+    if not book:
+        state.pop(TAKEN, None)
+
+
+def mark(state, machine, part, what):
+    """`done`: the part runs on its standby and the fleet file says so on the disk. `settled`: the machine it left has its role
+    without it. Both: nothing is left to remember."""
+    rec = taken(state, machine, part)
+    if rec is None:
+        return
+    rec[what] = True
+    if rec.get("done") and rec.get("settled"):
+        forget(state, machine, part)
+
+
+def forget_machine(state, name):
+    """A machine is out of the network, and what was remembered of its parts with it."""
+    for machine, part, rec in takes(state):
+        if name in (machine, rec.get("to")):
+            forget(state, machine, part)
+    (state.get(GATED) or {}).pop(name, None)
+
+
+def older(fleet, state):
+    """[(machine, part, standby)]: the fleet file has the part on the machine it left, and not on its standby: this copy of
+    the network is from before the change (a control node that restarted in the middle of it; an old copy). Applied, it would
+    stop the part where it runs."""
+    out = []
+    for machine, part, rec in takes(state):
+        a, b = fleet.hosts.get(machine), fleet.hosts.get(rec.get("to"))
+        if a is not None and b is not None and part in _listed(a) and part not in _listed(b):
+            out.append((machine, part, rec["to"]))
+    return out
+
+
+def for_list(host, state):
+    """What a machine's row of `list --porcelain` says of its apps with a warm standby beside `keep_ready`, for its page while it
+    does not answer: {asks: [those that ask before they start after a boot], docker, backup: when its newest backup was made,
+    started: [{part, to, at, copied, gone, done, tries, folders}]: the ones that went to their standby, until it has its role
+    without them}. None: it has none."""
+    started = [dict({k: rec.get(k) for k in ("to", "at", "copied", "gone", "done", "tries", "folders")}, part=part)
+               for machine, part, rec in takes(state) if machine == host.name]
+    if not started and not kept(host):
+        return None
+    return {"asks": list((state.get(GATED) or {}).get(host.name) or []), "backup": (state.get("backup_last") or {}).get(host.name),
+            "docker": str((getattr(host, "role_settings_raw", None) or {}).get("runtime") or "") == "docker", "started": started}
+
+
+def clock_words(at, now=None):
+    """A time as a person reads it: 14:32, or 21 Dec 14:32 when it is not today."""
+    t, today = time.localtime(at), time.localtime(time.time() if now is None else now)
+    return time.strftime("%H:%M" if t[:3] == today[:3] else "%d %b %H:%M", t)
+
+
+def offers(m, others, now=None):
+    """For a machine that does not answer: its apps another machine keeps ready, and whether a person may start each there now:
+    [{part, on, to, copied, heard, backup, can, why}]. `m`: the machine as every place reads it (ui.machine); `others`: {name:
+    {ok, facts}}, the last look at each. Only what is known here: `kiwi-server switchover --gone` asks the machines themselves
+    before anything is done. A takeover without a person would go by the same rows."""
+    now = time.time() if now is None else now
+    known = m.get("standby") or {}
+    away = m.get("answered") and not m.get("ok") and not m.get("locked") and m.get("state") not in ("new", "restarting")
+    if not away or m.get("phase") in ("enroll", "build", "install", "bare", "invalid"):
+        return []
+    out, begun = [], {x["part"] for x in known.get("started") or []}
+    for part, to in sorted((m.get("keep_ready") or {}).items()):
+        if part in begun:
+            continue
+        there = others.get(to) or {}
+        k = next((x for x in (there.get("facts") or {}).get("standby") or [] if x.get("part") == part), {})
+        copied, heard, backup = k.get("copied"), m.get("last_seen") or None, known.get("backup")
+        why = ("Heard a moment ago" if heard and now - heard < QUIET else
+               "%s is unreachable too" % to if not there.get("ok") else
+               "Docker starts it at every boot" if known.get("docker") else
+               "Not applied since it has one" if part not in (known.get("asks") or []) else
+               "No whole copy on %s" % to if not copied else
+               "Its copy was cut off halfway" if k.get("half") else
+               "Copy from %s, older than the backup" % clock_words(copied, now) if backup and backup > copied else "")
+        out.append({"part": part, "on": m["name"], "to": to, "copied": copied, "heard": heard, "backup": backup, "can": not why, "why": why})
+    return out
+
+
+GATE_LINE = re.compile(r"^gate=([a-z0-9-]+) (open|closed)\b", re.M)
+
+
+def gates(text):
+    """{part: "open" or "closed"} as a machine's report says it (facts.SCRIPT)."""
+    return dict(GATE_LINE.findall(text or ""))
+
+
+def may_run(raw, state, machine, part):
+    """Whether the network has the part on this machine: True, or False when it went to its standby, or is not this machine's.
+    `raw`: the fleet file's data."""
+    if taken(state, machine, part) is not None:
+        return False
+    h = ((raw or {}).get("hosts") or {}).get(machine)
+    block = h.get(str(h.get("role") or "")) if isinstance(h, dict) else None
+    return isinstance(block, dict) and part in [str(m) for m in block.get("modules") or []]
 
 
 def kept(host):
@@ -426,10 +833,25 @@ def _runtime_of(bundle):
     return rt.group(1) if rt else ""
 
 
-def authorized_line(public):
-    """The standby's key on the machine that runs the part: the sender and nothing else."""
+def authorized_line(public, standby):
+    """The standby's key on the machine that runs the part: the sender and nothing else, for this standby's parts."""
     kind, blob = public.split()[:2]
-    return 'command="%s",restrict %s %s %s' % (SEND_PATH, kind, blob, MARK)
+    return 'command="%s %s",restrict %s %s %s' % (SEND_PATH, standby, kind, blob, MARK)
+
+
+def gate_conf(parts, runtime):
+    """gate.conf: `runtime R`, then PART STANDBY UNIT... `parts`: {part: (its standby, [its containers])}."""
+    return "".join(x + "\n" for x in ["runtime %s" % (runtime or "podman")] + [
+        "%s %s %s" % (p, m, " ".join(units)) for p, (m, units) in sorted(parts.items()) if units])
+
+
+def units_of(bundle, part):
+    """The part's containers as the rendered stack names them."""
+    return sorted(c for c, mod in (getattr(bundle, "service_modules", None) or {}).items() if mod == part and NAME.match(c))
+
+
+def _gate(text, conf, free):
+    return text % {"dir": DIR, "may": MAY, "path": GATE_PATH, "dropin": DROPIN, "script": GATE, "gate": conf, "free": " ".join(free)}
 
 
 def send_conf(found_by_part):
@@ -448,25 +870,29 @@ def send_conf(found_by_part):
 def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
     """A machine's part in the standby links as the fleet says: it gives the folders of its parts
     that another machine keeps ready, it fetches those of the parts it keeps ready, or neither.
-    `render(host)` gives (script, bundle) as an apply renders that machine."""
+    `render(host)` gives (script, bundle) as an apply renders that machine. Returns the parts that wait on
+    this machine after a boot (kiwi-standby), None when it could not be set up."""
     run = runner or remote.run
+    gated = []
     try:
         # the parts of this machine another one keeps ready
         mine = kept(host)
         if mine:
-            found, publics = {}, []
+            found, publics, bundle = {}, [], render(host)[1]
             for part, m in mine.items():
-                f = folders(render(host)[1], part)
+                f = folders(bundle, part)
                 if f is None:
                     util.warn("%s: %s has no warm standby on %s: its data comes over through what the backup app knows of it, "
                               "and %s has no backup app or the app keeps no data" % (host.name, part, m, host.name))
                     continue
                 found[part] = f
                 pub = util.read_text(key_path(fleet, m) + ".pub").strip()
-                if authorized_line(pub) not in publics:
-                    publics.append(authorized_line(pub))
+                if authorized_line(pub, m) not in publics:
+                    publics.append(authorized_line(pub, m))
             if found:
-                script = INSTALL_SEND % {"dir": DIR, "conf": send_conf(found), "send": SEND_PATH, "script": SEND, "mark": MARK, "sshd": SSHD}
+                conf = gate_conf({p: (mine[p], units_of(bundle, p)) for p in found}, next((f["runtime"] for f in found.values()), ""))
+                script = INSTALL_SEND % {"dir": DIR, "conf": send_conf(found), "send": SEND_PATH, "script": SEND, "mark": MARK, "sshd": SSHD,
+                                         "gate_set": _gate(SET_GATE, conf, [p for p in _listed(host) if p not in found])}
                 said = run(tgt, script, ("".join(p + "\n" for p in publics)).encode()).decode(errors="replace").strip().splitlines()
                 hostkey = said[-1]
                 os.makedirs(os.path.dirname(_hostkey_path(fleet, host.name)), mode=0o700, exist_ok=True)
@@ -474,18 +900,30 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
                 # where this machine keeps its volumes: the standby asks for those folders
                 where = {x.split()[1]: x.split()[2] for x in said if x.startswith("kiwi-volume ") and len(x.split()) == 3}
                 util.write_text(_volumes_path(fleet, host.name), json.dumps(where, sort_keys=True) + "\n", 0o644)
+                gated = sorted(x.split()[1] for x in said if x.startswith("kiwi-gate ") and len(x.split()) == 2)
                 util.say("%s: %s with a warm standby on %s" % (host.name, ", ".join(sorted(found)),
                                                      ", ".join(sorted({mine[p] for p in found}))))
             else:
                 run(tgt, REMOVE_SEND)
+                run(tgt, _gate(CLEAR_GATE, "", _listed(host)))
         else:
             run(tgt, REMOVE_SEND)
+            run(tgt, _gate(CLEAR_GATE, "", _listed(host)))      # (its apps start as any other again)
         # the parts of other machines this one keeps ready
         theirs = [(a, p) for a, p, m in links(fleet) if m == host.name]
-        if not theirs:
+        # and the machines it took a part over from, until they have heard it (PULL: STATE/PART.tell)
+        told = sorted({a for a, p, rec in takes(fleetstate.read(fleet.dir)) if rec.get("to") == host.name and rec.get("gone")
+                       and not rec.get("settled") and a in fleet.hosts}) if getattr(fleet, "dir", None) else []
+        if not theirs and not told:
             run(tgt, REMOVE_PULL)
-            return
+            return gated
         conf, known, waits = [], [], []
+        for a in told:
+            try:
+                hk = util.read_text(_hostkey_path(fleet, a)).split()
+                known.append("%s %s %s" % (fleet.hosts[a].hostname, hk[0], hk[1]))
+            except (OSError, IndexError):
+                continue
         for a, part in theirs:
             primary = fleet.hosts[a]
             f = folders(render(primary)[1], part)
@@ -509,17 +947,20 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
         if waits:
             util.warn("%s: it fetches from %s after that machine's next apply (its host key is not on record yet)"
                       % (host.name, ", ".join(sorted(set(waits)))))
-        if not conf:
+        if not conf and not told:
             run(tgt, REMOVE_PULL)
-            return
+            return gated
         mine_rt = _runtime_of(render(host)[1]) or "podman"
         script = INSTALL_PULL % {"dir": DIR, "known": "".join(x + "\n" for x in known), "conf": "".join(x + "\n" for x in conf),
                                  "pull": PULL_PATH, "script": PULL, "unit": UNIT, "service": SERVICE, "timer": TIMER,
                                  "runtime": mine_rt}
         run(tgt, script, util.read_text(key_path(fleet, host.name)).encode())
-        util.say("%s: warm standby of: %s" % (host.name, ", ".join("%s of %s" % (p, a) for a, p in sorted(theirs))))
+        if theirs:
+            util.say("%s: warm standby of: %s" % (host.name, ", ".join("%s of %s" % (p, a) for a, p in sorted(theirs))))
+        return gated
     except (KiwiError, OSError, subprocess.CalledProcessError) as e:
         util.warn("%s: its warm standby was not set up: %s" % (host.name, e))
+        return None
 
 
 AGE = "for f in %s/state/*.ok; do [ -e \"$f\" ] || continue; b=${f##*/}; echo \"${b%%.ok} $(( $(date +%%s) - $(cat \"$f\") ))\"; done" % DIR

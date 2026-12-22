@@ -3388,7 +3388,8 @@ class ActivityDialog(Area):
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
              "service": "Restarted, stopped or started a container, or chose its image, on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
-             "move": "Moved an app between", "switch": "Switched an app over, from", "mtu": "Measured the MTU of",
+             "move": "Moved an app between", "switch": "Switched an app over, from",
+             "switch-gone": "Started an app on its warm standby, instead of on", "mtu": "Measured the MTU of",
              "old-data": "Removed the old data of a moved app from",
              "rotate-ring": "Rotated the keys of a Tang server", "ai-load": "Loaded a model on"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
@@ -4624,7 +4625,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, partstandby, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -11165,6 +11166,8 @@ class Window(Adw.ApplicationWindow):
         m["wol"] = own and bool(self.doc.get(h, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))
         m["sites"] = {site: site_labels(st).get(site) or "" for site in st.get("sites") or []}
         m["logins"] = st.get("logins") or []
+        # its apps that a person may start on their warm standby while it does not answer
+        m["starts"] = partstandby.offers(m, {n: live for n, live in self.live.items() if live})
         return m
 
     def ui_net(self):
@@ -11352,10 +11355,12 @@ class Window(Adw.ApplicationWindow):
             "move-gone": lambda: host in self.doc.hosts() and MoveDialog(self, host, gone=True).present(self),
             "switch": lambda: self.spawn(["switch", path, rest.split(":")[0], host, "--yes"],
                                          "Switching %s over…" % rest.split(":")[0]),
+            "switch-gone": lambda: self.spawn(["switch", path, rest.split(":")[0], host, "--yes", "--gone"],
+                                              "Starting %s on its warm standby…" % rest.split(":")[0]),
             "container": lambda: (ServiceLogDialog(self, host, rest.split(":")[1]).present(self) if rest.startswith("logs:") else
                                   self.spawn(["service", path, host, rest.split(":")[1], rest.split(":")[0]],
                                              {"restart": "Restarting %s on %s…", "stop": "Stopping %s on %s…",
-                                              "start": "Starting %s on %s…",
+                                              "start": "Starting %s on %s…", "start-anyway": "Starting %s on %s…",
                                               # (what its update found: facts.ACTIONS, Go back… and Keep the new one…)
                                               "go-back": "%s on %s goes back to its earlier version…",
                                               "forget": "%s on %s: its next update takes the newest version…"}.get(
@@ -12244,7 +12249,7 @@ class Window(Adw.ApplicationWindow):
                                  description="An app moves with its data, its secrets and its name. An app with a warm standby "
                                              "has its data copied to a second machine every minute (Settings, warm standby): "
                                              "a switchover moves it there while this machine runs, with nothing "
-                                             "lost. Nothing switches over by itself.")
+                                             "lost. Nothing switches over automatically.")
         row = plain_row("Move app", "Preview first, then the move")
         b = Gtk.Button(label="Move…", valign=Gtk.Align.CENTER, css_classes=["flat"])
         b.connect("clicked", lambda *_: MoveDialog(self, name).present(self))
@@ -13578,9 +13583,10 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "move", args[3], args[4], "--part", args[2]] if len(args) == 6 else None
         if args[0] == "switch":     # ["switch", fleet, part, from, "--yes"]
             controls = {n for n, h in (self.status or {}).items() if "control" in (h.get("modules") or [])}
-            if len(args) == 5 and args[3] in controls:
+            gone = args[5:] == ["--gone"]       # (its machine does not answer: a start with the copy there)
+            if len(args) not in (5, 6) or args[5:] not in ([], ["--gone"]) or args[3] in controls:
                 return None         # the control node's own machine is the one gone: switched from here
-            return ["control", "run", self.doc.path, "switch", args[3], "--part", args[2]] if len(args) == 5 else None
+            return ["control", "run", self.doc.path, "switch-gone" if gone else "switch", args[3], "--part", args[2]]
         hosts = [a for a in args[2:] if not a.startswith("-")]
         flags = {a for a in args[2:] if a.startswith("-")}
         if flags - {"--changed", "--update", "--careful", "--reboot"}:

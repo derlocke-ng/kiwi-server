@@ -1781,7 +1781,12 @@ class TestTheAgent(Harness):
         words = clientagent.killswitch_words({"facts": {"killswitch": said()}})
         self.assertEqual((words[0], words[1]), ("Kill switch not running", "bad"))
         self.assertLessEqual(len(words[2]), 140)
-        self.w("state/kind", "managed\n")                                       # a managed one: started again
+        self.w("state/kind", "managed\n")
+        self.w("bin/nft", "#!/bin/bash\n[ \"$*\" = 'list table inet kiwi_ks' ] && [ -e %s/table ]\n" % self.t, 0o755)
+        for _ in range(3):                                                      # its rules are gone: root's panic, not a plain stop
+            self.apply()
+        self.assertEqual((said(), "start kiwi-killswitchd.service" in self.read("systemctl")), ("stopped", False))
+        self.w("table", "")                                                     # a managed one with its rules loaded: started again
         self.w("no-start", "")
         self.apply()
         self.assertIn("systemctl start kiwi-killswitchd.service", self.read("systemctl"))

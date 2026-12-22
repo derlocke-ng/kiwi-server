@@ -979,8 +979,10 @@ agent 44 this service did not run with Auto-connect off.
   mark than the agent wrote. It also turns NetworkManager's `autoconnect` back on.
 - **A kill switch that does not run.** When `kiwi-killswitchd.service` is stopped, its firewall
   rules stay loaded, and systemd does not start it again. The agent's report says so, and on a
-  managed desktop the agent starts the service with its next report, a minute later. On a
-  person's own desktop it only reports it. Machine agent 44 or later.
+  managed desktop the agent starts the service with its next report, a minute later. When the
+  firewall rules are gone too, it does not: that is what `kiwi-killswitch panic` leaves when it
+  cannot save its settings. On a person's own desktop it only reports it. Machine agent 44 or
+  later.
 - **A kill switch that is set aside.** `kiwi-killswitch panic`, as root, is the way out of a
   network file that locks a desktop out. It removes the protection until the network's file
   changes. The agent reports it and does not undo it: it leaves the file as it is until the

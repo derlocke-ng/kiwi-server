@@ -974,6 +974,11 @@ class Renderer:
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
+        if sparemod.MODULE in host.modules and host.module_settings[sparemod.MODULE].get("image") == CONTROL_IMAGE_MAJOR:
+            # the spare control node: the control node's release, which rendered this, at each apply and update. It has to open
+            # that one's data at a takeover, and the major tag moves with its machine's weekly update
+            host.module_settings[sparemod.MODULE]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + VERSION
+            host.release_image = (host.module_settings[sparemod.MODULE]["image"], CONTROL_IMAGE_MAJOR)
         if role.node_type == "master" and "vpn-server" in host.modules:
             self.scan()
             if self._relays:            # rings at home for machines at another site: passed on, no key kept here

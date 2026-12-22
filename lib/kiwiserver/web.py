@@ -8847,7 +8847,9 @@ def make_app(control: Control):
             jid = control.set_spare(machine, u)
         except KiwiError as e:
             return controllers_page(request, error=str(e))
-        return RedirectResponse("/jobs/" + jid if jid else "/controllers", status_code=303)
+        if not jid:
+            return went(request, "/controllers", "Nothing was changed.")
+        return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.get("/api/charge")
     def api_charge():
@@ -8862,8 +8864,9 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        control.act_again(u)
-        return RedirectResponse("/controllers", status_code=303)
+        if not control.act_again(u):
+            return went(request, "/controllers", "Nothing was changed: this is the control node.")
+        return went(request, "/controllers", "This is the control node again.")
 
     @app.post("/api/charge/again")
     def api_act_again(request: Request):

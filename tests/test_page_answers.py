@@ -30,7 +30,8 @@ PAGES = {"login_page", "went", "added", "back_to_add", "order_and_back", "settin
 
 def posts():
     """[(route, its function)] of the page's forms in web.py."""
-    tree = ast.parse(open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8").read())
+    with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
     for f in ast.walk(tree):
         if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for d in f.decorator_list:
@@ -52,7 +53,7 @@ def mute(f):
         if not isinstance(n, ast.Return) or n.value is None:
             continue
         said = ast.unparse(n.value)
-        if names_of(n.value) & PAGES or re.search(r"RedirectResponse\(f?['\"]/jobs/", said):
+        if names_of(n.value) & PAGES or re.search(r"RedirectResponse\(f?['\"]/jobs/(?!.* else )", said):
             continue
         if isinstance(n.value, ast.Call) and {k.arg for k in n.value.keywords} & SHOWN:
             continue
@@ -89,10 +90,13 @@ class TestEveryFormAnswers(unittest.TestCase):
         f = ast.parse("def x():\n    try:\n        a()\n    except KiwiError:\n        pass\n    return RedirectResponse('/', status_code=303)\n").body[0]
         self.assertEqual([w for _n, w in mute(f)][0][:20], "RedirectResponse('/'")
         self.assertIn("a refusal is dropped", [w for _n, w in mute(f)])
+        f = ast.parse("def x():\n    return RedirectResponse('/jobs/' + j if j else '/', status_code=303)\n").body[0]
+        self.assertEqual(len(mute(f)), 1)           # (nothing to do: said too)
 
     def test_no_words_travel_in_a_link(self):
         """Anyone can send a link: what a page says comes from the control node, never from its address."""
-        text = open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py"), encoding="utf-8") as fh:
+            text = fh.read()
         self.assertEqual(re.findall(r"[?&](?:error|ordered|added|removed|moved|tor|refused|said)=", text), [])
 
 

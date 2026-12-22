@@ -3,8 +3,8 @@ schema_version: "1.0"
 module:
   name: dhcp-relay
   title: DHCP relay
-  summary: "Lets the DNS server hand out IP addresses at home"
-  version: 1.2.1
+  summary: "Lets the DNS server hand out IP addresses on site"
+  version: 1.2.2
   description: "Relays the LAN's DHCP broadcasts to the Pi-hole container, so Pi-hole can be the LAN's DHCP server although it sits in a bridge network"
   category: network
   node_types: [node]

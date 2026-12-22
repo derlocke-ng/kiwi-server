@@ -2,10 +2,10 @@ schema_version: "1.0"
 
 module:
   name: backup
-  title: Backup (restic)
+  title: Backup client (restic)
   summary: "Backs this machine up every night"
-  version: 1.5.0
-  description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest snapshot is restored into a scratch folder each week and checked."
+  version: 1.6.2
+  description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest backup is restored into a scratch folder each week and checked."
   category: storage
 
 dependencies:
@@ -46,7 +46,7 @@ settings:
   - key: servers
     type: list
     label: Backup servers
-    help: "https://backup.<node> of each backup server whose backup clients include this machine's full name. Each keeps a repository of its own; a restore takes the newest snapshot."
+    help: "https://backup.<node> of each backup server whose backup clients include this machine's full name. Each keeps a repository of its own; a restore takes the newest backup."
     placeholder: https://backup.lychee.home
     pattern: 'https://[a-z0-9.-]+(:[0-9]+)?'
     default: []
@@ -67,7 +67,7 @@ settings:
     options: ["off", weekly]
     default: "off"
     label: Restore test
-    help: "weekly: once a week this machine restores the newest snapshot of one of its apps into a scratch folder, checks it and deletes it again. Its own data is not touched and nothing stops. The apps take turns. The Recovery report says when the last test ran and what it found. off: no test."
+    help: "weekly: once a week this machine restores the newest backup of one of its apps into a scratch folder, checks it and deletes it again. Its own data is not touched and nothing stops. The apps take turns. The Recovery report says when the last test ran and what it found. off: no test."
   - key: at
     label: Backup time
     help: "When the nightly run starts, within a quarter of an hour."

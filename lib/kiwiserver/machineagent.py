@@ -545,42 +545,59 @@ rot_says() {
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
 # ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
-# journal. Not the machines' own (root with a forced command: backups, standbys). A login's sudo is found through its
-# session; the sessions that are open are kept in $st/logins.sessions. The cursor moves once the control node has the lines
+# journal. Only what root's processes wrote (_UID=0: sshd's monitor, sudo, logind): any user writes entries that call
+# themselves sshd, with any text. One JSON object a line: a text with blank lines and fields in it is no record of its
+# own, and the cursor is the journal's own field. Only this machine's admin and root (ADMIN in conf): the accounts of an
+# app are left out before anything is counted. Not the machines' own (root with a forced command: backups, standbys).
+# A login's sudo is found through its session; the sessions that are open are kept in $st/logins.sessions. At most 100
+# lines a report: it stops there, and the next report goes on after the last entry read. The cursor moves once the
+# control node has the lines
 logins() {
-    local cur="$st/logins.cursor" old="$st/logins.sessions" from=(--since -1min) s
+    local cur="$st/logins.cursor" old="$st/logins.sessions" from=(--since -1min)
     command -v journalctl >/dev/null 2>&1 || return 0
     [ -s "$cur" ] && from=("--after-cursor=$(cat "$cur")")
     : >> "$old"
-    timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o export \
+    timeout 15 journalctl -q "${from[@]}" _UID=0 -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o json \
         --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM 2>/dev/null \
-    | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" '
-        BEGIN {
-            while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) }
-            RS = ""; FS = "\n"
-        }
-        {
-            m = s = lead = ses = pid = c = at = ""
-            for (i = 1; i <= NF; i++) {
-                e = index($i, "="); if (!e) continue
-                k = substr($i, 1, e - 1); v = substr($i, e + 1)
-                if (k == "__CURSOR") last = v; else if (k == "__REALTIME_TIMESTAMP") at = substr(v, 1, length(v) - 6)
-                else if (k == "MESSAGE") m = v; else if (k == "SESSION_ID") s = v; else if (k == "LEADER") lead = v
-                else if (k == "_SYSTEMD_SESSION") ses = v; else if (k == "_PID") pid = v; else if (k == "_COMM") c = v
+    | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" -v admin="${ADMIN:-}" '
+        # a string field of one object (flat, as journalctl writes it; a quote inside a text is \", so "KEY":" is found
+        # only where a field begins). What is no string (null, bytes as numbers) is "". Line ends in a text become spaces
+        function field(line, key,    c, s, out) {
+            if (!match(line, "\"" key "\" *: *\"")) return ""     # (older journalctl writes spaces around the colon)
+            s = substr(line, RSTART + RLENGTH); out = ""
+            while (s != "") {
+                c = substr(s, 1, 1)
+                if (c == "\"") break
+                if (c == "\\") {
+                    c = substr(s, 2, 1); s = substr(s, 2)
+                    if (c == "n" || c == "t" || c == "r") c = " "
+                    else if (c == "u") { c = "?"; s = substr(s, 5) }
+                }
+                out = out c; s = substr(s, 2)
             }
+            return out
+        }
+        BEGIN { while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) } }
+        {
+            if (sent >= 100) exit               # (not read: the next report begins with it)
+            m = field($0, "MESSAGE"); s = field($0, "SESSION_ID"); lead = field($0, "LEADER")
+            ses = field($0, "_SYSTEMD_SESSION"); pid = field($0, "_PID"); c = field($0, "_COMM")
+            at = field($0, "__REALTIME_TIMESTAMP"); at = substr(at, 1, length(at) - 6)
+            last = field($0, "__CURSOR")
             if (c ~ /^sshd/ && m ~ /^Root login accepted for forced command/) forced[pid] = 1
             else if (c ~ /^sshd/ && m ~ /^Accepted / && !(pid in forced)) {
                 n = split(m, w, " ")            # Accepted METHOD for USER from ADDRESS port N ssh2: TYPE KEY [ID NAME (serial N) CA TYPE KEY]
-                if (w[3] != "for" || w[5] != "from") next
+                if (w[3] != "for" || w[5] != "from" || at !~ /^[0-9]+$/) next
+                if (admin != "" && w[4] != admin && w[4] != "root") next
                 id = ""
                 if (w[10] ~ /-CERT$/ && match(m, / ID .* \(serial [0-9]+\) CA /)) { id = substr(m, RSTART + 4, RLENGTH - 8); sub(/ \(serial [0-9]+\)$/, "", id) }
                 who = w[4] " " w[6] " " w[2] " " (n > 10 && w[11] ~ /^SHA256:/ ? w[11] : "-") (id != "" ? " " substr(id, 1, 80) : "")
-                came[pid] = who; if (++sent <= 100) print "kiwi-login in " at " " who
+                came[pid] = who; sent++; print "kiwi-login in " at " " who
             }
-            else if (c == "systemd-logind" && s != "" && (lead in came)) by[s] = came[lead]
-            else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/)) {
+            else if (c == "systemd-logind" && s ~ /^[A-Za-z0-9_]+$/ && (lead in came)) by[s] = came[lead]
+            else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/) && at ~ /^[0-9]+$/) {
                 p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
-                if (!((ses, p) in ran)) { ran[ses, p] = 1; if (++sent <= 100) print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
+                if (p != "" && !((ses, p) in ran)) { ran[ses, p] = 1; sent++; print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
             }
         }
         END {
@@ -701,6 +718,7 @@ kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 LAN_AT=%(lan)s
+ADMIN=%(admin)s
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -963,8 +981,9 @@ def install_text(fleet, host, ms):
         return None
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
+    admin = str((host.admin or {}).get("user") or "")       # (whose SSH logins its agent tells: logins in SCRIPT)
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
-                      "lan": lan_at(fleet, host, where),
+                      "lan": lan_at(fleet, host, where), "admin": admin if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", admin) else "",
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

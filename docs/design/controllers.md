@@ -218,21 +218,29 @@ everybody, and the logins and sudo runs stayed in each machine's journal.
 
 - **The machine tells.** Its agent (agent 6, `machineagent.py`, `logins`) reads the journal from a cursor it moves
   only when the control node took the report: `kiwi-login in TIME USER ADDRESS METHOD FINGERPRINT|- [ID]` and
-  `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. A sudo run is found through its login's
-  session, a program once per session, only at a terminal. Root logins with a forced command are left out.
-- **The certificate names.** `sshca.own_certificate` signs the network's SSH key with the SSH CA for one day, in
-  RAM, with the identity `kiwi:CONTROLLER/ACCOUNT` (`kiwi:control` on the control node). Every ssh of a command
-  carries it (`cli.ssh_configure`), and `kiwi-server ssh` gives a person's own shell the same.
-- **The control node writes** (`sshlogins.py`, `Control.ssh_logins`, before a report is left out as too soon):
-  `ssh login` and `ssh sudo` with the machine, the address, `how`, the key's fingerprint and the identity. Who,
-  the first that fits: the certificate's controller with its person (the account in the identity counts only where
-  the controller is shared); the device at that VPN address; the name of an `admin.ssh_keys` key; the network's
-  SSH key; any other key; a password. A controller that is none any more is named as its certificate says, with
-  no person. The same login once an hour.
-- **Left out**: `kiwi:control`, the network's key without a certificate from the control node's own addresses, and
-  other users than the machine's admin and root.
-- **Limits.** The SSH CA is every controller's: the name is what kiwi-server says of itself, no proof. A network
-  without an SSH CA has no names, only addresses and keys.
+  `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. It asks for `_UID=0` (sshd's monitor, sudo
+  and logind write as root; any user writes entries that call themselves sshd) and for `-o json`, one object a
+  line, so no text becomes a record or a cursor of its own. Only the machine's admin (`ADMIN` in the agent's conf)
+  and root count; at most 100 lines a report, and the next report goes on after the last entry read. A sudo run is
+  found through its login's session, a program once per session, only at a terminal. Root logins with a forced
+  command are left out.
+- **The certificate names.** Every network has an SSH CA from its first run (`setup.make`).
+  `sshca.own_certificate` signs the network's SSH key with it for one day, in RAM, with the identity
+  `kiwi:CONTROLLER/ACCOUNT` (`kiwi:control` on the control node). Every ssh of a command carries it
+  (`cli.ssh_configure`), and `kiwi-server ssh` gives a person's own shell the same.
+- **The control node writes** (`sshlogins.py`, `Control.ssh_logins`, with a report that is taken): `ssh login` and
+  `ssh sudo` with the machine, the address, `how`, the key's fingerprint and the identity. Who, the first that
+  fits: the certificate's controller with its person (the account in the identity counts only where the controller
+  is shared; the audit log's own names, `admin` or `scim`, are no controller's); the name of an `admin.ssh_keys`
+  key; for the network's own key the device at that VPN address; the network's SSH key; any other key; a password.
+  A controller that is none any more is named as its certificate says, with no person. The same login (the key
+  counts) once an hour, 60 entries per machine and hour, then `ssh logins left out` once.
+- **Left out**: `kiwi:control`, the network's key without a certificate from the control node's own addresses (a
+  machine that does not trust the SSH CA yet), and other users than the machine's admin and root.
+- **Limits.** An entry is the machine's word. The SSH CA is every controller's: the name is what kiwi-server says of
+  itself, no proof, and whoever holds the CA can sign `kiwi:control`. The address is the last thing to go by: a node
+  with a VPN client container of its own forwards SSH to its VPN address there and masquerades it
+  (`modules/vpn-client/post-rules.txt.j2`), so its sshd sees that container's address for everybody.
 
 ## Scopes: what a site controller holds
 

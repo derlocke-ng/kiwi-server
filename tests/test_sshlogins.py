@@ -39,7 +39,6 @@ class WordsTest(unittest.TestCase):
                           "kiwi-login in 1797950100 core 192.168.2.9 password -",
                           "kiwi-login in soon core 10.8.0.5 publickey -",                    # no time
                           "kiwi-login in 1797950000 core;rm 10.8.0.5 publickey -",           # no user's name
-                          "kiwi-login sudo 1797950000 $(id) core 10.8.0.5 publickey -",      # no program's name
                           "kiwi-login out 1797950000 core 10.8.0.5 publickey -",
                           # a key signed for somebody (sshca sign): its identity has spaces, and it is a login like any
                           "kiwi-login in 1797950200 core 10.8.0.5 publickey %s core (id_ed25519.pub)" % FP]).encode()
@@ -50,11 +49,16 @@ class WordsTest(unittest.TestCase):
                           ("in", 1797950100, "", "core", "192.168.2.9", "password", "", ""),
                           ("in", 1797950200, "", "core", "10.8.0.5", "publickey", FP, "core (id_ed25519.pub)")])
         self.assertEqual(sshlogins.parse(b"kiwi-engine agent 6\n"), [])
+        # no line is dropped for what its method or its program is called (the review, 4b)
+        got = sshlogins.parse("kiwi-login in 1 core 10.8.0.5 keyboard-interactive/pam -\nkiwi-login sudo 2 bash~ core 10.8.0.5 publickey -\n"
+                              "kiwi-login sudo 3 $(id) core 10.8.0.5 publickey -")
+        self.assertEqual([(x["method"], x["program"]) for x in got],
+                         [("keyboard-interactive/pam", ""), ("publickey", "bash?"), ("publickey", "??id?")])
 
     def test_who_it_was(self):
-        who = lambda x: sshlogins.who(x, {"carlas-pc", "office-pc", "annas-pixel"},     # noqa: E731
+        who = lambda x: sshlogins.who(x, {"carlas-pc", "office-pc", "annas-pixel", "admin"},     # noqa: E731
                                       {"carlas-pc": "carla", "office-pc": "*", "annas-pixel": "anna", "thinkpad": "-"},
-                                      {"10.8.0.7": "annas-pixel", "10.8.0.9": "kiosk"}, KEYS)
+                                      {"10.8.0.7": "annas-pixel", "10.8.0.9": "kiosk"}, KEYS, reserved=("admin", "scim"))
         # the certificate names the controller; its person is the control node's word, not the certificate's
         self.assertEqual(who(login(ident="kiwi:carlas-pc")), ("carlas-pc", "carla", "certificate"))
         self.assertEqual(who(login(ident="kiwi:carlas-pc/mallory")), ("carlas-pc", "carla", "certificate"))
@@ -63,11 +67,17 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(who(login(ident="kiwi:office-pc")), ("office-pc", "", "certificate"))
         # a controller that is none (any more): named as it says, and nobody's
         self.assertEqual(who(login(ident="kiwi:gone-pc/carla")), ("gone-pc", "", "certificate"))
-        # no certificate: the device at that address on the VPN, and its person when it is a controller
+        # the page's own names are no controller's (the review, 3): written as what the login else says
+        self.assertEqual(who(login(ident="kiwi:admin", key=OWN))[0], "network SSH key")
+        self.assertEqual(who(login(ident="kiwi:scim", key=FP))[0], "SSH key")
+        # no certificate: a key somebody put into the settings, by its name, wherever it comes from (the address is the
+        # VPN client container's for everybody on a machine that has one: the review, 5)
+        self.assertEqual(who(login(address="10.8.0.7", key=ANNAS)), ("anna@laptop", "", "SSH key"))
+        self.assertEqual(who(login(key=ANNAS)), ("anna@laptop", "", "SSH key"))
+        # the network's own key says nobody: the device at that address on the VPN, and its person when it is a controller
         self.assertEqual(who(login(address="10.8.0.7", key=OWN)), ("annas-pixel", "anna", "SSH key"))
         self.assertEqual(who(login(address="10.8.0.9", key=OWN)), ("kiosk", "", "SSH key"))
-        # else the key's name, the network's own key, any other key, a password
-        self.assertEqual(who(login(key=ANNAS)), ("anna@laptop", "", "SSH key"))
+        # else the network's own key, any other key, a password
         self.assertEqual(who(login(key=OWN)), ("network SSH key", "", "SSH key"))
         self.assertEqual(who(login(key=FP)), ("SSH key", "", "SSH key"))
         self.assertEqual(who(login(method="password", key="")), ("password", "", "password"))
@@ -106,60 +116,32 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((got["what"], got["who"], got["time"]), ("Logged in by SSH", "network SSH key (10.8.0.5)", "2026-12-22T10:00:00+0100"))
 
 
-EXPORT = """\
-__CURSOR=s=1;i=1
-__REALTIME_TIMESTAMP=1797950000123456
-MESSAGE=Accepted publickey for core from 10.8.0.5 port 51234 ssh2: ED25519-CERT SHA256:%(fp)s ID kiwi:carlas-pc/carla (serial 0) CA ED25519 SHA256:%(ca)s
-_PID=100
-_COMM=sshd-session
+def entry(n, comm, message, at=1797950000, **more):
+    """One line of `journalctl -o json`."""
+    return json.dumps(dict({"__CURSOR": "s=1;i=%d" % n, "__REALTIME_TIMESTAMP": "%d123456" % at, "MESSAGE": message,
+                            "_PID": str(more.pop("pid", 100 + n)), "_COMM": comm, "_UID": "0"}, **more),
+                      separators=(",", ":") if n % 2 else (", ", " : "))      # (as journalctl writes it, now and before)
 
-__CURSOR=s=1;i=2
-__REALTIME_TIMESTAMP=1797950001123456
-MESSAGE=New session 7 of user core.
-SESSION_ID=7
-LEADER=100
-_PID=1
-_COMM=systemd-logind
 
-__CURSOR=s=1;i=3
-__REALTIME_TIMESTAMP=1797950060123456
-MESSAGE=    core : TTY=pts/0 ; PWD=/var/home/core ; USER=root ; COMMAND=/usr/bin/systemctl restart sshd
-_SYSTEMD_SESSION=7
-_PID=140
-_COMM=sudo
+def accepted(user="core", address="10.8.0.5", ident="kiwi:carlas-pc/carla"):
+    return "Accepted publickey for %s from %s port 51234 ssh2: ED25519-CERT SHA256:%s ID %s (serial 0) CA ED25519 SHA256:%s" % (
+        user, address, "a" * 43, ident, "c" * 43)
 
-__CURSOR=s=1;i=4
-__REALTIME_TIMESTAMP=1797950061123456
-MESSAGE=    core : TTY=pts/0 ; PWD=/var/home/core ; USER=root ; COMMAND=/usr/bin/systemctl status sshd
-_SYSTEMD_SESSION=7
-_PID=141
-_COMM=sudo
 
-__CURSOR=s=1;i=5
-__REALTIME_TIMESTAMP=1797950062123456
-MESSAGE=    core : PWD=/var/home/core ; USER=root ; COMMAND=/bin/sh -c true
-_SYSTEMD_SESSION=7
-_PID=142
-_COMM=sudo
-
-__CURSOR=s=1;i=6
-__REALTIME_TIMESTAMP=1797950100123456
-MESSAGE=Root login accepted for forced command.
-_PID=200
-_COMM=sshd-session
-
-__CURSOR=s=1;i=7
-__REALTIME_TIMESTAMP=1797950100223456
-MESSAGE=Accepted publickey for root from 10.8.0.3 port 40000 ssh2: ED25519 SHA256:%(ca)s
-_PID=200
-_COMM=sshd-session
-
-__CURSOR=s=1;i=8
-__REALTIME_TIMESTAMP=1797950200123456
-MESSAGE=Accepted password for core from 192.168.2.9 port 2222 ssh2
-_PID=300
-_COMM=sshd-session
-"""
+JOURNAL = [
+    entry(1, "sshd-session", accepted(), pid=100),
+    entry(2, "systemd-logind", "New session 7 of user core.", at=1797950001, SESSION_ID="7", LEADER="100"),
+    entry(3, "sudo", "    core : TTY=pts/0 ; PWD=/var/home/core ; USER=root ; COMMAND=/usr/bin/systemctl restart sshd", at=1797950060,
+          _SYSTEMD_SESSION="7"),
+    entry(4, "sudo", "    core : TTY=pts/0 ; PWD=/var/home/core ; USER=root ; COMMAND=/usr/bin/systemctl status sshd", at=1797950061,
+          _SYSTEMD_SESSION="7"),
+    entry(5, "sudo", "    core : PWD=/var/home/core ; USER=root ; COMMAND=/bin/sh -c true", at=1797950062, _SYSTEMD_SESSION="7"),
+    entry(6, "sshd-session", "Root login accepted for forced command.", at=1797950100, pid=200),
+    entry(7, "sshd-session", "Accepted publickey for root from 10.8.0.3 port 40000 ssh2: ED25519 SHA256:%s" % ("c" * 43), at=1797950100, pid=200),
+    entry(8, "sshd-session", "Accepted keyboard-interactive/pam for core from 192.168.2.9 port 2222 ssh2", at=1797950200, pid=300),
+    entry(9, "systemd-logind", "New session 8 of user core.", at=1797950201, SESSION_ID="8", LEADER="300"),
+    entry(10, "sudo", "    core : TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=./sh,x", at=1797950202, _SYSTEMD_SESSION="8"),
+]
 
 
 @unittest.skipUnless(have("bash") and have("awk"), "bash or awk not installed")
@@ -171,17 +153,24 @@ class AgentTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.t, True)
         self.fn = re.search(r"^logins\(\) \{.*?^\}$", machineagent.SCRIPT, re.S | re.M).group(0)
         os.makedirs(self.t + "/bin")
-        with open(self.t + "/export", "w") as fh:
-            fh.write(EXPORT % {"fp": "a" * 43, "ca": "c" * 43})
+        self.journal(JOURNAL)
         with open(self.t + "/bin/journalctl", "w") as fh:
-            fh.write('#!/bin/sh\necho "$@" >> "%s/asked"\ncat "%s/export"\n' % (self.t, self.t))
+            fh.write('#!/bin/sh\necho "$@" >> "%s/asked"\ncat "%s/journal"\n' % (self.t, self.t))
         os.chmod(self.t + "/bin/journalctl", 0o755)
 
-    def run_(self):
-        r = subprocess.run(["bash", "-c", 'st="%s"; %s\nlogins' % (self.t, self.fn)], capture_output=True, text=True,
+    def journal(self, lines):
+        with open(self.t + "/journal", "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def run_(self, admin="core"):
+        r = subprocess.run(["bash", "-c", 'st="%s"; ADMIN="%s"; %s\nlogins' % (self.t, admin, self.fn)], capture_output=True, text=True,
                            env=dict(os.environ, PATH=self.t + "/bin" + os.pathsep + os.environ["PATH"]))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
+
+    def cursor(self):
+        with open(self.t + "/logins.cursor.next") as fh:
+            return fh.read().strip()
 
     def test_the_agent_script_still_parses(self):
         path = self.t + "/agent.sh"
@@ -190,24 +179,59 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", path], capture_output=True, text=True).stderr, "")
         if have("shellcheck"):
             with open(self.t + "/logins.sh", "w") as fh:
-                fh.write("#!/bin/bash\nst=/x\n" + self.fn + "\nlogins\n")
+                fh.write("#!/bin/bash\nst=/x\nADMIN=core\n" + self.fn + "\nlogins\n")
             r = subprocess.run(["shellcheck", "-S", "warning", "-s", "bash", self.t + "/logins.sh"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_logins_and_sudo_at_a_terminal(self):
         who = "core 10.8.0.5 publickey SHA256:%s kiwi:carlas-pc/carla" % ("a" * 43)
-        self.assertEqual(self.run_(), ["kiwi-login in 1797950000 " + who,
-                                       "kiwi-login sudo 1797950060 systemctl " + who,      # a program once, not what a tool runs
-                                       "kiwi-login in 1797950200 core 192.168.2.9 password -"])
-        self.assertEqual([x["id"] for x in sshlogins.parse("\n".join(self.run_()))][:1], ["kiwi:carlas-pc/carla"])
+        got = self.run_()
+        self.assertEqual(got, ["kiwi-login in 1797950000 " + who,
+                               "kiwi-login sudo 1797950060 systemctl " + who,      # a program once, not what a tool runs
+                               "kiwi-login in 1797950200 core 192.168.2.9 keyboard-interactive/pam -",
+                               "kiwi-login sudo 1797950202 sh,x core 192.168.2.9 keyboard-interactive/pam -"])
+        # and the control node takes every one of them: no method and no program's name drops a line (the review, 4b)
+        self.assertEqual([(x["kind"], x["method"], x["program"]) for x in sshlogins.parse("\n".join(got))],
+                         [("in", "publickey", ""), ("sudo", "publickey", "systemctl"), ("in", "keyboard-interactive/pam", ""),
+                          ("sudo", "keyboard-interactive/pam", "sh?x")])
         # where it goes on the next time: kept only once the control node has the report (the agent moves it then)
-        with open(self.t + "/logins.cursor.next") as fh:
-            self.assertEqual(fh.read().strip(), "s=1;i=8")
+        self.assertEqual(self.cursor(), "s=1;i=10")
         self.assertFalse(os.path.exists(self.t + "/logins.cursor"))
         os.replace(self.t + "/logins.cursor.next", self.t + "/logins.cursor")
         self.run_()
         with open(self.t + "/asked") as fh:
-            self.assertIn("--after-cursor=s=1;i=8", fh.read().splitlines()[-1])
+            asked = fh.read().splitlines()[-1]
+        self.assertIn("--after-cursor=s=1;i=10", asked)
+        # only what root's processes wrote, and a format no text can split (the review, 1)
+        self.assertIn("_UID=0", asked.split())
+        self.assertIn("-o json", asked)
+
+    def test_a_text_is_no_record_of_its_own(self):
+        """Any user writes journal entries, with any text. One with blank lines and fields in it made up a login that
+        never was, hid a real one and set the agent's cursor (the review of 22 Dec 2026)."""
+        evil = ("x\n\n__CURSOR=nonsense\n__REALTIME_TIMESTAMP=1797950000000000\nMESSAGE=" + accepted(ident="kiwi:annas-pixel")
+                + "\n_PID=999\n_COMM=sshd-session\n\nMESSAGE=Root login accepted for forced command.\n_PID=100\n_COMM=sshd\n\n"
+                + '","__CURSOR":"nonsense","MESSAGE":"' + accepted(ident="kiwi:annas-pixel"))
+        self.journal([entry(1, "sudo", evil, pid=50), entry(2, "sshd-session", accepted(), pid=100)])
+        got = self.run_()
+        self.assertEqual(got, ["kiwi-login in 1797950000 core 10.8.0.5 publickey SHA256:%s kiwi:carlas-pc/carla" % ("a" * 43)])
+        self.assertEqual(self.cursor(), "s=1;i=2")
+
+    def test_an_apps_accounts_take_no_place_and_nothing_is_passed_over(self):
+        """The review, 4a: 100 logins of a backup account in a minute, then an admin's login and sudo bash: neither was
+        sent, and the cursor had moved past them."""
+        many = [entry(n, "sshd-session", "Accepted publickey for backup from 10.8.0.3 port 4 ssh2: ED25519 SHA256:%s" % ("c" * 43), pid=1000 + n)
+                for n in range(1, 151)]
+        tail = [entry(151, "sshd-session", accepted(), pid=5000),
+                entry(152, "systemd-logind", "New session 9 of user core.", SESSION_ID="9", LEADER="5000"),
+                entry(153, "sudo", "    core : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/bash", _SYSTEMD_SESSION="9")]
+        self.journal(many + tail)
+        got = self.run_()
+        self.assertEqual([ln.split()[1] for ln in got], ["in", "sudo"])
+        self.assertEqual(self.cursor(), "s=1;i=153")
+        # more of the admin's own than a report takes: it stops there, and the next report goes on from the last one sent
+        self.journal([entry(n, "sshd-session", accepted(address="10.8.0.%d" % (n % 250 + 1)), pid=1000 + n) for n in range(1, 131)])
+        self.assertEqual((len(self.run_()), self.cursor()), (100, "s=1;i=100"))
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
@@ -231,8 +255,22 @@ class CertificateTest(StoreBase):
     def said(self, cert):
         return subprocess.run(["ssh-keygen", "-L", "-f", cert], capture_output=True, text=True, check=True).stdout
 
+    def test_a_new_network_has_its_ssh_ca(self):
+        """From its first run (the owner's word through the session, 22 Dec 2026): init and the first-run wizard both
+        make the network with setup.make."""
+        from kiwiserver import setup as setupmod
+        d = os.path.join(self.tmp, "new")
+        os.makedirs(d)
+        _data, made = setupmod.make({"domain": "papaya.example", "timezone": "UTC", "keyboard": "us", "admin_key": "generate",
+                                     "master_name": "sorbet", "master_where": "netcup", "master_address": "203.0.113.7", "exit": "direct",
+                                     "lan_subnet": "192.168.0.0/16", "lan_gateway": "192.168.2.1", "store": False,
+                                     "nodes": [{"name": "papaya", "preset": "gateway", "address": "192.168.2.30/16"}]}, d)
+        self.assertIn(os.path.join(d, "secrets", "ssh_ca"), made)
+        with open(os.path.join(d, "secrets", "ssh_ca.pub")) as fh:
+            self.assertRegex(fh.read(), r"^ssh-ed25519 \S+ kiwi ssh ca \(papaya\.example\)")
+        self.assertEqual(os.stat(os.path.join(d, "secrets", "ssh_ca")).st_mode & 0o077, 0)
+
     def test_it_names_the_controller_and_who_is_logged_in_there(self):
-        self.assertEqual(sshca.own_certificate(self.fleet_, self.key), "")          # no SSH CA: the key alone
         sshca.init(self.fleet_)
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
             self.assertIn('Key ID: "kiwi:control"', self.said(sshca.own_certificate(self.fleet_, self.key)))
@@ -321,6 +359,7 @@ class ControlTest(WebBase):
         self.assertEqual((self.tell(x), self.tell(x), self.tell(dict(x, at=x["at"] + 5))), (1, 0, 0))
         self.assertEqual(self.tell(x, machine="a"), 1)                  # another machine: another login
         self.assertEqual(self.tell(dict(x, address="10.8.0.77")), 1)    # from elsewhere
+        self.assertEqual(self.tell(dict(x, key=ANNAS)), 1)              # with another key (the review, 6)
         real = self.c.clock
         self.c.clock = lambda: real() + sshlogins.EVERY + 1
         self.assertEqual(self.tell(x), 1)
@@ -336,15 +375,31 @@ class ControlTest(WebBase):
         self.assertEqual(self.tell(login(address="10.8.0.66", key=OWN)), 1)
         self.assertEqual(self.said()[0]["user"], "network SSH key")
 
-    def test_a_report_brings_them_also_one_that_comes_too_soon(self):
-        body = ("kiwi-engine agent 6\n" + line(login(ident="kiwi:carlas-pc/carla")) + "\n").encode()
+    def test_a_report_brings_them_and_one_that_comes_too_soon_brings_nothing(self):
+        """The review, 2: ten reports in 0.3 s wrote 2000 entries. A report that is left out as too soon is left out whole."""
+        body = lambda n: ("kiwi-engine agent 6\n" + line(login(ident="kiwi:carlas-pc/carla", address="10.8.0.%d" % n)) + "\n").encode()   # noqa: E731
         with mock.patch.object(machineagent, "check", lambda *a, **k: None), \
                 mock.patch.object(type(self.c), "_agent_keys", lambda s: {"a": "key"}):
-            self.c._reported_at["a"] = self.c.clock()              # its last report was a moment ago
-            self.c._engine_said["a"] = __import__("kiwiserver.pieces", fromlist=["said"]).said(body)
-            self.assertIsNone(self.c.report("a", str(int(time.time())), "boot-1", "sign", body))
-        self.assertEqual([(e["user"], e["person"], e["what"], e["hosts"]) for e in self.said()],
-                         [("carlas-pc", "carla", "ssh login", ["a"])])
+            for n in range(1, 11):
+                self.assertIsNone(self.c.report("a", str(int(time.time())), "boot-1", "sign", body(n)))
+        self.assertEqual([(e["user"], e["person"], e["what"], e["hosts"], e["address"]) for e in self.said()],
+                         [("carlas-pc", "carla", "ssh login", ["a"], "10.8.0.1")])
+
+    def test_a_machine_writes_so_many_an_hour_and_no_more(self):
+        """A machine is the only witness of its logins, and one that makes them up may not fill the audit log."""
+        most = sshlogins.MOST_AN_HOUR
+        tell = lambda a, b: self.tell(*[login(ident="kiwi:carlas-pc/carla", address="10.8.%d.%d" % (n // 250, n % 250 + 1))   # noqa: E731
+                                        for n in range(a, b)])
+        self.assertEqual(tell(0, most + 50), most)
+        said = self.said()
+        self.assertEqual((len(said), said[-1]["what"], said[-1]["hosts"]), (most + 1, "ssh logins left out", ["fig"]))
+        self.assertEqual(tell(most + 50, most + 90), 0)
+        self.assertEqual(len(self.said()), most + 1)                    # said once
+        self.assertLessEqual(len(self.c._ssh_seen), most + 2)
+        self.assertEqual(self.tell(login(ident="kiwi:carlas-pc/carla"), machine="a"), 1)   # another machine has its own count
+        real = self.c.clock
+        self.c.clock = lambda: real() + 3601
+        self.assertEqual(tell(0, 3), 3)
 
     def test_the_keys_the_machines_let_in(self):
         """Control._ssh_keys: the network's own SSH key and the ones somebody put into the settings, by fingerprint."""

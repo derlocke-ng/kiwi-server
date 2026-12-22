@@ -6918,11 +6918,6 @@ class Control:
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
-        if b"kiwi-login " in body:       # (before a report is left out as too soon: its agent tells each login once)
-            try:
-                self.ssh_logins(name, body)
-            except (KiwiError, OSError, ValueError) as e:
-                util.warn("control: the SSH logins %s told: %s" % (name, e))
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
@@ -6932,6 +6927,11 @@ class Control:
             return None
         self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
+        if b"kiwi-login " in body:       # (a report that is left out as too soon is left out whole)
+            try:
+                self.ssh_logins(name, body)
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("control: the SSH logins %s told: %s" % (name, e))
         self._note_runs(name, engine)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -6983,8 +6983,9 @@ class Control:
     def ssh_logins(self, name, body):
         """The SSH logins and the sudo runs a machine's report tells (sshlogins.py), into the audit log with who it was:
         `ssh login` and `ssh sudo`, the machine in `hosts`, the program in `part`. Not the control node's own, not the
-        accounts of an app (another user than the machine's admin and root), and the same one once in an hour. How many
-        entries were written."""
+        accounts of an app (another user than the machine's admin and root), and the same one once in an hour. A machine
+        is the only witness of its logins: it writes sshlogins.MOST_AN_HOUR entries an hour, then one that says more
+        came. How many entries were written."""
         from . import sshlogins
         found = sshlogins.parse(body)
         if not found:
@@ -7011,10 +7012,16 @@ class Control:
         for x in found:
             if (admin and x["user"] not in (admin, "root")) or sshlogins.own(x, mine, keys):
                 continue
-            user, person, how = sshlogins.who(x, controllers, persons, devices, keys, self.SHARED, self.NOBODY)
-            same = (name, x["kind"], x["program"], x["user"], user, person, x["address"], how)
+            user, person, how = sshlogins.who(x, controllers, persons, devices, keys, self.SHARED, self.NOBODY, OWN_USERS)
+            same = (name, x["kind"], x["program"], x["user"], user, person, x["address"], how, x["key"])
             if same in self._ssh_seen:
                 continue
+            if sum(1 for k in self._ssh_seen if k[0] == name) >= sshlogins.MOST_AN_HOUR:
+                if (name, "more") not in self._ssh_seen:
+                    self._ssh_seen[(name, "more")] = now
+                    self.audit("control", "ssh logins left out", hosts=[name],
+                               part="more than %d in an hour: the rest is in its journal" % sshlogins.MOST_AN_HOUR)
+                break
             self._ssh_seen[same] = now
             more = {"hosts": [name], "address": x["address"], "person": person, "how": how, "as": x["user"]}
             if now - 30 * 86400 <= x["at"] <= now + 300:        # (when it happened, by the machine's clock, if that can be)

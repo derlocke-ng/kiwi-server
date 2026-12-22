@@ -32,7 +32,8 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "ring-on": "Turned automated unlocking on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
-         "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo"}
+         "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
+         "ssh logins left out": "SSH logins left out"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",

@@ -1145,6 +1145,16 @@ def make(answers, fleet_dir):
         ssh_key = "secrets/admin_ed25519.pub"
     else:
         ssh_key = a["admin_key"]
+    # the network's SSH CA (sshca.py), from the start: a login at a machine says with its certificate who it is
+    # (sshlogins.py), and a machine is known at a new address. The machines trust it with their first apply
+    ca = os.path.join(fleet_dir, "secrets", "ssh_ca")
+    if not os.path.isfile(ca):
+        os.makedirs(os.path.dirname(ca), mode=0o700, exist_ok=True)
+        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
+        made.append(ca)
     defaults = {
         "target": "ucore", "role": "bare", "domain": domain,
         "timezone": a.get("timezone") or "UTC", "locale": a.get("locale") or "en_US.UTF-8", "keyboard": a.get("keyboard") or "us",

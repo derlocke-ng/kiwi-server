@@ -108,7 +108,7 @@ def own_certificate(fleet, identity):
     want to be named. "" where it cannot be made: the key alone still opens."""
     who = me(fleet)
     folder = remote.ram_folder()
-    if not who or not folder or not exists(fleet) or not hasattr(os, "getuid"):
+    if not who or not folder or not hasattr(os, "getuid"):
         return ""
     try:
         users = sorted({str((h.admin or {}).get("user") or "core") for h in fleet.hosts.values()})

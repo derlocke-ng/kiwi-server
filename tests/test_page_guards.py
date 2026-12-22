@@ -273,6 +273,9 @@ class HowLongALoginCounts(StoreBase):
             self.assertIn("#join=", self.c.new_invite("https://x", "account:mira"))
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")), self.assertRaises(KiwiError):
             self.c.new_invite("https://x", "account:mira")
+        self.c.login_person("olga", groups=["operators"])
+        with self.assertRaises(KiwiError):                                          # (a role, and not that one)
+            self.c.new_invite("https://x", "account:olga")
         self.assertIn("#join=", self.c.new_invite("https://x", "admin"))          # (the network's password)
 
     def test_a_controllers_token_is_kept_nowhere_and_bound_to_its_key(self):

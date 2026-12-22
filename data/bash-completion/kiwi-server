@@ -26,7 +26,7 @@ _kiwi_server_verbs() {
         data) echo "backup snapshots restore prune" ;;
         network) echo "use list backup restore recovery renumber" ;;
         app) echo "move switchover warm-standby list" ;;
-        disk) echo "list unlock" ;;
+        disk) echo "list use unlock" ;;
         device) echo "add remove qr seen" ;;
     esac
 }
@@ -41,7 +41,7 @@ _kiwi_server_old() {
         "network "*) echo "$2" ;;
         "app list") echo parts ;;
         "app "*) echo "$2" ;;
-        "disk list") echo disks ;;
+        "disk list"|"disk use") echo disks ;;
         "disk unlock") echo unlock ;;
     esac
 }

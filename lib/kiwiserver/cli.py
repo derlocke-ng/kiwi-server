@@ -9013,12 +9013,28 @@ def save_ai_model(fleet, h, values):
 def cmd_disks(args):
     """The disks a machine has, as it sees them, and which of them hold data that is not
     mounted: with the line for `mounts` in the fleet file that puts it there."""
+    from . import datadisk
     fleet, roles, ms = load(args)
     host = fleet.select([args.host])[0]
     tgt = remote.reach(host, args.ssh)
-    out = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11").decode()
+    # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
+    out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
+                                   "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
+                                   "done 2>/dev/null; true" % (DRIVES_MARK, facts.DRIVES_LSBLK)).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
-    set_up = {m[0]: m[1] for m in config.mounts_of(host.cfg)}
+    mounts = config.mounts_of(host.cfg)
+    set_up = {m[0]: m[1] for m in mounts}
+    bypath = {}
+    for ln in whole.splitlines():
+        if ln.startswith("bypath ") and len(ln.split()) == 3 and "-part" not in ln.split()[1]:
+            bypath.setdefault(ln.split()[2], ln.split()[1])
+    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith("bypath ")), bypath)
+    for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
+        can, why = datadisk.ways(d, mounts)
+        d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
+                 at=datadisk.place(mounts) if can else "")
+    if getattr(args, "use", False):
+        return disk_use(args, fleet, host, drives, mounts)
     free = []
     for r in rows:
         if r.get("FSTYPE") in ("xfs", "ext4", "btrfs") and not r.get("MOUNTPOINT") and r.get("LABEL") not in ("boot", "root"):
@@ -9027,7 +9043,7 @@ def cmd_disks(args):
             if dev not in set_up:
                 free.append(r)
     if args.porcelain:
-        print(json.dumps({"host": host.name, "disks": rows, "mounts": [list(m) for m in config.mounts_of(host.cfg)]}, indent=2))
+        print(json.dumps({"host": host.name, "disks": rows, "mounts": [list(m) for m in mounts], "drives": drives}, indent=2))
         return
     table = [("NAME", "SIZE", "TYPE", "FILESYSTEM", "LABEL", "MOUNTED AT")] + [
         (r.get("NAME", ""), r.get("SIZE", ""), r.get("TYPE", ""), r.get("FSTYPE", "") or "-",
@@ -9040,6 +9056,74 @@ def cmd_disks(args):
     for r in free:
         util.say("%s (%s, %s) holds a filesystem and is not mounted. To use it as a data disk, in %s's settings (Data disks), "
                  "or in the fleet file:\n    mounts: [\"%s\"]" % (r["NAME"], r.get("SIZE", "?"), r["FSTYPE"], host.name, r["mounts"]))
+    for d in drives:        # Use for data…: a whole disk, picked by the name of it that stays
+        if d["ways"]:
+            util.say("%s (%s): %s. Use for data: kiwi-server disks %s %s %s --use%s" % (
+                d["title"], d["type_name"], d["what"], typed_path(args.fleet), host.name, d["type_name"],
+                "" if d["ways"] == ["use"] else " " + " | ".join("--keep" if w == "keep" else "--erase %s" % d["type_name"]
+                                                                   for w in d["ways"])))
+
+
+DRIVES_MARK = "KIWI-WHOLE-DISKS"
+
+
+def disk_use(args, fleet, host, drives, mounts):
+    """`disks NETWORK MACHINE DISK --use [--keep | --erase NAME]`: Use for data… (datadisk.py). The disk by the name of
+    it that stays, as `disks` lists it; never /dev/sdX. A disk with data: --keep mounts it as it is, --erase NAME
+    erases it, and NAME is the disk's name typed once more (a person at a terminal is asked for it instead). The line
+    goes into the machine's Data disks: on the control node where the network has one, else into the fleet file here.
+    An apply does the rest."""
+    from . import controlsync, datadisk
+    if not args.disk:
+        raise util.Worded("which disk? kiwi-server disks %s %s lists them by the name to give" % (typed_path(args.fleet), host.name),
+                          "which disk? %s's disks are listed with their names" % host.name)
+    drive = next((d for d in drives if args.disk in (d["type_name"], d["id"]) and d["id"]), None)
+    if drive is None:
+        by_dev = next((d for d in drives if args.disk in (d["name"], d["path"])), None)
+        if by_dev is not None and by_dev["id"]:
+            raise KiwiError("name the disk by the name of it that stays: %s (%s can be another disk after the next start)"
+                            % (by_dev["type_name"], by_dev["path"]))
+        raise util.Worded("%s reported no disk %s (kiwi-server disks %s %s lists them)"
+                          % (host.name, args.disk, typed_path(args.fleet), host.name),
+                          "%s reported no disk %s" % (host.name, args.disk))
+    if args.keep and args.erase is not None:
+        raise KiwiError("--keep or --erase, not both")
+    how = "keep" if args.keep else "erase" if args.erase is not None else "use"
+    typed = args.erase or ""
+    if args.dry_run and how == "erase":
+        typed = drive["type_name"]          # only said: nobody is asked for the name, nothing is written
+    elif how == "erase" and not typed and sys.stdin.isatty() and "erase" in drive["ways"]:
+        util.say("%s holds data: %s" % (drive["title"], drive["what"]))
+        typed = input("Erasing it cannot be undone. Type its name (%s) to go ahead: " % drive["type_name"]).strip()
+    line = datadisk.line(drive, mounts, how, typed, args.format)
+    util.say(datadisk.said(drive, mounts, how, args.format))
+    if args.dry_run:
+        util.say("nothing done. Its line in Data disks would be: %s" % line)
+        return
+    if to_control_node(fleet.dir):
+        key = None
+        controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.disk_use_api(
+            fleet.dir, host.name, drive["type_name"], how, typed, args.format, key),
+            lambda _out: util.say("%s: in its Data disks on the control node" % host.name))
+    else:
+        before = util.read_text(fleet.path)
+        raw = (yaml_load(before).get("hosts") or {}).get(host.name)
+        now = list((raw or {}).get("mounts") or [])
+        text = fleettext.put(before, ["hosts", host.name, "mounts"], now + [line]) if isinstance(raw, dict) else None
+        if text is None:
+            raise KiwiError("the fleet file could not be changed in place: add this line to %s's mounts: by hand:\n    %s"
+                            % (host.name, line))
+        util.write_text(fleet.path, text, 0o600)
+        util.say("%s: in its Data disks (%s)" % (host.name, typed_path(fleet.path)))
+    if args.porcelain:
+        print(json.dumps({"host": host.name, "line": line, "at": line.split()[1]}))
+    util.say("an apply does it: kiwi-server apply %s %s" % (typed_path(args.fleet), host.name))
+
+
+def yaml_load(text):
+    import yaml
+    got = yaml.safe_load(text)
+    return got if isinstance(got, dict) else {}
 
 
 def _federation_side(args, path):
@@ -11033,6 +11117,9 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server onion <network> [service.machine]
                                                 onion services: a service for anyone with Tor, or with client authorization
   kiwi-server disks <network> <machine>         the machine's disks, and the line that mounts a data disk
+  kiwi-server disks <network> <machine> <disk> --use [--keep | --erase NAME]
+                                                Use for data: a disk becomes a data disk (an empty one is encrypted
+                                                first; one with data is kept as it is, or erased with its name typed)
   kiwi-server sshca <network> [init|sign KEY|trust]
                                                 the network's SSH CA: host certificates, short-lived SSH certificates
   kiwi-server nbde <network>                    NBDE: which Tang servers unlock which machine (its Clevis binding)
@@ -11081,7 +11168,7 @@ The same commands by what they act on (the names above keep working; kiwi-server
                                                 the network (backup, restore, recovery, renumber)
   kiwi-server app move|switchover|warm-standby|list ...
                                                 the apps (move, switchover, warm-standby, parts)
-  kiwi-server disk list|unlock <machine>        a machine's disks (disks, unlock)
+  kiwi-server disk list|use|unlock <machine>    a machine's disks (disks, disks --use, unlock)
 
 options:  -o/--output-dir DIR   --cache DIR   --toolchain auto|native|container
           --porcelain (JSON)    --quiet       --verbose
@@ -11586,6 +11673,15 @@ def build_parser():
     s.add_argument("--days", type=int, default=30, help="how far back (default 30)")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("disks", cmd_disks); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s.add_argument("disk", nargs="?", help="with --use: the disk, by its name as this command lists it (the name that stays)")
+    s.add_argument("--use", action="store_true", help="Use for data: the disk becomes a data disk. An empty one is encrypted "
+                   "(LUKS) and gets a filesystem; an apply does it")
+    s.add_argument("--keep", action="store_true", help="--use on a disk with data: mount it as it is, nothing is erased")
+    s.add_argument("--erase", metavar="NAME", nargs="?", const="",
+                   help="--use on a disk with data: erase it. NAME: the disk's name once more (a person at a terminal is "
+                        "asked for it). It cannot be undone")
+    s.add_argument("--format", choices=("xfs", "ext4"), default="xfs", help="--use: the filesystem made on an empty or erased disk (default xfs)")
+    s.add_argument("--dry-run", action="store_true", help="--use: only say what would become of the disk; nothing is changed")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("onion", cmd_onion); s.add_argument("fleet", metavar="network"); s.add_argument("what", nargs="?", help="<service>.<machine>, e.g. git.papaya")
     s.add_argument("--client", metavar="NAME", help="client authorization: add this authorized client (with --remove: take it away)")

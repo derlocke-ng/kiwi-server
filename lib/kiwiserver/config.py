@@ -355,6 +355,7 @@ def unknown_keys(block, roles, where):
 
 _MOUNT_DEVICE = re.compile(r"^(LABEL|UUID|PARTUUID|PARTLABEL)=[A-Za-z0-9._:-]+$|^/dev/[A-Za-z0-9._:/-]+$")
 _MOUNT_AT = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_MOUNT_ERASE = re.compile(r"^erase=[0-9a-f]{16}$")
 _NOT_A_MOUNT = ("/", "/boot", "/etc", "/usr", "/var", "/home", "/root", "/sysroot", "/dev", "/proc", "/sys", "/run", "/tmp")
 
 
@@ -372,7 +373,7 @@ def mounts_of(cfg):
             dev, at, fmt = str(e.get("device") or ""), str(e.get("at") or ""), str(e.get("format") or "")
             enc = machine and e.get("encrypt", True) is not False
         else:
-            parts = str(e).split()
+            parts = [p for p in str(e).split() if not _MOUNT_ERASE.match(p)]    # (erase=…: mount_erases)
             plain = parts[-1:] == ["plain"]
             parts = parts[:-1] if plain else parts
             dev, at, fmt = (parts + ["", "", ""])[:3] if 2 <= len(parts) <= 3 else ("", "", "")
@@ -388,6 +389,28 @@ def mounts_of(cfg):
         if at in [x[1] for x in out]:
             raise KiwiError("mounts: two disks at %s" % at)
         out.append((dev, at, fmt, enc))
+    return out
+
+
+def mount_erases(cfg):
+    """{where: mark} of the data disks whose line says `erase=MARK` (datadisk.line, after a person typed the disk's
+    name): the machine erases such a disk once, and only while it holds what the mark is of. Only on a line that
+    names the disk by a name that stays and makes a filesystem; anywhere else the word is a mistake."""
+    out = {}
+    for e in cfg.get("mounts") or []:
+        if isinstance(e, dict):
+            continue
+        words = str(e).split()
+        marks = [w for w in words if _MOUNT_ERASE.match(w)]
+        if not marks:
+            if any(w.startswith("erase") for w in words[2:]):
+                raise KiwiError("mounts: %r: erase= takes the mark Use for data… wrote, 16 characters" % (e,))
+            continue
+        rest = [w for w in words if not _MOUNT_ERASE.match(w) and w != "plain"]
+        if len(marks) != 1 or len(rest) != 3 or not rest[0].startswith(("/dev/disk/by-id/", "/dev/disk/by-path/")):
+            raise KiwiError("mounts: %r: erase= goes with a disk by its /dev/disk/by-id/… name and a filesystem to make "
+                            "(xfs or ext4)" % (e,))
+        out[rest[1].rstrip("/") if len(rest[1]) > 1 else rest[1]] = marks[0].split("=", 1)[1]
     return out
 
 
@@ -682,6 +705,7 @@ class Host:
         self.warnings += windows.of(self)["warnings"]       # a window kept where a Tang server's machine restarts
         try:
             mounts_of(self.cfg)
+            mount_erases(self.cfg)
         except KiwiError as e:
             errs.append(str(e))
         if not isinstance(self.cfg.get("encryption", True), bool):

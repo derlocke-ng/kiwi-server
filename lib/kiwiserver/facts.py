@@ -34,6 +34,9 @@ esac
 kv swap "$kiwi_swap"
 """
 
+# a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks
+DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK,UUID,PTUUID"
+
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
@@ -132,7 +135,7 @@ kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: e
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
-    kv blockdevs "$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK 2>/dev/null | tr -d '\n' | tr -s ' ')"
+    kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
 fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
@@ -380,10 +383,13 @@ SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", 
 
 def disks_of(text, bypath=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model, tran,
-    usb, is}. `is`: system (it carries what the machine runs on), data (a filesystem of it is mounted elsewhere: a data
-    disk), empty (no partition, no filesystem), has-data (a filesystem or partitions, not mounted), or usb (a stick: not
-    offered). `id`: /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. Not loop,
-    zram, CD drives or device-mapper devices themselves."""
+    usb, is, mounts, holds, mark}. `is`: system (it carries what the machine runs on), data (a filesystem of it is
+    mounted elsewhere: a data disk), empty (no partition, no filesystem), has-data (a filesystem or partitions, not
+    mounted), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; ""
+    when it has none. `holds`: its partitions and filesystems, [{name, type, fstype, label, size, uuid}]; `mark`: the
+    mark of what is on it (datadisk.mark_of; "" from a machine that reports no UUIDs yet). Not loop, zram, CD drives
+    or device-mapper devices themselves."""
+    from . import datadisk
     try:
         devs = json.loads(text).get("blockdevices") or []
     except (ValueError, AttributeError):
@@ -416,7 +422,12 @@ def disks_of(text, bypath=None):
             "/dev/disk/by-path/" + (bypath or {})[path]) if path in (bypath or {}) else ""
         out.append({"name": d.get("name") or "", "path": path, "id": ident, "size": int(d.get("size") or 0),
                     "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
-                    "mounts": [m for m in mounts if m != "[SWAP]"][:6]})
+                    "mounts": [m for m in mounts if m != "[SWAP]"][:6],
+                    "holds": [{"name": str(x.get("name") or ""), "type": str(x.get("type") or ""),
+                               "fstype": str(x.get("fstype") or ""), "label": str(x.get("label") or ""),
+                               "size": int(x.get("size") or 0), "uuid": str(x.get("uuid") or "")}
+                              for x in all_ if x is not d or x.get("fstype")][:32],
+                    "mark": datadisk.mark_of(v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")))})
     return out
 
 

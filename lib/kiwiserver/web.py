@@ -1439,12 +1439,30 @@ disk: it is mounted before the containers start and never erased.</p>
 {% if added %}{% if added.startswith("not added") %}<p class="banner bad">{{ added }}</p>{% else %}<div class="banner ok">{{ added }} is in
 its Data disks now. Apply mounts it.<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply">
 <input type="hidden" name="host" value="{{ name }}"><button>Apply {{ name }}</button></form></div>{% endif %}{% endif %}
+{% if drives %}<div class="scroll"><table class="tbl" id="drives"><thead><tr><th>Disk</th><th>Its name</th><th>On it</th><th></th></tr></thead><tbody>
+{% for d in drives %}<tr><td>{{ d.title }}</td><td><code class="sm">{{ d.type_name or d.path }}</code></td><td>{{ d.what if d.is in ("empty", "has-data") else {"system": "the system", "data": "a data disk"}.get(d.is, d.is) }}</td>
+<td class="acts">{% if d.ways %}<a class="btn" href="/hosts/{{ name }}/disks/use?disk={{ d.type_name|urlencode }}">Use for data…</a>{% elif d.is in ("empty", "has-data") %}<span class="muted small">{{ d.why }}</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
 {% if disks %}<div class="scroll"><table class="tbl"><thead><tr><th>Disk</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Label</th><th>Mounted at</th><th></th></tr></thead><tbody>
 {% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>
 <td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
 <td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
 <input type="hidden" name="line" value="{{ r.mounts }}"><button>Use it as a data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
+{% endblock %}""",
+
+    "disk-use.html": """{% extends "base.html" %}{% set bar = {"title": "Use for data", "back": "/hosts/" + name + "/disks", "to": "Disks of " + name} %}{% block main %}
+<h2>{{ d.title }}</h2>
+<p><code class="sm">{{ d.id }}</code></p>
+<p>On it: {{ d.what }}.</p>
+{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+<form method="post" action="/hosts/{{ name }}/disks/use">{{ tok }}<input type="hidden" name="disk" value="{{ d.type_name }}">
+{% for w in d.ways %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
+<p class="muted small">{{ said[w] }}</p>
+{% endfor %}{% if "erase" in d.ways %}<label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
+<p class="muted small">Erasing cannot be undone.</p>{% endif %}
+<button class="btn primary">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
+<p class="muted small">Apply {{ name }} afterwards: it mounts the disk at {{ d.at }}.</p>
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
@@ -5890,7 +5908,76 @@ def make_app(control: Control):
             got, error = {"disks": [], "mounts": []}, str(e)
         set_up = [m[0] for m in got.get("mounts") or []]
         return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
+                    drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"],
                     added=request.query_params.get("added", "")[:200])
+
+    @app.get("/hosts/{name}/disks/use")
+    def host_disk_use(request: Request, name: str, disk: str = "", error: str = ""):
+        """Use for data… (datadisk.py): what becomes of this disk, said before anything is written. A disk with data:
+        keep it as it is, or erase it, which takes the disk's name typed."""
+        if not user(request):
+            return login_page()
+        from . import datadisk
+        try:
+            got = control.disks(name)
+        except KiwiError as e:
+            return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote("not added: " + str(e))), status_code=303)
+        d = next((x for x in got.get("drives") or [] if disk and disk == x.get("type_name") and x.get("ways")), None)
+        if d is None:
+            return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote("not added: no such disk free")),
+                                    status_code=303)
+        mounts = [tuple(m) for m in got.get("mounts") or []]
+        return page("disk-use.html", request, "/machines", name=name, d=d, error=error[:300],
+                    said={w: datadisk.said(d, mounts, w) for w in d["ways"]})
+
+    @app.post("/hosts/{name}/disks/use")
+    def host_disk_use_do(request: Request, name: str, disk: str = Form(""), how: str = Form(""), typed: str = Form(""),
+                         csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            line = control.use_disk(name, disk, how, typed.strip(), user=u)
+        except KiwiError as e:
+            return RedirectResponse("/hosts/%s/disks/use?disk=%s&error=%s" % (name, urllib.parse.quote(disk), urllib.parse.quote(str(e))),
+                                    status_code=303)
+        return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote(line.split(" erase=")[0])), status_code=303)
+
+    @app.get("/api/machines/{name}/disks")
+    async def api_disks(request: Request, name: str):
+        """A machine's whole disks, asked of it now: {drives: [{id, type_name, title, model, size, is, what, ways, why,
+        at}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase); `type_name`: its name, to give back."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            got = await run_in_threadpool(control.disks, name)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return {"drives": got.get("drives") or [], "mounts": got.get("mounts") or []}
+
+    @app.post("/api/machines/{name}/disks")
+    async def api_disk_use(request: Request, name: str):
+        """Use for data…: {disk, how, name, format} -> {line}. `disk`: its type_name; `how`: use, keep or erase; `name`:
+        for erase, the disk's name as the person typed it (nothing is erased without it); `format`: xfs (default) or
+        ext4. The line is in the machine's Data disks then; an apply does it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object: {disk, how, name, format}"}, status_code=400)
+        odd = sorted(str(k) for k in set(body) - {"disk", "how", "name", "format"})
+        if odd:
+            return JSONResponse({"error": "not a key of this call: %s (disk, how, name, format)" % ", ".join(odd)}, status_code=400)
+        try:
+            line = await run_in_threadpool(control.use_disk, name, str(body.get("disk") or ""), str(body.get("how") or ""),
+                                           str(body.get("name") or ""), str(body.get("format") or "xfs"), who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"line": line}
 
     @app.post("/hosts/{name}/disks")
     def host_disks_do(request: Request, name: str, line: str = Form(""), csrf: str = Form("")):

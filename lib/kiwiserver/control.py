@@ -5116,7 +5116,23 @@ class Control:
         now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
         return self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
 
-    def save_settings(self, host, changes, user="admin"):
+    def use_disk(self, name, disk, how, typed="", fmt="xfs", user="admin"):
+        """Use for data… (datadisk.py, docs/design/disks.md): a disk the machine has becomes a data disk. `disk`: its
+        name that stays, as `disks` gives it; `how`: use (an empty disk), keep (one with data, as it is) or erase
+        (one with data: only with `typed`, the disk's name as the person typed it). The machine is asked now, so the
+        line is about what is on the disk at this moment. Returns the line written into its Data disks; Apply does it."""
+        from . import datadisk, form
+        got = self.disks(name)
+        drive = next((d for d in got.get("drives") or [] if disk and d.get("id") and disk in (d["id"], datadisk.name_of(d))), None)
+        if drive is None:
+            raise KiwiError("%s reported no disk %s" % (name, disk or "(none named)"))
+        mounts = [tuple(m) for m in got.get("mounts") or []]
+        line = datadisk.line(drive, mounts, how, typed, fmt)
+        now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
+        self.save_settings(name, {("mounts",): list(now) + [line]}, user=user, erase_confirmed=how == "erase")
+        return line
+
+    def save_settings(self, host, changes, user="admin", erase_confirmed=False):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:
         {path: value}, None takes an override away. `validate` has the last word: when the
         change brings a mistake, the file stays as it was and KiwiError says the first one.
@@ -5129,6 +5145,19 @@ class Control:
             path = os.path.realpath(self.fleet_path)        # in RAM on a control node: nothing beside the link
             before = util.read_text(path)
             doc = form.Doc.parse(before)
+            if host and ("mounts",) in changes and not erase_confirmed:
+                # a disk with data is erased only by Use for data…, where its name was typed (use_disk): no other
+                # way of saving Data disks brings a new erase= word in
+                from . import config as configmod
+
+                def marks(lines):
+                    lines = lines.splitlines() if isinstance(lines, str) else lines
+                    try:
+                        return set(configmod.mount_erases({"mounts": [x for x in lines or [] if isinstance(x, str)]}).values())
+                    except KiwiError:
+                        return {str(x) for x in lines or [] if "erase" in str(x)}       # (a wrong one: validate says why)
+                if marks(changes[("mounts",)]) - marks(doc.get(host, ("mounts",))):
+                    raise KiwiError("a disk with data is erased only through Use for data…, with the disk's name typed")
             # a password taken away that lives in the secret store, not in the file (`secrets keep`)
             kept = self._kept(host)
             forget = {self._pin_key(host, p, kept): (p if isinstance(p, str) else ".".join(p))

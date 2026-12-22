@@ -114,6 +114,43 @@ hosts:
     mounts: ["LABEL=data /mnt/data"]    # the data: mounted, never erased
 ```
 
+### Use for data
+
+*Disks it has* and the **Disks** list on a machine's Overview show each whole
+disk with its model, its size and what is on it. *Use for data…* makes one a
+data disk, with no line to type:
+
+- An **empty** disk is encrypted (LUKS, as the system disk), gets a filesystem
+  (xfs) and is mounted at `/mnt/data`. A second data disk goes to `/mnt/data2`.
+- A disk that **has data** and holds exactly one xfs, ext4 or btrfs filesystem
+  can be kept. It is mounted as it is, and nothing is erased.
+- A disk that has data can be **erased**. You are shown what is on it, and you
+  type the disk's name to confirm. The name is the one under
+  `/dev/disk/by-id/`, with its model and serial number. The machine erases the
+  disk only while it still holds what you were shown, and never while something
+  on it is mounted or in use.
+
+The system disk, USB drives and disks that are data disks already are not
+offered. Apply the machine afterwards: the apply does the work.
+
+```bash
+kiwi-server disks ~/kiwi/fleet.yaml papaya                         # its disks, each with its name
+kiwi-server disks ~/kiwi/fleet.yaml papaya ata-WDC_WD20_WX12 --use # an empty disk
+kiwi-server disks ~/kiwi/fleet.yaml papaya ata-ST4000_ZDH1 --use --keep
+kiwi-server disks ~/kiwi/fleet.yaml papaya ata-SSD_870_S5Y1 --use --erase ata-SSD_870_S5Y1
+kiwi-server apply ~/kiwi/fleet.yaml papaya
+```
+
+`--keep` mounts a disk with data as it is. `--erase` takes the disk's name once
+more; at a terminal the command asks for it. `--dry-run` says what would
+become of the disk and changes nothing.
+
+An app does not move its data to a new data disk yet. Where an app has a
+setting for the folder its data lives in, such as Nextcloud's, set it to a
+folder on the disk before the app's first start.
+
+### The line in the fleet file
+
 An entry is the disk and where it goes. Name the disk by its label
 (`LABEL=data`), its `UUID=…` or a `/dev/disk/by-id/…` path: `/dev/sda` can be
 another disk after the next boot. This lists what a machine has, with the line

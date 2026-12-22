@@ -409,11 +409,13 @@ class Control:
         self.run = run_dir or os.path.join(base, mine)
         self.jobs_dir = os.path.join(self.run, "jobs")
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
-        # a job's log: in the machine's own memory where the container has it bound (KIWI_STORE_RAM, as the open store),
-        # so that it outlives a restart of the control service, which ends every update of the network (22 Dec 2026).
-        # Never on a disk: it can hold what a machine printed
+        # a job's log: written here, whole (this container's own memory, with its limit). What is kept of it, LOG_KEPT
+        # bytes at most, also lies in the machine's own memory where the container has it bound (KIWI_STORE_RAM, as the
+        # open store), so that it outlives a restart of the control service, which ends every update of the network (22
+        # Dec 2026). Never on a disk: it can hold what a machine printed
         keep = os.environ.get("KIWI_STORE_RAM")
         self.logs_dir = os.path.join(keep, mine, "logs") if keep else self.jobs_dir
+        self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
@@ -3515,15 +3517,14 @@ class Control:
             if meta["action"] in self.GOING and not refuse:
                 for h in meta["hosts"]:
                     self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
-            log = self._log_path(meta["id"])
+            log = os.path.join(self.jobs_dir, meta["id"] + ".log")
+            from . import jobsummary
+            self._kept_logs[meta["id"]] = {"at": 0, "kept": jobsummary.Kept(self.LOG_KEPT), "lock": threading.Lock()}
             env = self._env()
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
-                for d in (os.path.dirname(self.logs_dir), self.logs_dir):
-                    os.makedirs(d, mode=0o700, exist_ok=True)
-                # (appended to: a log that runs away is cut while its job writes it, _cut_log)
-                with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w") as fh:
+                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
                     try:
                         if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
@@ -3536,6 +3537,8 @@ class Control:
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                     start_new_session=True)
                             self._procs[meta["id"]] = proc
+                            if self.logs_dir != self.jobs_dir:      # what is kept of its log, while it runs
+                                threading.Thread(target=self._mirroring, args=(meta["id"], proc), daemon=True).start()
                             if meta["id"] in self._stopped:     # stopped while it was being started
                                 import signal
                                 with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -3557,6 +3560,7 @@ class Control:
                 util.warn("control: job %s: its log could not be written: %s" % (meta["id"], e))
                 meta["error"] = "its log could not be written here: %s" % e.strerror if e.strerror else str(e)
                 rc = 125
+            self._mirror(meta["id"], last=True)     # (now: an apply of this node's own machine restarts it in a moment)
             if rc != 0:             # it did not go down after all
                 with self._down_lock:
                     for h in [h for h, e in self._down.items() if e["job"] == meta["id"]]:
@@ -3610,8 +3614,6 @@ class Control:
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
-        if self._cut_log(meta["id"], self.LOG_KEPT):    # (after its summary was taken from all of it: that one stays)
-            self._write(dict(meta, **({"summary": kept["summary"]} if kept.get("summary") else {})))
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -5291,7 +5293,6 @@ class Control:
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
-                    self._cut_log(meta["id"], self.LOG_KEPT)    # (its end never came: cut to size now)
 
     def _say_cut(self):
         """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines
@@ -5320,8 +5321,6 @@ class Control:
                 return proc.wait(timeout=self.QUIET_TICK)
             except subprocess.TimeoutExpired:
                 pass
-            if self._cut_log(meta["id"], self.LOG_MOST, self.LOG_KEPT):     # (a log that runs away: the machine's memory is not its)
-                continue
             if meta["action"] in self.QUIET_FREE:
                 continue
             try:
@@ -5435,33 +5434,56 @@ class Control:
         return kept
 
     def _log_path(self, jid):
-        return os.path.join(self.logs_dir, jid + ".log")
+        """Where a job's log is read: as its job wrote it, whole, while this node's own memory has it; else what is kept
+        of it in the machine's (after a restart of the control service). One file where the two are one place."""
+        live = os.path.join(self.jobs_dir, jid + ".log")
+        return live if self.logs_dir == self.jobs_dir or os.path.isfile(live) else os.path.join(self.logs_dir, jid + ".log")
 
-    LOG_KEPT = 2 << 20      # bytes of an ended job's log that stay: its start and its end (an update of 60 machines fits whole)
-    LOG_MOST = 16 << 20     # ...and what a running job's may grow to before it is cut to that (looked at every QUIET_TICK)
+    LOG_KEPT = 2 << 20      # bytes of a job's log kept in the machine's memory: an update of 60 machines fits whole
+    MIRROR_TICK = 2         # seconds between two looks at a running job's log for what is kept of it
+    MIRROR_READ = 4 << 20   # bytes read at one look: of a job that wrote more since the last one, only the end
 
-    def _cut_log(self, jid, most, to=None):
-        """A job's log beyond `most` bytes cut to `to` (`most`): a quarter from its start, the rest from its end, whole lines,
-        and a line between that says how much is gone. In its place: a job that still runs writes on at its end. The logs
-        share the machine's memory with the open store; one that ran away would take it. True when it was cut."""
-        path, to = self._log_path(jid), to or most
-        said = b"[... %d kB of this log were cut here: it was kept by its start and its end ...]\n"
-        try:
-            size = os.path.getsize(path)
-            if size <= most:
-                return False
-            with open(path, "rb") as fh:
-                head = fh.read(to // 4)
-                fh.seek(size - max(0, to - to // 4 - len(said) - 16))       # (with the line between: `to` at most)
-                tail = fh.read()
-            head = head[:head.rfind(b"\n") + 1]
-            tail = tail[tail.find(b"\n") + 1:]
-            with open(os.open(path, os.O_WRONLY | os.O_APPEND), "wb") as fh:
-                fh.truncate(0)
-                fh.write(head + said % ((size - len(head) - len(tail)) // 1024) + tail)
-        except OSError:
-            return False
-        return True
+    def _mirroring(self, jid, proc):
+        while proc.poll() is None:
+            self._mirror(jid)
+            time.sleep(self.MIRROR_TICK)
+
+    def _mirror(self, jid, last=False):
+        """What is kept of a job's log in the machine's own memory, brought up to its log: LOG_KEPT bytes at most, ever
+        (jobsummary.Kept: its start, its end, and how each machine went). The log itself stays in this container's
+        memory and has that one's limit, so one that runs away never takes the memory the open store lies in. `last`:
+        its job ended. Never a job's failure: what cannot be written is said once."""
+        st = self._kept_logs.pop(jid, None) if last else self._kept_logs.get(jid)
+        if st is None or self.logs_dir == self.jobs_dir:
+            return
+        with st["lock"]:
+            data = b""
+            try:
+                with open(os.path.join(self.jobs_dir, jid + ".log"), "rb") as fh:
+                    size = os.fstat(fh.fileno()).st_size
+                    if size - st["at"] > self.MIRROR_READ:
+                        st["kept"].skip(size - self.MIRROR_READ - st["at"])
+                        st["at"] = size - self.MIRROR_READ
+                    fh.seek(st["at"])
+                    data = fh.read(size - st["at"])
+            except OSError:
+                pass
+            if not data and not (last and not st.get("written")):
+                return
+            st["kept"].add(data)
+            st["at"] += len(data)
+            path = os.path.join(self.logs_dir, jid + ".log")
+            try:
+                for d in (os.path.dirname(self.logs_dir), self.logs_dir):
+                    os.makedirs(d, mode=0o700, exist_ok=True)
+                with open(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
+                    fh.write(st["kept"].text())
+                os.replace(path + ".new", path)
+                st["written"] = True
+            except OSError as e:
+                if not st.get("said"):
+                    st["said"] = True
+                    util.warn("control: job %s: its log is not kept beyond a restart of this service: %s" % (jid, e.strerror or e))
 
     def log(self, jid, offset=0):
         path = self._log_path(jid)
@@ -5473,10 +5495,8 @@ class Control:
             text = self._log_gone(job) if job and not offset and job.get("ended") else ""
             return text, offset + len(text.encode())
         with open(path, "rb") as fh:
-            if offset > os.fstat(fh.fileno()).st_size:      # cut since this reader's last piece (_cut_log): a running job's
-                if job.get("ended"):                        # from its start again, an ended one's has nothing new
-                    return "", offset
-                offset = 0
+            if offset > os.fstat(fh.fileno()).st_size:      # (a reader from before a restart: what is kept is shorter)
+                return "", offset
             fh.seek(offset)
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
@@ -5516,7 +5536,8 @@ class Control:
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue
-            for path in (os.path.join(self.jobs_dir, jid + ".json"), self._log_path(jid)):
+            for path in (os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.jobs_dir, jid + ".log"),
+                         os.path.join(self.logs_dir, jid + ".log")):
                 with contextlib.suppress(OSError):
                     os.remove(path)
         if self.logs_dir == self.jobs_dir:
@@ -5524,14 +5545,15 @@ class Control:
         # the logs in the machine's own memory outlive this folder (a restart of the control service): one goes with its
         # job's entry, here or among the ended ones kept on the disk (_keep)
         try:
-            logs = [f for f in os.listdir(self.logs_dir) if f.endswith(".log")]     # (first: a job has its entry before its log)
+            # (first: a job has its entry before its log. With what a cut-off write left behind: NAME.log.new)
+            logs = [f for f in os.listdir(self.logs_dir) if f.endswith((".log", ".log.new"))]
             kept = os.path.join(self.dir, "jobs")
             known = set(self._unwritten) | set(self._procs) | {
                 f[:-5] for d in (self.jobs_dir, kept) if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".json")}
         except OSError:
             return
         for f in logs:
-            if f[:-4] not in known:
+            if f.split(".log")[0] not in known:
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.logs_dir, f))
 
@@ -7114,10 +7136,10 @@ class Control:
                 if meta.get("ended") and not meta.get(key):
                     util.write_text(p, json.dumps(dict(meta, **{key: value})), 0o600)
                     new = True
-        log = self._log_path(jid)
-        if new and os.path.isfile(log):
-            with contextlib.suppress(OSError), open(log, "a") as fh:
-                fh.write("%s  %s\n" % (self._clock(at), line))
+        for log in {os.path.join(d, jid + ".log") for d in (self.jobs_dir, self.logs_dir)} if new else ():
+            if os.path.isfile(log):
+                with contextlib.suppress(OSError), open(log, "a") as fh:
+                    fh.write("%s  %s\n" % (self._clock(at), line))
 
     def down(self):
         """[{name, why, by, at, control, unlock}]: the machines that are down, or about to go, on purpose (the owner, 19 Dec

@@ -1,6 +1,7 @@
 """A job's log outlives a restart of the control service (kiwi2, 22 Dec 2026: every update of the network ends with one,
-and its log read "kept in memory only and is gone"). It lies in the machine's own memory, bound into the container
-(KIWI_STORE_RAM, where the open store is): never on a disk, cut to a size, gone with its job's entry."""
+and its log read "kept in memory only and is gone"). The log itself is written in the container's own memory, whole.
+What is kept of it also lies in the machine's own memory, bound into the container (KIWI_STORE_RAM, where the open
+store is): never on a disk, 2 MiB at most at any moment, with how each machine went, gone with its job's entry."""
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import control as controlmod, web  # noqa: E402
+from kiwiserver import control as controlmod, jobsummary, web  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 # an update of two machines, as `apply --update --careful` says it
@@ -37,9 +38,18 @@ class TestJobLogKept(WebBase):
     def control(self):
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
         c = controlmod.Control(self.f.path, kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram"))
-        c.fleet_info = lambda *a, **k: {"hosts": [{"name": "a", "phase": "applied"}, {"name": "b", "phase": "applied"}]}
+        c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in "bcda"]}
         c.look = lambda: None
+        c.MIRROR_TICK = 0.05
         return c
+
+    def kept(self, jid):
+        """What is kept of the job's log in the machine's memory now; "" when nothing."""
+        try:
+            with open(os.path.join(self.c.logs_dir, jid + ".log"), errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
 
     def restarted(self):
         """The control service started again: what its container had in memory is gone, the machine's own is there."""
@@ -54,17 +64,19 @@ class TestJobLogKept(WebBase):
 
     def test_the_log_is_there_after_the_service_restarted(self):
         self.c.kiwi = [sys.executable, "-c", UPDATE + "print(':: a: applying itself, detached (this page may drop for a moment)')"]
-        jid = self.c.start("update", wait=True)
+        jid = self.c.start("update", ["b", "a"], wait=True)
         self.assertEqual(self.c.job(jid)["state"], "ok")
         whole = self.c.log(jid)[0]
         self.assertIn("b: its 2 services answer", whole)
-        self.assertTrue(self.c.logs_dir.startswith(self.ram + os.sep))              # in the machine's memory
+        self.assertTrue(self.c.logs_dir.startswith(self.ram + os.sep))              # what is kept: in the machine's memory
         self.assertEqual(os.listdir(self.c.logs_dir), [jid + ".log"])
-        self.assertEqual(os.stat(self.c._log_path(jid)).st_mode & 0o777, 0o600)
+        self.assertEqual(self.kept(jid), whole)                                     # all of it: it is short
+        self.assertEqual(os.stat(os.path.join(self.c.logs_dir, jid + ".log")).st_mode & 0o777, 0o600)
         for d in (self.c.logs_dir, os.path.dirname(self.c.logs_dir)):
             self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
-        for d in (self.c.jobs_dir, os.path.join(self.c.dir, "jobs")):               # nowhere else, and never on the disk
-            self.assertEqual([f for f in os.listdir(d) if f.endswith(".log")], [])
+        self.assertTrue(os.path.isfile(os.path.join(self.c.jobs_dir, jid + ".log")))        # the log itself: the container's own
+        self.assertEqual([f for f in os.listdir(os.path.join(self.c.dir, "jobs")) if f.endswith(".log")], [])   # never on the disk
+        self.assertEqual(self.c._kept_logs, {})
         c = self.restarted()
         self.assertEqual(c.job(jid)["state"], "ok")
         self.assertEqual(c.log(jid), (whole, len(whole.encode())))
@@ -81,8 +93,8 @@ class TestJobLogKept(WebBase):
     def test_a_restart_in_the_middle_keeps_what_was_said_until_then(self):
         go, middle = os.path.join(self.tmp, "go"), os.path.join(self.tmp, "middle")
         self.c.kiwi = [sys.executable, "-c", "import os, time\n" + UPDATE + "while not os.path.exists(%r): time.sleep(0.05)\n" % go]
-        jid = self.c.start("update")
-        eventually(lambda: os.path.isfile(self.c._log_path(jid)) and "role script to core@a" in self.c.log(jid)[0])
+        jid = self.c.start("update", ["b", "a"])
+        eventually(lambda: "role script to core@a" in self.kept(jid))               # (kept within a moment of its being said)
         # as the restart finds it: the job's entry on the disk and its log, in the middle of machine a
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
@@ -106,58 +118,95 @@ class TestJobLogKept(WebBase):
         self.assertEqual(c.job(jid)["state"], "ok")
         self.assertRegex(c.log(jid)[0], r"^The log was kept in memory only and is gone\.\nBegan \d\d:\d\d:\d\d, ended \d\d:\d\d:\d\d: ok\.\n$")
 
-    def test_a_long_log_is_cut_to_a_size_when_its_job_ends(self):
-        self.c.LOG_KEPT = 4000
-        self.c.kiwi = [sys.executable, "-c", "print(':: b: sending the role script to core@b')\n"
-                       "print(':: b: its 2 services answer, no container reports unhealthy')\n"
-                       "for i in range(900): print('line %03d of what a machine printed' % i)\n"
-                       "print('failed: a')\nraise SystemExit(1)"]
-        jid = self.c.start("apply", ["b", "a"], wait=True)
-        text = self.c.log(jid)[0]
-        self.assertLessEqual(len(text), 4000)
-        self.assertTrue(text.startswith(":: b: sending the role script to core@b\n"))
-        self.assertTrue(text.endswith("line 899 of what a machine printed\nfailed: a\n"))
-        self.assertRegex(text, r"\n\[\.\.\. \d+ kB of this log were cut here: it was kept by its start and its end \.\.\.\]\nline \d+ of")
-        self.assertNotIn("line 450 ", text)
-        self.assertEqual(text.count("\n"), len(text.splitlines()))                  # whole lines
-        # what was read from all of it stays: how each machine went, in the job and on the disk
-        steps = [("b", "ok", ""), ("a", "failed", "")]
-        self.assertEqual([(s["name"], s["state"], s["step"]) for s in self.c.job(jid)["summary"]["steps"]], steps)
-        self.assertEqual(self.restarted().job(jid)["summary"], self.c.job(jid)["summary"])
-        ends = sorted((e["hosts"][0], e["result"]) for e in self.c.audit_tail(5) if e.get("job") == jid and e.get("result"))
-        self.assertEqual(ends, [("a", "failed"), ("b", "ok")])
-        # a reader that was further than the cut log is long gets nothing a second time
-        self.assertEqual(self.c.log(jid, 30000), ("", 30000))
+    # an update of b, c, d, a with a machine that prints a lot: b and c go through, then d fails (a review, 22 Dec 2026)
+    LONG = ("import os, sys, time\n"
+            "print(':: one after the other, each asked before the next: b, c, d, a')\n"
+            "for i in range(300): print('line %03d of what a machine printed at the start' % i)\n"
+            "print(':: b: sending the role script to core@b')\nprint(':: b: applied')\nprint(':: b: its 2 services answer')\n"
+            "print(':: c: sending the role script to core@c')\nprint(':: c: applied')\nprint(':: c: its 1 service answers')\n"
+            "for i in range(900): print('line %03d of what a machine printed' % i)\n"
+            "print(':: d: sending the role script to core@d', flush=True)\n")
 
-    def test_a_log_that_runs_away_is_cut_while_its_job_runs(self):
-        """A job in a loop would take the machine's memory, where the open store lies: its log is cut every look, for a job
-        that may be quiet for hours too (a backup)."""
+    def test_what_is_kept_of_a_long_log_reads_as_the_whole_log_did(self):
+        self.c.LOG_KEPT = 4000
+        self.c.kiwi = [sys.executable, "-c", self.LONG + "print('error: d failed: stopped here. Not touched: a', file=sys.stderr)\n"
+                       "raise SystemExit(1)"]
+        jid = self.c.start("update", wait=True)
+        whole = self.c.log(jid)[0]
+        self.assertIn("line 450 of what a machine printed\n", whole)                # the log itself: nothing cut
+        want = [("b", "ok"), ("c", "ok"), ("d", "failed"), ("a", "left")]
+        self.assertEqual([(s["name"], s["state"]) for s in self.c.job(jid)["summary"]["steps"]], want)
+        self.assertEqual(self.c.retry(self.c.job(jid)), {"hosts": ["d", "a"], "skip": ["a"], "ask": ""})
+        c = self.restarted()                                                        # what is kept: all that is left now
+        text = c.log(jid)[0]
+        self.assertLessEqual(len(text), 4000)
+        self.assertTrue(text.startswith(":: one after the other, each asked before the next: b, c, d, a\nline 000 of"))
+        self.assertTrue(text.endswith("line 899 of what a machine printed\n:: d: sending the role script to core@d\n"
+                                      "error: d failed: stopped here. Not touched: a\n"))
+        self.assertRegex(text, r"\n\[\.\.\. \d+ kB of this log were cut here: its start, its end and how each machine went are kept \.\.\.\]\n")
+        self.assertNotIn("line 450 ", text)
+        self.assertIn(":: b: applied\n:: b: its 2 services answer\n:: c: sending the role script to core@c\n:: c: applied\n", text)
+        self.assertEqual(text.count("\n"), len(text.splitlines()))                  # whole lines
+        self.assertEqual([(s["name"], s["state"]) for s in c.summary(c.job(jid))["steps"]], want)      # read from what is kept
+        self.assertEqual(c.job(jid)["summary"], self.c.job(jid)["summary"])
+        self.assertEqual(c.log(jid, len(whole.encode())), ("", len(whole.encode())))     # (a reader from before the restart)
+
+    def test_a_restart_in_the_middle_of_a_long_update_does_not_change_how_it_went(self):
+        """With its log cut, machines that had gone through read "not reached", and Retry would have run them again."""
         go = os.path.join(self.tmp, "go")
-        self.c.LOG_KEPT, self.c.LOG_MOST, self.c.QUIET_TICK = 4000, 20000, 0.1
-        self.c.kiwi = [sys.executable, "-c", "import os, time\nprint('the first line')\n"
-                       "for i in range(2000): print('line %%04d of a loop' %% i)\n"
+        self.c.LOG_KEPT = 4000
+        self.c.kiwi = [sys.executable, "-c", self.LONG + "while not os.path.exists(%r): time.sleep(0.05)\n" % go]
+        jid = self.c.start("update")
+        eventually(lambda: "role script to core@d" in self.kept(jid))
+        self.assertLessEqual(len(self.kept(jid)), 4000)
+        middle = os.path.join(self.tmp, "middle")
+        for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
+            shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
+        open(go, "w").close()
+        eventually(lambda: self.c.job(jid)["state"] != "running")
+        for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
+            shutil.rmtree(d)
+            shutil.copytree(os.path.join(middle, os.path.basename(d)), d)
+        c = self.restarted()
+        job = c.job(jid)
+        self.assertEqual(job["state"], "restarted")
+        self.assertEqual([(s["name"], s["state"]) for s in job["summary"]["steps"]],
+                         [("b", "ok"), ("c", "ok"), ("d", "running"), ("a", "waiting")])
+        self.assertEqual(c.retry(job)["hosts"], ["d", "a"])                         # not b and c once more
+
+    def test_a_log_that_runs_away_never_takes_more_of_the_machines_memory(self):
+        """A job in a loop: its log grows in the container's own memory (which has a limit), and what is kept of it
+        beside the open store is LOG_KEPT at every look, also for a job that may be quiet for hours (a backup)."""
+        go = os.path.join(self.tmp, "go")
+        self.c.LOG_KEPT, self.c.MIRROR_READ = 4000, 3000
+        self.c.kiwi = [sys.executable, "-c", "import os, time\nprint('the first line', flush=True)\ntime.sleep(0.3)\n"
+                       "for i in range(4000): print('line %%04d of a loop' %% i)\n"
                        "print('the loop ended', flush=True)\n"
                        "while not os.path.exists(%r): time.sleep(0.05)\nprint('the last line')" % go]
         jid = self.c.start("save", ["b"])
-        eventually(lambda: os.path.isfile(self.c._log_path(jid)) and "were cut here" in self.c.log(jid)[0])
-        text, at = self.c.log(jid, 40000)                                           # a reader from before the cut: from its start
-        self.assertTrue(text.startswith("the first line\n"))
-        self.assertTrue(text.endswith("the loop ended\n"))
-        self.assertEqual(at, len(text.encode()))
+        sizes = []
+
+        def looked():
+            sizes.append(len(self.kept(jid)))
+            return self.kept(jid).endswith("the loop ended\n")
+        eventually(looked)
+        self.assertLessEqual(max(sizes), 4000)
+        self.assertTrue(self.kept(jid).startswith("the first line\n"))
+        self.assertIn("kB of this log were cut here", self.kept(jid))
+        self.assertGreater(os.path.getsize(os.path.join(self.c.jobs_dir, jid + ".log")), 80000)     # the log itself: whole
         self.assertEqual(self.c.job(jid)["state"], "running")
         open(go, "w").close()
         eventually(lambda: self.c.job(jid)["state"] != "running")
-        self.assertEqual(self.c.job(jid)["state"], "ok")                            # the job itself was left alone
-        text = self.c.log(jid)[0]
-        self.assertTrue(text.startswith("the first line\n"))
-        self.assertTrue(text.endswith("the loop ended\nthe last line\n"))           # ...and wrote on at the log's end
-        self.assertLessEqual(len(text), 4000)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertTrue(self.kept(jid).endswith("the loop ended\nthe last line\n"))
+        self.assertLessEqual(len(self.kept(jid)), 4000)
+        self.assertIn("line 2000 of a loop\n", self.c.log(jid)[0])                  # (read whole while this process has it)
 
     def test_a_log_goes_with_its_jobs_entry(self):
         old = self.c.start("apply", ["b"], wait=True)
         c = self.restarted()                                                        # (its entry: the one on the disk)
-        for jid in ("20000101-000001-aaaaaa", "20000101-000002-aaaaaa"):            # the jobs' entries went, their logs are left
-            with open(c._log_path(jid), "w") as fh:
+        for name in ("20000101-000001-aaaaaa.log", "20000101-000002-aaaaaa.log", "20000101-000003-aaaaaa.log.new"):
+            with open(os.path.join(c.logs_dir, name), "w") as fh:                   # the jobs' entries went, their logs are left
                 fh.write("x\n")
         new = c.start("apply", ["b"], wait=True)
         self.assertEqual(set(os.listdir(c.logs_dir)), {old + ".log", new + ".log"})
@@ -165,15 +214,76 @@ class TestJobLogKept(WebBase):
         os.remove(os.path.join(c.dir, "jobs", old + ".json"))
         last = c.start("apply", ["b"], wait=True)
         self.assertEqual(os.listdir(c.logs_dir), [last + ".log"])
+        self.assertEqual([f for f in os.listdir(c.jobs_dir) if f.endswith(".log")], [last + ".log"])
 
     def test_without_the_machines_memory_it_is_where_it_was(self):
         with mock.patch.dict(os.environ):
             del os.environ["KIWI_STORE_RAM"]
             c = self.control()
         self.assertEqual(c.logs_dir, c.jobs_dir)
+        c.LOG_KEPT = 4000
+        c.kiwi = [sys.executable, "-c", "for i in range(900): print('line %03d of what a machine printed' % i)"]
         jid = c.start("apply", ["b"], wait=True)
-        self.assertTrue(os.path.isfile(os.path.join(c.jobs_dir, jid + ".log")))
-        self.assertIn("ran apply", c.log(jid)[0])
+        self.assertEqual([f for f in os.listdir(c.jobs_dir) if f.endswith(".log")], [jid + ".log"])
+        self.assertEqual(c.log(jid)[0].count("\n"), 900)                            # one file, as it was written
+        self.assertEqual(os.listdir(self.ram), [d for d in os.listdir(self.ram) if d.startswith("kiwi-server-")])   # (the store's)
+
+
+class TestKept(unittest.TestCase):
+    """jobsummary.Kept: a log of any length in `most` bytes, and how the job went is not lost."""
+    NOISE = b"".join(b"noise %04d from a machine\n" % i for i in range(400))
+    SAID = (b":: b: sending the role script to core@b\n:: b: applied\n:: b: its 2 services answer\n"
+            b"warning: c is unreachable: skipped, nothing changed there (timed out)\n"
+            b'{"moved": "vault", "from": "b"}\n')
+
+    def test_a_short_log_is_kept_as_it_is(self):
+        k = jobsummary.Kept(4000)
+        for piece in (b"one\ntw", b"o\n", b"", b"three"):                          # in pieces, a line in two
+            k.add(piece)
+        self.assertEqual(k.text(), b"one\ntwo\nthree")
+
+    def test_a_long_one_keeps_its_start_its_end_and_how_the_job_went(self):
+        k = jobsummary.Kept(4000)
+        whole = b"the first line\n" + self.NOISE + self.SAID + self.NOISE + b"error: d failed: stopped here. Not touched: a\n"
+        for i in range(0, len(whole), 777):
+            k.add(whole[i:i + 777])
+            self.assertLessEqual(len(k.text()), 4000)                               # at every moment
+        text = k.text()
+        self.assertTrue(text.startswith(b"the first line\nnoise 0000 from a machine\n"))
+        self.assertTrue(text.endswith(b"noise 0399 from a machine\nerror: d failed: stopped here. Not touched: a\n"))
+        self.assertIn(self.SAID + b"[... ", text)                                   # in their order, then what is gone
+        self.assertIn(b" kB of this log were cut here: its start, its end and how each machine went are kept ...]\n", text)
+        self.assertEqual(text.count(b"[... "), 1)
+        for _ in range(20):                                                         # and it stays so, however long it goes on
+            k.add(self.NOISE)
+        self.assertIn(self.SAID + b"error: d failed: stopped here. Not touched: a\n[... ", k.text())    # (the stop is kept too)
+        self.assertLessEqual(len(k.text()), 4000)
+
+    def test_nothing_gone_nothing_said(self):
+        k = jobsummary.Kept(4000)
+        whole = self.NOISE[:900] + self.SAID * 9                                    # past its end only lines that are kept
+        k.add(whole)
+        self.assertEqual(k.text(), whole)
+
+    def test_a_line_without_an_end_and_a_log_that_was_not_read(self):
+        k = jobsummary.Kept(4000)
+        k.add(b"start\n" + b"#" * 100000)                                           # a progress bar
+        self.assertLessEqual(len(k.text()), 4000)
+        k.skip(5 << 20)
+        k.add(b"the end\n")
+        self.assertTrue(k.text().startswith(b"start\n") and k.text().endswith(b"the end\n"))
+        self.assertRegex(k.text(), rb"\[\.\.\. 5\d\d\d kB of this log were cut here")
+
+    def test_the_lines_how_a_job_went_hangs_on(self):
+        for line in (":: one after the other, each asked before the next: b, a", ":: b: sending the role script to core@b",
+                     ":: b: applied", ":: a: applying itself, detached (this page may drop for a moment)",
+                     ":: b: its 2 services answer, no container reports unhealthy", ":: b: its OS update waits for a reboot: rebooting it",
+                     "warning: b is unreachable: skipped, nothing changed there (x)", ":: b is asleep: skipped, nothing changed there",
+                     "error: b is applied, and of its services these do not answer: wg.b.home. Stopped here. Not touched: a",
+                     '{"erase": "dora", "erased": []}'):
+            self.assertTrue(jobsummary.counts(line), line)
+        for line in ("noise", "b: Pulling image", ":: b: newer container images into use", "warning: b: its clock is 2 s off", ""):
+            self.assertFalse(jobsummary.counts(line), line)
 
 
 if __name__ == "__main__":

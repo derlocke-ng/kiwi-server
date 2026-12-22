@@ -90,7 +90,7 @@ What the machines need: [Other ways to start](docs/getting-started.md#what-the-m
 | [The control node](docs/control.md) | kiwi-server on a node, with the control page; the machine agent on every machine; the start page, the status page and the front page for strangers |
 | [Boards](docs/boards.md) | Odroid and other arm64 boards: `kiwi-server adopt` |
 | [Backups](docs/backups.md) | the network backup, each machine's data, restore, moving an app, a warm standby for an app |
-| [Security](docs/security.md) | the secret store, encrypted disks, NBDE (unlocking at boot), SSH |
+| [Security](docs/security.md) | the secret store, encrypted disks, disk unlock at boot (NBDE), SSH |
 | [Kiwi Server](docs/gui.md) | the desktop app |
 | [Words](docs/words.md) | one name per thing, with its standard source |
 | [Development](docs/development.md) | tests, kiwi-modules and kiwi-stack, [the module reference](docs/modules.md) |

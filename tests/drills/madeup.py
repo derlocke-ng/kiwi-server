@@ -654,6 +654,13 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
     if what == "unlock":                # Unlock disk: nothing real is asked
         print("error: the made-up network: nothing is unlocked", file=sys.stderr)
         sys.exit(1)
+    if what == "power" and "--porcelain" in sys.argv:       # power FLEET MACHINE … restart|off --porcelain: what it means
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+        from kiwiserver import power as _power
+        *names, action = [x for x in sys.argv[3:] if not x.startswith("--")]
+        words = [_power.several(names)] if len(names) > 1 else _power.words(action, master=names[0] in ("papaya", "sorbet"))
+        print(json.dumps({"action": action, "what": words}))
+        sys.exit(0)
     if what == "history":
         print(json.dumps(history(sys.argv[3] if len(sys.argv) > 3 else "papaya")))
         sys.exit(0)

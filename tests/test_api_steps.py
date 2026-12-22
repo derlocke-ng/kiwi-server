@@ -160,7 +160,7 @@ class TestSteps(WebBase):
             steps, order, home = self.steps(dict(FIRST, hosts=hosts))
         self.assertEqual(order, ["kiwi"])
         self.assertEqual((steps["kiwi"]["title"], steps["kiwi"]["actions"]), ("It sets itself up now. That takes about five minutes.", []))
-        self.assertTrue(steps["kiwi"]["moves_to"].startswith("https://control.kiwi."))
+        self.assertEqual(steps["kiwi"]["moves_to"], "https://control.home")
         self.same_as_the_page(steps, home)
         self.assertIn("kiwi sets itself up", home)
         self.assertNotIn("No role has been applied", home)

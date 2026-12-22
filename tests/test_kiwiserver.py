@@ -23046,7 +23046,7 @@ class TestFirstRunPage(StoreBase):
              "sites": []}]}))
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("It is the machine this page runs on", body)
-        self.assertIn("https://control.mango.home", body)
+        self.assertIn("https://control.home", body)
         self.assertNotIn("Make its install media", body)
 
     def made(self):

@@ -7038,7 +7038,7 @@ class DeviceDialog(Area):
         config again; the device needs the new one."""
         own = self.own_key(os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf"))
         dlg = Adw.AlertDialog(heading="Traffic through the VPN of %s: %s?" % (name, "Split tunnel" if whole else "Full tunnel"),
-                              body=("Its own Internet stays as it is. " if whole else "") + "Its WireGuard config is made again." + (
+                              body=("Its own Internet stays as it is. " + (addone.TUNNEL_LOCK + " " if own else "") if whole else "") + "Its WireGuard config is made again." + (
                                   "" if own else " Scan the new QR code on the device, or import the config: the one it has still "
                                                  "sends as before."))
         dlg.add_response("cancel", "Cancel")

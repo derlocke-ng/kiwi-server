@@ -7438,11 +7438,12 @@ class TestMounts(Base):
             "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
         self.assertIn(keys[0], again)                                    # from the seed: the same after an install anew
         self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --key-file", tail)
-        self.assertIn("/etc/crypttab", tail)
+        self.assertIn("$etc/crypttab", tail)
+        self.assertIn("etc=${KS_ETC:-/etc}", tail)
         self.assertIn('[[ $enc == 1 ]]', tail)                            # only a new, empty disk is encrypted
         self.assertLess(tail.index("    ks_mounts\n"), tail.index("    ks_role_apply_role\n"))
         self.assertIn("nofail", tail)                                    # a disk that is gone does not keep the machine from booting
-        self.assertLess(tail.index("install -m 0644 /dev/null /etc/fstab"), tail.index("sed -i"))     # uCore has no fstab
+        self.assertLess(tail.index("install -m 0644 /dev/null $etc/fstab"), tail.index("sed '/^# kiwi-server"))    # uCore has no fstab
         self.assertIn("[[ -n $fmt ]] || ks_die", tail)                   # no filesystem and none asked for: stop, never format
         self.assertIn("wipefs -n", tail)                                 # asked for: only on a disk that is empty
         p = os.path.join(self.tmp, "x.role.sh")
@@ -7451,6 +7452,42 @@ class TestMounts(Base):
         plain = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}}), "x")
         self.assertNotIn("ks_mounts", plain)                             # a machine with one disk: nothing to mount
         del h
+
+    def test_a_disk_that_is_not_there_changes_nothing_in_the_boot_configuration(self):
+        """The outside review of 20 Dec 2026, L2: the managed lines went first, and a stop at a missing disk left the
+        boot configuration with the disks before it only. Run for real against stand-ins of the disk tools."""
+        t = os.path.join(self.tmp, "l2")
+        for d in ("etc", "bin", "mnt"):
+            os.makedirs(os.path.join(t, d))
+        stubs = {"findfs": 'case $1 in LABEL=a) echo /dev/fake-a ;; LABEL=b) [ -e %(t)s/b-there ] && echo /dev/fake-b ;; esac\n',
+                 "blkid": 'case " $* " in *" -s TYPE "*) echo xfs ;; *) echo 1234-abcd ;; esac\n',
+                 "findmnt": "exit 1\n", "mount": 'echo "mount $*" >> %(t)s/said\n', "systemctl": "exit 0\n",
+                 "cryptsetup": "exit 0\n"}
+        for n, body in stubs.items():
+            write(os.path.join(t, "bin", n), "#!/bin/bash\n" + body % {"t": t})
+            os.chmod(os.path.join(t, "bin", n), 0o755)
+        before = "/dev/root / xfs defaults 0 0\n# kiwi-server mounts: begin (old)\nLABEL=old /mnt/old auto nofail 0 2\n# kiwi-server mounts: end\n"
+        write(os.path.join(t, "etc", "fstab"), before)
+        write(os.path.join(t, "etc", "crypttab"), "")
+        rows = [("LABEL=a", os.path.join(t, "mnt", "a"), None, False), ("LABEL=b", os.path.join(t, "mnt", "b"), None, False)]
+        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {r[1]: "S0VZ" for r in rows})) + "\nks_mounts\n")
+        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"))
+        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("LABEL=b is not there", r.stdout)
+        self.assertEqual(util.read_text(os.path.join(t, "etc", "fstab")), before)       # as it was: the old disk still in it
+        self.assertFalse(os.path.exists(os.path.join(t, "said")))                       # nothing mounted, nothing formatted
+        write(os.path.join(t, "b-there"), "")
+        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        fstab = util.read_text(os.path.join(t, "etc", "fstab"))
+        self.assertTrue(fstab.startswith("/dev/root / xfs defaults 0 0\n# kiwi-server mounts: begin"))
+        self.assertIn("LABEL=a %s auto nofail" % rows[0][1], fstab)
+        self.assertIn("LABEL=b %s auto nofail" % rows[1][1], fstab)
+        self.assertNotIn("LABEL=old", fstab)
+        self.assertTrue(fstab.endswith("# kiwi-server mounts: end\n"))
+        self.assertEqual(oct(os.stat(os.path.join(t, "etc", "fstab")).st_mode & 0o777), "0o644")
+        self.assertFalse([f for f in os.listdir(os.path.join(t, "etc")) if f.endswith(".kiwi-new")])
 
     def test_disks_lists_them_and_says_the_line_for_one_that_is_not_mounted(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})

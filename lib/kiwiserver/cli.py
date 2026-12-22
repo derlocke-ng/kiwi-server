@@ -5531,6 +5531,20 @@ def activity_lines(out):
     return lines
 
 
+def offboard_lines(got):
+    """What offboarding a person would do (Offboarding.view), a line each: what the control page's place says."""
+    from . import ui as uimod
+    out = ["%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))]
+    out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
+    out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
+    if not got.get("controllers"):
+        out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
+    out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
+    out += ["%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]) for s in got.get("steps") or []]
+    out += ["%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]) for h in got.get("hand") or []]
+    return out
+
+
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
@@ -5671,15 +5685,7 @@ def cmd_control(args):
             for h in rec["hand"]:
                 print("%-28s %-10s %s: %s" % (h["key"], "done" if h["done"] else "by hand", h["title"], h["why"]))
             return
-        print("%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else "")))
-        for c in got.get("controllers") or []:
-            print("%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed"))
-        for d in got.get("devices") or []:
-            print("%-28s %-10s %s" % ("device:" + d, "ends", "removed"))
-        for s in got.get("steps") or []:
-            print("%-28s %-10s %s" % (s["key"], "rotate" if s["on"] else "stays", s["why"]))
-        for h in got.get("hand") or []:
-            print("%-28s %-10s %s: %s" % (h["key"], "by hand", h["title"], h["why"]))
+        print("\n".join(offboard_lines(got)))
         util.say("nothing is done yet: --yes does it")
         return
     if args.action == "scim":           # the SCIM token for Entra ID and Okta (scim.py): its state, new (shown once), withdraw

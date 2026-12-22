@@ -5,6 +5,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -13,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import offboard, store as storemod, ui  # noqa: E402
+from kiwiserver import offboard, rotate, store as storemod, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"name": "papaya"}]}
@@ -46,18 +48,84 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(next(s for s in steps if s["key"] == "luks")["hosts"], ["fig", "olive"])
         self.assertTrue(all(offboard.JOBS[s["key"].partition(":")[0]] for s in steps))
 
+    def test_what_else_the_log_says_they_saw(self):
+        """The review of 22 Dec 2026 (5): a device they added, install media, a rescue password, the hosting provider's
+        sign-in and the network's data fetched were no reason for anything."""
+        log = [{"time": "2026-12-2%dT09:00:00+0100" % i, "user": "account:carla", "what": what, "hosts": ["fig"]}
+               for i, what in enumerate(("install media fetched", "rescue password shown", "added the device carlas-ipad",
+                                         "added the device old-phone with the WireGuard key made on it",
+                                         "signing in at the hosting provider netcup"))]
+        seen = offboard.knew("carla", [], log[::-1])
+        self.assertEqual((seen["media"], seen["rescue"], seen["provider"]), ({"fig": "2026-12-20"}, {"fig": "2026-12-21"}, "2026-12-24"))
+        self.assertEqual(seen["devices"], {"carlas-ipad": "2026-12-22", "old-phone": "2026-12-23"})
+        self.assertEqual((seen["fleet"], seen["worked"]), ("", ""))             # a login at the page alone holds nothing
+        hand = {h["key"]: h for h in offboard.by_hand(False, seen, False, [], False, False, added={"carlas-ipad": "2026-12-22"})}
+        self.assertEqual(sorted(hand), ["added:carlas-ipad", "media:fig", "provider", "rescue:fig"])
+        self.assertEqual(hand["added:carlas-ipad"]["do"], "device-remove:carlas-ipad")
+        # the network's data fetched, by a controller that is gone since: everything
+        gone = [{"time": "2026-12-20T09:00:00+0100", "user": "carlas-pc", "person": "carla", "what": "fetched the fleet"}]
+        self.assertEqual(offboard.knew("carla", [], gone)["fleet"], "2026-12-20")
+        self.assertEqual(offboard.knew("anna", [], gone)["fleet"], "")
+
+    def test_who_worked_at_a_controller_held_everything(self):
+        """(2): a shared controller names who is logged in there; what that person did there, they did with all of the
+        network's data at hand."""
+        log = [{"time": "2026-12-20T09:00:00+0100", "user": "office-pc", "person": "carla", "what": "apply", "hosts": ["fig"]},
+               {"time": "2026-12-19T09:00:00+0100", "user": "account:bert", "what": "apply", "hosts": ["fig"]}]
+        self.assertEqual(offboard.knew("carla", [], log)["worked"], "2026-12-20")
+        self.assertEqual(offboard.knew("bert", [], log)["worked"], "")         # the page's login holds no data
+
+    def test_the_apps_own_admin_logins_are_listed(self):
+        """(6): no rotation changes an app's own admin password; who held the network's data knows it."""
+        hand = offboard.by_hand(True, offboard.knew("carla", [], []), False, [], False, False, apps=["cloud", "immich"],
+                                kept=["dns.api_key", "vault.token"])
+        keys = [h["key"] for h in hand]
+        self.assertEqual([k for k in keys if k.startswith(("app:", "kept"))], ["app:cloud", "app:immich", "kept"])
+        self.assertEqual(offboard.by_hand(False, offboard.knew("carla", [], []), False, [], False, False), [])
+        for h in hand:
+            self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
+            self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
+
+    def test_a_rotation_counts_by_when_it_began(self):
+        """(1): what a finished rotation made new is as old as its beginning, which the state keeps."""
+        state = {"ssh": {"started": "2026-12-20T10:00:00", "done": []}, "last": {"seed": "2026-12-21T10:00:00", "ca": "2026-12-01T10:00:00"},
+                 "began": {"seed": "2026-12-20T10:00:00"}, "rings": {"home": {"begun": "2026-12-22T10:00:00", "pending": ["fig"]}}}
+        at = lambda stamp: int(time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")))
+        self.assertEqual(rotate.times(state, "ssh"), (at("2026-12-20T10:00:00"), None))
+        self.assertEqual(rotate.times(state, "seed"), (None, at("2026-12-20T10:00:00")))
+        self.assertEqual(rotate.times(state, "ring:home"), (at("2026-12-22T10:00:00"), None))
+        self.assertEqual(rotate.times(state, "ca"), (None, 0))                 # finished by an older release: from before
+        self.assertEqual(rotate.times(state, "ca", ca_under_way=True), (0, 0))  # its files say under way, the state not when
+        self.assertEqual(rotate.times(state, "wireguard:papaya"), (None, None))
+
     def test_the_place_keeps_to_the_short_texts(self):
-        seen = dict(offboard.knew("carla", ["carlas-pc"], self.LOG), signed="2026-12-02", recovery="2026-12-02", onion="2026-12-02", scim="2026-12-02")
-        hand = offboard.by_hand(True, seen, True, ["office-pc"], True, True, ["anna@lime", "carla@laptop"])
+        seen = dict(offboard.knew("carla", ["carlas-pc"], self.LOG), signed="2026-12-02", recovery="2026-12-02", onion="2026-12-02", scim="2026-12-02",
+                    media={"fig": "2026-12-02"}, rescue={"fig": "2026-12-02"}, provider="2026-12-02")
+        hand = offboard.by_hand(True, seen, True, ["office-pc"], True, True, ["anna@lime", "carla@laptop"], apps=["paperless"],
+                                kept=["dns.api_key"], added={"carlas-ipad": "2026-12-02"})
         v = {"name": "carla", "display": "Carla Weiss", "admin": True, "controllers": [{"name": "carlas-pc", "kind": "computer"}], "shared": [],
-             "devices": [], "steps": offboard.rotations(True, seen, ROT, ["fig"]), "hand": hand, "record": None}
+             "devices": [], "unset": ["thinkpad"], "steps": offboard.rotations(True, seen, ROT, ["fig"]), "hand": hand, "record": None}
         for x in v["steps"] + hand:
             self.assertLessEqual(len(x["title"]), ui.TEXT_LIMITS["title"], x)
             self.assertLessEqual(len(x["why"]), ui.TEXT_LIMITS["sub"], x)
         parts = ui.offboard_place(v)["parts"]
         self.assertEqual([p["title"] for p in parts], ["Access", "By hand", "Rotate"])
+        self.assertIn("thinkpad", [r["title"] for r in parts[0]["rows"]])      # (2): a controller without a person, to judge
+        rec = {"name": "carla", "steps": [{"key": "ca", "title": "CA certificate", "state": "begun", "job": "j1"},
+                                          {"key": "ssh", "title": "SSH keys", "state": "failed", "job": "j2", "error": "See its job"}],
+               "hand": [dict(h, done=False) for h in hand]}
+        rows = {r["title"]: r for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] for r in p["rows"]}
+        self.assertEqual(rows["CA certificate"]["pills"], [("under way", "dim")])
+        self.assertEqual([b["do"] for b in rows["SSH keys"]["buttons"]], ["offboard-retry:carla:ssh", "offboard-job:j2"])     # (10)
+        self.assertEqual([b["label"] for b in rows["carlas-ipad"]["buttons"]], ["Remove…", "Done"])
+        for r in rows.values():
+            self.assertLessEqual(len(r["sub"]), ui.TEXT_LIMITS["sub"], r)
         for text in (ui.OFFBOARD_INFO, ui.OFFBOARD_ACCESS_INFO):
             self.assertLessEqual(len(text), ui.TEXT_LIMITS["info"])
+
+
+def stamp(ago=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - ago))
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -81,28 +149,103 @@ class OffboardTest(WebBase):
         if argv[0] in self.dead:
             raise KiwiError("the accounts machine did not answer")
         self.asked.append(argv)
-        if argv[0] == "member":
-            self.people = [person("anna", "admins"), person("carla")]
+        if argv[0] == "member":             # (off: out of the admins)
+            self.people = [person(argv[2]) if p["name"] == [argv[2]] else p for p in self.people]
 
     def start(self, action, hosts=(), user="admin", module="", **kw):
         jid = "j%d" % (len(self.jobs) + 1)
-        self.jobs[jid] = {"id": jid, "action": action, "hosts": list(hosts), "module": module, "user": user, "state": "running"}
+        self.jobs[jid] = {"id": jid, "action": action, "hosts": list(hosts), "module": module, "user": user, "state": "running",
+                          "person": self.c.person_of(user)}
         return jid
 
-    def call(self, who, body, name="carla", logged_in=""):
-        headers = {"Authorization": "Bearer " + self.c._controller_token(who), "Content-Type": "application/json"}
+    # ---- the rotations' state, as rotate.py keeps it (secrets/rotation.json) ----
+    def state(self, change=None):
+        path = os.path.join(self.c.fleet_dir, "secrets", "rotation.json")
+        try:
+            with open(path) as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            st = {}
+        if change:
+            change(st)
+            with open(path, "w") as fh:
+                json.dump(st, fh)
+        return st
+
+    @staticmethod
+    def _slot(st, key):
+        """(where a rotation of `key` is kept while it is under way, its name there, how its beginning is called)."""
+        kind, _c, name = key.partition(":")
+        if kind in ("ring", "wireguard"):
+            return st.setdefault("rings" if kind == "ring" else kind, {}), name, "begun"
+        return st, kind, "begun" if kind == "ca" else "started"
+
+    def under_way(self, key, ago=0):
+        """A rotation of `key` is under way since `ago` seconds."""
+        def change(st):
+            where, name, word = self._slot(st, key)
+            where[name] = {word: stamp(ago), "done": [], "pending": []}
+        self.state(change)
+
+    def finished(self, key):
+        """The rotation of `key` that is under way ends (its last machine changed; the control node finished it)."""
+        def change(st):
+            where, name, word = self._slot(st, key)
+            st.setdefault("last", {})[key] = stamp()
+            st.setdefault("began", {})[key] = where[name][word]
+            where[name] = None
+        self.state(change)
+
+    def done(self, jid, state="ok"):
+        """A job ends. One that ends well did what the real one does: it finished the rotation that was under way, or made
+        one from its beginning to its end (SSH keys, service secrets, Tang keys); a CA or a WireGuard key it only begins."""
+        job = self.jobs[jid]
+        job["state"] = state
+        key = {"rotate": "ssh", "rotate-seed": "seed", "rotate-ring": "ring:" + job["module"], "rotate-ca": "ca",
+               "rotate-wireguard": "wireguard:" + job["module"]}.get(job["action"])
+        if state != "ok" or key is None:
+            return
+        open_since = rotate.times(self.state(), key)[0]
+        if open_since is None:
+            self.under_way(key)
+        if not key.startswith(("ca", "wireguard")):
+            self.finished(key)
+
+    def call(self, who, body, name="carla", logged_in="", token=None, timeout=20):
+        headers = {"Authorization": "Bearer " + (token or self.c._controller_token(who)), "Content-Type": "application/json"}
         if logged_in:
             headers["X-Kiwi-Person"] = logged_in
         req = urllib.request.Request(self.url + "/api/accounts/offboard/" + name, data=json.dumps(body).encode(), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
-    def states(self):
-        rec = offboard.Offboarding(self.c).under_way("carla")
+    def get(self, path, who="", token=None, logged_in=""):
+        headers = {"Authorization": "Bearer " + (token or self.c._controller_token(who))}
+        if logged_in:
+            headers["X-Kiwi-Person"] = logged_in
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers), timeout=20) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code
+
+    def states(self, name="carla"):
+        rec = offboard.Offboarding(self.c).under_way(name)
         return {s["key"]: s["state"] for s in rec["steps"]} if rec else None
+
+    def said(self, since="MARK"):
+        """The audit log's lines since the one called `since`, the oldest first."""
+        out = []
+        for e in self.c.audit_tail(200):
+            if e["what"] == since:
+                break
+            out.append(e)
+        return out[::-1]
 
     def test_from_the_first_look_to_the_end(self):
         code, v = self.call("annas-pixel", {})
@@ -119,18 +262,18 @@ class OffboardTest(WebBase):
         o = offboard.Offboarding(self.c)
         o.tick()
         self.assertEqual(len(self.jobs), 1)
-        self.jobs["j1"]["state"] = "ok"
+        self.done("j1")
         o.tick()
         self.jobs.pop("j2")                                                 # this node restarted in the middle of it
         offboard.Offboarding(self.c).tick()
         self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate", "rotate-seed"])
-        self.jobs["j2"]["state"] = "failed"
+        self.done("j2", "failed")
         o.tick()
         self.assertEqual((self.states()["seed"], self.states()["ring:home"]), ("failed", "running"))    # it holds up no other
         self.assertEqual(self.jobs["j3"]["module"], "home")
-        self.jobs["j3"]["state"] = "ok"
+        self.done("j3")
         self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
-        self.jobs["j4"]["state"] = "ok"
+        self.done("j4")
         o.tick()
         for h in list(o.under_way("carla")["hand"]):
             code, v = self.call("annas-pixel", {"key": h["key"], "what": "done"})
@@ -138,6 +281,7 @@ class OffboardTest(WebBase):
         self.assertEqual((v.get("ended"), o.under_way()), (True, []))
         said = [(e["what"], e.get("person")) for e in self.c.audit_tail(60) if e["what"].startswith("offboarding")]
         self.assertEqual((said[0], said[-1]), (("offboarding finished", None), ("offboarding begun", "anna")))
+        self.assertEqual(self.get("/api/fleet", "annas-pixel"), 200)        # and who offboarded is still in
 
     def test_not_oneself_and_nobody_unknown(self):
         self.assertIn("This is you", self.call("carlas-pc", {"rotate": []})[1]["error"])
@@ -146,6 +290,7 @@ class OffboardTest(WebBase):
         self.assertIn("nothing to rotate", self.call("annas-pixel", {"rotate": ["everything"]})[1]["error"])
         self.assertEqual((self.asked, self.states()), ([], None))
         self.assertIn("carlas-pc", dict(self.c.controllers()))
+        self.assertEqual(self.get("/api/fleet", "carlas-pc"), 200)          # nothing begun: nobody is refused
 
     def test_accounts_that_do_not_answer_hold_up_nothing_else(self):
         self.dead = {"disable"}
@@ -174,6 +319,268 @@ class OffboardTest(WebBase):
         self.assertRegex(rows[0]["sub"], r"^2 of 3 done · \d by hand$")
         self.assertEqual(self.ask("/accounts/offboard/carla/retry", {"key": "seed", "csrf": csrf})[0], 303)
         self.assertEqual(self.states()["seed"], "waiting")
+
+    # ---- the review of 22 Dec 2026: ten faults, each as it showed ----
+    def test_1_a_rotation_from_before_is_finished_and_then_done_again(self):
+        """SSH keys made while the person still read the network's data are theirs too: a rotation that was under way
+        counted as done, with no new key."""
+        self.under_way("ssh", ago=3600)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["ssh"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.done("j1")                                     # its job finished the one from before
+        o.tick()
+        self.assertEqual((self.states()["ssh"], [j["action"] for j in self.jobs.values()]), ("running", ["rotate", "rotate"]))
+        self.done("j2")                                     # and this one made the keys they never read
+        o.tick()
+        self.assertEqual((self.states()["ssh"], len(self.jobs)), ("ok", 2))
+
+    def test_1_a_job_that_ends_well_without_a_new_key_is_no_rotation(self):
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        for jid in ("j1", "j2", "j3"):                      # (a job that says ok and changes nothing)
+            self.jobs[jid]["state"] = "ok"
+            o.tick()
+        rec = o.under_way("carla")
+        seed = next(s for s in rec["steps"] if s["key"] == "seed")
+        self.assertEqual((seed["state"], len(self.jobs)), ("failed", 3))
+        self.assertIn("no rotation", seed["error"])
+
+    def test_1_a_ca_or_a_wireguard_key_is_done_when_its_rotation_is_finished(self):
+        """A job that ends well has only begun them; and one that was under way before waits for its end, then a new one."""
+        self.under_way("ca", ago=3600)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["ca", "wireguard:papaya"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.assertEqual((self.states()["ca"], [j["action"] for j in self.jobs.values()]), ("begun", ["rotate-wireguard"]))
+        self.done("j1")
+        o.tick()
+        self.assertEqual((self.states()["wireguard:papaya"], self.states()["ca"]), ("begun", "begun"))
+        self.finished("ca")                                 # the one from before: the control node finished it
+        o.tick()
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-wireguard", "rotate-ca"])
+        self.done("j2")
+        o.tick()
+        self.assertEqual(self.states()["ca"], "begun")      # begun after they left, not finished yet
+        for h in list(o.under_way("carla")["hand"]):
+            self.call("annas-pixel", {"key": h["key"], "what": "done"})
+        self.assertEqual([r["name"] for r in o.under_way()], ["carla"])        # so it is not over
+        self.finished("ca")
+        self.state(lambda st: st["wireguard"].update(papaya=None))     # --cancel under Rotate keys: no new key after all
+        o.tick()
+        self.assertEqual((self.states()["ca"], self.states()["wireguard:papaya"]), ("ok", "failed"))
+        self.assertEqual(len(self.jobs), 2)                 # (a person took it back: not begun again unasked)
+        self.assertEqual(self.call("annas-pixel", {"key": "wireguard:papaya", "what": "retry"})[0], 200)
+        self.done("j3")
+        self.finished("wireguard:papaya")
+        o.tick()
+        self.assertEqual(o.under_way(), [])
+
+    def test_2_who_worked_at_a_controller_held_everything(self):
+        tok = self.c._controller_token("carlas-pc")
+        self.assertEqual(self.get("/api/fleet", token=tok), 200)
+        self.c.remove("carlas-pc", "annas-pixel")           # removed the day before the offboarding
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertTrue(all(s["on"] for s in v["steps"]), v["steps"])
+        self.assertIn("They held", v["steps"][0]["why"])
+        # a shared computer: what the person logged in there did
+        self.people.append(person("dora"))
+        self.assertFalse(any(s["on"] for s in offboard.Offboarding(self.c).view("dora")["steps"]))
+        self.assertEqual(self.get("/api/fleet/revision", "office-pc", logged_in="dora"), 200)      # (no entry: nothing known)
+        self.assertFalse(any(s["on"] for s in offboard.Offboarding(self.c).view("dora")["steps"]))
+        self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="dora"), 200)
+        self.assertTrue(all(s["on"] for s in offboard.Offboarding(self.c).view("dora")["steps"]))
+        # a controller nobody was asked about: said, so that an admin can judge
+        self.c.store.add("thinkpad", storemod.keygen(self.c.store.pq())[1])
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertEqual(v["unset"], ["desktop", "thinkpad"])      # (desktop: the computer the network was made on)
+        self.assertIn("thinkpad", json.dumps(ui.offboard_place(v)))
+
+    def test_3_access_ends_at_once_also_while_a_job_runs(self):
+        """A controller's key leaves the store after the job that runs; the controller is refused before."""
+        tok, annas = self.c._controller_token("carlas-pc"), self.c._controller_token("annas-pixel")
+        go, inside = threading.Event(), threading.Event()
+
+        def job():
+            with self.c.lock.machines({"fig"}):
+                inside.set()
+                go.wait(60)
+        threading.Thread(target=job, daemon=True).start()
+        self.addCleanup(go.set)
+        inside.wait(10)
+        t0 = time.monotonic()
+        code, v = self.call("annas-pixel", {"rotate": ["ssh"]})
+        self.assertEqual(code, 200, v)
+        self.assertLess(time.monotonic() - t0, 12)          # the answer does not wait for the job
+        self.assertEqual(self.states()["controller:carlas-pc"], "waiting")
+        self.assertIn("carlas-pc", dict(self.c.controllers()))      # its key is still in the store,
+        self.assertIsNone(self.c.controller(tok))                   # and opens nothing
+        self.assertEqual(self.get("/api/fleet", token=tok), 401)
+        self.assertIsNone(self.c.challenge("carlas-pc"))
+        self.c._barred = None                               # (the same after a restart of the control node: from its file)
+        self.assertIsNone(self.c.controller(tok))
+        self.assertEqual(self.get("/api/fleet", token=annas), 200)  # nobody else is locked out
+        self.assertIsNotNone(self.c.challenge("annas-pixel"))
+        t0 = time.monotonic()
+        self.assertEqual(offboard.Offboarding(self.c).tick(wait=False), [])     # the control node's loop goes on
+        hand = offboard.Offboarding(self.c).under_way("carla")["hand"][0]["key"]
+        self.assertEqual(self.call("annas-pixel", {"key": hand, "what": "done"})[0], 200)       # and so does a person's click
+        self.assertLess(time.monotonic() - t0, 12)
+        go.set()
+        for _ in range(100):
+            if self.states()["ssh"] == "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual((self.states()["controller:carlas-pc"], self.states()["ssh"]), ("ok", "running"))
+        self.assertNotIn("carlas-pc", dict(self.c.controllers()))
+        self.assertEqual(self.c.barred()[0], frozenset())           # (gone from the store: no name is held back)
+
+    def test_4_their_logins_end_whatever_the_accounts_do(self):
+        tok = self.c.login_person("carla")
+        annas = self.c.login_person("anna")
+        self.assertEqual(self.c.session(tok), "account:carla")
+        csrf = self.c.csrf(tok)
+        self.dead = {"disable"}
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["ssh", "seed"]})[0], 200)
+        self.assertEqual((self.states()["account"], self.states()["seed"]), ("failed", "waiting"))
+        self.assertIsNone(self.c.session(tok))              # the account is not disabled; her login here is over all the same
+        self.assertIsNone(self.c.login_person("carla"))     # and no new one while she is being offboarded
+        self.assertEqual(self.c.session(annas), "account:anna")
+        self.assertIsNotNone(self.c.login_person("anna"))
+        admin, self.cookie = self.cookie, "kiwi_session=" + tok
+        self.ask("/accounts/offboard/carla/skip", {"key": "seed", "csrf": csrf})
+        self.cookie = admin
+        self.assertEqual(self.states()["seed"], "waiting")
+        o = offboard.Offboarding(self.c)
+        for user in ("account:carla", "carlas-pc"):         # not oneself, by whatever is left of one's access
+            with self.assertRaisesRegex(KiwiError, "This is you"):
+                o.mark("carla", "seed", "skip", user)
+        self.assertIn("This is you", self.call("office-pc", {"key": "seed", "what": "skip"}, logged_in="carla")[1]["error"])
+        self.assertEqual(self.call("office-pc", {"key": "seed", "what": "skip"}, logged_in="anna")[0], 200)
+        self.assertEqual(self.states()["seed"], "skipped")
+
+    def test_4_a_new_network_password_ends_the_logins_by_the_old_one(self):
+        other = self.c.login(self.PW)                       # the same password, logged in somewhere else
+        self.assertEqual(self.c.session(other), "admin")
+        new = "another long password"
+        time.sleep(1.1)                                     # (a login of another second than the one that changes it)
+        self.cookie = ""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        body = self.ask("/controllers")[1]
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        self.assertIn("The password is changed", self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new, "csrf": csrf})[1])
+        self.assertIsNone(self.c.session(other))
+        self.assertEqual(self.ask("/controllers")[0], 200)  # who changed it stays in, with the forms of its pages
+        self.assertEqual(self.ask("/controllers/password-mode", {"emergency_only": "", "csrf": csrf}), (303, "/controllers"))
+        self.assertIsNone(self.c.login(self.PW))
+        self.assertEqual(self.c.session(self.c.login(new)), "admin")       # (in the same second: not ended with the old ones)
+
+    def test_5_a_device_they_added_is_listed_until_it_is_removed(self):
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        for name in ("carlas-ipad", "carlas-pc"):
+            with open(os.path.join(d, name + ".conf"), "w") as fh:
+                fh.write("[Interface]\n")
+        self.c.audit("account:carla", "added the device carlas-ipad")
+        self.c.audit("account:carla", "added the device gone-phone")
+        self.c.remove_device = lambda name, user="admin": os.remove(os.path.join(d, name + ".conf"))
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertEqual(v["devices"], ["carlas-pc"])       # her controller's own: removed at once
+        self.assertEqual([h["key"] for h in v["hand"] if h["key"].startswith("added:")], ["added:carlas-ipad"])
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual(os.listdir(d), ["carlas-ipad.conf"])
+        os.remove(os.path.join(d, "carlas-ipad.conf"))      # Remove… on Devices
+        o = offboard.Offboarding(self.c)
+        o.tick()
+        self.assertTrue(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
+
+    def test_7_the_audit_log_names_who_did_it(self):
+        # (a) a controller that hands itself to somebody else did that as who it was
+        self.c.set_person("carlas-pc", "anna", "carlas-pc")
+        self.assertEqual((self.c.audit_tail(1)[0]["what"], self.c.audit_tail(1)[0]["person"]), ("carlas-pc: anna's", "carla"))
+        self.c.set_person("carlas-pc", "carla", "annas-pixel")
+        # (b) what an offboarding removes and starts is done for who began it: also from the control node's loop, hours
+        # later, and from the click of somebody else at another shared computer
+        self.people.append(person("bert", "admins"))
+        self.c.store.add("lab-pc", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("lab-pc", "*")
+        self.c.audit("control", "MARK")
+        self.assertEqual(self.call("office-pc", {"rotate": ["ssh", "seed", "ring:home"]}, logged_in="anna")[0], 200)
+        self.done("j1")
+        offboard.Offboarding(self.c).tick()                 # the loop: nobody is logged in there
+        self.done("j2")
+        self.assertEqual(self.call("lab-pc", {"key": "shared:office-pc", "what": "done"}, logged_in="bert")[0], 200)
+        self.assertEqual([(j["action"], j["user"], j["person"]) for j in self.jobs.values()],
+                         [("rotate", "office-pc", "anna"), ("rotate-seed", "office-pc", "anna"), ("rotate-ring", "office-pc", "anna")])
+        said = {e["what"].split(":")[0]: (e["user"], e.get("person")) for e in self.said()}
+        self.assertEqual(said["removed controller carlas-pc"], ("office-pc", "anna"))
+        self.assertEqual(said["offboarding"], ("lab-pc", "bert"))          # a person's own word on a line: theirs
+        # (c) the page's login by the network password is nobody's, whatever a controller is called
+        self.c.store.add("admin", storemod.keygen(self.c.store.pq())[1])
+        with self.assertRaises(KiwiError):
+            self.c.set_person("admin", "anna")
+        with open(self.c._persons_file(), "w") as fh:       # (set by an older release)
+            json.dump(dict(self.c.controller_persons(), admin="anna"), fh)
+        self.cookie = ""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        last = self.c.audit_tail(1)[0]
+        self.assertEqual((last["user"], last["what"], last.get("person")), ("admin", "login", None))
+        self.assertEqual(self.c.person_of("account:carla"), "")
+
+    def test_7_no_new_controller_is_called_admin(self):
+        link = self.c.new_invite("https://control.papaya.example", "admin")
+        code = link.split("#join=")[1]
+        self.assertEqual(self.c.join(code, "admin", storemod.keygen(self.c.store.pq())[1]), "admin-2")
+
+    def test_8_a_stopped_job_is_not_started_again(self):
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "ssh"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.done("j1", "stopped")                          # Stop on its job
+        o.tick()
+        self.assertEqual((self.states()["ssh"], self.states()["seed"]), ("failed", "running"))      # (the next one goes on)
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate", "rotate-seed"])
+        self.assertEqual(self.call("annas-pixel", {"key": "ssh", "what": "skip"})[0], 200)
+        self.assertEqual(self.states()["ssh"], "skipped")
+
+    def test_8_one_rotation_at_a_time_over_everybody(self):
+        self.people.append(person("dora"))
+        self.c.audit("account:dora", "downloaded a network backup")
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["ssh", "seed"]})[0], 200)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed"]}, name="dora")[0], 200)
+        o = offboard.Offboarding(self.c)
+        for _ in range(8):
+            o.tick()
+            running = [j for j in self.jobs if self.jobs[j]["state"] == "running"]
+            self.assertLessEqual(len(running), 1, self.jobs)
+            for j in running:
+                self.done(j)
+        # (and one rotation of the service secrets after both left does for both)
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate", "rotate-seed"])
+        self.assertEqual((self.states()["seed"], self.states("dora")["seed"]), ("ok", "ok"))
+
+    def test_9_an_account_deleted_meanwhile_is_done(self):
+        self.dead = {"disable"}
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual(self.states()["account"], "failed")
+        self.people = [person("anna", "admins")]            # Delete… in Accounts
+
+        def accounts(*argv, user="admin"):
+            raise KiwiError("accounts: no account carla")
+        self.c.accounts = accounts
+        o = offboard.Offboarding(self.c)
+        for h in o.under_way("carla")["hand"]:
+            self.assertEqual(self.call("annas-pixel", {"key": h["key"], "what": "done"})[0], 200)
+        code, v = self.call("annas-pixel", {"key": "account", "what": "retry"})
+        self.assertEqual((code, v.get("ended"), o.under_way()), (200, True, []))
+
+    def test_10_the_command_says_what_the_page_says(self):
+        from kiwiserver import cli
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertIn("controller:carlas-pc", "\n".join(cli.offboard_lines(v)))
+        self.c.set_person("carlas-pc", "-", "annas-pixel")
+        v = offboard.Offboarding(self.c).view("carla")
+        lines = "\n".join(cli.offboard_lines(v))
+        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "No controllers")
+        self.assertIn(row["sub"], lines)
+        self.assertIn("carlas-pc", lines)                   # (and the one without a person, as the page lists it)
 
 
 if __name__ == "__main__":

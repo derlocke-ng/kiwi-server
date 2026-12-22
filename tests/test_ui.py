@@ -275,12 +275,13 @@ def places():
              {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
     hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
             {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
+    hand.append({"key": "added:carlas-ipad", "title": "carlas-ipad", "why": "VPN device they added on 2026-12-20", "do": "device-remove:carlas-ipad"})
     yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": None, "admin": True, "shared": [], "devices": ["carlas-pixel"],
-                             "controllers": [{"name": "carlas-pixel", "kind": "phone"}], "steps": steps, "hand": hand}), ("app", "page")
+                             "unset": ["thinkpad"], "controllers": [{"name": "carlas-pixel", "kind": "phone"}], "steps": steps, "hand": hand}), ("app", "page")
     done = [{"key": "account", "title": "Account", "state": "ok"}, {"key": "controller:carlas-pixel", "title": "carlas-pixel", "state": "failed", "error": "x"}]
     yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": {"name": "carla", "steps": done + [
-        dict(s, state=st, job="20261222-100000-abcdef") for s, st in zip(steps * 2, ("running", "failed", "waiting", "skipped"))],
-        "hand": [dict(hand[0], done=False), dict(hand[1], done=True)]}}), ("app", "page")
+        dict(s, state=st, job="20261222-100000-abcdef") for s, st in zip(steps * 3, ("running", "failed", "waiting", "skipped", "begun"))],
+        "hand": [dict(hand[0], done=False), dict(hand[1], done=True), dict(hand[2], done=False)]}}), ("app", "page")
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": {"made": 1766000000, "by": "kiwi-phone"}},
                         {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta", "value": "tok-xyz",
                          "note": "The one before no longer works"}), ("app", "page")

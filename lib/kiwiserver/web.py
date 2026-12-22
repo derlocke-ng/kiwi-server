@@ -7087,9 +7087,9 @@ def make_app(control: Control):
         return shared_place(request, "/accounts", uimod.offboard_place(v), said=said)
 
     def offboard_begin(name, chosen, who):
-        """Their access now; the first rotation starts with the look right after it (offboard.py)."""
+        """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
         control.offboarding().begin(name, chosen, who)
-        control.offboarding().tick()
+        control.offboarding().soon()
 
     @app.get("/accounts/offboard/{name}")
     def offboard_get(request: Request, name: str):
@@ -7118,7 +7118,7 @@ def make_app(control: Control):
             return login_page()
         try:
             control.offboarding().mark(name, key, what, u)
-            control.offboarding().tick()
+            control.offboarding().soon()
         except KiwiError as e:
             return offboard_page(request, name, said=str(e))
         if not control.offboarding().under_way(name.strip().lower()):       # the last line of it: back to the list
@@ -7149,7 +7149,7 @@ def make_app(control: Control):
                 offboard_begin(name, body["rotate"], who)
             elif body.get("what"):
                 rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
-                o.tick()
+                o.soon()
                 if not o.under_way(rec["name"]):
                     return {"name": rec["name"], "record": None, "ended": True}
             return o.view(name)
@@ -8621,6 +8621,7 @@ def make_app(control: Control):
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
                 "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
+                "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
@@ -9045,7 +9046,8 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                control.change_password(old, new, u)
+                # (the logins made with the old password end; this one, when it is one of them, stays)
+                control.change_password(old, new, u, keep=request.cookies.get(COOKIE) if u == "admin" else None)
                 return controllers_page(request, changed=True)
         except KiwiError as e:
             return controllers_page(request, error=str(e))

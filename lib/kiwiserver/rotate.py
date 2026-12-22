@@ -42,6 +42,37 @@ def _save(fleet, state):
     util.write_text(_state_path(fleet), json.dumps(state, indent=1) + "\n", 0o600)
 
 
+def _finished(state, key, began):
+    """A rotation is over: when (`last`), and when it had begun (`began`): what it made new is as old as that, and
+    whoever could read the network's data then knows it (offboard.py)."""
+    state.setdefault("last", {})[key] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    state.setdefault("began", {})[key] = began or ""
+
+
+def _seconds(stamp):
+    try:
+        return int(time.mktime(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S")))
+    except ValueError:
+        return 0            # (no time on record: older than anything)
+
+
+def times(state, key, ca_under_way=False):
+    """(open, done) for `key` (ssh, seed, ca, ring:NAME, wireguard:MASTER): when the rotation that is under way began,
+    and when the last finished one began; seconds, None where there is none. 0: no time on record (a rotation
+    finished by an older release did not keep when it began). `ca_under_way`: the CA's files say so
+    (certs.under_way), whatever the state says."""
+    kind, _c, name = key.partition(":")
+    now = {"ssh": state.get("ssh"), "seed": state.get("seed"), "ca": state.get("ca"),
+           "ring": (state.get("rings") or {}).get(name), "wireguard": (state.get("wireguard") or {}).get(name)}.get(kind)
+    began = None
+    if now or (kind == "ca" and ca_under_way):
+        began = _seconds((now or {}).get("started") or (now or {}).get("begun") or "")
+    done = None
+    if (state.get("last") or {}).get(key):
+        done = _seconds((state.get("began") or {}).get(key) or "")
+    return began, done
+
+
 def fleet_keys(fleet):
     """The private admin keys the fleet itself holds, as admin.ssh_keys names them without
     the .pub (entries that are a .pub with the private key next to it)."""
@@ -218,7 +249,7 @@ def finish(fleet, state):
         for p in (ca + OLD, ca + OLD + ".pub"):
             if os.path.isfile(p):
                 os.remove(p)
-    state.setdefault("last", {})["ssh"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    _finished(state, "ssh", state["ssh"].get("started"))
     state["ssh"] = None
     _save(fleet, state)
 
@@ -273,6 +304,16 @@ def generated(fleet, ms):
         for m in h.modules:
             out += [(h.hostname, m, s) for s in ms.get(m).settings if s.generate]
     return out
+
+
+def kept(fleet, ms):
+    """The generated secrets that no rotation changes: ([the apps whose own admin password stays], [the other kinds,
+    module.setting]). An admin password is changed in the app itself; the others have no step yet."""
+    if not fleet.has_seed():
+        return [], []
+    stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in generated(fleet, ms) if not getattr(x, "rotate", "")})
+    return ([x.split(".")[0] for x in stay if x.endswith(".admin_password")],
+            [x for x in stay if not x.endswith(".admin_password")])
 
 
 def seed_pending(fleet, state=None):
@@ -377,7 +418,8 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         old = fleet.resolve_path("secrets/seed") + OLD
         if os.path.isfile(old):
             os.remove(old)
-        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=state["seed"]["from"])
+        _finished(state, "seed", state["seed"].get("started"))
+        state["last"]["seed_from"] = state["seed"]["from"]
         state["seed"] = None
         _save(fleet, state)
         say("every machine runs with the new service secrets; the old seed is gone")
@@ -436,7 +478,7 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
             % (", ".join(entry["pending"]), name))
         return list(entry["pending"])
     unlockmod.finish_ring(server, name)
-    state.setdefault("last", {})["ring:" + name] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    _finished(state, "ring:" + name, entry.get("begun"))
     rings[name] = None
     _save(fleet, state)
     say("every machine of %s is on the new Tang keys: the old ones are gone" % name)
@@ -494,7 +536,7 @@ def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, wai
         return labels
     if finish:
         certs.finish_rotation(d)
-        state.setdefault("last", {})["ca"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _finished(state, "ca", (state.get("ca") or {}).get("begun"))
         state["ca"] = None
         _save(fleet, state)
         say("the old CA is gone: only the new one is trusted from the next pieces, profiles and syncs on. A phone or a "
@@ -726,7 +768,7 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
         if waits:
             raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
         rot[master] = None
-        state.setdefault("last", {})["wireguard:" + master] = stamp()
+        _finished(state, "wireguard:" + master, entry.get("begun"))
         _save(fleet, state)
         for which in ("next", "old"):
             if os.path.isfile(_wg_key(fleet, master, which)):
@@ -1022,16 +1064,14 @@ def plan(fleet, control_ways=(), ms=None):
         gen = generated(fleet, ms)
         waits = seed_pending(fleet, state)
         follow = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if getattr(x, "rotate", "")})
-        stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")})
         when = ("under way: %s still on the old ones" % ", ".join(waits) if waits
                 else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
-        admin = [x for x in stay if x.endswith(".admin_password")]
-        rest = [x for x in stay if x not in admin]
+        admin, rest = kept(fleet, ms)
         if admin:
             rows.append(("Admin logins of the apps (%d)" % len(admin), "kept as they are",
-                         "yours: change the password in the app itself (%s)" % ", ".join(a.split(".")[0] for a in admin)))
+                         "yours: change the password in the app itself (%s)" % ", ".join(admin)))
         if rest:
             rows.append(("Other generated secrets (%d kinds)" % len(rest), "kept as they are",
                          "not built yet: %s" % ", ".join(rest)))

@@ -861,31 +861,47 @@ For somebody who managed the network and leaves. In Accounts, at the person: ⋮
 **Offboard…** (Kiwi Server has the same page). It lists what ends, what is rotated and
 what is left to do by hand; nothing happens before **Offboard…** at its end.
 
-1. **Access** ends at once: the account is disabled and no longer an admin, its logins at
-   the control page end, its controllers and their VPN devices are removed, and the
-   controller invites it made are void. A controller counts as theirs when it was set under
-   Controllers, *Person…*. The person's files stay: see
+1. **Access** ends at once: the account's logins at the control page end and it cannot log
+   in there again, and the control node refuses its controllers from that moment, also
+   while a job runs. Then the account is disabled and no longer an admin, its controllers
+   and their VPN devices are removed, and the controller invites it made are void. A
+   controller's key leaves the secret store after the job that runs; until then its row
+   says *waiting*. A controller counts as theirs when it was set under Controllers,
+   *Person…*. The page lists the controllers without a person, so that you can set whose
+   they are first. The person's files stay: see
    [Erase a person everywhere](#erase-a-person-everywhere).
 2. **Rotate** renews what they could know, as jobs of the control node, one after the
    other. A restart of the control node does not stop them. What is switched on beforehand:
-   - They had a controller, or downloaded a network backup: everything. That is the SSH
-     keys, the service secrets, the Tang keys, the LUKS passwords, the CA certificate and
-     the masters' WireGuard keys.
+   - They had a controller, worked at a shared one, or downloaded a network backup:
+     everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
+     passwords, the CA certificate and the masters' WireGuard keys.
    - They had only a login at the control page: what the audit log says was shown to them,
      such as the LUKS password of one machine.
+
+   A rotation counts when it began after the offboarding did and is finished. One that
+   was under way before is finished first, and then done again: its keys were made while
+   the person could still read them. The CA certificate and a master's WireGuard key take
+   a day or longer, because every machine has to take the new one first. Their rows say
+   *under way* until then, with **Rotate keys** for who they wait for.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
-   the network password, an app's own admin login that was shown to them, the hosting
-   provider's API token, and shared controllers, which keep their data. **Done** ticks one
-   off.
+   the network password, the apps' own admin logins, VPN devices the person added (with
+   **Remove…**), install media and a rescue password they fetched, a login that was shown
+   to them, the hosting provider's API token, and shared controllers, which keep their
+   data. **Done** ticks one off.
 
 While it is under way, Accounts has a row for it with how much is done. A rotation that
-failed has **Retry**. The audit log records the beginning, each step and the end.
+failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the
+beginning, each step and the end, and names the person who began it for every step.
+Nobody offboards themselves, and nobody changes a line of their own offboarding.
 
 `kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
 `--only ssh,luks` for some of the rotations.
 
 An app may keep somebody logged in until its own session ends. Remove their sessions in
 the app if it has to be at once.
+
+Changing the network password (Controllers, *Change the password*) ends every login that
+was made with the old one. Whoever changed it stays logged in.
 
 ## Erase a person everywhere
 

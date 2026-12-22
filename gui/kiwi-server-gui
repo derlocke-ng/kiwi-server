@@ -3625,6 +3625,7 @@ class AccountsDialog(Area):
             "offboard-retry": lambda rest, *_t: self.offboard_mark("retry", rest),
             "offboard-skip": lambda rest, *_t: self.offboard_mark("skip", rest),
             "offboard-done": lambda rest, *_t: self.offboard_mark("done", rest),
+            "offboard-job": lambda rest, *_t: self.offboard_job(rest),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
         col = Column()
         col.show(self.win.ui_draw(place["parts"], local=self.handlers))
@@ -3677,6 +3678,15 @@ class AccountsDialog(Area):
     def offboard_mark(self, what, rest):
         name, _c, key = rest.partition(":")
         self.offboard(name, ["--mark", "%s=%s" % (what, key)])
+
+    def offboard_job(self, job):
+        """A rotation's job (Job in its row): the control node ran it, so its log is on the control page."""
+        control = self.win.control_host()
+        if not control:
+            self.win.toast("This network has no control node")
+            return
+        host = (self.win.status.get(control) or {}).get("hostname") or control
+        Gtk.UriLauncher.new("https://control.%s/jobs/%s" % (host, job)).launch(self.win, None, None)
 
     def offboard_shown(self, got, said, changed):
         if not isinstance(got, dict):

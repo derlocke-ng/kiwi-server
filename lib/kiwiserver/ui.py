@@ -2874,7 +2874,8 @@ OFFBOARD_INFO = "Jobs of the control node, one after the other; a restart does n
 OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their logins here end, their controllers and VPN devices are removed. "
                         "Their files stay.")
 OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
-                   "skipped": ("not rotated", "dim")}
+                   "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
+OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
 
 
 def offboard_place(v):
@@ -2888,12 +2889,15 @@ def offboard_place(v):
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
-        access.append(row("No controllers", "None is set as theirs: Controllers, Person…", lines=0, go="/controllers"))
+        access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
+    # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
+    access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
         "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
     parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
     if v["hand"]:
-        parts.append(group("By hand", [row(h["title"], h["why"], lines=0) for h in v["hand"]], desc="What only you can change. Listed until done."))
+        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
+                           desc="What only you can change. Listed until done."))
     parts.append({"kind": "form", "title": "Rotate", "do": "account-offboard-go:" + name, "info": OFFBOARD_INFO, "submit": go,
                   "fields": [{"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]}
                              for s in v["steps"]]})
@@ -2907,22 +2911,33 @@ def _offboard_state(name, rec):
         sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
         if s["state"] == "failed":
             sub, rest = fit(s.get("error") or "", TEXT_LIMITS["sub"])
+        if s["state"] == "begun":           # its job is over, the rotation is not: Rotate keys says who it waits for
+            sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
+            buttons.append(button("Rotate keys", "lost", "flat"))
         if s["state"] == "failed":
             buttons.append(button("Retry", "offboard-retry:" + tag))
         elif s["state"] == "skipped":
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
-            buttons.append(button("Job", "/jobs/" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting") and kindof != "account":
+            buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account":
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(s.get("error")) if rest else "")
+
+    def hand(h):
+        if h["done"]:
+            return []
+        if h["key"].startswith("added:"):       # a VPN device they added: Devices' own Remove…, with its question
+            d = h["key"][len("added:"):]
+            first = [button("Remove…", "device-remove:" + d, "flat", ["Take %s off the VPN?" % d, "Its connection stops working at once.", "Remove"])]
+        else:
+            first = [button("Open", h["do"], "flat")] if h.get("do") else []
+        return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
     parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
     if rec["hand"]:
-        parts.append(group("By hand", [
-            row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [],
-                buttons=[] if h["done"] else ([button("Open", h["do"], "flat")] if h.get("do") else [])
-                + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]) for h in rec["hand"]]))
+        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h),
+                                           info=info_of(h.get("info"))) for h in rec["hand"]]))
     return parts
 
 

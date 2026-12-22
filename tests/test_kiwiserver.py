@@ -83,6 +83,11 @@ def vpn_rules(files):
         groups = groups.replace("-A %s " % chain, "iptables %s " % words)
     return start.replace("# the groups, and what each may reach: groups.rules beside this script.", groups, 1)
 
+def seeded(seed):
+    """A fleet that is only its seed, nothing of it kept from one before (kiwiserver.onion)."""
+    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {})
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
@@ -6959,16 +6964,16 @@ class TestOnion(Base):
         public = (y | ((x & 1) << 255)).to_bytes(32, "little")
         self.assertEqual(public.hex(), "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
         # Tor itself made this address from this key (tests/drills: the image's tor, with no network)
-        secret, public = onionmod.service_key(b"T" * 32, "papaya", "git")
+        secret, public = onionmod.service_key(seeded(b"T" * 32), "papaya", "git")
         self.assertEqual(onionmod.address(public), "uxruen5i33qijpevq7smwx6i4d42zw4ls2fydv2avjp5nwnk33rrklqd.onion")
         self.assertEqual((len(secret), len(public)), (64, 32))
-        self.assertEqual(onionmod.service_key(b"T" * 32, "papaya", "git"), (secret, public))        # every render the same
-        self.assertNotEqual(onionmod.service_key(b"T" * 32, "lychee", "git")[1], public)             # per machine
-        self.assertNotEqual(onionmod.service_key(b"U" * 32, "papaya", "git")[1], public)             # per fleet
-        private, pub = onionmod.client_key(b"T" * 32, "papaya", "git", "anna")
+        self.assertEqual(onionmod.service_key(seeded(b"T" * 32), "papaya", "git"), (secret, public))        # every render the same
+        self.assertNotEqual(onionmod.service_key(seeded(b"T" * 32), "lychee", "git")[1], public)             # per machine
+        self.assertNotEqual(onionmod.service_key(seeded(b"U" * 32), "papaya", "git")[1], public)             # per fleet
+        private, pub = onionmod.client_key(seeded(b"T" * 32), "papaya", "git", "anna")
         self.assertRegex(private, r"^[A-Z2-7]{52}$")
         self.assertRegex(pub, r"^[A-Z2-7]{52}$")
-        self.assertNotEqual(onionmod.client_key(b"T" * 32, "papaya", "git", "ben")[0], private)
+        self.assertNotEqual(onionmod.client_key(seeded(b"T" * 32), "papaya", "git", "ben")[0], private)
 
     def test_one_value_changes_in_the_fleet_file_and_the_comments_stay(self):
         text = ("# mine\nhosts:\n  papaya:\n    role: node   # at home\n    node:\n"
@@ -7042,7 +7047,7 @@ class TestOnion(Base):
         torrc = b.files["kn-onion/etc/torrc"][0]
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/xmpp", torrc)
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/jabber", torrc)
-        tor = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "xmpp")[1])
+        tor = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "xmpp")[1])
         at = nginx.index("server_name %s;" % tor)
         self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:at + 900])
         # https at the addresses: Tor hands 443 over, the proxy has one certificate of the fleet's CA for them
@@ -7052,7 +7057,7 @@ class TestOnion(Base):
         write(pem, b.files["kn-nginx/onion-fullchain.pem"][0] if isinstance(b.files["kn-nginx/onion-fullchain.pem"][0], str)
               else b.files["kn-nginx/onion-fullchain.pem"][0].decode())
         self.assertEqual(sorted(certs.cert_names(pem)),
-                         sorted(onionmod.address(onionmod.service_key(b"T" * 32, "papaya", s)[1]) for s in ("xmpp", "jabber")))
+                         sorted(onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", s)[1]) for s in ("xmpp", "jabber")))
         self.assertEqual(b.files["kn-nginx/onion-privkey.pem"][1], 0o600)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "--porcelain")
         rows = {x["service"]: x["site"] for x in json.loads(out)["services"]}
@@ -7234,10 +7239,10 @@ class TestOnion(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("no onion service", out + err)
         TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--anyway", "--client", "anna")
-        first = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault")[1])
+        first = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault")[1])
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--new-address")
         self.assertEqual(rc, 0, err)
-        second = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault", 2)[1])
+        second = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault", 2)[1])
         self.assertNotEqual(first, second)
         self.assertIn("has a new onion address: http://%s. The old one (%s) stops answering" % (second, first), out + err)
         node = config.Fleet.load(f.path).hosts["papaya"].cfg["node"]
@@ -7263,7 +7268,7 @@ class TestOnion(Base):
         self.assertIn("--force", out + err)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--anyway")
         self.assertEqual(rc, 0, err)
-        address = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault")[1])
+        address = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault")[1])
         self.assertIn("vault.papaya is an onion service: http://%s" % address, out + err)
         self.assertIn("anyone with the onion address", out + err)
         node = config.Fleet.load(f.path).hosts["papaya"].cfg["node"]
@@ -7282,7 +7287,7 @@ class TestOnion(Base):
         # only named people
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--client", "anna")
         self.assertEqual(rc, 0, err)
-        line = onionmod.browser_line(b"T" * 32, "papaya", "vault", "anna")
+        line = onionmod.browser_line(seeded(b"T" * 32), "papaya", "vault", "anna")
         self.assertIn(line, out + err)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--show", "anna")
         self.assertIn(line, out)
@@ -7294,7 +7299,7 @@ class TestOnion(Base):
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
         h = fleet.hosts["papaya"]
         start = r.bundle(h, r.prepare(h)).files["kn-onion/etc/start.sh"][0]
-        self.assertIn("descriptor:x25519:%s" % onionmod.client_key(b"T" * 32, "papaya", "vault", "anna")[1], start)
+        self.assertIn("descriptor:x25519:%s" % onionmod.client_key(seeded(b"T" * 32), "papaya", "vault", "anna")[1], start)
         self.assertNotIn(line, start)                                # the person's private key never goes to the machine
         # what is none is said; taking away
         for bad, why in ((["mail.papaya"], "no service called mail"), (["vault.grape"], "which service of which machine"),
@@ -9046,15 +9051,16 @@ class TestStory(Base):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
             row = json.loads(out)["hosts"][0]
             self.assertEqual(row["stage"], "installing")
-            self.assertEqual([p["key"] for p in row["problems"]], ["rebuilt", "unreachable"])
+            self.assertEqual([p["key"] for p in row["problems"]], ["rebuilt"])          # (not "check power" beside it)
             self.assertEqual([a["label"] for a in row["problems"][0]["actions"]], ["Unlock disk", "NBDE", "Recovery"])
-            self.assertEqual(row["problems"][1]["actions"], [{"label": "Recovery", "page": "/recovery", "app": "recovery"}])
-            self.assertNotIn("If it stays away", row["problems"][1]["hint"])           # the link says it now
             rc, out, err = TestManage.run_cli(self, "status", f.path)
             self.assertIn("! Its install media were made", out)
             os.remove(os.path.join(media, "x.iso"))                                    # no media: only unreachable
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
-            self.assertEqual([p["key"] for p in json.loads(out)["hosts"][0]["problems"]], ["unreachable"])
+            gone = json.loads(out)["hosts"][0]["problems"]
+            self.assertEqual([(p["key"], p["actions"]) for p in gone],
+                             [("unreachable", [{"label": "Recovery", "page": "/recovery", "app": "recovery"}])])
+            self.assertNotIn("If it stays away", gone[0]["hint"])                      # the link says it now
 
 
 class TestNames(Base):
@@ -15066,8 +15072,8 @@ peers=4 3
 
     def test_the_disk_is_reported_as_it_is(self):
         state, problems, _n = self.assessed("luks=none")[1]
-        self.assertIn({"level": "warn", "text": "disk not encrypted: readable by whoever has it",
-                       "key": "disk-plain", "hint": facts.HINTS["disk-plain"], "actions": []}, problems)
+        self.assertIn({"level": "warn", "text": "disk not encrypted: readable by whoever has it", "title": "Disk not encrypted",
+                       "line": "Readable by whoever has it", "key": "disk-plain", "hint": facts.HINTS["disk-plain"], "actions": []}, problems)
         self.assertIn("mute this warning", problems[0]["hint"])           # and what to do about it
         self.assertEqual(state, "warn")
         # left out on purpose (the machine's `quiet`): a note then, and the machine is fine
@@ -16871,13 +16877,13 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "rings": [],
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [], "rings": [],
                                         "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
             self.assertEqual(c.rotation(), {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-5:], ["rotate", self.f.path, "seed", "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -19548,7 +19554,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None,
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [],
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
                 status, got = ask("GET", "/api/controllers", "tok")
@@ -20036,7 +20042,7 @@ class TestWeb(WebBase):
             self.assertEqual(rc, 0, err)
             self.assertIn("vault.papaya is an onion service: http://new.onion (saved on the control node", out + err)
             self.assertIn("authorized clients: ben, anna", out + err)
-            self.assertIn(onionmod.browser_line(b"T" * 32, "papaya", "vault", "anna"), out + err)
+            self.assertIn(onionmod.browser_line(seeded(b"T" * 32), "papaya", "vault", "anna"), out + err)
             rc, out, err = self.run_cli("onion", f.path, "vault.papaya", "--remove", "--client", "ben")
             self.assertIn("no authorized client is left", out + err)
             self.assertEqual(self.run_cli("onion", f.path, "vault.papaya", "--remove")[0], 0)     # (not one here: the node's)
@@ -24702,8 +24708,8 @@ class TestFirstRunPage(StoreBase):
         # its first pieces: the whole role, and the agent put in place with its key
         self.assertEqual(whole(), [os.path.join(eng, "%s-%s.new" % (first["plain"], first["secret"]))])
         self.assertEqual(util.read_text(os.path.join(m, "agent-key")), key)
-        self.assertEqual(reported()["agent"], 5)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
-        #                                               servers; 5: it takes the network's names)
+        self.assertEqual(reported()["agent"], 6)       # (2: the whole role; 3: what a rotation waits for; 4: it binds its Tang
+        #                                               servers; 5: it takes the network's names; 6: its neighbours at its site)
         self.assertGreaterEqual(reported()["agent"], pieces.WHOLE_AGENT)
         # and the network remembers what it has: an apply of that role script would have given it the same
         from kiwiserver import fleetstate
@@ -24938,29 +24944,36 @@ class TestFirstRunPage(StoreBase):
         key, and a machine's signature are refused."""
         import urllib.error
         import urllib.request
+        import desktop_keys
         from kiwiserver import clientagent, machineagent as agentmod
         cookie, _csrf = self.made()
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"pentest-1": {}}), 0o600)
         fleet = config.Fleet.load(self.c.fleet_path)
-        key = clientagent.key(fleet, "pentest-1")
+        key = clientagent.answers_key(fleet, "pentest-1")
+        pem, other = os.path.join(self.tmp, "sign.pem"), os.path.join(self.tmp, "other.pem")
+        write(pem, desktop_keys.pair()[0])
+        write(other, desktop_keys.pair("other")[0])
         body = b"box 0123456789abcdef\nos Kali GNU/Linux Rolling\nvpn wg0 10.9.0.77/32\nagent 1\n"
 
-        def post(name, sign, raw=body):
-            when = int(time.time())
-            req = urllib.request.Request(self.url + "/api/client-report", data=raw, method="POST", headers={
-                "X-Kiwi-Client": name, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": sign(name, when), "Content-Type": "text/plain"})
+        def post(name, head, raw=body):
+            req = urllib.request.Request(self.url + "/api/client-report", data=raw, method="POST", headers=dict(
+                head(name, int(time.time())), **{"Content-Type": "text/plain"}))
             try:
                 with urllib.request.urlopen(req) as r:
                     return r.status
             except urllib.error.HTTPError as e:
                 with e:
                     return e.code
-        good = lambda n, w: clientagent.signature(key, n, w, body)          # noqa: E731
+        good = lambda n, w: desktop_keys.headers(pem, "report", n, w, key, body)          # noqa: E731
+        self.assertEqual(post("pentest-1", good), 403)                                      # not enrolled yet
+        self.assertIn("not enrolled here", self.c._client_asks("report", "pentest-1", 0, "", "", body)[1])
+        fleet.change_pins(lambda pins: pins.update({clientagent.SIGNING % "pentest-1": desktop_keys.pair()[1]}))
         self.assertEqual(post("pentest-1", good), 200)
-        self.assertEqual(post("laptop", lambda n, w: clientagent.signature(key, n, w, body)), 403)     # not listed
-        self.assertEqual(post("pentest-1", lambda n, w: clientagent.signature("another", n, w, body)), 403)
-        self.assertEqual(post("pentest-1", lambda n, w: agentmod.signature(key, n, w, "", body)), 403)  # a machine's
+        self.assertEqual(post("laptop", good), 403)                                                      # not listed
+        self.assertEqual(post("pentest-1", lambda n, w: desktop_keys.headers(other, "report", n, w, key, body)), 403)
+        self.assertEqual(post("pentest-1", lambda n, w: desktop_keys.headers(pem, "report", n, w, "another", body)), 403)     # it would refuse the answer
+        self.assertEqual(post("pentest-1", lambda n, w: dict(good(n, w), **{"X-Kiwi-Sign": agentmod.signature(key, n, w, "", body)})), 403)  # a machine's
         status, text, _ = self.ask("/api/clients")
         self.assertEqual(status, 401)                                         # the list needs a login
         status, text, _ = self.ask("/api/clients", cookie=cookie)
@@ -24969,13 +24982,15 @@ class TestFirstRunPage(StoreBase):
                          [("pentest-1", "on", "Kali GNU/Linux Rolling", None)])
         # its clock 23 minutes ahead: the report is refused, and its row says why ("Away" said nothing)
         ahead = int(time.time()) + 23 * 60 + 20
-        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), clientagent.signature(key, "pentest-1", ahead, body), body))
-        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), "0" * 64, body))
+        held = clientagent.held_sum(key)
+        sign = desktop_keys.headers(pem, "report", "pentest-1", ahead, key, body)["X-Kiwi-Sign"]
+        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), held, sign, body))
+        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), held, "0" * 64, body))
         got = json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0]
         self.assertAlmostEqual(got["clock_off"], 23 * 60 + 20, delta=5)
         self.assertEqual(clientagent.clock_words(got), ("Clock 23 minutes ahead", "bad"))
         self.assertIn("Clock 23 minutes ahead", self.ask("/devices", cookie=cookie)[1])
-        self.assertEqual(clientagent.clock_off("another", "pentest-1", ahead, clientagent.signature(key, "pentest-1", ahead, body), body), 0)
+        self.assertEqual(clientagent.clock_off(desktop_keys.pair("other")[1], "pentest-1", ahead, held, sign, body), 0)
         self.c._reported_at.clear()
         self.assertEqual(post("pentest-1", good), 200)                        # right again: gone
         self.assertNotIn("clock_off", json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0])
@@ -24990,22 +25005,19 @@ class TestFirstRunPage(StoreBase):
         os.makedirs(os.path.dirname(ca), exist_ok=True)
         util.write_text(ca, "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", 0o644)
         when = int(time.time())
-        req = urllib.request.Request(self.url + "/api/client/report", data=body, method="POST", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Orders": "1", "Content-Type": "text/plain",
-            "X-Kiwi-Sign": clientagent.signature(key, "pentest-1", when, body)})
+        req = urllib.request.Request(self.url + "/api/client/report", data=body, method="POST", headers=dict(
+            good("pentest-1", when), **{"X-Kiwi-Orders": "1", "Content-Type": "text/plain"}))
         self.c._reported_at.clear()
         with urllib.request.urlopen(req) as r:
             said = r.read().decode()
         want = said.splitlines()[0].split()[1]
-        req = urllib.request.Request(self.url + "/api/client/profile", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when)})
+        req = urllib.request.Request(self.url + "/api/client/profile", headers=desktop_keys.headers(pem, "profile", "pentest-1", when, key))
         with urllib.request.urlopen(req) as r:
             prof, sig = r.read(), r.headers.get("X-Kiwi-Sign")
         self.assertEqual(hashlib.sha256(prof).hexdigest(), want)
         self.assertEqual(sig, clientagent.profile_signature(key, "pentest-1", prof))
         self.assertIn(b"\nca ", prof)
-        req = urllib.request.Request(self.url + "/api/client/profile", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Sign": clientagent.request_signature("other", "pentest-1", when)})
+        req = urllib.request.Request(self.url + "/api/client/profile", headers=desktop_keys.headers(other, "profile", "pentest-1", when, key))
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         e.exception.close()
@@ -25014,10 +25026,10 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(o.get("client"))
         with self.assertRaisesRegex(KiwiError, "no managed desktop: its person restarts it"):
             self.c.order("pentest-1", "restart", "kn-vault")
-        lines = self.c.client_answer("pentest-1", b"facts\n")
+        lines = self.c.client_answer("pentest-1", held, b"facts\n")
         self.assertEqual(lines[1], "order %s update - %d %s" % (o["id"], o["at"], clientagent.order_signature(
             key, "pentest-1", o["id"], "update", "-", o["at"])))
-        self.c.client_answer("pentest-1", ("kiwi-done %s 0 started\n" % o["id"]).encode())
+        self.c.client_answer("pentest-1", held, ("kiwi-done %s 0 started\n" % o["id"]).encode())
         self.assertEqual(self.c.orders("pentest-1")[-1]["state"], "ok")
         # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
         started, sec = [], os.path.join(self.c.fleet_dir, "secrets")
@@ -25097,7 +25109,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
         status, page, _ = self.ask("/devices/computer-update", {"csrf": csrf, "name": "pentest-1"}, cookie=cookie)
-        self.assertIn("the system&#39;s update starts", page)
+        self.assertIn("updates its OS within a minute.", page)
         self.assertEqual(self.c.orders("pentest-1")[-1]["what"], "update")
         # a computer without kiwi-server joins by a one-time command: the CA travels with it, the key
         # comes once, through the pipe into sudo sh
@@ -25110,7 +25122,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(key, command)
         status, script, _ = self.ask("/api/client/join/" + code)
         self.assertEqual(status, 200)
-        self.assertIn("key='%s'\n" % key, script)
+        self.assertRegex(script, r"\nkey='[0-9a-f]{64} %s'\n" % key)                 # a one-time key, and what its answers are signed with
         self.assertIn("NAME=pentest-1\n", script)
         self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)               # once
         self.assertEqual(self.ask("/api/client/join/" + "x" * 32)[0], 410)
@@ -25122,17 +25134,13 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.ask("/api/client/join/" + second)[0], 200)
         self.assertEqual((held(stick), self.ask("/api/client/join/" + stick)[0]), (404, 410))
         # a newer agent, asked with the client's key: the installer without the key, signed
-        req = urllib.request.Request(self.url + "/api/client/agent", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),
-            "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when, "agent")})
+        req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "agent", "pentest-1", when, key))
         with urllib.request.urlopen(req) as r:
             new, sig = r.read(), r.headers.get("X-Kiwi-Sign")
         self.assertEqual(sig, clientagent.agent_signature(key, "pentest-1", new))
         self.assertIn(b"key=$(cat)", new)
         self.assertNotIn(key.encode(), new)
-        req = urllib.request.Request(self.url + "/api/client/agent", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),
-            "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when)})          # a profile's signature
+        req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "profile", "pentest-1", when, key))     # a profile's signature
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         e.exception.close()
@@ -26296,18 +26304,28 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("<h1>Recovery</h1>", body)
         self.assertIn('<span class="dot warn"></span>No network backup has been made yet', body)
-        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")     # the node of a new network
+        self.assertIn("are not installed yet: checked once they are", body)
+        # its node has no backup in the plan: said before the first apply, with the way there, and as no gap yet
+        self.assertIn('<span class="dot "></span>%s will keep data, and no other machine is set to back it up' % self.node(), body)
+        self.assertIn("Give it the backup app and a backup server before the first apply.", body)
+        self.assertNotIn("and has no backup", body)
         self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
         self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
-        for link in ("/backups/network.tar", "/devices", "/controllers", "/hosts/%s#rebuild" % node,
-                     "/hosts/%s#rebuild" % master):
+        for link in ("/backups/network.tar", "/devices", "/controllers"):
             self.assertIn('href="%s"' % link, body)
+        self.assertNotIn("#rebuild", body)                          # (nothing to rebuild before the first apply)
         self.assertNotIn("In a terminal", body)                     # buttons and the app, never a command (7 Dec 2026)
         self.assertNotRegex(body, r"kiwi-server (?!app\b)[a-z-]+ ")
         self.assertIn("<em>Restore network…</em>", body)  # what only the app does: named
         self.assertIn('href="/recovery"', self.ask("/", cookie=cookie)[1])       # a tile on Home
         self.assertIn('href="/recovery"', self.ask("/help", cookie=cookie)[1])
+        cli.record_applied(config.Fleet.load(self.c.fleet_path), node, master)      # both there: each has its rebuild, and its gap
+        self.c._reads.clear()                                       # (as the job that applies them does at its end)
+        body = self.ask("/recovery", cookie=cookie)[1]
+        for name in (node, master):
+            self.assertIn('href="/hosts/%s#rebuild"' % name, body)
+        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")
         # what it can tell from the last look: how old a machine's backup is
         self.c.kiwi = [sys.executable, "-c", "import sys; print(sys.argv[1:])"]
         with self.assertRaises(KiwiError):
@@ -26381,7 +26399,8 @@ class TestRecovery(Base):
         units.start()
         self.addCleanup(units.stop)
 
-    def network(self, **change):
+    def network(self, installed=True, **change):
+        """`installed`: every machine had its first apply."""
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
         hosts = {
@@ -26395,10 +26414,15 @@ class TestRecovery(Base):
             "quince": {"network": {"dhcp": True}, "role": "node", "node": dict(node, modules=["vpn-client", "reverse-proxy", "vault"])}}
         for name, block in change.items():
             hosts[name] = block
-        return self.fleet({"defaults": d, "hosts": hosts})
+        f = self.fleet({"defaults": d, "hosts": hosts})
+        if installed:
+            cli.record_applied(f, *f.hosts)
+        else:
+            cli.change_state(f, lambda state: state.pop("applied", None))
+        return f
 
     def report(self, f, status=None, now=None):
-        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now)
+        rep = recovery.report(f, self.roles, self.ms, status, "fleet.yaml", now=now, new=cli.not_installed(f, status))
         return rep, {c["id"]: c for c in rep["checks"]}
 
     def test_with_two_masters_the_control_node_has_a_place_on_each(self):
@@ -26409,7 +26433,7 @@ class TestRecovery(Base):
         ctl = dict(quince, node=dict(quince["node"], modules=["vpn-client", "reverse-proxy", "control"]))
         _rep, checks = self.report(self.network(quince=ctl, **{"sorbet-b": second}))
         self.assertEqual(checks["control-places:quince"],
-                         {"id": "control-places:quince", "ok": False,
+                         {"id": "control-places:quince", "ok": False, "title": "Control page", "line": "Only on the VPN of sorbet", "info": "",
                           "text": "quince, the control node, is on the VPN of sorbet only: when sorbet is unreachable, desktops, "
                                   "devices and people's browsers lose the control page.",
                           "fix": "Give quince the `mesh` app instead of `vpn-client`, so it is on the VPN of sorbet-b too.", "do": []})
@@ -26911,7 +26935,7 @@ class TestRecovery(Base):
         net = self.network()
         pap = net.raw["hosts"]["papaya"]
         bad = dict(pap["node"], vault=dict(pap["node"].get("vault") or {}, from_a_later_release=1))
-        f = self.network(papaya=dict(pap, node=bad))
+        f = self.network(papaya=dict(pap, node=bad), installed=False)
 
         def apply(*more):
             out, err = io.StringIO(), io.StringIO()
@@ -27157,16 +27181,18 @@ class TestRecovery(Base):
         rep, checks = self.report(f)
         oks = [c["ok"] for c in rep["checks"]]
         self.assertEqual(oks, sorted(oks, key=lambda o: {False: 0, None: 1, True: 2}[o]))      # gaps first
-        self.assertIs(checks["copy"]["ok"], False)                  # never made
+        self.assertIsNone(checks["copy"]["ok"])                     # none noted here
+        self.assertIs(self.report(self.network(installed=False))[1]["copy"]["ok"], False)        # never made
         self.assertEqual([d["do"] for d in checks["copy"]["do"]], ["backup-now", "backup-file"])     # buttons, no command
         self.assertIs(checks["data:quince"]["ok"], False)           # data, no backup
         self.assertIn("vault", checks["data:quince"]["text"])
         self.assertIs(checks["data:lychee"]["ok"], False)           # the ring keys are data too
-        self.assertIsNone(checks["data:papaya"]["ok"])              # set to back up, not set up yet
+        self.assertIs(checks["data:papaya"]["ok"], True)            # set to back up every night
         self.assertNotIn("data:sorbet", checks)                     # tor's state is made anew; the VPN state the fleet keeps
         self.assertIs(checks["keys"]["ok"], False)                  # no store, no recovery key
         self.assertIsNone(checks["recovery-key"]["ok"])
-        self.assertTrue(all(set(c) == {"id", "ok", "text", "fix", "do"} for c in rep["checks"]))
+        self.assertTrue(all(set(c) == {"id", "ok", "title", "line", "info", "text", "fix", "do"} for c in rep["checks"]))
+        self.assertTrue(all(c["title"] and c["line"] for c in rep["checks"]))
 
     def test_the_copy_is_noted_where_and_when_backup_stored_it(self):
         f = self.network()
@@ -27337,7 +27363,7 @@ class TestRecovery(Base):
         # no third machine on site: nothing to set up, so no gap (a first network said "2 gaps"; the lab, 16 Dec 2026)
         self.assertIsNone(checks["unlock:papaya"]["ok"])
         self.assertIn("If lychee is lost, papaya waits for its LUKS password", checks["unlock:papaya"]["text"])
-        self.assertIn("One more machine on site", checks["unlock:papaya"]["fix"])
+        self.assertIn("One more encrypted machine on site", checks["unlock:papaya"]["fix"])
         far = {"network": {"address": "192.168.2.31/24", "site": "friend"}, "role": "node",
                "node": {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy"]}}
         self.assertIsNone(self.report(self.network(quince=far))[1]["unlock:papaya"]["ok"])      # (one at another place is not at home)
@@ -27429,11 +27455,8 @@ class TestRecovery(Base):
     def test_the_master_its_vpn_state_its_reinstall_and_a_master_in_memory(self):
         f = self.network()
         _r, checks = self.report(f)
-        self.assertIsNone(checks["master-vpn:sorbet"]["ok"])        # not set up yet
         self.assertIs(checks["master-install:sorbet"]["ok"], True)
         self.assertIn("at netcup", checks["master-install:sorbet"]["text"])
-        cli.record_applied(f, "sorbet")
-        _r, checks = self.report(f)
         self.assertIs(checks["master-vpn:sorbet"]["ok"], False)
         self.assertEqual(checks["master-vpn:sorbet"]["do"], [{"label": "Apply", "do": "apply:sorbet"}])
         write(f.resolve_path("secrets/wg-easy/sorbet.json"), '{"server": {"privateKey": "K"}}')
@@ -27441,8 +27464,9 @@ class TestRecovery(Base):
         self.assertIs(checks["master-vpn:sorbet"]["ok"], True)
         master = next(k for k in rep["cases"] if k["id"] == "master")
         self.assertIn("no new codes", master["by_itself"])
-        self.assertEqual(master["how"][0]["label"], "Install sorbet again at netcup")
-        self.assertEqual(master["how"][0]["command"], "kiwi-server next fleet.yaml sorbet --yes")
+        self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
+                         [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
@@ -27470,12 +27494,15 @@ class TestRecovery(Base):
         rep, _c = self.report(f)
         self.assertEqual([k["id"] for k in rep["cases"]], ["data", "machine", "master", "device", "stolen", "computer", "network", "home"])
         for k in rep["cases"]:
-            self.assertEqual(set(k), {"id", "title", "by_itself", "you", "how"})
-            self.assertTrue(k["title"] and k["by_itself"] and k["you"])
+            self.assertEqual(set(k), {"id", "title", "auto", "more", "by_itself", "you", "how"})
+            self.assertTrue(k["title"] and k["auto"] and k["by_itself"] and k["you"])
             for h in k["how"]:
-                self.assertEqual(set(h), {"label", "command", "page", "app"})
+                self.assertEqual(set(h), {"label", "line", "info", "command", "page", "app"})
         by = {k["id"]: k for k in rep["cases"]}
-        self.assertEqual([(h["page"], h["app"]) for h in by["data"]["how"]], [("/backups/papaya", "snapshots:papaya")])
+        # (a step without a button is a person's own: "look in the app's own trash first")
+        ways = lambda k: [h for h in k["how"] if h["page"] or h["command"]]         # noqa: E731
+        self.assertEqual([(h["page"], h["app"]) for h in ways(by["data"])], [("/backups/papaya", "snapshots:papaya")])
+        self.assertEqual([h["label"] for h in by["data"]["how"]], ["One file", "Restore on papaya"])
         rebuild = {h["app"]: h for h in by["machine"]["how"]}
         self.assertEqual(rebuild["rebuild:lychee"]["command"],
                          "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee --yes")
@@ -27489,12 +27516,12 @@ class TestRecovery(Base):
         self.assertIn("Warm standby on a second machine: vault of papaya on lychee. That replica is for a switchover while its "
                       "machine runs", machine["by_itself"])
         self.assertFalse(any("switch" in (h["command"] or "") for h in machine["how"]))     # not from a dead machine
-        gone = next(h for h in machine["how"] if h["command"].endswith("--gone"))   # per machine with backups: a button
+        gone = next(h for h in ways(machine) if h["command"].endswith("--gone"))   # per machine with backups: a button
         self.assertRegex(gone["command"], r"^kiwi-server move fleet\.yaml <app> [a-z]+ <other machine> --gone$")
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))
         self.assertNotIn("rebuild:sorbet", rebuild)                 # the master has its own case
-        self.assertEqual([h["app"] for h in by["computer"]["how"]], [None, "rotate"])
+        self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
         # an offsite copy: the lost controller knew its login, which only its provider changes (the recovery audit, G9)
         lychee = f.raw["hosts"]["lychee"]
@@ -27505,15 +27532,46 @@ class TestRecovery(Base):
         computer = next(k for k in self.report(off)[0]["cases"] if k["id"] == "computer")
         self.assertIn("It also knew the login of the offsite copy of lychee: change that password at the offsite host",
                       computer["you"])
-        self.assertEqual(computer["how"][-1], {"label": "Offsite password of lychee", "command": "",
-                                               "page": "/hosts/lychee?tab=settings&section=mod:backup-server", "app": None})
-        self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", "copy"])
+        last = computer["how"][-1]
+        self.assertEqual((last["label"], last["line"], last["page"]), (
+            "Offsite password, lychee", "Change it at the offsite host first", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+        self.assertEqual([h["app"] for h in by["network"]["how"]], ["restore-copy", None, "copy"])
         # a whole home: the master, the machine with the backups, the others
-        self.assertEqual([h["label"] for h in by["home"]["how"]][:3], ["Restore network", "1. sorbet", "2. lychee"])
+        self.assertEqual([h["label"] for h in by["home"]["how"]][:4], ["Restore network", "New connection", "1. sorbet", "2. lychee"])
         # the copy noted on a machine on site: the restore fetches it from there
         recovery.record_copy(f, ["lychee"])
         rep, _c = self.report(f)
         self.assertIn("restore --ssh core@192.168.2.61", next(k for k in rep["cases"] if k["id"] == "network")["how"][0]["command"])
+
+    def test_a_machine_that_is_not_installed_yet_is_no_gap(self):
+        """Nothing is lost with it, and nothing of it is proven: one line names the machines, and what the others need
+        of them is said as it is now."""
+        f = self.network(installed=False)
+        _r, checks = self.report(f)
+        self.assertEqual([k for k in checks if ":" in k], [])               # no check of a machine
+        self.assertEqual((checks["new"]["ok"], checks["new"]["title"]), (None, "Not installed yet"))
+        for n in ("papaya", "lychee", "quince", "sorbet"):
+            self.assertIn(n, checks["new"]["text"])
+        # what the settings leave open for their data is known before the first apply: said, with the way there
+        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "Backup not planned", "lychee, quince"))
+        self.assertEqual(checks["plan"]["do"], [{"label": "Machines", "do": "/machines?q=state:new"}])
+        cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
+        rep, checks = self.report(f)
+        self.assertEqual({k.split(":")[1] for k in checks if ":" in k} - {"sorbet", "papaya"}, set())
+        self.assertEqual(checks["unlock:papaya"]["line"], "Automatic once lychee is installed")
+        cli.record_applied(f, "lychee")
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["do"], [{"label": "Apps…", "do": "/hosts/quince?tab=settings&section=parts"}])     # one left: right there
+        cli.change_state(f, lambda state: state["applied"].pop("lychee"))
+        rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms, new=cli.not_installed(f))}
+        self.assertEqual((rows["lychee"]["line"], rows["papaya"]["line"]), ("Not installed yet", "Manual until lychee is installed"))
+        self.assertFalse(rows["lychee"].get("serves"))
+        # it answered a status check: it is there, whoever applied it
+        self.assertEqual(cli.not_installed(f, {"hosts": [{"host": "quince", "ok": True}, {"host": "lychee", "ok": False}]}), ["lychee"])
+        cli.record_applied(f, "quince")                                     # there, and still without one: a gap of its own now
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["line"], "lychee")
+        self.assertIs(checks["data:quince"]["ok"], False)
 
     def test_the_command_says_it_short_and_as_json(self):
         f = self.network()
@@ -27528,7 +27586,7 @@ class TestRecovery(Base):
         self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command
-        self.assertRegex(out, r"\n    papaya's app onto another machine, from its newest backup\n {33}kiwi-server move ")
+        self.assertRegex(out, r"\n    Move papaya's apps: from its newest backup to another machine\n {33}kiwi-server move ")
         status = os.path.join(self.tmp, "status.json")
         write(status, json.dumps({"hosts": [{"host": "papaya", "ok": False, "facts": {}}]}))
         rc, out, err = self.run_cli("recovery", f.path, "--status", status, "--porcelain")
@@ -28181,7 +28239,7 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(first), "agent": "27"}), (first, False))
         self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(new), "agent": "27"}), (new, True))
         self.assertEqual(now(f, "desk", {"agent": "26"}), (first, False))           # an older agent keeps the one it has
-        self.assertEqual(now(f, "desk", {}), (new, True))                            # no report yet: its install media's
+        self.assertEqual(now(f, "desk", {}), (first, False))         # no report here (the control node started): the one it last had
         self.assertEqual(now(f, "desk", {"disk": "0" * 16, "agent": "27"}), (new, False))     # one the network never knew
         # its profile: the new one to an agent that gives it to its disk, the one it has to an older one
         self.assertEqual((clientagent.disk_password_for(f, "desk", 27), clientagent.disk_password_for(f, "desk", 26),

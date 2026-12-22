@@ -81,7 +81,8 @@ JOBS = {
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
     "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
-    "backup-to": "settings", "prune": "settings", "mtu-write": "settings", "vps-revert": "settings",
+    "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
+    "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
     "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
@@ -138,10 +139,11 @@ ROUTES.update(_routes(
     # which machine is the control node: its spare asks before anything acts there again (charge.py)
     "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
+    # (client/first-key: a desktop's first contact, signed with the one-time key its enrolment code brought)
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
-    "GET:/api/client/profile",
+    "GET:/api/client/profile POST:/api/client/first-key",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # the game page: its own login and group

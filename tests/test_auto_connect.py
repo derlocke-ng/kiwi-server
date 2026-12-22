@@ -2001,12 +2001,14 @@ class TestTheAgent(Harness):
         self.assertFalse(self.there("state/ks.aside"))
 
     def test_enforce_again_ends_a_set_aside_on_a_managed_desktop(self):
-        """The control page's Enforce again: an order that picks the network's mode in the kill switch, which ends its
-        set-aside. Signed like every order, only on a managed desktop, and its answer says what came of it."""
+        """The control page's Enforce again: an order that writes the network's file afresh, which ends the kill switch's
+        set-aside (it is of the file's exact bytes). No mode is picked: the kill switch would keep the network's default as
+        its person's pick. Signed like every order, only on a managed desktop, and its answer says what came of it."""
         import time
         self.w("bin/kiwi-killswitch", ('''#!/bin/bash
 echo "$*" >> T/ks-ran
-if [ "$1" = mode ]; then [ -e T/ks-stays ] && { echo "error: set by your network"; exit 1; }; cp T/ks-back T/ks-status; exit 0; fi
+if [ -e T/ks-aside ] && [ ! -e T/ks-stays ] && [ "$(sha256sum < T/sys/kiwi-killswitch/network.json)" != "$(cat T/ks-aside)" ]; then
+  cp T/ks-back T/ks-status; rm T/ks-aside; fi
 cat T/ks-status
 ''').replace("T/", self.t + "/"), 0o755)
         back = FULL + "network_default = full\n"
@@ -2024,18 +2026,24 @@ cat T/ks-status
         self.apply()
         self.w("now", "%d\n" % time.time())
         self.w("ks-status", aside)
+        path = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
+        with open(path, "rb") as f:
+            self.w("ks-aside", hashlib.sha256(f.read()).hexdigest() + "  -\n")
         self.look(int(time.time()))
         self.assertTrue(self.there("state/ks.aside"))
         self.assertIn("enforce: exit 2", order("e1"))                           # a person's own: theirs
         self.assertNotIn("mode ", self.read("ks-ran"))
         self.w("state/kind", "managed\n")
+        before = self.read("sys/kiwi-killswitch/network.json")
         self.w("ks-stays", "")
         self.assertIn("enforce: exit 1", order("e2"))                           # it did not take it: said, and still set aside
         self.assertTrue(self.there("state/ks.aside"))
+        with open(path, "rb") as f:                                             # (root's panic once more, with the file e2 left)
+            self.w("ks-aside", hashlib.sha256(f.read()).hexdigest() + "  -\n")
         os.remove(os.path.join(self.t, "ks-stays"))
-        before = self.read("sys/kiwi-killswitch/network.json")
         self.assertIn("enforce: exit 0", order("e3"))
-        self.assertIn("mode full\n", self.read("ks-ran"))
+        self.assertNotIn("mode ", self.read("ks-ran"))
+        self.assertNotIn("not as this agent wrote it", self.read("logged"))
         self.assertFalse(self.there("state/ks.aside"))
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)
         # one that is only stopped, its firewall table gone (its report leaves it stopped): started, and its person's pick stays

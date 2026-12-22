@@ -1040,7 +1040,8 @@ agent 44 this service did not run with Auto-connect off.
   network sends changed kill switch settings. Machine agent 44 or later. On a managed desktop, *Enforce
   again* in the desktop's *Kill switch* row on the control page and in Kiwi Server, or `kiwi-server control order
   fleet.yaml NAME enforce`, applies the network's settings again (machine agent 47 or later). It also starts a kill switch that is stopped. When those settings
-  are what locked the desktop out, change them first.
+  are what locked the desktop out, change them first. The desktop gets the job only while it reaches the control node
+  without its VPN, for example on the control node's LAN: after a panic its VPN connections are down.
 - **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
   address while the kill switch trusts the network's gateway and the control node is on the
   desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are

@@ -322,7 +322,7 @@ if [ "${1:-}" = ks-install ]; then
             bash "$tmp/src/install.sh" install --with-system=timer --from-copy > "$out" 2>&1 < /dev/null || fail "kiwi $tag did not install"
         fi
         : > "$out"; [ -x /usr/local/bin/kiwi ] || fail "kiwi is not there after its install"
-        rm -f "$st/kiwi.going"
+        sync; rm -f "$st/kiwi.going"            # (what it installed is on the disk before its mark goes)
         say "kiwi (kiwi-updater) is installed for root, with root's own update timer"
     fi
     # its release key pinned before the first install: root's kiwi then takes no release signed with another key, and none
@@ -340,7 +340,7 @@ if [ "${1:-}" = ks-install ]; then
     : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
     v=$(kiwi-killswitch status 2>/dev/null | sed -n 's/^version = //p' | head -n 1 | tr -cd '0-9.')
     [ -n "$v" ] || fail "kiwi-killswitch does not answer after its install"
-    rm -f "$st/ks.going"                    # (its installer ended well, whatever its version)
+    sync; rm -f "$st/ks.going"              # (its installer ended well, whatever its version, and is on the disk)
     ks_new "$v" || fail "its newest release, $v, is older than $(ks_needs)"
     : > "$st/ks.ok"; rm -f "$st/ks.why"
     say "kiwi-killswitch $v is on this computer, from its signed release"
@@ -729,7 +729,7 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # changed, made writable for others or replaced by a link is written again with this agent's next run (the kill
     # switch's drills, 22 Dec 2026: another valid file, and a link, stayed). It is never taken away while the network has
     # a policy: the kill switch forgets its person's mode with the file
-    local want=$1 f=/etc/kiwi-killswitch/network.json sum was
+    local want=$1 f=/etc/kiwi-killswitch/network.json sum was own=
     if [ -z "$want" ]; then
         if [ -f "$st/killswitch.sum" ]; then rm -f "$f" "$st/killswitch.sum"; say "the kill switch's network policy is gone"; fi
         return 0
@@ -742,14 +742,23 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # while the network's part of it is the same: the network's changed settings end it, not a look
     if [ -s "$st/ks.aside" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum < "$st/ks.json" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$st/ks.aside")" ] \
         && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ]; then return 0; fi
+    # (ks_afresh's: the same text with one more line end, nothing to tell)
+    [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c '%%u %%a' "$f" 2>/dev/null)" = "$(id -u) 644" ] \
+        && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ] && own=yes
     mkdir -p -m 0755 /etc/kiwi-killswitch
     # (never written through a link, nor into a folder of that name)
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -rf "$f"; fi
     rm -f "$f.new"
     printf '%%s\n' "$want" > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f"
     echo "$sum" > "$st/killswitch.sum"
-    if [ "$sum" = "$was" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
+    if [ "$sum" = "$was" ] && [ -z "$own" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
+}
+ks_afresh() {   # the network's file again, one line end longer: the kill switch takes other bytes as new settings, and a set-aside
+    # ends (never `kiwi-killswitch mode`: that keeps the network's default as its person's pick, and a default the network
+    # changes later would not count here). ks_put leaves the longer file while it is set aside, and writes its own after that
+    ( flock -w 10 6; ks_put "$(ks_text)" quiet; f=/etc/kiwi-killswitch/network.json
+      rm -f "$f.new"; { cat "$f" && echo; } > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
 }
 # ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 39). The masters'
 # connections are this agent's: up when the kill switch is set to full or network, the Internet through the first master that
@@ -1645,9 +1654,8 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                     said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
                 fi ;;
             enforce)        # a managed desktop's only: on a person's own the kill switch is theirs. Its kill switch was set aside by
-                # root's panic: the network's mode picked again ends that (kiwi-killswitch's docs/recovery.md), and no file
-                # changes. A service that is stopped is started first, also without its firewall table, which the report alone
-                # leaves stopped. Not set aside: no mode is picked, so that what its person picked stays
+                # root's panic: the network's file written afresh ends that (ks_afresh), and what its person picked stays. A
+                # service that is stopped is started first, also without its firewall table, which the report alone leaves stopped
                 if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only on a managed desktop"; rc=2
                 elif [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then said="no kiwi-killswitch here"; rc=2
                 else
@@ -1659,9 +1667,10 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                         rm -f "$st/ks.stopped"; rc=0; said="the kill switch runs and applies the network's settings ($(printf '%%s\n' "$now" | ks_key network_mode))"
                     else
                         rm -f "$st/ks.stopped"
-                        said=$(kiwi-killswitch mode "$mode" 2>&1 | tail -n 1); ks_seen "$(ks_status)"
-                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: $said"
-                        else rc=0; said="the kill switch applies the network's settings again ($mode)"; fi
+                        ks_afresh
+                        for _ in 1 2 3 4 5 6 7 8 9 10; do now=$(ks_status); ks_seen "$now"; [ -e "$st/ks.aside" ] || break; sleep 1; done
+                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: the kill switch did not take the network's settings"
+                        else rc=0; ks_again; said="the kill switch applies the network's settings again ($(printf '%%s\n' "$now" | ks_key network_mode))"; fi
                     fi
                 fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;

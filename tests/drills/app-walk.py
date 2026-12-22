@@ -591,6 +591,14 @@ def script(win):
                            % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
                               len([x for x in fields() if not x.get_visible()])))
     win.discard_changes()                       # (the time zone set for the look)
+    if not FRESH:
+        at("the controller invites from elsewhere")     # (the act opened a dialog that was gone: a NameError)
+        win.select_scope(gui.FLEET)
+        yield from settled(400)
+        win.ui_action("invites")()
+        yield from settled(600)
+        if win.pages.get_visible_child_name() != "controllers":
+            raise RuntimeError("the act invites leads to %r" % win.pages.get_visible_child_name())
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 

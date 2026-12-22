@@ -69,6 +69,9 @@ WORDS = (
     # the network's data
     (r"downloaded a network backup", "Network backup downloaded", ""),
     (r"the daily network backup", "Network backup", "Daily"),
+    (r"the pushed network data has a new controller key: (.+)", "Controller {0} added", "By pushed network data"),
+    (r"the pushed network data no longer has the controller (.+)", "Controller {0} removed", "By pushed network data"),
+    (r"the (?:network backup|secret store) had two keys for (.+?): .*", "Second key removed", "One is left for {0}"),
     (r"pushed the network data", "Network data pushed", ""), (r"took the pushed network data", "Network data taken", ""),
     (r"fetched the fleet", "Network data fetched", ""),
     (r"a controller's network data is taken in; .*", "Controller's data taken", "Unsaved changes from here are kept beside it"),

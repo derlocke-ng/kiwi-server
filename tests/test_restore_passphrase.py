@@ -141,7 +141,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertFalse(c.locked())
         self.assertIsNotNone(c.restored())                  # nothing reaches the machines until a person publishes it
         # at rest: the encrypted files only, as after a first run or a copy with its store
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
         self.assertEqual(self.plain_left([b"private", b"S" * 32, b"PrivateKey=x", PASSPHRASE.encode(), NEW.encode(),
@@ -187,7 +187,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         self.assertIsNone(got)                              # its recovery key stays the one: no new one to show
         self.assertTrue(token)
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "control"])
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertNotIn("older kind", json.dumps(c.audit_tail(5)))
 
@@ -269,7 +269,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         def fresh_again():
             self.assertTrue(c.fresh())
             self.assertIsNone(c.restored())
-            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), [])
+            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
             self.assertEqual(sorted(os.listdir(folder)), ["control"])
             self.assertFalse(os.path.exists(os.path.join(c.run, "restore-run")))
             self.assertEqual([d for d in os.listdir(self.run_dir) if d.startswith("kiwi-")], [])
@@ -312,7 +312,7 @@ class TestOlderKindOnThePage(OlderKindBase):
         fresh_again()
         recovery, token = c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.12")
         self.assertTrue(recovery and token)
-        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                    "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
     def test_a_power_cut_while_the_files_move_in_is_undone_at_the_next_start(self):
@@ -351,7 +351,7 @@ class TestOlderKindOnThePage(OlderKindBase):
             self.assertTrue(started.fresh(), k)
             self.assertIsNone(started.restored())
             self.assertEqual(sorted(os.listdir(folder)), ["control"])
-            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), [])
+            self.assertEqual(sorted(n for n in disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
             recovery, token = started.restore_run(started.setup_code(), NEW, data, PASSPHRASE)
             self.assertTrue(recovery and token)
         # the cut after the last move, before the staging folder went: the restore is whole, and stays (paused)
@@ -500,7 +500,7 @@ class TestOlderKindThroughTheForm(OlderKindBase):
             self.assertIn('<details class="card" open>', body)
             self.assertEqual(cookie, "")
             self.assertTrue(self.c.fresh())
-            self.assertEqual(sorted(n for n in disk_of(self.folder) if n != "control/audit.jsonl"), [])
+            self.assertEqual(sorted(n for n in disk_of(self.folder) if n != "control/audit.jsonl"), ["control/data-shape"])
         self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)     # the wrong passphrase; the mix-up is not a guess
         status, body, headers, cookie = self.send(fields, copy)
         self.assertEqual(status, 200)
@@ -512,7 +512,7 @@ class TestOlderKindThroughTheForm(OlderKindBase):
         self.assertFalse(self.c.fresh())
         # the recovery key on the page opens the store that is on the disk now
         self.assertTrue(store.decrypt_file(recovery, os.path.join(self.folder, store.FILE)))
-        self.assertEqual(sorted(disk_of(self.folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/restored.json", "control/salt",
+        self.assertEqual(sorted(disk_of(self.folder)), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt",
                                                         "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(self.plain_left([b"private", b"S" * 32, PASSPHRASE.encode(), NEW.encode(), recovery.encode()]), [])
         req = urllib.request.Request(self.url + "/", headers={"Cookie": cookie})

@@ -155,6 +155,11 @@ network:
 An app answers at one of them only with its `listen` setting: its ports are bound
 to that address (`node: { paste: { listen: 192.168.20.5 } }`).
 
+What an app opens on the Internet leaves through the machine's VPN client with its
+`through_vpn` setting (`node: { paste: { through_vpn: true } }`), and not at all while
+the VPN is down. The way in stays as it is. Every app has the setting; `downloader`,
+`tor`, `onion` and `btcpay` always work that way.
+
 Static IP addresses without typing them: `network: { dhcp: false, gateway: …,
 iprange: 192.168.1.20-192.168.1.99 }` in the defaults hands each machine with a
 static IP address the next free address in file order; a machine's own

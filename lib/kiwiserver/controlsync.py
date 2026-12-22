@@ -610,14 +610,14 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, may_change=None):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("POST", "/api/add", dict({"kind": kind, "name": name, "group": group, "manage": bool(manage)},
                                                     **({"traffic": traffic} if traffic else {}),
-                                                    **({"may_change": may_change} if may_change is not None else {}),
+                                                    **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
                                                     **({"vpn": bool(vpn)} if vpn is not None else {})))
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
@@ -627,7 +627,7 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
 
 
 def device_change_api(fleet_dir, name, key=None, **changes):
-    """A device changed on the control node (PUT /api/devices/NAME): `split`, its tunnel; `may_change`, whether the person of a
+    """A device changed on the control node (PUT /api/devices/NAME): `split`, its tunnel; `tunnel_choice`, whether the person of a
     controller's own phone may change that. Its {name, split, ...} as it is then."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("PUT", "/api/devices/" + urllib.parse.quote(name, safe=""), changes)

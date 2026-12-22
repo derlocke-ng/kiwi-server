@@ -650,7 +650,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
-    if what == "control" and sys.argv[2:3] == ["device"]:      # control device FLEET NAME [--traffic …] [--may-change on|off]
+    if what == "control" and sys.argv[2:3] == ["device"]:      # control device FLEET NAME [--traffic …] [--tunnel-choice on|off]
         print("%s: changed" % (sys.argv[4] if len(sys.argv) > 4 else "phone"))
         sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain

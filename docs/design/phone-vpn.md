@@ -53,11 +53,11 @@ tunnel WAN or not is a kiwi one usually."
   it is removed again.
 - **For who is no admin** (22 December 2026): the code an admin made is the yes to one place on the VPN. It names the
   device, its group, its tunnel and whether the person may change that. At the join's yes this goes into the record of
-  whose the controllers are (`device` of the controller: `name`, `group`, `tunnel` `full` or `split`, `may_change`,
+  whose the controllers are (`device` of the controller: `name`, `group`, `tunnel` `full` or `split`, `tunnel_choice`,
   `until`, and `key`, the phone's public key once it made the place). The phone of an operator, of a viewer, or of a
   person nobody has set yet may then, with its own controller key:
   - `POST /api/devices` with that name and its own public key, within the hour after the yes. `group` is the code's or
-    left out. `split` counts only with `may_change`, else the code's tunnel is made; the answer's `split` says which.
+    left out. `split` counts only with `tunnel_choice`, else the code's tunnel is made; the answer's `split` says which.
     Asked again with the same key it gives the same answer; with another key 409.
   - `GET /api/devices/NAME` of that device, once its person has a role. `may_split` says whether it may change the
     tunnel.
@@ -68,7 +68,7 @@ tunnel WAN or not is a kiwi one usually."
   again by the phone.
 - **The person may change it** (the owner, 22 December 2026: the admin decides): off unless the admin turns it on
   where the phone is added; later under the device's ⋮ (*Allow tunnel change*, *Lock tunnel*), with
-  `kiwi-server control device NETWORK NAME --may-change on|off` or `PUT /api/devices/NAME {"may_change": true|false}`.
+  `kiwi-server control device NETWORK NAME --tunnel-choice on|off` or `PUT /api/devices/NAME {"tunnel_choice": true|false}`.
   In the audit log. An admin's own phone always chooses.
 - **A split tunnel and Android's lock**: with *Block connections without VPN* on, a phone with a split tunnel has no
   Internet. The ⓘ beside the choice says so.

@@ -4,7 +4,7 @@
     KIWI_SHOTS=FOLDER tests/drills/app-preview.sh tests/drills/roles-app-shots.py
 
 A shared controller's Person dialog with its Admin here off and on, the question it asks first, and the same dialog on
-the controller itself (said, no switch). Only through app-preview.sh (a private session); nothing real is asked.
+the controller itself (said, no switch); then Accounts, and a person's ⋮ with the roles. Only through app-preview.sh (a private session); nothing real is asked.
 """
 import importlib.util
 import os
@@ -44,6 +44,17 @@ def script(win):
         while win.get_visible_dialog() is not None:
             win.get_visible_dialog().force_close()
             yield 300
+    win.select_scope(":accounts")
+    yield from shots.settled(1500)
+    yield from shots.shot("05-accounts", win)
+    area = win.area_bins["accounts"].get_child()
+    menus = [x for x in shots.walk(area) if isinstance(x, shots.Gtk.MenuButton) and x.get_mapped()]
+    for n, button in enumerate([m for m in menus if (m.get_tooltip_text() or "").startswith("More for ")][:3]):
+        button.popup()
+        yield 700
+        yield from shots.shot("%02d-account-menu-%s" % (6 + n, "admin operator none".split()[n]), win, button.get_popover())
+        button.popdown()
+        yield 300
 
 
 shots.script = script

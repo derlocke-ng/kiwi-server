@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Machines and desktops ask a master whether it is stopping only when it does not answer a ping** (kiwi-stack 0.9.86, kiwi-modules 0.219.0, machine agent 36). With two masters in use every machine asked every 10 seconds, and Pi-hole keeps its log for 91 days: about 48 MB per machine on each master.
+- **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
 
 ## 2.415.0 — Updates people do not notice
 

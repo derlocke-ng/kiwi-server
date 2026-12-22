@@ -544,6 +544,52 @@ rot_says() {
     fi
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
 }
+# ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
+# journal. Not the machines' own (root with a forced command: backups, standbys). A login's sudo is found through its
+# session; the sessions that are open are kept in $st/logins.sessions. The cursor moves once the control node has the lines
+logins() {
+    local cur="$st/logins.cursor" old="$st/logins.sessions" from=(--since -1min) s
+    command -v journalctl >/dev/null 2>&1 || return 0
+    [ -s "$cur" ] && from=("--after-cursor=$(cat "$cur")")
+    : >> "$old"
+    timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o export \
+        --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM 2>/dev/null \
+    | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" '
+        BEGIN {
+            while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) }
+            RS = ""; FS = "\n"
+        }
+        {
+            m = s = lead = ses = pid = c = at = ""
+            for (i = 1; i <= NF; i++) {
+                e = index($i, "="); if (!e) continue
+                k = substr($i, 1, e - 1); v = substr($i, e + 1)
+                if (k == "__CURSOR") last = v; else if (k == "__REALTIME_TIMESTAMP") at = substr(v, 1, length(v) - 6)
+                else if (k == "MESSAGE") m = v; else if (k == "SESSION_ID") s = v; else if (k == "LEADER") lead = v
+                else if (k == "_SYSTEMD_SESSION") ses = v; else if (k == "_PID") pid = v; else if (k == "_COMM") c = v
+            }
+            if (c ~ /^sshd/ && m ~ /^Root login accepted for forced command/) forced[pid] = 1
+            else if (c ~ /^sshd/ && m ~ /^Accepted / && !(pid in forced)) {
+                n = split(m, w, " ")            # Accepted METHOD for USER from ADDRESS port N ssh2: TYPE KEY [ID NAME (serial N) CA TYPE KEY]
+                if (w[3] != "for" || w[5] != "from") next
+                id = ""
+                if (w[10] ~ /-CERT$/ && match(m, / ID .* \(serial [0-9]+\) CA /)) { id = substr(m, RSTART + 4, RLENGTH - 8); sub(/ \(serial [0-9]+\)$/, "", id) }
+                who = w[4] " " w[6] " " w[2] " " (n > 10 && w[11] ~ /^SHA256:/ ? w[11] : "-") (id != "" ? " " substr(id, 1, 80) : "")
+                came[pid] = who; if (++sent <= 100) print "kiwi-login in " at " " who
+            }
+            else if (c == "systemd-logind" && s != "" && (lead in came)) by[s] = came[lead]
+            else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/)) {
+                p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
+                if (!((ses, p) in ran)) { ran[ses, p] = 1; if (++sent <= 100) print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
+            }
+        }
+        END {
+            if (last != "") print last > cur
+            printf "" > keep
+            for (x in by) if ((getline l < ("/run/systemd/sessions/" x)) >= 0) print x " " by[x] >> keep
+        }'
+    [ -f "$old.next" ] && mv -f "$old.next" "$old"
+}
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
     # restart and a crash are no longer the same silence (docs/design/authority.md, step 3). Only
@@ -567,8 +613,9 @@ else
     [ -s "$st/told" ] && cat "$st/told" >> "$body"
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
-    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds)
-    echo "kiwi-engine agent 5" >> "$body"
+    # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says who logged in by SSH)
+    echo "kiwi-engine agent 6" >> "$body"
+    (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
@@ -604,6 +651,7 @@ fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
+    [ -f "$st/logins.cursor.next" ] && mv -f "$st/logins.cursor.next" "$st/logins.cursor"
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names

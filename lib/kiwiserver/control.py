@@ -2708,8 +2708,46 @@ class Control:
             if person:
                 persons[controller] = person
             util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+            self._admin_here_put(self.admin_here() - {controller})      # (shared again later: asked anew)
         self.audit(user, "%s: %s" % (controller, {"": "person not set", self.SHARED: "shared, by the account logged in",
                                                   self.NOBODY: "nobody's"}.get(person, "%s's" % person)))
+
+    # ---- a shared controller where admins work (docs/design/controllers.md, Roles) --------------------------------
+    # What a shared controller names is its own word, so an account named there is an operator at most. A computer that
+    # admins share keeps their role where an admin said so: a switch per shared controller, off until then.
+    def _admin_here_file(self):
+        return os.path.join(self.dir, "controller-admin-here.json")
+
+    def admin_here(self):
+        """The shared controllers an admin switched "Admin here" on for: {names}."""
+        try:
+            got = json.loads(util.read_text(self._admin_here_file()))
+        except (OSError, ValueError):
+            return set()
+        return {str(n) for n in got} if isinstance(got, list) else set()
+
+    def _admin_here_put(self, names):
+        if set(names) != self.admin_here():
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(self._admin_here_file(), json.dumps(sorted(names)) + "\n", 0o600)
+
+    def set_admin_here(self, controller, on, user="admin", asked_by=None):
+        """"Admin here" of a shared controller. On: the account it names has its own role in full; off: operator at
+        most (may.SHARED_MOST). `asked_by`: the controller whose token the request came with (None: the page's login
+        alone); never the one it is for, which would say so of itself."""
+        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
+        if self.controller_persons().get(controller) != self.SHARED:
+            raise KiwiError("%s is not a shared controller: its person's role counts there" % controller)
+        if asked_by == controller:
+            raise util.NamedError("not-itself", "Admin here is set from another controller or on the control page, not on %s "
+                                                "itself" % controller)
+        with self.lock:
+            names = self.admin_here()
+            if self.controller_persons().get(controller) != self.SHARED or (controller in names) == bool(on):
+                return
+            self._admin_here_put(names | {controller} if on else names - {controller})
+        self.audit(user, "%s: admin here %s" % (controller, "on" if on else "off"))
 
     def join(self, code, name, key, address="?", client=""):
         """A computer joins with an invite. The invite is the owner's yes: it was made on the
@@ -2875,6 +2913,7 @@ class Control:
             persons = self.controller_persons()
             if persons.pop(name, None):         # (another one that gets this name is asked about anew)
                 util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
+            self._admin_here_put(self.admin_here() - {name})
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
                          "A controller was lost or stolen)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
@@ -3038,9 +3077,10 @@ class Control:
         """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
         account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
         page whatever it is called. It has its person's role; a shared one the role of the account it names,
-        may.SHARED_MOST at most (what it names is its own word); one without a person is an admin while no controller
-        has a person, as before, and has no role once one has. `watch`: asked with its watch token, which names
-        nobody: a shared controller's reads (who made the token could)."""
+        may.SHARED_MOST at most (what it names is its own word) unless an admin switched "Admin here" on for it
+        (set_admin_here); one without a person is an admin while no controller has a person, as before, and has no
+        role once one has. `watch`: asked with its watch token, which names nobody: a shared controller's reads (who
+        made the token could)."""
         from . import may
         who = str(who or "")
         if not controller:
@@ -3054,7 +3094,9 @@ class Control:
         self._at_work = self.clock()
         if person == self.SHARED:
             said = self.account_role(SAID_PERSON.get())
-            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
+            if who not in self.admin_here():
+                said = may.least_of([said, may.SHARED_MOST])
+            return said or ("viewer" if watch else "")
         return self.account_role(person)
 
     # ---- audit ----------------------------------------------------------------------

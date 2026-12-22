@@ -7525,10 +7525,13 @@ def make_app(control: Control):
     CONTROLLER_WORDS = areasmod.CONTROLLER_WORDS     # (the page's words, the same in Kiwi Server)
 
     def controller_rows(me=None):
-        kinds, persons = control.controller_kinds(), control.controller_persons()
+        kinds, persons, admin_here = control.controller_kinds(), control.controller_persons(), control.admin_here()
         return [dict({"name": n, "words": areasmod.controller_words(n, kinds.get(n)), "kind": kinds.get(n) or "", "me": n == me,
                       "removable": n not in areasmod.NOT_REMOVED and n != me},
-                     **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""})) for n, _key in control.controllers()]
+                     **({} if n in areasmod.NOT_REMOVED else {"person": persons.get(n) or ""}),
+                     # a shared one: whether an account named there has its own role in full ("Admin here")
+                     **({"admin_here": n in admin_here} if persons.get(n) == control.SHARED else {}))
+                for n, _key in control.controllers()]
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):
@@ -7565,6 +7568,25 @@ def make_app(control: Control):
             await run_in_threadpool(control.set_person, name.strip().lower(), (body or {}).get("person"), who, True)
         except util.NamedError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"controllers": controller_rows(who)}
+
+    @app.post("/api/controllers/{name}/admin-here")
+    async def api_controller_admin_here(request: Request, name: str):
+        """{on: bool}: "Admin here" of a shared controller. On: the account it names has its own role in full; off (as it
+        starts): operator at most. Never by the controller it is for (409)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        name = name.strip().lower()
+        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+            return JSONResponse({"error": "a JSON object: {on: true or false}"}, status_code=400)
+        try:
+            await run_in_threadpool(control.set_admin_here, name, body["on"], who, who)
+        except util.NamedError as e:
+            return JSONResponse({"error": str(e)}, status_code=409 if e.name == "not-itself" else 404)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"controllers": controller_rows(who)}
@@ -8574,6 +8596,7 @@ def make_app(control: Control):
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "controller-person": {"href": "/controllers/%s/person" % rest},
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
+                "controller-admin": {"post": "/controllers/admin-here", "fields": {"name": host, "on": rest.split(":")[0]}},
                 "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
                                                                                    "confirm": "Update every machine now?"},
                 "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
@@ -8857,7 +8880,7 @@ def make_app(control: Control):
         if c is None:
             return RedirectResponse("/controllers", status_code=303)
         return shared_place(request, "/controllers", uimod.controller_person_place(
-            c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone"))
+            c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone", admin_here=c.get("admin_here")))
 
     @app.get("/controllers/recovery")
     def recovery_get(request: Request):
@@ -9021,7 +9044,8 @@ def make_app(control: Control):
     @app.post("/controllers/{what}")
     def controllers_do(request: Request, what: str, name: str = Form(""), csrf: str = Form(""),
                        old: str = Form(""), new: str = Form(""), again: str = Form(""), key: str = Form(""),
-                       days: int = Form(30), password: str = Form(""), typed: str = Form(""), person: str = Form("")):
+                       days: int = Form(30), password: str = Form(""), typed: str = Form(""), person: str = Form(""),
+                       on: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -9052,6 +9076,9 @@ def make_app(control: Control):
             if what == "person":        # (Kiwi posts the page's form with its token: a controller then)
                 control.set_person(name, person, u, any(c for _w, c in asking(request)))
                 return RedirectResponse("/controllers", status_code=303)
+            if what == "admin-here":    # a shared controller's switch (its Person place)
+                control.set_admin_here(name.strip().lower(), on == "on", u, next((w for w, c in asking(request) if c), None))
+                return RedirectResponse("/controllers/%s/person" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)
             if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
                 control.withdraw_invite(name, u)
                 return RedirectResponse("/controllers#invites", status_code=303)

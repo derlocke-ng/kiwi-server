@@ -718,6 +718,68 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual((status, got["joining"]), (200, []))
         self.assertEqual(self.c.role_of("lime", controller=True, watch=True), "viewer")
 
+    def test_a_shared_controller_where_an_admin_said_so(self):
+        """Nothing people have is taken away without a way to keep it: a workstation that admins share has "Admin here",
+        a switch an admin sets from the page or from another controller, never the controller itself."""
+        self.read()
+        self.c.set_person("lime", "*")
+        self.c.set_person("pixel", "anna")
+        self.c.set_person("fig", "olga")
+        token = lambda who, said="": dict({"Authorization": "Bearer " + self.c._controller_token(who)},      # noqa: E731
+                                          **({"X-Kiwi-Person": said} if said else {}))
+        switch = lambda who, name, on, said="": self.get("/api/controllers/%s/admin-here" % name, token(who, said), "POST", {"on": on})  # noqa: E731
+        roles = lambda: [self.me("lime", said)[1]["role"] for said in ("anna", "carl", "olga", "vik", "bert", "")]      # noqa: E731
+        rows = lambda got: {c["name"]: c.get("admin_here") for c in got["controllers"]}                      # noqa: E731
+        # off as it starts: operator at most, whoever it names
+        self.assertEqual(self.c.admin_here(), set())
+        self.assertEqual(roles(), ["operator", "operator", "operator", "viewer", "", ""])
+        # who may not: the controller itself, an operator's controller, a shared one that names an admin while it is off
+        self.assertEqual(switch("lime", "lime", True, "anna"), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(switch("fig", "lime", True), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(self.c.admin_here(), set())
+        # an admin, from another controller: on, and in the audit log with the person
+        status, got = switch("pixel", "lime", True)
+        self.assertEqual((status, rows(got)), (200, {"desktop": None, "control": None, "recovery": None, "pixel": None, "fig": None,
+                                                     "lime": True}))             # (a shared one says it, no other)
+        self.assertEqual([(e["user"], e.get("person"), e["what"]) for e in self.c.audit_tail(1)], [("pixel", "anna", "lime: admin here on")])
+        self.assertEqual(json.loads(util.read_text(os.path.join(self.c.dir, "controller-admin-here.json"))), ["lime"])
+        # the account it names has its own role in full: an admin is one, nobody else is more than they are
+        self.assertEqual(roles(), ["admin", "admin", "operator", "viewer", "", ""])
+        self.assertEqual(self.get("/api/fleet", token("lime", "anna"))[0], 200)
+        self.assertEqual(self.get("/api/settings", token("lime", "olga")), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(self.get("/api/fleet", token("lime")), (403, {"error": "role", "needs": "admin"}))
+        self.assertEqual(self.c.role_of("lime", controller=True, watch=True), "viewer")     # (its watch token names nobody)
+        # never by itself, also as an admin there, also with the page's form
+        self.assertEqual(switch("lime", "lime", False, "anna")[0], 409)
+        self.assertEqual(switch("lime", "lime", True, "anna")[0], 409)
+        req = urllib.request.Request(self.url + "/controllers/admin-here", data=urllib.parse.urlencode({"name": "lime", "on": "off"}).encode(),
+                                     headers=dict(token("lime", "anna"), Accept="application/json"))
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertIn("not on lime itself", r.read().decode())
+        self.assertEqual(self.c.admin_here(), {"lime"})
+        # what is refused: one that is not shared, one that is none, the node's own keys, no yes or no
+        self.assertEqual(switch("pixel", "fig", True)[0], 400)
+        self.assertEqual((switch("pixel", "nobody", True)[0], switch("pixel", "recovery", True)[0]), (404, 404))
+        self.assertEqual(self.get("/api/controllers/lime/admin-here", token("pixel"), "POST", {"on": "yes"})[0], 400)
+        self.assertEqual(self.get("/api/controllers/lime/admin-here", {}, "POST", {"on": True})[0], 401)
+        self.assertEqual(self.c.admin_here(), {"lime"})
+        # the page's login turns it off: at the next request an operator at most
+        self.c.set_admin_here("lime", False, "admin")
+        self.assertEqual((roles()[0], self.get("/api/fleet", token("lime", "anna"))[0]), ("operator", 403))
+        self.assertEqual([e["what"] for e in self.c.audit_tail(1)], ["lime: admin here off"])
+        # another person, or removed: off for whoever is shared under that name next
+        for undo in (lambda: self.c.set_person("lime", "olga"), lambda: self.c.remove("lime")):
+            self.c.set_admin_here("lime", True, "admin")
+            self.assertEqual(roles()[0], "admin")
+            undo()
+            self.assertEqual(self.c.admin_here(), set())
+            if "lime" not in dict(self.c.controllers()):
+                self.c.store.add("lime", storemod.keygen(self.c.store.pq())[1])
+            self.c.set_person("lime", "*")
+            self.assertEqual(roles()[0], "operator")
+        with self.assertRaises(util.KiwiError):
+            self.c.set_admin_here("pixel", True, "admin")                       # (pixel is anna's)
+
     def test_nobody_locks_their_controller_out_with_the_first_person(self):
         self.read()
         with self.assertRaises(util.NamedError) as e:

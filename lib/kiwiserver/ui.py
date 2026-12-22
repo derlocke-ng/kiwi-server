@@ -3046,6 +3046,7 @@ SSHCA_INFO = ("Host certificates for every machine; signed user keys valid for a
 
 
 PERSON_INFO = "The audit log names this person, and which controller it was. Older entries stay as they are."
+ADMIN_HERE_INFO = "A shared controller says who is logged in; nothing proves it. On: that account's own role counts, admin too."
 ADMINS_INFO = "Kanidm group admins: own account and second factor, named in the audit log."
 PASSWORD_INFO = "On: the network password logs in only while the store is closed or the accounts are down."
 
@@ -3098,9 +3099,22 @@ def of_person(person):
     return {"": "", "-": "", "*": "shared"}.get(person or "", person)
 
 
-def controller_person_place(name, now, people, phone=False):
+def admin_here_row(name, on, mine=False):
+    """A shared controller's "Admin here": the account it names is an operator at most until an admin turns this on.
+    `mine`: the controller that draws this is the one it is for, which may not say so of itself."""
+    r = row("Admin here", "Accounts here keep their role" if on else "Accounts here: operator at most", info=ADMIN_HERE_INFO,
+            mark=("for", "admin-here"))
+    if mine:
+        return dict(r, sub="%s. Set on another controller" % ("On" if on else "Off"))
+    return dict(r, switch={"on": bool(on), "do": "controller-admin:%s:%s" % ("off" if on else "on", name),
+                           "ask": None if on else ["Allow admin work on %s?" % name,
+                                                   "An admin logged in there then acts as admin.", "Allow"]})
+
+
+def controller_person_place(name, now, people, phone=False, admin_here=None, mine=False):
     """Whose a controller is, a page of its own (its ⋮, or Set person… while nobody was asked): the network's accounts, for a
-    computer also "shared" (who is logged in there), or nobody. The audit log and what others see then name the person."""
+    computer also "shared" (who is logged in there), or nobody. The audit log and what others see then name the person.
+    A shared one has its "Admin here" under it (`admin_here`: on or off; None: not known here)."""
     opts = [(p["name"], "%s (%s)" % (p["name"], p["display"]) if p.get("display") not in (None, "", p["name"]) else p["name"])
             for p in people or []]
     if now and now not in ("*", "-") and now not in [v for v, _l in opts]:
@@ -3109,7 +3123,8 @@ def controller_person_place(name, now, people, phone=False):
     return {"key": "controller-person", "title": name, "sub": "Person", "back": {"to": "/controllers", "label": "Controllers"},
             "parts": [{"kind": "form", "title": "Person", "do": "controller-person-set:%s" % name, "info": PERSON_INFO,
                        "fields": [{"name": "person", "label": "Used by", "kind": "choice", "value": now or "", "options": opts}],
-                       "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]}
+                       "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]
+            + ([group("", [admin_here_row(name, admin_here, mine)])] if now == "*" and admin_here is not None else [])}
 
 
 def controllers(net):
@@ -3132,7 +3147,7 @@ def controllers(net):
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
             if people and "person" in x else []
         rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.controller_words(x["name"], x.get("kind")),
-                                                          of_person(x.get("person"))) if w),
+                                                          of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
                         buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and not x["person"] else [],
                         menu=whose + ([{"label": "Lost or stolen…", "line": "Remove it, then rotate the keys it knew", "do": "lost"},

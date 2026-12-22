@@ -139,7 +139,14 @@ order without a rule, and for a rule without a route.
 - A controller: its person's role. An account without a role: none.
 - A shared controller: the role of the account it names, operator at most. What it names is its own word
   (`X-Kiwi-Person`), so nobody becomes an admin at a shared computer by naming one. Admin work there: the control
-  page, with one's own login.
+  page, with one's own login; or **Admin here**.
+- **Admin here**, a switch per shared controller (its Person place): on, the account it names has its own role in
+  full. For a workstation that admins share: the admin who turns it on takes that computer's word for who sits
+  there. Off when a controller becomes shared; set by an admin on the control page or from another controller,
+  never by the controller it is for; in the audit log. Kept on the control node (`controller-admin-here.json`:
+  names only); gone when the controller gets another person or is removed. `GET /api/controllers` has
+  `admin_here` for a shared one, `POST /api/controllers/NAME/admin-here` {"on": true|false} sets it (409 for the
+  controller itself), `kiwi-server control controllers NETWORK --admin-here NAME=on|off` on the command line.
 - A controller without a person (not set, or nobody): admin while no controller of the network has a person, as
   before. Once one has: no role, until an admin sets its person. A controller without a person cannot set the
   first one (it would lock itself out): that is done on the control page.

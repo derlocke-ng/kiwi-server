@@ -10949,9 +10949,31 @@ class Window(Adw.ApplicationWindow):
         path, known = self.doc.path, (getattr(self, "_controllers", None) or (None, None))[1] or []
         c = next((c for c in known if c["name"] == name), {})
         people = ((getattr(self, "_admins", None) or ("", {}))[1] or {}).get("all") or []
-        place = uimod.controller_person_place(name, c.get("person") or "", people, phone=c.get("kind") == "phone")
+        place = uimod.controller_person_place(name, c.get("person") or "", people, phone=c.get("kind") == "phone",
+                                              admin_here=c.get("admin_here"), mine=bool(c.get("me")))
         dlg = Area(title=name, content_width=480, content_height=300)
         stack = Gtk.Stack()
+
+        def admin_here(rest):
+            """Its "Admin here" (a shared controller's): asked first when turned on, as the page asks."""
+            on = rest.split(":")[0]
+
+            def go(*_a):
+                dlg.close()
+
+                def work():
+                    rc, out, err = run_cli(self.cli, ["control", "controllers", path, "--admin-here", "%s=%s" % (name, on), "--porcelain"], timeout=120)
+                    GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1], "Admin here of %s")
+                threading.Thread(target=work, daemon=True).start()
+            if on != "on":
+                return go()
+            ask = Adw.AlertDialog(heading="Allow admin work on %s?" % name, body="An admin logged in there then acts as admin.")
+            ask.add_response("cancel", "Cancel")
+            ask.add_response("ok", "Allow")
+            ask.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+            # (Cancel: the dialog anew, its switch as the control node has it)
+            ask.connect("response", lambda _d, resp: go() if resp == "ok" else (dlg.close(), self.controller_person(name)))
+            ask.present(self)
 
         def save(_rest, typed=None):
             person = str((typed or {}).get("person") or "")
@@ -10964,11 +10986,11 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(done, rc, out, (err.strip().replace("error: ", "").splitlines() or [""])[-1])
             threading.Thread(target=work, daemon=True).start()
 
-        def done(rc, out, said):
+        def done(rc, out, said, what="The person of %s"):
             if self.doc.path != path:
                 return False
             if rc != 0:
-                self.alert("The person of %s was not saved" % name, said)
+                self.alert((what + " was not saved") % name, said)
                 return False
             was = self._controllers if self._controllers and self._controllers[0] == path else (path, None, "", [])
             try:
@@ -10982,7 +11004,7 @@ class Window(Adw.ApplicationWindow):
         tb = Adw.ToolbarView(content=stack)
         tb.add_top_bar(Adw.HeaderBar())
         dlg.set_child(tb)
-        shared_column(stack, self.ui_draw(place["parts"], local={"controller-person-set": save}))
+        shared_column(stack, self.ui_draw(place["parts"], local={"controller-person-set": save, "controller-admin": admin_here}))
         dlg.present(self)
 
     def ask_remove_controller(self, name):

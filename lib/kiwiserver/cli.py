@@ -5667,7 +5667,13 @@ def cmd_control(args):
         if args.person is not None:     # --person NAME=ACCOUNT, NAME=shared, NAME=nobody
             name, _is, whose = args.person.partition("=")
             person = (name.strip().lower(), {"shared": "*", "nobody": "-"}.get(whose.strip().lower(), whose.strip().lower()))
-        out = controlsync.controllers_api(fleet_dir, args.remove, key, person)
+        admin_here = None
+        if args.admin_here is not None:     # --admin-here NAME=on|off: a shared controller's switch
+            name, _is, on = args.admin_here.partition("=")
+            if on.strip().lower() not in ("on", "off"):
+                raise KiwiError("control controllers NETWORK --admin-here NAME=on|off")
+            admin_here = (name.strip().lower(), on.strip().lower() == "on")
+        out = controlsync.controllers_api(fleet_dir, args.remove, key, person, admin_here)
         if args.porcelain:
             print(json.dumps({"controllers": out}))
             return
@@ -5675,8 +5681,9 @@ def cmd_control(args):
             util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                      "rotate them (kiwi-server rotate)" % args.remove)
         for c in out:
-            print("%-20s %s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
-                c.get("person") or "", ", %s's" % c.get("person")), "  (this controller)" if c.get("me") else ""))
+            print("%-20s %s%s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
+                c.get("person") or "", ", %s's" % c.get("person")), ", admin here" if c.get("admin_here") else "",
+                "  (this controller)" if c.get("me") else ""))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
@@ -11330,6 +11337,9 @@ def build_parser():
                                                     "control node's own key or the recovery key)")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
                                                             "name, shared (whoever is logged in there) or nobody")
+    s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: whether an account logged in at this shared controller "
+                                                               "has its own role in full (on) or is an operator at most (off, "
+                                                               "as it starts); set from another controller")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "

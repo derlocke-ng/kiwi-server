@@ -541,13 +541,17 @@ def logged_in():
     return name if name != "root" and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name) else ""
 
 
-def controllers_api(fleet_dir, remove=None, key=None, person=None):
+def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=None):
     """The controllers the control node knows, [{name, words, me, removable, person}] (GET /api/controllers, as its page
     lists them); with `remove` that one is removed first (DELETE /api/controllers/NAME: never the controller asking, the
-    control node's own key or the recovery key); with `person` (NAME, ACCOUNT) it is that account's from now on."""
+    control node's own key or the recovery key); with `person` (NAME, ACCOUNT) it is that account's from now on; with
+    `admin_here` (NAME, on?) that shared controller's "Admin here" is set (never by itself)."""
     api, _key = api_for(fleet_dir, key)
     if person:
         status, out = api.call("POST", "/api/controllers/%s/person" % urllib.parse.quote(str(person[0]), safe=""), {"person": person[1]})
+    elif admin_here:
+        status, out = api.call("POST", "/api/controllers/%s/admin-here" % urllib.parse.quote(str(admin_here[0]), safe=""),
+                               {"on": bool(admin_here[1])})
     elif remove:
         status, out = api.call("DELETE", "/api/controllers/%s" % urllib.parse.quote(str(remove), safe=""))
     else:

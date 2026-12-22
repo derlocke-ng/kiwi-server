@@ -601,6 +601,15 @@ class TestDesktop(StoreBase):
         self.assertEqual(self.opens_answers(self.c._password_key(PW)), now)
         self.assertNotIn(b"PRIVATE", util.read_bytes(self.c.answers.file) + util.read_bytes(self.fleet_now().resolve_path("secrets/pins.json")))
 
+    def test_the_pair_is_never_written_in_the_clear(self):
+        """The store's list of keys is empty (a file cut short): nothing is written, not a file everybody can read."""
+        self.minute()
+        was = util.read_bytes(self.c.answers.file)
+        with mock.patch.object(type(self.c.store), "ways", lambda s: []):
+            with self.assertRaisesRegex(util.KiwiError, "nobody could open it"):
+                self.c.answers.write_for()
+        self.assertEqual(util.read_bytes(self.c.answers.file), was)
+
     def test_the_pair_from_before_stays_until_the_last_desktop_has_the_new_one(self):
         from kiwiserver import fleettext
         path = os.path.realpath(self.c.fleet_path)

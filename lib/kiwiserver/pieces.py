@@ -24,6 +24,7 @@ from .util import KiwiError
 
 KINDS = ("plain", "secret")
 NAMES = "names"         # the third kind: the network's zone (zone.py), one for every machine that answers for names
+NEAR = "near"           # the fourth: a machine's neighbours at its site (near.py), sealed as its secrets bundle is
 SHORTEST = 6            # a secret shorter than this is not searched for in a file's text (it would match by chance)
 ITER = 10000            # PBKDF2 rounds from the machine's key to the cipher's; the key is random, not a password
 WANT_AGE = 900          # seconds a "want" line counts, as an order does
@@ -248,7 +249,7 @@ def check_request(key_text, name, when, sign, kind, now):
         return "no time"
     if abs(now - t) > 300:
         return "its clock and this one's are more than 5 minutes apart"
-    if kind not in KINDS + (NAMES,):
+    if kind not in KINDS + (NAMES, NEAR):
         return "no such piece"
     if not hmac.compare_digest(request_signature(key_text, name, when, kind), str(sign or "").strip().lower()):
         return "the signature is not this machine's"
@@ -416,8 +417,9 @@ def said(body):
     """What a machine's report says about its pieces: {"runs": (plain, secret) or None, "failed": {plain,
     secret, tries, said} or None, "held": [the services that restart in its window], "agent": which agent
     it is (0: one that says nothing of it, and applies its stack only), "names": the checksum of the network's
-    zone it holds (a machine with a stack, agent 5 on; zone.py), or None}."""
-    out = {"runs": None, "failed": None, "held": [], "agent": 0, "names": None}
+    zone it holds (a machine with a stack, agent 5 on; zone.py), or None, "near": {neighbour: "direct" or "master"},
+    how it reaches the machines at its site now (agent 6 on; near.py)}."""
+    out = {"runs": None, "failed": None, "held": [], "agent": 0, "names": None, "near": {}}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         parts = line.split(" ", 5)
         if parts[0] != "kiwi-engine" or len(parts) < 3:
@@ -426,6 +428,9 @@ def said(body):
             out["agent"] = int(parts[2]) if parts[2].isdigit() else 0
         elif parts[1] == "names":       # the zone it holds
             out["names"] = parts[2][:64] if re.fullmatch(r"[0-9a-f]{64}", parts[2]) else None
+        elif parts[1] == "near":        # a neighbour at its site, and how it is reached now
+            if len(parts) > 3 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", parts[2]) and parts[3] in ("direct", "master"):
+                out["near"][parts[2]] = parts[3]
         elif len(parts) < 4:
             continue
         elif parts[1] == "held":

@@ -91,6 +91,8 @@ class Answers:
         return [key for name, key in ways.items() if name in WAYS or "control" not in ways]
 
     def _write(self, keys, to, path=None):
+        if self.store.exists() and not to:      # (its list of keys could not be read: never in the clear)
+            raise KiwiError("the key that signs for the desktops is not written: nobody could open it")
         data = (json.dumps(keys, sort_keys=True) + "\n").encode()
         util.write_bytes(path or self.file, storemod.encrypt_to(to, data) if to else data, 0o600)
 

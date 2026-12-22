@@ -151,14 +151,14 @@ class LinkFilesOnThePageTest(StoreBase):
         self.assertEqual(status, 200, body)
         said = body[body.rindex("<section", 0, body.index("kiwi2 linked")):]
         said = said[:said.index("</section>")]                    # (Link network's lines: a group of their own)
-        self.assertIn("%s: at next apply." % master, said)
+        self.assertIn("%s: at next apply" % master, said)
         self.assertRegex(said, r'<form class="adw-f" method="post" action="/run"[^>]*Apply to %s now\?[^>]*>'
                                r'<input type="hidden" name="csrf" value="[^"]+"><input type="hidden" name="action" value="apply">'
                                r'<input type="hidden" name="host" value="%s"><button class="adw-btn suggested">Apply</button></form>'
                                % (master, master))
         words = re.findall(r'<span class="(?:title|subtitle)">([^<]*)</span>', said)
-        self.assertEqual(words, ["kiwi2 linked: nothing shared.", "Set access.",
-                                 "%s: at next apply." % master])
+        self.assertEqual(words, ["Link file taken", "kiwi2 linked: nothing shared. Set access.",
+                                 "Not applied", "%s: at next apply" % master])
         self.assertEqual(link.said_cli_only(words), [])         # no file, folder or command in its lines
         for gone in ("federation.yaml", "share and from", "apply the master", self.c.fleet_dir):
             self.assertNotIn(gone, body)

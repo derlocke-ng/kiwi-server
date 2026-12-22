@@ -232,7 +232,22 @@ page's address, so a view can be bookmarked:
 Several filters narrow the list; the same kind twice is either-or (`state:down state:bad`).
 
 Tick machines (the checkbox in a site's heading ticks the whole site) and a bar appears:
-*Check now*, *Preview* or *Apply* the ticked ones, one after the other.
+*Check now*, *Preview*, *Apply*, *Update* or *Reboot* the ticked ones, one after the other.
+
+*Reboot* goes to the next machine when the one before is back, its containers have started and its services answer;
+a master's VPN server and Pi-hole run then, and its peers have shaken hands with it again. It stops at a machine that is not back within 15 minutes, or whose
+services do not answer; *Retry* on the job goes on with the rest. The order:
+
+1. The machines that unlock automatically, those that others need (DNS, Tang servers, gateways) after the rest,
+   the masters after them. With two masters, one reboots only while the VPN server and the Pi-hole of the other one
+   answer; otherwise it is left out and the job says so. So is a machine whose Tang servers do not answer.
+2. The machines whose disk waits for its LUKS password, and masters in RAM. The job does not wait for them. The
+   question before it names the ones that need a password.
+3. The control node. It is left out when its disk opens with a Tang server on a machine of step 2 that is not back:
+   unlock that one first, then *Retry*.
+
+The same on the command line: `kiwi-server machine restart <network> <machine> <machine> …`. A network with a
+control node runs it there as a job.
 
 ### Two masters
 
@@ -646,7 +661,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/timeline?show=KEY` | the *Audit log* page as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
-| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one |
+| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `reboot` with several `hosts` reboots them one after the other, in the order of [the table's *Reboot*](#the-machines-table), with a `summary` as an update has it. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one |
 | `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed), and `waits` while it waits ("2 jobs before it") |
 | `GET /api/jobs` | the newest jobs, and `queue`: the jobs that wait, in their order, each with `id`, `action`, `hosts`, `user`, `person`, `priority` (person or control), `asked`, `position` and `waits`. A person's job goes before the control node's own; a job passes jobs on other machines. `POST /api/jobs/{job}/stop` takes a waiting job out |
 | `POST /api/orders` | a job for a machine agent: `{host, what, target}` with `what` one of restart, start, stop (`target`: one of the machine's containers, like `kn-vault`) or update; gives the job with its `id` |

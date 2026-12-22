@@ -816,9 +816,12 @@ class TestCompletionKnowsTheNewNames(unittest.TestCase):
     PATH = os.path.join(ROOT, "data", "bash-completion", "kiwi-server")
 
     def complete(self, *words):
-        script = ('source %s; kiwi-server() { return 1; }; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; '
+        said = io.StringIO()            # what the commands and actions take: kiwi-server's own answer (completion)
+        with contextlib.redirect_stdout(said):
+            cli.main(["completion"])
+        script = ('source %s; kiwi-server() { return 1; }; _KIWI_SERVER_TABLE=%s; COMP_WORDS=(%s); COMP_CWORD=%d; _kiwi_server; '
                   'printf "%%s\\n" "${COMPREPLY[@]}"'          # (no machines asked of a kiwi-server here)
-                  % (shlex.quote(self.PATH), " ".join(shlex.quote(w) for w in words), len(words) - 1))
+                  % (shlex.quote(self.PATH), shlex.quote(said.getvalue()), " ".join(shlex.quote(w) for w in words), len(words) - 1))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
 
     def test_nouns_and_their_words(self):

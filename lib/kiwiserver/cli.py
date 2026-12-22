@@ -11160,6 +11160,28 @@ def cmd_device(args):
     return cmd_enroll(args)
 
 
+def cmd_completion(_args):
+    """What bash completion offers, asked once per shell by data/bash-completion/kiwi-server, so that it offers what
+    this release takes: a line for each command and for each action of one, tab-separated: the command, the action
+    (- for the command itself), its options, and `old` for an action the help does not list (an old name, an inner one)."""
+    from . import actions as actionsmod
+    for name, sub in sorted(frontmod._subs(build_parser()).items()):
+        cmd, acts = sub.prog.split()[-1], sub._option_string_actions
+
+        def line(action, options, old=""):
+            print("\t".join((name, action, " ".join(o for n in options for o in acts[n].option_strings), old)))
+        if cmd not in actionsmod.ACTIONS:
+            line("-", [a.option_strings[0] for a in sub._actions if a.option_strings and a.help is not argparse.SUPPRESS])
+            continue
+        rows = actionsmod.ACTIONS[cmd]
+        line("-", tuple(rows.get("", ("", "", ""))[2].split()) + actionsmod.EVERY + ("--help",))
+        for action, (_usage, what, opts) in rows.items():
+            if action:
+                line(action, tuple(opts.split()) + actionsmod.EVERY + ("--help",), "" if what else "old")
+        for old, new in actionsmod.OLD_NAMES.get(cmd, {}).items():
+            line(old, tuple(rows[new][2].split()) + actionsmod.EVERY + ("--help",), "old")
+
+
 def cmd_adopt_any(args):
     """`adopt NETWORK MACHINE --as USER@ADDR` (a machine that runs Debian), or `adopt NETWORK ADDRESS --code
     CODE --preset P` (a machine the starter stick runs; the word list's name for `take-in`, which keeps working)."""
@@ -12015,6 +12037,7 @@ def build_parser():
     s = sub("helper", cmd_agent, aliases=["agent"])
     s.add_argument("--parent", type=int, help="end when this process (Kiwi Server) ends")
     sub("help", lambda a: print(USAGE))
+    sub("completion", cmd_completion)
     return p
 
 
@@ -12031,7 +12054,8 @@ def save_store(args):
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
-INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version", "old-data"}
+INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version", "old-data",
+         "completion"}
 # the names commands had before the word list of 8 Dec 2026: they keep working, the help names the new ones
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}
 

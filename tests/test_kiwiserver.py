@@ -20491,9 +20491,6 @@ if args[0] == "enroll":
         self.assertEqual(end, "Intent;scheme=kiwi;package=io.github.derlocke_ng.kiwi;end")
         self.assertEqual("%s/#%s" % (host, urllib.parse.unquote(f)), link.split("://", 1)[1])
         self.assertNotRegex(f, "[&#;+=]")
-        body = self.fetch("/add/phone", {"name": "annas-tablet", "group": "admins", "manage": "yes", "csrf": tok},
-                          **{"User-Agent": "Mozilla/5.0 (Linux; Android 16; Mobile)"})[2]
-        self.assertRegex(body, r'id="kiwi-open" href="intent://[^"/]+/\?f=join%3D[^"]+;package=io\.github\.derlocke_ng\.kiwi;end"')
         got = addone.read_phone_link(link)
         self.assertEqual((got["name"], got["group"]), ("annas-pixel", "admins"))
         self.assertEqual(got["code"].rsplit(".", 1)[1], hashlib.sha256(self.c.ca_pem().encode()).hexdigest()[:32])  # the CA's
@@ -20531,7 +20528,9 @@ if args[0] == "enroll":
         self.assertNotIn("annas-pixel-join", self.c._phone_codes())
         self.assertIn("the one-time VPN key annas-pixel-join is off the VPN", [e["what"] for e in self.c.audit_tail(5)])
         # a code never scanned: its place goes with the invite; a code withdrawn: at once; a try that broke off is used again
-        self.ask("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok})
+        body = self.fetch("/add/phone", {"name": "bens-pixel", "group": "admins", "manage": "yes", "csrf": tok},
+                          **{"User-Agent": "Mozilla/5.0 (Linux; Android 16; Mobile)"})[2]
+        self.assertRegex(body, r'id="kiwi-open" href="intent://[^"/]+/\?f=join%3D[^"]+;package=io\.github\.derlocke_ng\.kiwi;end"')
         now[0] += 901
         self.assertEqual(self.c.sweep_phone_codes(), ["bens-pixel-join", "test-pixel-join"])
         # a note is forgotten only while it is the one that was due and no master has the place

@@ -265,15 +265,18 @@ def engine_words(e):
     return "It is fetching what changed; it follows within a minute."
 
 def engine_row(m, listed=True):
-    """A machine whose change waits for its maintenance window, failed, or is being fetched: what waits, and its button (Now,
-    Try again). `listed`: among others, under its name."""
+    """A machine whose change waits for its maintenance window, failed, or is being fetched: what waits, and its button (Restart
+    now, Try again). `listed`: among others, under its name. Only what failed has a colour."""
     e, name = m["engine"], m["name"]
-    held = e["state"] == "held"
-    do = [button("Now", "held-now:" + name, "suggested", ask=["Restart now?", "%s on %s restart%s for a moment." % (
-        ", ".join(e["held"]), name, "s" if len(e["held"]) == 1 else ""), "Restart"])] if held else \
-        [button("Try again", "again:" + name)] if e["state"] == "failed" else []
-    return row(name if listed else "Restart waits" if held else "Its last change failed" if e["state"] == "failed" else "A change is on its way",
-               engine_words(e), dot="bad" if e["state"] == "failed" else "warn", go="/hosts/%s" % name if listed else None, lines=4, buttons=do)
+    if e["state"] == "held":
+        what = ", ".join(e["held"])
+        return row(name if listed else "Restart scheduled", what + (", " + e["window"] if e["window"] else ""), lines=2,
+                   info="The rest of the change is in place. Restart now restarts it at once instead of in the maintenance window.",
+                   buttons=[button("Restart now", "held-now:" + name, ask=["Restart %s now?" % what, "%s away for a moment on %s." % (
+                       "It is" if len(e["held"]) == 1 else "They are", name), "Restart now"])])
+    failed = e["state"] == "failed"
+    return row(name if listed else "Change not applied" if failed else "Change on its way", engine_words(e), dot="bad" if failed else None,
+               go="/hosts/%s" % name if listed else None, lines=4, buttons=[button("Try again", "again:" + name)] if failed else [])
 
 
 def tags(modules, facts=None):
@@ -489,8 +492,9 @@ def home(net):
         parts.append(group("Not applied yet", [row(m["name"], "Changed since its last apply", dot="warn", go="/hosts/%s" % m["name"],
                                                     buttons=[button("Apply", "apply:%s" % m["name"], "suggested")])
                                                 for m in waits], key="waiting", where="page"))
-    # a machine that keeps itself current and does not stand where the network says: what waits for its window, or failed
-    behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] != "current"]
+    # a machine that keeps itself current and does not stand where the network says: what failed or is on its way. What waits for
+    # its maintenance window is on the machine's page: nothing is wrong and nobody is needed (the owner, 19 Dec 2026)
+    behind = [m for m in net.get("machines") or [] if m.get("engine") and m["engine"]["state"] not in ("current", "held")]
     if behind:
         parts.append(group("Changes", [engine_row(m) for m in behind], key="changes", where="page"))
     rel = net.get("release") or {}
@@ -759,6 +763,8 @@ def machine_overview(m):
         parts.append({"kind": "slot", "name": "next-step", "title": "Next step"})
     if m["problems"]:
         parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
+    if m.get("engine") and m["engine"]["state"] != "current":
+        parts.append(group("", [engine_row(m, listed=False)], key="changes"))
     # Power on for one that sleeps, Apply over an IP address, Install and reboot now: shared rows now, so Kiwi has them
     # too (the research of 13 Dec 2026, D7; they were the page's own HTML)
     if m["state"] in machtable.RESTS:

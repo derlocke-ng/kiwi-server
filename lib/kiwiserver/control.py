@@ -482,6 +482,7 @@ class Control:
         self._accounts_kept = {}              # the Accounts page's reads: argv -> (until, answer); "down" -> (until, error)
         self._play_last = {}                  # the game page: (machine, container) -> when it was last clicked
         self._play_conf = (0, None)           # the accounts' OpenID configuration, as last asked: (until, conf)
+        self._shown = set()                  # secrets shown since this node started (shown): one entry each
         self._audit_lock = threading.Lock()   # a line written, or the old ones dropped: one at a time
         self._audit_looked = -1e9             # when the audit log was last looked through for old lines
         self._held_out = {}                   # address -> until when it may not send the setup code (lock_out)
@@ -3514,6 +3515,18 @@ class Control:
                 # go at the next look, and no half-written copy is left beside the log
                 with contextlib.suppress(OSError):
                     os.remove(util.tmp_name(path))
+
+    def shown(self, user, mark, what, **more):
+        """An entry in the audit log for a secret a controller asks for again and again (Kiwi reads its phone's VPN
+        configuration every half hour): one for each person and each secret, `mark` its sum, until this node starts anew."""
+        key = (user, self.person_of(user), what, str(mark))
+        with self._audit_lock:
+            if key in self._shown:
+                return
+            if len(self._shown) >= 10000:
+                self._shown.clear()
+            self._shown.add(key)
+        self.audit(user, what, **more)
 
     def _kept_restarts(self, machine, at):
         """The newest kept job that restarted this machine before `at`, within two hours: [it] or []."""

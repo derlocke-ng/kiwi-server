@@ -247,6 +247,12 @@ ROUTES.update(_routes(
 OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT", "/api/devices/{name}"),
                  ("DELETE", "/api/devices/{name}"), ("POST", "/api/watch"), ("DELETE", "/api/watch"), ("GET", "/api/watch")])
 
+# places that show more only when asked to: the word that takes (the route asks for it itself, too)
+SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},
+         "/hosts/{name}/server": {"rescue": "secrets"}}
+# folds of a place that lead to a change: a button to one is for who may make it
+MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
+
 WORDS = tuple(word for word, _least in MAY)
 SPECIAL = (OPEN, SELF, WATCH, JOB, ORDER)
 
@@ -258,6 +264,25 @@ def route_rule(method, path, params=None):
     if isinstance(rule, dict):
         return rule.get(str((params or {}).get("what") or ""), rule[""])
     return rule
+
+
+def takes(method, path, params=None, fields=None, query=None, mark="", job=""):
+    """The word of MAY a link or a form of a place takes, by the same tables as the gate; "" for none (what is open, or
+    asks for a login only). `path`, `params`: the route's; `fields`: the form's; `query`: of a link; `mark`: its #;
+    `job`: the action of the job a path names. For the hiding: a page offers nobody what the gate refuses them."""
+    rule, fields = route_rule(method, path, params), fields or {}
+    if rule == JOB:
+        action = str(fields.get("action") or job or "")
+        if action in ("desk-update", "desk-profile", "desk-restart"):       # (the ticked desktops: /run-many)
+            return order_needs(action.split("-", 1)[1]) or WORDS[-1]
+        return job_needs(action, fields.get("at")) or "jobs"
+    if rule == ORDER:
+        return order_needs(str(fields.get("what") or "")) or "jobs"
+    if rule in (OPEN, SELF):
+        return ""
+    if rule == WATCH:
+        return "read"
+    return (SHOWS.get(path) or {}).get((query or {}).get("show")) or MARKS.get(mark) or rule or WORDS[-1]
 
 
 def problems(routes, actions, orders):

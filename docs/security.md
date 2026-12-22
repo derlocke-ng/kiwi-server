@@ -42,6 +42,35 @@ audit log names them. Controllers lists them with their last login; **Add admin�
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
 or the accounts are down, and each use is in the audit log.
 
+## What each role may do
+
+An account's group at the accounts gives its role. Each role can do all that the one before it can.
+
+| | Viewer (`viewers`) | Operator (`operators`) | Admin (`admins`) |
+|---|---|---|---|
+| See machines, services, devices, access rules, backups, the audit log | yes | yes | yes |
+| See how a job ended | yes | yes | yes |
+| Start, stop and retry jobs: check, apply, restart, power off, wake, unlock, back up now | | yes | yes |
+| Read a job's log | | yes | yes |
+| Update machines, firmware and the control node | | yes | yes |
+| Change settings, machines, devices, access rules, linked networks; restore a backup | | | yes |
+| See and change accounts, groups and invites | | | yes |
+| Manage controllers, the network password, the secret store; rotate keys | | | yes |
+| See or download a secret: passwords, logins, install media, the network's data | | | yes |
+
+The control page shows people only what their role may do. Each time a secret is shown or downloaded, the audit log names
+the person. A phone or computer that manages the network has the role of the person set for it under **Controllers**.
+
+What a role does not do:
+
+- **It takes back nothing already read.** Whoever was an admin knows what they saw. If you do not trust them any more, rotate the keys:
+  **Controllers**, the ⋮ at their phone or computer, **Lost or stolen…**.
+- **A change needs a moment.** A role changed in the accounts app itself counts within ten minutes, or within an hour when that person
+  was away. Changed on the control page it counts at once.
+- **While the accounts are down,** viewers and operators keep their role for twelve hours, admins until the accounts are back.
+- **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
+- **A shared computer** counts as an operator's at most, unless an admin turns on **Admin here** for it.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,

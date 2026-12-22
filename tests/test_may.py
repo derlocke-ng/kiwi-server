@@ -356,12 +356,59 @@ class RoutesTest(WebBase):
                     log = self.call("GET", "/api/jobs/%s/log" % JOB)
                     text = self.call("GET", "/api/jobs/%s/log?text=1" % JOB)
                 self.assertEqual((state[0], state[1]["state"], page[0]), (200, "ok", 200), role)
+                self.assertEqual("/log" in page[1], role != "viewer", role)         # (a viewer's page does not ask for it)
                 self.assertNotIn("the machine said so", page[1])
                 if role == "viewer":
                     self.refused(log, "operator")
                     self.refused(text, "operator")
                 else:
                     self.assertEqual((log[0], log[1]["text"], text), (200, "the machine said so\n", (200, b"the machine said so\n")), role)
+
+    def test_retry_is_offered_to_who_may_start_the_job(self):
+        for action, least in (("apply", "operator"), ("remove", "admin")):
+            job = {"id": JOB, "action": action, "hosts": [self.machine], "user": "admin", "state": "failed", "started": 1, "ended": 2, "rc": 1}
+            with mock.patch.object(self.c, "job", lambda jid: dict(job) if jid == JOB else None), \
+                    mock.patch.object(self.c, "retry", lambda j: {"ask": "", "skip": False}):
+                for role in may.ROLES:
+                    with self.as_role(role):
+                        got, page = self.call("GET", "/api/jobs/" + JOB)[1], self.ask("/jobs/" + JOB)[1]
+                    yes = may.ROLES.index(role) >= may.ROLES.index(least)
+                    self.assertEqual((bool(got["retry"]), "/jobs/%s/again" % JOB in page), (yes, yes), (action, role))
+
+    def test_what_a_button_does_is_refused_like_the_button(self):
+        for role, least in (("viewer", "operator"), ("operator", None), ("admin", None)):
+            with self.as_role(role):
+                got = self.call("POST", "/api/act", {"do": "machine:reboot:" + self.machine})
+                away = self.call("POST", "/api/act", {"do": "machine:remove:" + self.machine})
+                areas = self.call("GET", "/api/areas")[1]
+            self.refused(got, least) if least else self.assertEqual((got[0], got[1]["type"]), (200, "job"), role)
+            self.refused(away, "admin") if role != "admin" else self.assertEqual(away[0], 200)
+            tos = [a["to"] for a in areas["nav"]]
+            self.assertIn("/machines", tos)
+            self.assertEqual(("/accounts" in tos, bool(areas["add"])), (role == "admin",) * 2, role)
+            keys = [m["key"] for m in areas["machine_menu"]]
+            self.assertEqual(("reboot" in keys, "remove" in keys, "luks" in keys), (role != "viewer", role == "admin", role == "admin"), role)
+
+    def test_the_event_stream_ends_with_the_role(self):
+        with self.as_role("viewer"):
+            r = urllib.request.urlopen(urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie}), timeout=30)
+            self.assertIn(b"event: change", r.readline())
+        with r, mock.patch.object(self.c, "role_of", lambda who, **kw: ""), mock.patch.object(self.c, "changes", lambda: "another"):
+            said = b""
+            for _ in range(20):
+                said += r.readline()
+                if b"gone" in said:
+                    break
+        self.assertIn(b"event: gone", said)
+        self.assertNotIn(b"another", said)
+
+    def test_a_secret_read_again_is_one_entry(self):
+        said = lambda: [(a["user"], a["what"]) for a in self.c.audit_tail(50) if a["what"] == "VPN configuration shown"]    # noqa: E731
+        for _ in range(3):
+            self.c.shown("pixel", "sum1", "VPN configuration shown", device="annas-phone")
+        self.c.shown("pixel", "sum2", "VPN configuration shown", device="annas-phone")
+        self.c.shown("other", "sum2", "VPN configuration shown", device="annas-phone")
+        self.assertEqual(sorted(said()), [("other", "VPN configuration shown")] + [("pixel", "VPN configuration shown")] * 2)
 
     def test_a_secret_shown_only_when_asked_for(self):
         shown = lambda: [e["what"] for e in self.c.audit_tail(3) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
@@ -420,9 +467,15 @@ class RoutesTest(WebBase):
             for role in may.ROLES:
                 with self.as_role(role):
                     pages = [self.ask("/desktops/office-pc?look=%s" % look) for look in ("classic", "shared")]
+                    shown = len([a for a in self.c.audit_tail(200) if a["what"] == "LUKS password shown"])
+                    asked = [self.ask("/desktops/office-pc?show=luks&look=%s" % look) for look in ("classic", "shared")]
                     place = self.call("GET", "/desktops/office-pc")
-                for status, body in pages:
+                for status, body in pages:              # (a link to it, for who may see it)
+                    self.assertEqual((status, "luks-of-office-pc" in body, "show=luks" in body), (200, False, role == "admin"), role)
+                for status, body in asked:
                     self.assertEqual((status, "luks-of-office-pc" in body), (200, role == "admin"), role)
+                self.assertEqual(len([a for a in self.c.audit_tail(200) if a["what"] == "LUKS password shown"]) - shown,
+                                 2 if role == "admin" else 0, role)
                 self.assertEqual((place[0], "luks-of-office-pc" in json.dumps(place[1])), (200, False), role)   # (a controller asks for it)
 
     def test_no_secret_on_anything_a_viewer_or_an_operator_reads(self):

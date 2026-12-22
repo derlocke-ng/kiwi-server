@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import cli, compliance, config, control as controlmod, may, store as storemod  # noqa: E402
+from kiwiserver import cli, compliance, config, control as controlmod, may, store as storemod, uihtml  # noqa: E402
 
 WG = "kPq3mV0lYw1b2c3d4e5f6g7h8i9j0kLmNoPqRsTuVwX="       # made up; in the fleet file as a master's exit key
 ANSWERS = {"store": False, "admin_key": "generate", "domain": "home", "master_where": "vps", "master_address": "203.0.113.10",
@@ -115,6 +115,80 @@ class CrawlTest(WebBase):
         # the way round: an admin's answer has one, and this finds it
         status, body = self.fetch("/api/devices/annas-phone", token("annas-laptop"))
         self.assertEqual((status, [w for v, w in secret.items() if v in body]), (200, ["secrets/devices/annas-phone.conf"]))
+
+    def test_a_page_offers_only_what_its_gate_lets_through(self):
+        """Every form and every link of every page a viewer and an operator may read, sent as they are: none is refused for
+        the role. A form is sent without its token: the gate stands before that, and nothing is done."""
+        page = lambda who: {"Cookie": "kiwi_session=" + self.c.login_person(who, "127.0.0.1", [PEOPLE[who]])}             # noqa: E731
+        paths = ["/", "/machines", "/services", "/devices", "/access", "/federation", "/backups", "/recovery", "/unlock", "/compliance",
+                 "/activity", "/help", "/hosts/lime", "/hosts/plum", "/hosts/lime/server", "/hosts/lime/inspect", "/hosts/lime/install-media",
+                 "/hosts/lime?tab=services", "/hosts/lime?tab=backups", "/hosts/lime?tab=history", "/desktops/office-pc"]
+        paths += [p + ("&" if "?" in p else "?") + "look=classic" for p in paths]
+        offered = {}
+        for who in ("anna", "olga", "vik"):
+            headers, forms, links = page(who), set(), set()
+            for path in paths:
+                status, body = self.fetch(path, headers)
+                self.assertEqual(status, 200, path)
+                text = body.decode()
+                for tag, inner in uihtml.FORM.findall(text):
+                    act, at = (re.search(r'name="%s" value="([^"]*)"' % n, inner) for n in ("action", "at"))
+                    if (uihtml._attr(tag, "method") or "get").lower() == "post":
+                        forms.add((uihtml._attr(tag, "action"), act.group(1) if act else "", at.group(1) if at else ""))
+                links |= {uihtml._attr(tag, "href").partition("#")[0] for tag, _t in uihtml.LINK.findall(text)
+                          if uihtml._attr(tag, "href").startswith("/")}
+            offered[who] = (forms, links)
+            if who == "anna":
+                continue
+            for action, job, at in sorted(forms):
+                if job:
+                    self.assertTrue(may.allows(PEOPLE[who][:-1], may.job_needs(job, at)
+                                               or may.order_needs(job.rpartition("-")[2])), (who, action, job))
+                    continue
+                status, body = self.post(action, headers)
+                self.assertFalse(status == 403 and b'"role"' in body, (who, action))
+            for link in sorted(links):
+                status, body = self.fetch(link, dict(headers, Accept="application/json"))
+                self.assertFalse(status == 403 and b'"role"' in body, (who, link))
+        jobs = lambda who: {j for _a, j, _t in offered[who][0] if j}          # noqa: E731
+        self.assertEqual(jobs("vik"), set())
+        self.assertLessEqual({"reboot", "update"}, jobs("olga"))
+        self.assertLess(jobs("olga"), jobs("anna"))
+        self.assertIn("/accounts", offered["anna"][1])
+        self.assertNotIn("/accounts", offered["olga"][1])
+        self.assertNotIn("/add", offered["vik"][1])
+
+    def post(self, path, headers):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, data=b"", method="POST",
+                                                               headers=dict(headers, Accept="application/json")), timeout=60) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read()
+
+    def test_the_acts_of_a_place(self):
+        """What a place's buttons do, as data: null for what the role may not, and the same as an admin's for the rest."""
+        def acts(who, path):
+            status, body = self.fetch(path, {"Authorization": "Bearer " + self.c._controller_token(who), "Accept": "application/json"})
+            self.assertEqual(status, 200, path)
+            return json.loads(body)["acts"]
+        for path in ("/", "/machines", "/hosts/lime", "/devices", "/recovery", "/unlock"):
+            admin = acts("annas-laptop", path)
+            for who, role in (("olgas-phone", "operator"), ("viks-phone", "viewer")):
+                mine = acts(who, path)
+                for do, got in mine.items():
+                    if do not in admin:
+                        continue
+                    if got is not None:
+                        self.assertEqual(got, admin[do], (path, do))
+                    word = (admin[do] or {}).get("post") == "/run" and may.job_needs(admin[do]["fields"]["action"], admin[do]["fields"].get("at"))
+                    if word:
+                        self.assertEqual(got is not None, may.allows(role, word), (path, do, role))
+        lime = acts("olgas-phone", "/hosts/lime")
+        self.assertEqual((lime["machine:reboot:lime"]["type"], lime["machine:remove:lime"], lime["machine:luks-new:lime"]), ("job", None, None))
+        self.assertIsNone(acts("viks-phone", "/hosts/lime")["machine:reboot:lime"])
+        self.assertIsNotNone(acts("annas-laptop", "/hosts/lime")["machine:remove:lime"])
 
 
 if __name__ == "__main__":

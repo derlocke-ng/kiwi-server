@@ -596,6 +596,10 @@ home, which the fleet file knows.
 it reads nothing newer. What it read before, it knows: see the next section. Neither removes
 the controller asking, the control node's own key or the recovery key.
 
+**Roles.** An admin's controller can do all of this. An operator's or a viewer's gets 403
+`{"error": "role", "needs": "operator"}` (or `"admin"`) for what its role may not do ([what each role may
+do](security.md#what-each-role-may-do)); a place it reads has null in `acts` for such a button, and a job null in `retry`.
+
 **What a controller asks the control node.** A controller logs in with its controller
 key (`POST /api/controller/hello`: the control node sends a challenge only that key
 opens, and the answer is a token) and then sends `Authorization: Bearer <token>`:

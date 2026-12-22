@@ -228,9 +228,47 @@ def row(r, ctx):
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
 
 
+def refused(ctx, do):
+    """Is this left out because the role of who looks may not do it (and not because the page has no way for it)?"""
+    return do in (getattr(ctx.act, "refused", None) or {})
+
+
+TAG = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""
+FORM = re.compile(r"<form\b(%s)>(.*?)</form>" % TAG, re.S)
+LINK = re.compile(r"<a\b(%s)>(.*?)</a>" % TAG, re.S)
+FIELD = re.compile(r"<(?:input|button)\b(%s)>" % TAG, re.S)
+
+
+def _attr(tag, name):
+    m = re.search(r"""(?:^|\s)%s=(?:"([^"]*)"|'([^']*)')""" % name, tag)
+    return html.unescape(m.group(1) if m.group(1) is not None else m.group(2)) if m else ""
+
+
+def only(text, may):
+    """A page without the forms and links its reader's role may not use. `may(method, url, fields)`. For the page's own
+    templates; what kiwiserver.ui says is left out where it is drawn (ctx.act). A button goes, a link in a text stays as text."""
+    def form(m):
+        fields = {}
+        for f in FIELD.findall(m.group(2)):
+            if _attr(f, "name") and _attr(f, "type") not in ("checkbox", "radio"):
+                fields.setdefault(_attr(f, "name"), _attr(f, "value"))
+        return m.group(0) if may((_attr(m.group(1), "method") or "get").upper(), _attr(m.group(1), "action"), fields) else ""
+
+    def link(m):
+        if may("GET", _attr(m.group(1), "href"), {}):
+            return m.group(0)
+        cls = _attr(m.group(1), "class")
+        if {"btn", "adw-btn", "mi", "nav"} & set(cls.split()):
+            return ""
+        return '<span class="%s">%s</span>' % (esc(cls), m.group(2)) if cls else m.group(2)
+    return LINK.sub(link, FORM.sub(form, text))
+
+
 def switch(s, ctx, title):
     """A GtkSwitch: a form whose button looks like the switch and turns it (its `do` says to on or off)."""
     a = ctx.act(s["do"], title)
+    if a is None and refused(ctx, s["do"]):         # (how it is, for who may not turn it)
+        return '<span class="adw-value dim">%s</span>' % ("On" if s.get("on") else "Off")
     if a is None or "post" not in a:
         return ""
     on = bool(s.get("on"))
@@ -305,22 +343,23 @@ def table(p, ctx):
             'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
                 theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
     bar = p["bar"]
+    many, desks = ([b for b in bar[k] if not (ctx.act(b["do"], b["label"]) is None and refused(ctx, b["do"]))] for k in ("machines", "desktops"))
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
     bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s>%s</button>' % (
             esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
             asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"])
-            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
+            if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in many),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in desks))) if many or desks else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:
         state = '<span class="caption ok-t">all OK</span>' if g["fine"] else "".join(
             '<span class="caption %s">%s%s</span>' % ({"ok": "ok-t", "warn": "warn-t", "bad": "bad-t"}.get(lv, "dim"), "· " if i else "", esc(w))
             for i, (w, lv) in enumerate(g["counts"]))
-        ticks = bool(g["machines"] or g["desktops"])
+        ticks = bool(g["machines"] and many or g["desktops"] and desks)
         head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
             ('<label class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></label>' % (
                 esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
@@ -329,7 +368,7 @@ def table(p, ctx):
         for r in g["rows"]:
             a = ctx.act(r["go"], r["name"]) or {}
             tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s>' % (
-                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), "" if r["tick"] else " disabled"))
+                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
@@ -647,6 +686,8 @@ def form_of(p, ctx, inside, cls, here=False):
     posts by a form after this one (posted(): HTML has no form in a form), so Enter in a field is the first button of
     the bar at the foot, Save; the bar's buttons say which they are by then= (Save and apply: "apply")."""
     save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
+    if save is None and refused(ctx, p["buttons"][0]["do"]):     # (it is read, and nothing of it is changed)
+        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, inside())
     if save is None or "post" not in save:
         return ""
     ctx.outside, ctx.here = [], here

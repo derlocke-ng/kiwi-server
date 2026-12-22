@@ -221,8 +221,23 @@ Built: the table, the gate and its test; the roles of the three groups (`Control
 their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts
 NETWORK member operators NAME on` or `POST /api/accounts {"op": "operators", "name"}`; the page has no button yet.
 To build: the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
-lets only `admins` through to it, and an operator works with a controller); the hiding on the page and
-in the apps; the audit log for every secret.
+lets only `admins` through to it, and an operator works with a controller).
+
+### What is not offered
+
+The page offers nobody what the gate refuses them, by the same tables (`may.takes`, `lacks` in `web.py`): an area, the
++ menu, a button, a menu's entry, a link to a place that needs more. A switch shows how it is, a form its fields, neither
+to be changed. As data a place's `acts` are null there, `GET /api/areas` leaves the area or entry out, and `POST /api/act`
+answers as the button's target would (403 with the role it needs). A viewer's page of a job has its state and summary and
+does not ask for its log; a job's `retry` is null for who may not start it. The event stream ends (`gone`) when the role
+that may read goes. Kiwi Server on a computer draws the network's data, which only an admin's controller opens, so there
+is nothing in it to leave out.
+
+**Each secret shown or taken out is in the audit log**, with the account's name: a LUKS or rescue password, a machine's
+logins, the network's data and its backup, the unlock kit, install media, an SSH certificate; a desktop's LUKS password
+on its page now on *Show* only. What a controller reads again and again has one entry for each person and each new
+secret since the control node started: a device's VPN configuration, the game servers' passwords in the list of
+machines, the first admin's password link.
 
 ## Sync
 

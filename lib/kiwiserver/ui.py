@@ -2149,7 +2149,10 @@ def desktop_overview(v, said, now):
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
     if v.get("luks"):
         # (secret: a controller gets it only on asking, shown once, never in a place it keeps)
-        parts.append(group("LUKS password", [row("Show", expand=[row(v["luks"], copy=True, lines=0)], mark=("luks", name))],
+        # (True: kept, and not asked for yet; each time it is shown is in the audit log)
+        shown = row("Show", go="/desktops/%s?show=luks" % name, mark=("luks", name)) if v["luks"] is True \
+            else row(v["luks"], copy=True, lines=0, mark=("luks", name))
+        parts.append(group("LUKS password", [shown],
                            desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts

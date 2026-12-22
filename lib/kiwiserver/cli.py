@@ -11411,6 +11411,7 @@ def build_parser():
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
+    s.add_argument("--yes", action="store_true", help="offboard: do it (without: only listed)")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
     s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "

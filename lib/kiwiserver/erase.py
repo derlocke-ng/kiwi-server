@@ -373,12 +373,10 @@ def erase_script(part, m, name, ref):
         # what Immich's own "delete user" does (status deleted, its albums gone), dated so far back that
         # its nightly check takes the user, their photos and files at its next run; their logins end now
         return h + (
-            'db() { $rt exec -i "$p-immich-db" psql -U immich -d immich -qAt -v ref=%s "$@"; }\n'
-            "db -v ON_ERROR_STOP=1 <<'SQL'\n"
+            '$rt exec -i "$p-immich-db" psql -U immich -d immich -qAt -v ON_ERROR_STOP=1 --single-transaction -v ref=%s <<\'SQL\'\n'
             "update \"user\" set status = 'deleted', \"isAdmin\" = false, \"deletedAt\" = now() - interval '10 years' where id = :'ref';\n"
-            "SQL\n"
-            "db <<'SQL' >/dev/null 2>&1 || true\n"
-            "update album set \"deletedAt\" = now() where \"ownerId\" = :'ref' and \"deletedAt\" is null;\n"
+            "update album set \"deletedAt\" = now() where \"deletedAt\" is null\n"
+            "    and id in (select \"albumId\" from album_user where \"userId\" = :'ref' and role = 'owner');\n"
             "delete from session where \"userId\" = :'ref';\n"
             "SQL\n") % shlex.quote(ref)
     if part == "git":

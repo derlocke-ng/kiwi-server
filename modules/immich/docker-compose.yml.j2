@@ -30,19 +30,22 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     restart: unless-stopped
-    # the image's own check
+    # the image's own check. After an update to a new version it changes its database first and may make its search index anew:
+    # minutes with a big library, and only then does it answer
     healthcheck:
       test: ["CMD", "immich-healthcheck"]
       interval: 60s
       timeout: 10s
       retries: 3
-      start_period: 120s
+      start_period: 900s
     logging:
       driver: json-file
       options:
         max-size: 10m
     volumes:
       - {{ library_path }}:/data:z
+      # what it can fetch or make again
+      - immich_cache:/cache
 {% if accounts_client and ca_cert_dir %}
       - {{ ca_cert_dir }}:/kiwi-ca:ro,z
 {% endif %}
@@ -103,13 +106,13 @@ services:
     networks:
       {{ network_name }}: {}
     restart: unless-stopped
-    # the database takes connections
+    # the database takes connections. A new major version takes the data along first: minutes with a big library
     healthcheck:
       test: ["CMD", "pg_isready", "-q"]
       interval: 60s
       timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 900s
     logging:
       driver: json-file
       options:

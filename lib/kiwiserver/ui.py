@@ -482,6 +482,14 @@ def home(net):
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
                                           dot="warn", buttons=[button("Update network", "update-all", "suggested")])],
                            key="release"))
+    if rel.get("major"):            # a later major: said, and never taken by Update network (a person starts it)
+        parts.append(group("Update", [row("kiwi-server %s is out" % rel["major"],
+                                          "A new major release. Update network stays on %s.x." % rel["running"].split(".")[0],
+                                          dot="warn", lines=2)], key="release-major"))
+    if rel.get("silent"):           # nobody says which release is the newest: a problem, with since when
+        parts.append(group("Update", [row("Newest release unknown", "%s (%s). Update network stays on %s." % (
+            "No answer for %s" % short(time.time() - rel["answered"]) if rel.get("answered") else "No answer since this page started",
+            "ghcr.io, api.github.com", rel["running"]), dot="bad", lines=2)], key="release-unknown"))
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
@@ -1342,6 +1350,8 @@ def backup_rows(m, listed=False, places=()):
                 button("Back up without restoring", "start-new:%s" % name, "", [
                     "Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay until "
                                                   "pruned." % name, "Back up without restoring"])]))
+    if not listed:                      # (Backups' one list has a machine a line: its page and Home say it)
+        rows += problem_rows([(name, p) for p in m["problems"] if p.get("key") == "restore-broke"], False)
     return rows
 
 
@@ -1996,10 +2006,12 @@ def desktop_row(d, masters=(), now=None):
         words, level = DESKTOP_STATES.get(rep.get("state"), (rep.get("state") or "?", "dim"))
         state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
         from . import clientagent
-        clock = clientagent.clock_words(rep)
+        clock, ks = clientagent.clock_words(rep), clientagent.killswitch_words(rep)
         if clock:
             state = cell(clock[0], pill=clock[1], tip="Set its date and time to automatic" + (
                 ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
+        elif ks:        # (its kill switch: missing on a managed desktop, a file it refused, too old)
+            state = cell(ks[0], pill=ks[1], tip=ks[2])
     exit_ = machtable.desk_exit(f, masters)
     vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
     if f.get("crypt"):
@@ -2215,6 +2227,10 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
+    ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
+    if ks:
+        what = ks[0].replace("Kill switch ", "", 1)
+        rows.append(row("Kill switch", what[0].upper() + what[1:], property=True, lines=0, dot=ks[1], info=ks[2]))
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))
@@ -2227,6 +2243,11 @@ def desktop_overview(v, said, now):
                            desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
+
+
+# (the classic drawing of Kiwi Server says the same)
+AUTO_CONNECT_INFO = ("Moves its VPN to the master that answers, and to the network's gateway on a LAN it checked. Off: its first "
+                     "master, everywhere.")
 
 
 def desk_apps(block):
@@ -2245,12 +2266,10 @@ def desktop_settings(v):
             row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
                 else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
-    # Auto-connect (backlog 196, 18 Dec 2026): with two masters in use, or while it is off (to be turned on again)
+    # Auto-connect (backlog 196, 18 Dec 2026): with a place on the VPN, or while it is off (to be turned on again)
     auto = block.get("auto_connect", True) is not False
-    if (v.get("masters") or 0) > 1 or not auto:
-        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is",
-                       info="Within seconds after a Wi-Fi, cable or resume: through the master that answers, or the gateway of a "
-                            "checked LAN. Off: once a minute."),
+    if v.get("on_vpn") or not auto:
+        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is", info=AUTO_CONNECT_INFO),
                  field("", "auto_shown", "hidden", "1")]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     if managed:
@@ -3437,7 +3456,9 @@ def rotate_keys(net, rot):
         "Inter-app passwords; some apps restart",
         ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
                                         "updated. Some apps restart for a moment.", "Rotate"],
-        "It takes the new secrets at its next update.")],
+        "It takes the new secrets at its next update.")]
+        + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
+                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
     rings = rot.get("rings") or []
     if rings:

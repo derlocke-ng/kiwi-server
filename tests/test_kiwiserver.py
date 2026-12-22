@@ -9269,13 +9269,12 @@ class TestForm(Base):
 
     def test_the_apps_chips_follow_the_pages_rules(self):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
-        page (web.machine_chips) and in the app, which imports nothing of kiwi-server. Same input,
-        same chips at the same level."""
+        page (web.machine_chips) and in the app. Same input, same chips at the same level."""
         import ast
-        from kiwiserver import web
+        from kiwiserver import ui, web
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             tree = ast.parse(fh.read())
-        ns = {"time": time}
+        ns = {"time": time, "uimod": ui}
         for fn in ("duration", "machine_chips"):
             node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn)
             exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)

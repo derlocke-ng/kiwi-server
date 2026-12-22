@@ -241,7 +241,7 @@ def plan_check(fleet, ms, hosts, fleet_arg, now, new):
         return []
     who = [c["id"].partition(":")[2] for c in bare]
     one = len(who) == 1
-    return [_check("plan", None, ("No backup planned", factsmod.listed(who, 40)), "%s will keep data, and no other machine is set to back it up." % names(who),
+    return [_check("plan", None, ("Backup not planned", factsmod.listed(who, 40)), "%s will keep data, and no other machine is set to back it up." % names(who),
                    "Give %s the backup app and a backup server before the first apply." % ("it" if one else "them"),
                    [(d["label"], d["do"]) for d in bare[0]["do"]] if one else (("Machines", "/machines?q=state:new"),))]
 

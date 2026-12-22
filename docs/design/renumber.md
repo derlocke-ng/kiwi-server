@@ -155,9 +155,11 @@ from it would disagree with its machines.
 preview. While a move is under way, Home has one row for it, as for a rotation: the step, who it
 waits for, and **Switch now**, **Finish now**, **Back** or **Cancel**.
 
-```bash
-kiwi-server renumber <network> --vpn-subnet 10.42.0.0/16            # the preview, as today
-kiwi-server renumber <network> --vpn-subnet 10.42.0.0/16 --yes      # check, keep, announce
+The commands, as proposed (only the first exists):
+
+```text
+kiwi-server renumber <network> --vpn-subnet 10.42.0.0/16            the preview, as today
+kiwi-server renumber <network> --vpn-subnet 10.42.0.0/16 --yes      check, keep, announce
 kiwi-server renumber <network> --switch | --finish | --back | --cancel
 ```
 

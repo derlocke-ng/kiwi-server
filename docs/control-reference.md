@@ -989,7 +989,7 @@ Server follows it: it refreshes at once instead of once a minute.
 The machine agent of every machine reports to the control node once a minute. The control
 node's answer can carry a job for it: restart, start or stop one of the machine's own containers, run
 its OS update now, or restart now what waits for its maintenance window (`held`, the page's
-*Now*). Nothing else: no command, and no container outside the machine's Compose projects.
+*Restart now*). Nothing else: no command, and no container outside the machine's Compose projects.
 The job is signed with the machine's own signing key, which only the machine and the control
 node have; the machine agent runs a job once, refuses one older than fifteen minutes, and says
 what came of it with its next report. So a machine is told without a login, also where no SSH
@@ -1069,15 +1069,15 @@ it is back.
 |---|---|
 | needs no app to restart: a name, an address, a certificate | at once |
 | a person made to that machine's own settings | at once, restarts too |
-| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Now* |
+| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Restart now* |
 | is the machine's first | at once |
 
 The machine's page says how it stands: it runs what the network says for it, it is fetching
-what changed, what restarts in its maintenance window (with *Now*), or what did not apply and
-why. The bundles carry the machine's whole role, not only its apps: a change to the machine's
-own operating system (its time zone, its users, its firewall, its update policy) runs its role
-from the bundles, and kiwi-stack and the machine agent itself come along with every release. A
-change to one app alone runs only its Compose project.
+what changed, what restarts in its maintenance window (with *Restart now*), or what did not
+apply and why. The bundles carry the machine's whole role, not only its apps: a change to the
+machine's own operating system (its time zone, its users, its firewall, its update policy) runs
+its role from the bundles, and kiwi-stack and the machine agent itself come along with every
+release. A change to one app alone runs only its Compose project.
 
 An apply that fails leaves the machine on what it ran before, and after three tries it waits
 for new bundles; *Try again* on its page has it try once more. Such a machine is not listed

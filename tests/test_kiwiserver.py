@@ -6592,6 +6592,12 @@ class TestAccess(Base):
                          ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24"])                      # ops has it by name
         self.assertEqual(rules["names"]["cloud.papaya.home"], [])
         self.assertEqual(rules["others"], ["10.8.6.0/24"])                       # only work is limited to names
+        # a page named for itself (`names: service`): closed to every group without the switch, too (22 Dec 2026: it was open)
+        rules = accessmod.node_rules(groups, "papaya", "papaya.home", ["portainer.home"])
+        self.assertEqual(rules["names"]["portainer.home"],
+                         ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24", "10.8.7.0/24"])
+        self.assertEqual(accessmod.node_rules({"routers": groups["routers"]}, "papaya", "papaya.home", ["portainer.home"]),
+                         {"names": {"portainer.home": ["10.8.4.0/24"]}, "others": []})
         # a node with no admin page and no limited group: nothing to refuse
         self.assertEqual(accessmod.node_rules(groups, "lychee", "lychee.home", []), {})
         self.assertEqual(accessmod.node_rules({"devices": groups["devices"]}, "papaya", "papaya.home", pages), {})
@@ -24756,7 +24762,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(util.read_text(os.path.join(m, "heldnow")).split(), ["now", "now"])
         second = pieces.read_sums(self.c.pieces_dir, name)      # (what it runs now, for what follows)
 
-        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Now
+        # the page: such a machine has no "changes not applied yet"; it says how it stands, and what waits has Restart now
         self.assertEqual(self.c.engine()[name]["state"], "current")
         body = self.ask("/hosts/" + name, cookie=cookie)[1]
         self.assertIn("Keeps itself current: it runs what the network says for it.", body)
@@ -24764,10 +24770,13 @@ class TestFirstRunPage(StoreBase):
         tick()
         # named by their parts, as every list of a machine's parts (the owner, 7 Dec 2026): km-pihole is the part dns
         self.assertEqual((self.c.engine()[name]["state"], self.c.engine()[name]["held"]), ("held", ["dns", "km-unknown"]))
-        home = self.ask("/", cookie=cookie)[1]
-        self.assertIn("dns, km-unknown restart in its maintenance window (every day from ", home)
-        self.assertNotIn("km-pihole", home)
-        self.assertIn('action="/hosts/%s/now"' % name, home)
+        body = self.ask("/hosts/" + name, cookie=cookie)[1]
+        self.assertIn("dns, km-unknown restart in its maintenance window (every day from ", body)
+        self.assertNotIn("km-pihole", body)
+        self.assertIn('action="/hosts/%s/now"' % name, body)
+        self.assertIn("Restart now</button>", body)
+        home = self.ask("/", cookie=cookie)[1]                  # nothing is wrong and nobody is needed: not on Home
+        self.assertNotIn("maintenance window", home)
         self.assertNotIn("Not applied", home)
         status, where, _c = self.ask("/hosts/%s/now" % name, {"csrf": csrf}, cookie=cookie)
         self.assertEqual((status, where), (303, "/hosts/" + name))

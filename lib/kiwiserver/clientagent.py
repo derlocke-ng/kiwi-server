@@ -27,7 +27,7 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-VERSION = 34        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 35        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -700,10 +700,25 @@ hears() {       # LETTER: its master answers through its own connection: asked a
     done
     return 1
 }
+leaves() {      # LETTER: its master says that it stops in a moment (kiwi-stack's ks_leave, 22 Dec 2026): its DNS server answers
+    # _kiwi-leaving.DOMAIN then, and nothing at any other time. (the question by way of a file: one write, one packet)
+    local ip dom l q got
+    ip=$(dns_of "$1"); dom=$(awk -v l="$1" '$1 == l {print $4; exit}' "$st/masters" 2>/dev/null)
+    [ -n "$ip" ] && [ -n "$dom" ] || return 1
+    q='\114\151\001\000\000\001\000\000\000\000\000\000\015_kiwi-leaving'
+    for l in $(echo "$dom" | tr . ' '); do q=$q$(printf '\\%%03o' "${#l}")$l; done
+    # shellcheck disable=SC2059
+    printf "$q"'\000\000\001\000\001' > "$wst/leaves.q"
+    { exec 6<>"/dev/udp/$ip/53"; } 2>/dev/null || return 1
+    cat "$wst/leaves.q" >&6 2>/dev/null
+    got=$(timeout 2 head -c 8 <&6 2>/dev/null | od -An -tu1 | awk '{print $7 * 256 + $8}')      # (the reply's number of answers)
+    exec 6>&-
+    [ "${got:-0}" -gt 0 ]
+}
 pick() {        # exit|prefer: a or b, the master that carries the Internet (exit) or answers every name while none carries it
     # (prefer: split tunnel, the gateway's LAN). The one now while it answers; traffic sent and nothing back: its DNS server is
     # asked, and after 15 s of that the other one takes over if it answers. Back to a, its group's exit, once a answers
-    # again (asked every 30 s)
+    # again (asked every 30 s). A whole look asks it as well whether it stops in a moment: the other one at once then
     local k=$1 m cur other rx tx prx ptx since now last what
     what="its Internet goes through"; [ "$k" = prefer ] && what="its names are asked at"
     m=${wst:?}/$k                   # (what it keeps of each)
@@ -712,6 +727,11 @@ pick() {        # exit|prefer: a or b, the master that carries the Internet (exi
     rx=$(bytes_of "$(conn_of "$cur")" rx); tx=$(bytes_of "$(conn_of "$cur")" tx)
     prx=$(cat "$m.rx.$cur" 2>/dev/null); ptx=$(cat "$m.tx.$cur" 2>/dev/null)
     echo "$rx" > "$m.rx.$cur"; echo "$tx" > "$m.tx.$cur"
+    if [ -n "${WHOLE:-}" ] && [ -n "$rx" ] && leaves "$cur" && hears "$other" && ! leaves "$other"; then
+        rm -f "$m.quiet" "$m.rx.$other" "$m.tx.$other"; echo "$now" > "$m.back"
+        say "Auto-connect: its master $(master_name "$cur") stops in a moment: $what $(master_name "$other") now"
+        echo "$other"; return 0
+    fi
     since=$(cat "$m.quiet" 2>/dev/null)
     if [ -z "$rx" ]; then
         since=${since:-0}                                       # its connection is not there at all: gone now
@@ -734,7 +754,7 @@ pick() {        # exit|prefer: a or b, the master that carries the Internet (exi
         last=$(cat "$m.back" 2>/dev/null)
         if [ -z "$last" ] || [ "$((now - last))" -ge 30 ]; then
             echo "$now" > "$m.back"
-            if hears a; then
+            if hears a && ! leaves a; then
                 rm -f "$m.rx.a" "$m.tx.a"; say "Auto-connect: its master $(master_name a) answers again: $what it again"
                 echo a; return 0
             fi
@@ -879,6 +899,7 @@ look() {        # [quick]: one look of the watch: the kill switch's mode, the ma
         esac
         flock -u 7; return 0
     fi
+    WHOLE=1
     stat=; [ -x /usr/local/sbin/kiwi-killswitchd ] && stat=$(ks_status) && ks_seen "$stat"
     [ -e "$st/ks.runs" ] || unverify            # (a kill switch put back to 0.4.0: what was checked no longer counts)
     # the kill switch is gone, or does not take the file version 2: version 1 at once (review of 18 Dec 2026)
@@ -2105,7 +2126,8 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
                                                                 for i, ((m, _p), t) in enumerate(zip(two, texts))],
                                     list(gateways), checks)
             for letter, m in zip("ab", v2["masters"]):
-                lines.append("master %s %s %s" % (letter, m["name"], ",".join(m["dns"]) or "-"))
+                # (the network's domain: the agent asks each master's DNS server whether it stops in a moment, `leaves`)
+                lines.append("master %s %s %s %s" % (letter, m["name"], ",".join(m["dns"]) or "-", domain))
             for g in v2["gateways"]:
                 lines.append("gateway %s %s %s %s" % (g["ip"], ",".join(g["macs"]), ",".join(g.get("check") or []) or "-", g["name"]))
             lines.append("killswitch2 " + base64.b64encode(json.dumps(v2, sort_keys=True).encode()).decode())

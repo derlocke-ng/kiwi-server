@@ -110,7 +110,7 @@ class TestTheProfile(unittest.TestCase):
             "prefer": "crumble",
             "gateways": [dict(MANGO, check=["10.79.0.5:443"])]})                   # the control page on mango's LAN
         self.assertNotIn("verified", v2)                                           # (the agent's own word, after its check)
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1", "b crumble-b 10.11.0.1"])
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home", "b crumble-b 10.11.0.1 home"])
         self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.5:443 mango"])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
@@ -250,6 +250,7 @@ exit 0
     "sleep": r'''for c in $(cat T/answering 2>/dev/null); do
   f=T/sys/net/$c/statistics/rx_bytes; [ -f "$f" ] && echo $(( $(cat "$f") + 100 )) > "$f"
 done
+[ -d T/says ] && cp -r T/says/. T/udp/          # (a question over UDP empties the file that stands for the DNS server)
 exit 0
 ''',
     "systemctl": r'''echo "systemctl $*" >> T/systemctl
@@ -449,6 +450,43 @@ class TestTheAgent(unittest.TestCase):
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
         self.assertIn("its master crumble answers again", self.read("logged"))
         self.assertEqual(self.policy()["prefer"], "crumble")
+
+    QUESTION = b"\x4c\x69\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x0d_kiwi-leaving\x04home\x00\x00\x01\x00\x01"
+
+    def says(self, ip, answers):
+        """The DNS server at `ip` answers whether its master stops in a moment: a file read where the question ended."""
+        for d in ("udp", "says"):
+            self.w("%s/%s/53" % (d, ip), "?" * len(self.QUESTION) + "Li\x01\x00\x00\x01\x00%s" % chr(answers) + "." * 20)
+
+    def test_a_master_that_says_it_stops_is_left_before_it_does(self):
+        """kiwi-stack's ks_leave (22 Dec 2026): 35 s before a master stops on purpose its DNS server answers _kiwi-leaving.home."""
+        self.apply()
+        self.assertIn("a crumble 10.10.0.1 home\n", self.read("state/masters"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL)
+        self.counters("kiwi-home", 1000, 1000)
+        self.counters("kiwi-home-b", 1000, 1000)
+        self.w("answering", "kiwi-home\nkiwi-home-b\n")
+        self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
+        self.look(1000)
+        self.assertEqual(self.read("state/exit"), "")                           # neither stops: as it was
+        with open(os.path.join(self.t, "udp/10.10.0.1/53"), "rb") as f:
+            self.assertTrue(f.read().startswith(self.QUESTION))
+        self.says("10.10.0.1", 1), self.says("10.11.0.1", 1)
+        self.look(1015)
+        self.assertEqual(self.read("state/exit"), "")                           # both do: nowhere to go
+        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.look(1018, quick=True)
+        self.assertEqual(self.read("state/exit"), "")                           # (a quick look asks nobody)
+        self.look(1030)
+        self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
+        self.assertIn("its master crumble stops in a moment: its Internet goes through crumble-b now", self.read("logged"))
+        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.look(1062)                                                         # crumble answers, and still says so
+        self.assertEqual(self.read("state/exit"), "b\n")
+        self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
+        self.look(1095)
+        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
 
     def test_neither_answers_it_stays(self):
         self.apply()

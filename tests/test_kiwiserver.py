@@ -15173,6 +15173,14 @@ class TestApplyWaves(unittest.TestCase):
             waves = [[h.name for h in w] for w in cli.apply_waves(None, roles, hosts)]
         self.assertEqual(waves[-1], ["papaya", "medlar", "quince"])
 
+    def test_the_second_master_is_left_alone_while_the_first_is_not_well(self):
+        masters = ["sorbet", "crumble"]
+        self.assertEqual(cli.carries_alone("crumble", masters, ["sorbet", "lime"]), ["sorbet"])
+        self.assertEqual(cli.carries_alone("crumble", masters, ["lime"]), [])
+        self.assertEqual(cli.carries_alone("crumble", masters, ["crumble"]), [])
+        self.assertEqual(cli.carries_alone("lime", masters, ["sorbet"]), [])                 # any other machine goes on
+        self.assertEqual(cli.carries_alone("sorbet-b", masters, ["sorbet"]), [])             # and a standby: it carries nobody
+
 
 class TestOpened(unittest.TestCase):
     def test_what_a_linked_network_opens_as_its_dns_said(self):

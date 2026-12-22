@@ -231,15 +231,17 @@ Several filters narrow the list; the same kind twice is either-or (`state:down s
 Tick machines (the checkbox in a site's heading ticks the whole site) and a bar appears:
 *Check now*, *Preview*, *Apply*, *Update* or *Reboot* the ticked ones, one after the other.
 
-*Reboot* goes to the next machine when the one before is back and its services answer. It stops at a machine that
-is not back within 15 minutes, or whose services do not answer; *Retry* on the job goes on with the rest. The order:
+*Reboot* goes to the next machine when the one before is back, its containers have started and its services answer;
+a master's VPN server and Pi-hole run then. It stops at a machine that is not back within 15 minutes, or whose
+services do not answer; *Retry* on the job goes on with the rest. The order:
 
 1. The machines that unlock automatically, those that others need (DNS, Tang servers, gateways) after the rest,
    the masters after them. With two masters, one reboots only while the other is up; otherwise it is left out and
    the job says so. So is a machine whose Tang servers do not answer.
 2. The machines whose disk waits for its LUKS password, and masters in RAM. The job does not wait for them. The
    question before it names the ones that need a password.
-3. The control node.
+3. The control node. It is left out when its disk opens with a Tang server on a machine of step 2 that is not back:
+   unlock that one first, then *Retry*.
 
 The same on the command line: `kiwi-server machine restart <network> <machine> <machine> …`. A network with a
 control node runs it there as a job.

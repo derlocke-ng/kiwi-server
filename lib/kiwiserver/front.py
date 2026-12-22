@@ -481,7 +481,7 @@ def rewrite(words, parser):
         cmd, flags, put = OLD[head, verb]
         old = [cmd] + rest[1:]
     else:
-        return with_network(list(words), parser)
+        return _machines_together(with_network(list(words), parser), parser)
     if helping:
         return [cmd] + [w for w in old[1:] if w in ("-h", "--help")]
     old = with_network(_flags_in(old, flags), parser, said="%s %s" % (head, rest[0]))
@@ -491,7 +491,16 @@ def rewrite(words, parser):
         if len(pos) < index:
             raise KiwiError("which machine? kiwi-server %s %s <machine>" % (head, words[1]))
         old = old[:pos[-1] + 1] + [word] + old[pos[-1] + 1:]         # (after its machines)
-    return old
+    return _machines_together(old, parser)
+
+
+def _machines_together(words, parser):
+    """`power`: its machines and what to do in one piece, the options after them. argparse ends the machines at the first
+    option and takes the next one for what to do ("machine restart plum --yes fig": invalid choice)."""
+    if words[:1] != ["power"] or "--" in words:
+        return words
+    pos, _d = scan(words, _subs(parser)["power"])
+    return words[:1] + [words[i] for i in pos] + [w for i, w in enumerate(words) if i and i not in pos]
 
 
 def _this_computer(rest, parser):

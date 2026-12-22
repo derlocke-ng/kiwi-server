@@ -190,6 +190,9 @@ class TestNewSpellings(Home):
             ("machine restart %s papaya --yes" % net, ["power", net, "papaya", "restart", "--yes"]),
             ("machine restart /srv/b/fleet.yaml papaya", ["power", "/srv/b/fleet.yaml", "papaya", "restart"]),
             ("machine restart papaya quince", ["power", net, "papaya", "quince", "restart"]),        # one after the other
+            ("machine restart %s papaya --yes quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),   # (an option anywhere)
+            ("machine restart --yes %s papaya quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
+            ("power %s papaya quince --yes restart" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
             ("machine off papaya", ["power", net, "papaya", "off"]),
             ("machine wake papaya", ["wake", net, "papaya"]),
             ("machine history papaya --days 7", ["history", net, "papaya", "--days", "7"]),

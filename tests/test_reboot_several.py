@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,15 +25,21 @@ from kiwiserver.util import KiwiError  # noqa: E402
 ROLES = {"master": types.SimpleNamespace(node_type="master"), "node": types.SimpleNamespace(node_type="node")}
 
 
-def host(name, role="node", target="debian", person=False, modules=()):
+def host(name, role="node", target="debian", person=False, modules=(), ip="", rings=(), threshold=1):
+    """`ip`: its fixed address; `rings`: the Tang servers that open its disk."""
+    cfg = {"network": {"dhcp": not ip, "address": ip and ip + "/24"}, "unlock": {"rings": list(rings), "threshold": threshold}} if ip else {}
     return types.SimpleNamespace(name=name, hostname=name + ".home", domain="home", role=role, modules=list(modules), target=target,
-                                 standby_of=None, role_settings_raw={"modules": list(modules)}, cfg={}, person=person)
+                                 standby_of=None, role_settings_raw={"modules": list(modules)}, cfg=cfg, person=person)
 
 
 class Machines:
-    """The machines as remote.run finds them: their boot ids, and what is off, silent or not well."""
-    def __init__(self, *hosts, off=(), stays=(), silent=(), sick=None):
+    """The machines as remote.run finds them: their boot ids, and what is off, silent or not well. One that waits for a person
+    goes down DOWN seconds after its reboot began, and is back when it is unlocked (`unlocked`: {name: seconds after that})."""
+    DOWN = 40
+
+    def __init__(self, *hosts, off=(), stays=(), silent=(), sick=None, unlocked=None):
         self.hosts, self.off, self.stays, self.silent = list(hosts), set(off), set(stays), set(silent)
+        self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
         self.sick = sick or (lambda name, boots: "")
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
 
@@ -43,13 +50,27 @@ class Machines:
         self.now += s
         self.slept.append(s)
 
+    def down(self, name):
+        """Is it down and waiting for a person now?"""
+        at = self.down_at.get(name)
+        return at is not None and self.now >= at and not self.now >= at + self.unlocked.get(name, 10 ** 9)
+
     def run(self, tgt, script, *a, **kw):
-        if tgt in self.off:
+        if tgt in self.off or self.down(tgt):
             raise KiwiError("ssh %s: no route to host" % tgt)
+        if tgt in self.down_at and self.now >= self.down_at[tgt]:
+            self.boots[tgt] = 2
         if "systemctl reboot" in script:
             self.rebooted.append(tgt)
-            self.boots[tgt] += tgt not in self.stays
+            if next(h for h in self.hosts if h.name == tgt).person:
+                self.down_at[tgt] = self.now + self.DOWN
+            else:
+                self.boots[tgt] += tgt not in self.stays
             return b""
+        if "URLS=" in script:               # which Tang servers answer it: the ones of machines that are not down
+            at = {h.cfg["network"]["address"].split("/")[0]: h.name for h in self.hosts if h.cfg}
+            return "".join(u + "\n" for u in re.search(r"URLS='?([^'\n]*)", script).group(1).split()
+                           if not self.down(at[u.split("/")[2].split(":")[0]])).encode()
         if script == careful.NEEDS_SCRIPT:
             return b"fine\nboot-%d\n" % self.boots[tgt]
         if script == "cat /proc/sys/kernel/random/boot_id":
@@ -58,6 +79,7 @@ class Machines:
             return ("bad %s\n" % self.sick(tgt, self.boots[tgt])).encode()
         if script == "true":
             return b""
+        self.guards[tgt] = self.now
         return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
 
     def go(self, me=None):
@@ -66,7 +88,8 @@ class Machines:
         said, err = io.StringIO(), ""
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), \
                 mock.patch("kiwiserver.unlock._way", lambda h: "by a person" if h.person else "by itself"), \
-                mock.patch("kiwiserver.unlock.wanted", lambda h: False), mock.patch("kiwiserver.unlock.ssh_only", lambda h: False), \
+                mock.patch("kiwiserver.unlock.wanted", lambda h: bool((h.cfg.get("unlock") or {}).get("rings"))), \
+                mock.patch("kiwiserver.unlock.ssh_only", lambda h: False), mock.patch("kiwiserver.unlock._site", lambda h: "home"), \
                 mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], h.role == "master")), \
                 mock.patch.object(careful, "network_names", lambda r: ["vault.papaya.home"]):
             try:
@@ -133,6 +156,87 @@ class TestOneAfterTheOther(unittest.TestCase):
         self.assertIn("apple: not rebooted: the Tang servers that open its disk do not answer now", said)
 
 
+    def lime(self):
+        """It waits at boot for a person, and serves the Tang server `infra`."""
+        return host("lime", person=True, modules=["tang"], ip="192.0.2.12")
+
+    def test_the_control_node_stays_up_when_the_machine_that_opens_it_waits(self):
+        """The Tang server of a machine that was just sent down answered for some seconds more: the control node went down after it
+        and waited at boot for a machine that waited for a person, and the page that could unlock it was gone (22 Dec 2026)."""
+        m = Machines(host("mango"), self.lime(), host("papaya", modules=["control"], ip="192.0.2.10", rings=["infra"]))
+        said, err = m.go(me="papaya")
+        self.assertEqual(m.rebooted, ["mango", "lime"])
+        self.assertIn("papaya: not rebooted: its disk opens with the Tang server of lime, which is not back from its reboot", said)
+        self.assertEqual(err, "not rebooted: papaya")
+        # it was unlocked meanwhile: it is there again
+        m = Machines(self.lime(), host("quince", person=True), host("papaya", modules=["control"], ip="192.0.2.10", rings=["infra"]),
+                     unlocked={"lime": 0})
+        with mock.patch.object(m, "DOWN", 0):
+            said, err = m.go(me="papaya")
+        self.assertEqual((m.rebooted, err), (["quince", "lime", "papaya"], ""), said)
+
+    def test_the_guards_are_asked_when_that_tang_server_is_off(self):
+        """Another Tang server opens it too: whether that one does is asked only when the one that goes answers no more."""
+        def net(**kw):
+            return Machines(self.lime(), host("fig", modules=["tang"], ip="192.0.2.11"),
+                            host("papaya", modules=["control"], ip="192.0.2.10", rings=["infra", "home"]), **kw)
+        m = net()
+        m.hosts[1].role_settings_raw["tang"] = {"rings": {"home": "7501"}}
+        said, err = m.go(me="papaya")
+        self.assertEqual((m.rebooted, err), (["fig", "lime", "papaya"], ""), said)
+        self.assertGreaterEqual(m.guards["papaya"], m.down_at["lime"])
+        self.assertIn("papaya: waiting until the Tang server of lime is off", said)
+        # one that never goes down: not guessed
+        m = net()
+        m.hosts[1].role_settings_raw["tang"] = {"rings": {"home": "7501"}}
+        with mock.patch.object(m, "DOWN", 10 ** 6):
+            said, err = m.go(me="papaya")
+        self.assertEqual(m.rebooted, ["fig", "lime"])
+        self.assertIn("papaya: not rebooted: the Tang server of lime still answers", said)
+
+    def test_a_master_that_has_not_started_its_containers_is_not_up(self):
+        """It answers SSH before its stack's service has its turn: nothing was unhealthy yet, no Pi-hole was there to ask through,
+        and the second master went down with it (22 Dec 2026). The scripts themselves, on a machine that starts."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+        for name, body in (("systemctl", 'echo "$STACK" | tr " " "\\n"'),
+                           ("podman", 'case "$*" in "ps --format {{.Names}}") [ -z "$UP" ] || printf "kn-vpn-server\\nkn-pihole\\n" ;; '
+                                      '"ps --filter health=starting"*) [ "$UP" != starting ] || echo kn-vpn-server ;; '
+                                      '*curl*) printf 200 ;; esac'),
+                           ("curl", "printf 000; exit 7")):
+            write(os.path.join(d, name), "#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(d, name), 0o755)
+        took = {}
+
+        class Starts(Machines):
+            def run(self, tgt, script, *a, **kw):
+                if "NAMES=" not in script:
+                    if "systemctl reboot" in script:
+                        took[tgt] = self.now
+                    return super().run(tgt, script, *a, **kw)
+                for_ = self.now - took.get(tgt, -10 ** 6)       # seconds since its reboot began
+                stack, up = (("ActiveState=inactive Job=212", "") if for_ < 60 else ("ActiveState=activating Job=212", "") if for_ < 90 else
+                             ("ActiveState=active Job=", "starting") if for_ < 110 else ("ActiveState=active Job=", "yes"))
+                return subprocess.run(["sh", "-c", script], capture_output=True,
+                                      env={"PATH": d + ":" + os.environ["PATH"], "STACK": stack, "UP": up}).stdout
+        m = Starts(host("sorbet", "master", modules=["vpn-server", "dns"]), host("compote", "master", modules=["vpn-server", "dns"]))
+        said, err = m.go()
+        self.assertEqual((m.rebooted, err), (["sorbet", "compote"], ""), said)
+        self.assertGreaterEqual(took["compote"] - took["sorbet"], 110)
+        # the other one was rebooted by somebody a moment ago, and has not started its containers either
+        m = Starts(host("sorbet", "master"), host("compote", "master"))
+        took.clear()
+        took["compote"] = -30
+        said, err = m.go()
+        self.assertEqual(m.rebooted, ["compote"], said)
+        self.assertIn("sorbet: not rebooted: compote is not up", said)
+        # one whose VPN server ends again and again: nothing starts and nothing is unhealthy, and it carries nothing
+        m = Machines(host("sorbet", "master"), host("compote", "master"), sick=lambda n, boots: "vpn-server:missing" if n == "compote" else "")
+        with mock.patch.object(m, "asked", lambda: m.hosts[:1]):
+            said, err = m.go()
+        self.assertEqual(m.rebooted, [], said)
+
+
 class TestTheJob(unittest.TestCase):
     LOG = [":: one after the other, each asked before the next: mango, sorbet, lychee, papaya", ":: mango: rebooting",
            ":: mango: back from its reboot, its services and containers well"]
@@ -188,6 +292,32 @@ class TestTheCommand(Base):
         self.assertEqual(power.several(["apple", "lychee"], ["lychee"], control=True),
                          "apple, lychee: one after the other, the next when the one before is back. LUKS password needed after the "
                          "reboot: lychee. The control page is away for a few minutes at the end.")
+
+
+class TestAnUpdateThatReboots(Base):
+    manage_fleet = tk.TestManage.manage_fleet
+    run_cli = tk.TestRecovery.run_cli
+
+    def test_a_masters_network_sites_are_asked_through_its_pihole_only(self):
+        """After an update's reboot they were asked on the master's own system too, where the network's names lead nowhere."""
+        from kiwiserver import connect, remote
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"),
+              "[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n")
+        f, asked = self.manage_fleet(), []
+
+        def answers(host, tgt, names, script=None, **kw):
+            asked.append((host.name, list(names), "pihole" if "podman exec" in (script or "") else "itself"))
+            return []
+        with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
+                mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
+                mock.patch.object(careful, "network_names", lambda r: ["cloud.sh3.kiwi"]), mock.patch.object(careful, "answers", answers), \
+                mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
+                mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
+                mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: asked.append((h.name, "rebooted"))):
+            rc, out, err = self.run_cli("apply", f.path, "--careful", "--reboot", "gate")
+        self.assertEqual(rc, 0, err)
+        after = asked[asked.index(("gate", "rebooted")) + 1:]
+        self.assertEqual(after, [("gate", [], "itself"), ("gate", ["cloud.sh3.kiwi"], "pihole")])
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")

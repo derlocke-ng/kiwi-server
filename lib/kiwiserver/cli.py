@@ -5325,7 +5325,7 @@ def cmd_apply(args):
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
             asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
-            silent = []
+            own, silent = asked, []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
                 # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
@@ -5372,14 +5372,10 @@ def cmd_apply(args):
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     ports = carefulmod.ring_ports(h)
-                    bad = carefulmod.answers(h, remote.reach(h), asked) + (
-                        carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
-                        if ports else []) + (
-                        carefulmod.answers(h, remote.reach(h), [n for n in every if n not in silent], script=carefulmod.MESH_SCRIPT)
-                        if master else [])       # (a master: the network's sites, its own among them, through its Pi-hole)
+                    bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
                         raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
-                                        % (h.name, ", ".join(dict.fromkeys(bad)), left))
+                                        % (h.name, ", ".join(bad), left))
                     util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
                         h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
         hosts_waves = []

@@ -222,6 +222,25 @@ _KEY = re.compile(r"age1[0-9a-z]{20,200}|age1pq1[0-9a-z]{1952}")     # classic, 
 _STORE_ID = re.compile(r"# store: [0-9a-f]{16}")
 
 
+COPY_MOST = 64 << 20         # bytes of a network backup that the control page and a machine's copy login take
+
+
+def missing(fleet):
+    """What the network backup is told to take (backup.extra) and cannot, for it is not there: as the fleet file names it.
+    It was left out without a word (the outside review of 20 Dec 2026, C2)."""
+    extra = (fleet.defaults.get("backup") or {}).get("extra") or []
+    return [str(x) for x in extra if not os.path.exists(fleet.resolve_path(str(x)))]
+
+
+def shortfalls(fleet, data):
+    """What is short of whole in a network backup just made, a sentence each: said where it is made."""
+    out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
+    if len(data) > COPY_MOST:
+        out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"
+                   % (len(data) >> 20, COPY_MOST >> 20))
+    return out
+
+
 def has_store(fleet):
     return storemod.Store.for_fleet(fleet.path).exists()
 
@@ -264,12 +283,15 @@ def _signature(key, manifest):
     return hmac.new(str(key).encode(), body, hashlib.sha256).hexdigest()
 
 
-def pack(fleet_name, files, when=None, key=None):
-    """The copy from {name: bytes}, its list in front, signed with the copy key when there is one."""
+def pack(fleet_name, files, when=None, key=None, without=()):
+    """The copy from {name: bytes}, its list in front, signed with the copy key when there is one. `without`: what it was
+    told to take and could not (missing), in the list too."""
     now = time.time() if when is None else when
     manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the secret store's keys",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "kiwi-server": VERSION, "fleet": fleet_name,
                 "files": [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files.items()]}
+    if without:
+        manifest["without"] = list(without)
     if key:
         manifest["signature"] = _signature(key, manifest)
     buf = io.BytesIO()
@@ -294,7 +316,7 @@ def create_copy(fleet, when=None):
         key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
     except OSError:
         key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
-    return pack(os.path.basename(fleet.path), files, when, key or None)
+    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet))
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
@@ -420,10 +442,22 @@ def open_copy(data, identity, unsigned_ok=False):
 def restore_copy(data, identity, into, unsigned_ok=False):
     """A copy into a directory (created 0700), as a desktop keeps a fleet: the store as it is,
     the fleet file and the others as plain files 0600. A key that does not open it, or a
-    directory that holds a network already: nothing is written. Returns (the fleet file's
-    name, the files written)."""
+    directory that holds a network already: nothing is written. What this same copy wrote before it was
+    cut off (a full disk, a power cut) is no other network: run again, it goes on (the outside review of 20 Dec
+    2026, C2). Returns (the fleet file's name, the files written)."""
     fleet_name, plain, kept = open_copy(data, identity, unsigned_ok)
-    there = [n for n in (storemod.FILE, storemod.RECIPIENTS, "secrets", fleet_name) if os.path.lexists(os.path.join(into, n))]
+
+    def another(name):                  # there, and not as this copy has it
+        path = os.path.join(into, name)
+        if not os.path.lexists(path):
+            return False
+        mine = kept.get(name, plain.get(name))
+        try:
+            return mine is None or os.path.islink(path) or util.read_bytes(path) != mine
+        except OSError:
+            return True
+    there = [n for n in (storemod.FILE, storemod.RECIPIENTS, "secrets", fleet_name) if another(n)]
+    there += [n for n in sorted(plain) if n != fleet_name and another(n)]
     if there:
         raise KiwiError("%s holds a network already (%s): give an empty directory with --into" % (into, ", ".join(there)))
     os.makedirs(into, mode=0o700, exist_ok=True)

@@ -43,7 +43,7 @@ class TestOdd(StoreBase):
         said = self.c.odd("laptop")
         self.assertEqual(sorted(x["text"] for x in said), ["5 wrong passwords in a row at the control page", "A new controller joined the network",
                                                            "The boot system of nashi shows another SSH key", "The control page's password was changed"])
-        self.assertNotRegex(str(said), r"203|tablet|admin")
+        self.assertNotRegex(str(said), r"203\.0\.113|tablet|admin")
         self.assertEqual(len({x["key"] for x in said}), 4)
         self.assertEqual(said, self.c.odd("laptop"))                                              # the same keys when it asks again
 

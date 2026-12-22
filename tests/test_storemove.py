@@ -1012,6 +1012,49 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st._tree()))
         self.assertIn("a new recovery key", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         self.assertIsNone(self.c.recovery_pending())
+        # the password is forgotten: it opens the network's settings too, not the store alone
+        self.c.lock_store()
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_a_new_recovery_key_and_the_power_goes_before_the_settings_are_encrypted_for_it(self):
+        self.assertTrue(self.c.login(self.PW))
+        key = self.c.recovery_key()
+        with mock.patch.object(self.c, "_for_the_keys_now", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.recovery_set(self.PW, typed=key[-8:])
+        self.c.store.lock()
+        self.c = self.control()
+        self.assertTrue(self.c.login(self.PW))                                  # (the next login finishes it)
+        self.c.lock_store()
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_a_change_of_the_password_cut_off_leaves_one_that_works(self):
+        """The power goes at each write: a password that opens the store logs in again and can be changed. (Between the store's
+        two writes none opens it: the recovery key sets one.)"""
+        self.assertTrue(self.c.login(self.PW))
+        key = self.c.recovery_key()
+        self.c.recovery_set(self.PW, typed=key[-8:])
+        now, replace, n, seen = self.PW, os.replace, 0, [1]
+        while seen[0] >= n:
+            n, seen, new = n + 1, [0], "another long password %d" % (n + 1)
+
+            def moved(a, b):
+                seen[0] += 1
+                if seen[0] >= n:
+                    raise KeyboardInterrupt
+                return replace(a, b)
+            with mock.patch("os.replace", moved), mock.patch.object(self.c, "arm_auto"), contextlib.suppress(KeyboardInterrupt):
+                self.c.change_password(now, new)
+            self.c.store.lock()
+            self.c = self.control()
+            works = next((p for p in (now, new) if self.c.login(p)), None)
+            if works is None:
+                works = new
+                self.assertTrue(self.c.reset_password(key, new), n)
+            self.assertTrue(self.c.login(works), n)                             # open now: the same password counts
+            now = works
+            self.assertLess(n, 40)
+        self.assertEqual(now, new)
+        self.assertGreater(n, 5)
 
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()

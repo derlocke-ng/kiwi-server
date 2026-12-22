@@ -1680,7 +1680,7 @@ class TestAdopt(Base):
         os.makedirs(os.path.join(work, "bin"))
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
                   'case "$1" in\n ps) echo kn-control ;;\n'
-                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2 ;; esac ;;\n'
+                  ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;; esac ;;\n'
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
         for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
@@ -1689,7 +1689,11 @@ class TestAdopt(Base):
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
         script = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
-        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0")
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"))
+        # the name its unit starts, not the one its container was made with: an apply that only gave the unit another
+        # name of the same image restarts nothing (kiwi-stack), and the container keeps the name it had
+        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2\nContainerName=kn-control\n")
 
         def run(answers):
             write(os.path.join(work, "image"), "old\n")
@@ -1703,9 +1707,11 @@ class TestAdopt(Base):
         did = run(answers=True)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
         did = run(answers=False)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2", did)     # it does not: the one before
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2\n", did)   # it does not: the one before, by its unit's name
         self.assertIn("systemctl restart kn-control.service", did)
         self.assertIn("the one before runs again", did)
+        os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -24924,29 +24930,36 @@ class TestFirstRunPage(StoreBase):
         key, and a machine's signature are refused."""
         import urllib.error
         import urllib.request
+        import desktop_keys
         from kiwiserver import clientagent, machineagent as agentmod
         cookie, _csrf = self.made()
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"pentest-1": {}}), 0o600)
         fleet = config.Fleet.load(self.c.fleet_path)
-        key = clientagent.key(fleet, "pentest-1")
+        key = clientagent.answers_key(fleet, "pentest-1")
+        pem, other = os.path.join(self.tmp, "sign.pem"), os.path.join(self.tmp, "other.pem")
+        write(pem, desktop_keys.pair()[0])
+        write(other, desktop_keys.pair("other")[0])
         body = b"box 0123456789abcdef\nos Kali GNU/Linux Rolling\nvpn wg0 10.9.0.77/32\nagent 1\n"
 
-        def post(name, sign, raw=body):
-            when = int(time.time())
-            req = urllib.request.Request(self.url + "/api/client-report", data=raw, method="POST", headers={
-                "X-Kiwi-Client": name, "X-Kiwi-Time": str(when), "X-Kiwi-Sign": sign(name, when), "Content-Type": "text/plain"})
+        def post(name, head, raw=body):
+            req = urllib.request.Request(self.url + "/api/client-report", data=raw, method="POST", headers=dict(
+                head(name, int(time.time())), **{"Content-Type": "text/plain"}))
             try:
                 with urllib.request.urlopen(req) as r:
                     return r.status
             except urllib.error.HTTPError as e:
                 with e:
                     return e.code
-        good = lambda n, w: clientagent.signature(key, n, w, body)          # noqa: E731
+        good = lambda n, w: desktop_keys.headers(pem, "report", n, w, key, body)          # noqa: E731
+        self.assertEqual(post("pentest-1", good), 403)                                      # not enrolled yet
+        self.assertIn("not enrolled here", self.c._client_asks("report", "pentest-1", 0, "", "", body)[1])
+        fleet.change_pins(lambda pins: pins.update({clientagent.SIGNING % "pentest-1": desktop_keys.pair()[1]}))
         self.assertEqual(post("pentest-1", good), 200)
-        self.assertEqual(post("laptop", lambda n, w: clientagent.signature(key, n, w, body)), 403)     # not listed
-        self.assertEqual(post("pentest-1", lambda n, w: clientagent.signature("another", n, w, body)), 403)
-        self.assertEqual(post("pentest-1", lambda n, w: agentmod.signature(key, n, w, "", body)), 403)  # a machine's
+        self.assertEqual(post("laptop", good), 403)                                                      # not listed
+        self.assertEqual(post("pentest-1", lambda n, w: desktop_keys.headers(other, "report", n, w, key, body)), 403)
+        self.assertEqual(post("pentest-1", lambda n, w: desktop_keys.headers(pem, "report", n, w, "another", body)), 403)     # it would refuse the answer
+        self.assertEqual(post("pentest-1", lambda n, w: dict(good(n, w), **{"X-Kiwi-Sign": agentmod.signature(key, n, w, "", body)})), 403)  # a machine's
         status, text, _ = self.ask("/api/clients")
         self.assertEqual(status, 401)                                         # the list needs a login
         status, text, _ = self.ask("/api/clients", cookie=cookie)
@@ -24955,13 +24968,15 @@ class TestFirstRunPage(StoreBase):
                          [("pentest-1", "on", "Kali GNU/Linux Rolling", None)])
         # its clock 23 minutes ahead: the report is refused, and its row says why ("Away" said nothing)
         ahead = int(time.time()) + 23 * 60 + 20
-        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), clientagent.signature(key, "pentest-1", ahead, body), body))
-        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), "0" * 64, body))
+        held = clientagent.held_sum(key)
+        sign = desktop_keys.headers(pem, "report", "pentest-1", ahead, key, body)["X-Kiwi-Sign"]
+        self.assertIn("apart", self.c.client_report("pentest-1", str(ahead), held, sign, body))
+        self.assertIn("not this client's", self.c.client_report("pentest-1", str(int(time.time())), held, "0" * 64, body))
         got = json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0]
         self.assertAlmostEqual(got["clock_off"], 23 * 60 + 20, delta=5)
         self.assertEqual(clientagent.clock_words(got), ("Clock 23 minutes ahead", "bad"))
         self.assertIn("Clock 23 minutes ahead", self.ask("/devices", cookie=cookie)[1])
-        self.assertEqual(clientagent.clock_off("another", "pentest-1", ahead, clientagent.signature(key, "pentest-1", ahead, body), body), 0)
+        self.assertEqual(clientagent.clock_off(desktop_keys.pair("other")[1], "pentest-1", ahead, held, sign, body), 0)
         self.c._reported_at.clear()
         self.assertEqual(post("pentest-1", good), 200)                        # right again: gone
         self.assertNotIn("clock_off", json.loads(self.ask("/api/clients", cookie=cookie)[1])["clients"][0])
@@ -24976,22 +24991,19 @@ class TestFirstRunPage(StoreBase):
         os.makedirs(os.path.dirname(ca), exist_ok=True)
         util.write_text(ca, "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n", 0o644)
         when = int(time.time())
-        req = urllib.request.Request(self.url + "/api/client/report", data=body, method="POST", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Orders": "1", "Content-Type": "text/plain",
-            "X-Kiwi-Sign": clientagent.signature(key, "pentest-1", when, body)})
+        req = urllib.request.Request(self.url + "/api/client/report", data=body, method="POST", headers=dict(
+            good("pentest-1", when), **{"X-Kiwi-Orders": "1", "Content-Type": "text/plain"}))
         self.c._reported_at.clear()
         with urllib.request.urlopen(req) as r:
             said = r.read().decode()
         want = said.splitlines()[0].split()[1]
-        req = urllib.request.Request(self.url + "/api/client/profile", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when)})
+        req = urllib.request.Request(self.url + "/api/client/profile", headers=desktop_keys.headers(pem, "profile", "pentest-1", when, key))
         with urllib.request.urlopen(req) as r:
             prof, sig = r.read(), r.headers.get("X-Kiwi-Sign")
         self.assertEqual(hashlib.sha256(prof).hexdigest(), want)
         self.assertEqual(sig, clientagent.profile_signature(key, "pentest-1", prof))
         self.assertIn(b"\nca ", prof)
-        req = urllib.request.Request(self.url + "/api/client/profile", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when), "X-Kiwi-Sign": clientagent.request_signature("other", "pentest-1", when)})
+        req = urllib.request.Request(self.url + "/api/client/profile", headers=desktop_keys.headers(other, "profile", "pentest-1", when, key))
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         e.exception.close()
@@ -25000,10 +25012,10 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(o.get("client"))
         with self.assertRaisesRegex(KiwiError, "no managed desktop: its person restarts it"):
             self.c.order("pentest-1", "restart", "kn-vault")
-        lines = self.c.client_answer("pentest-1", b"facts\n")
+        lines = self.c.client_answer("pentest-1", held, b"facts\n")
         self.assertEqual(lines[1], "order %s update - %d %s" % (o["id"], o["at"], clientagent.order_signature(
             key, "pentest-1", o["id"], "update", "-", o["at"])))
-        self.c.client_answer("pentest-1", ("kiwi-done %s 0 started\n" % o["id"]).encode())
+        self.c.client_answer("pentest-1", held, ("kiwi-done %s 0 started\n" % o["id"]).encode())
         self.assertEqual(self.c.orders("pentest-1")[-1]["state"], "ok")
         # installed over the VPN: its one-time key goes with the first report over its own connection, by a job, asked once
         started, sec = [], os.path.join(self.c.fleet_dir, "secrets")
@@ -25096,7 +25108,7 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(key, command)
         status, script, _ = self.ask("/api/client/join/" + code)
         self.assertEqual(status, 200)
-        self.assertIn("key='%s'\n" % key, script)
+        self.assertRegex(script, r"\nkey='[0-9a-f]{64} %s'\n" % key)                 # a one-time key, and what its answers are signed with
         self.assertIn("NAME=pentest-1\n", script)
         self.assertEqual(self.ask("/api/client/join/" + code)[0], 410)               # once
         self.assertEqual(self.ask("/api/client/join/" + "x" * 32)[0], 410)
@@ -25108,17 +25120,13 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.ask("/api/client/join/" + second)[0], 200)
         self.assertEqual((held(stick), self.ask("/api/client/join/" + stick)[0]), (404, 410))
         # a newer agent, asked with the client's key: the installer without the key, signed
-        req = urllib.request.Request(self.url + "/api/client/agent", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),
-            "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when, "agent")})
+        req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "agent", "pentest-1", when, key))
         with urllib.request.urlopen(req) as r:
             new, sig = r.read(), r.headers.get("X-Kiwi-Sign")
         self.assertEqual(sig, clientagent.agent_signature(key, "pentest-1", new))
         self.assertIn(b"key=$(cat)", new)
         self.assertNotIn(key.encode(), new)
-        req = urllib.request.Request(self.url + "/api/client/agent", headers={
-            "X-Kiwi-Client": "pentest-1", "X-Kiwi-Time": str(when),
-            "X-Kiwi-Sign": clientagent.request_signature(key, "pentest-1", when)})          # a profile's signature
+        req = urllib.request.Request(self.url + "/api/client/agent", headers=desktop_keys.headers(pem, "profile", "pentest-1", when, key))     # a profile's signature
         with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         e.exception.close()

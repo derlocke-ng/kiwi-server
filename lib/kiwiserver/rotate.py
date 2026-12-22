@@ -275,14 +275,21 @@ def generated(fleet, ms):
     return out
 
 
+def generated_each(fleet, ms):
+    """[(hostname, module, setting, entry)]: the generated secrets that are one for each entry of another setting (a game
+    server's password). The people who use them have them: they keep their value at a new seed."""
+    return [(h.hostname, m, s, entry) for h in fleet.hosts.values() for m in h.modules for s in ms.get(m).settings
+            if s.generate_each and not s.generate_hash_of for entry in ((h.role_settings_raw or {}).get(m) or {}).get(s.generate_each) or []]
+
+
 def seed_pending(fleet, state=None):
     seed = (state if state is not None else load(fleet)).get("seed")
     return [n for n in fleet.hosts if n not in seed["done"]] if seed else []
 
 
 def seed_desktops(pins, desktops):
-    """The desktops whose report key or LUKS password from before a new seed is still kept (secrets/pins.json): each takes the
-    new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
+    """The desktops for which a LUKS password or the key of their answers from before a new seed is still kept
+    (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
     had = {k.split("/")[2] for k in pins if k.startswith(".old-key/desktop/")} | {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
     return [n for n in desktops if n in had]
 
@@ -297,6 +304,8 @@ def _kept(fleet, ms):
         # worked on its machine (in_place)
         if getattr(s, "rotate", "") != "restart":
             out["%s/%s/%s" % (hostname, module, s.key)] = fleet.derive_secret(hostname, module, s.key)
+    for hostname, module, s, entry in generated_each(fleet, ms):
+        out["%s/%s/%s/%s" % (hostname, module, s.key, entry)] = fleet.derive_secret(hostname, module, s.key, entry)
     was = fleet.seed_id()
     for h in fleet.hosts.values():
         out[".old-key/machine/%s/%s" % (h.hostname, was)] = machineagent.key(fleet, h)
@@ -308,7 +317,7 @@ def _kept(fleet, ms):
         out.update(onion.kept(fleet, h))
     out["box/salt"] = fleet.derive_secret("box", "salt")
     for name, block in clientagent.names(fleet).items():
-        out[".old-key/desktop/%s/%s" % (name, was)] = clientagent.key(fleet, name)
+        out[".old-key/desktop/%s/%s" % (name, was)] = clientagent.answers_key(fleet, name)
         if clientagent.disk_by_network(block):
             out.update(clientagent.disk_kept(fleet, name))
     return out
@@ -349,6 +358,8 @@ def seed_begin(fleet, ms, why=""):
 
     def desktops(pins):             # each its next LUKS password, from the new seed: the step and the seed it is of in one
         if pins.get(".luks/seed") != now:
+            for k in [k for k in pins if k.startswith(".enrol/")]:      # an enrolment that is not through yet starts anew
+                del pins[k]
             for name, block in clientagent.names(fleet).items():
                 if clientagent.disk_by_network(block):
                     pins[".luks/desktop/%s" % name] = str(clientagent.disk_step(fleet, name) + 1)
@@ -400,7 +411,7 @@ def seed_kept_words(fleet):
     out = []
     desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
     if desks:
-        out.append("the desktops take their new report keys and LUKS passwords while they are on: %s" % ", ".join(desks))
+        out.append("the desktops take their new LUKS passwords while they are on: %s" % ", ".join(desks))
     if any(onion.services_raw(h) for h in fleet.hosts.values()):
         out.append("onion services keep their addresses and client keys; a new one: kiwi-server onion <network> SERVICE.MACHINE "
                    "--new-address")
@@ -1101,14 +1112,15 @@ def plan(fleet, control_ways=(), ms=None):
         gen = generated(fleet, ms)
         waits = seed_pending(fleet, state)
         follow = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if getattr(x, "rotate", "")})
-        stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")})
+        stay = sorted({"%s.%s" % (m, x.key) for _h, m, x in gen if not getattr(x, "rotate", "")}
+                      | {"%s.%s" % (m, x.key) for _h, m, x, _e in generated_each(fleet, ms)})
         when = ("under way: %s still on the old ones" % ", ".join(waits) if waits
                 else "rotated %s" % last["seed"][:10] if last.get("seed") else "never rotated")
         if follow:
             rows.append(("Service secrets (%d kinds)" % len(follow), when, "rotate seed"))
         desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
         if desks:
-            rows.append(("Report keys and LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),
+            rows.append(("LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),
                          "each desktop takes the new ones while it is on"))
         if any(config.mounts_of(h.cfg) for h in fleet.hosts.values()):
             rows.append(("LUKS keys of the machines' data disks", "kept as they are", "not built yet"))

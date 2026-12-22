@@ -202,14 +202,48 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # has (clevis luks pass: those Tang servers must answer), binds the new one (Clevis checks each Tang server's key against
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
+ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: not, and why is in $ring_why
+    local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp
+    ring_why=; ring_bound=
+    listing=$(clevis luks list -d "$dev" 2>/dev/null)
+    slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
+    have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
+    have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
+    want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
+    want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then return 0; fi
+    apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
+    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || { ring_why=busy; return 1; }
+    chmod 0700 "$tmp"
+    for slot in $slots; do
+        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
+        : > "$tmp/key"
+    done
+    if [ ! -s "$tmp/key" ]; then
+        rm -rf "$tmp"
+        ring_why="none of the Tang servers its disk is bound to answers now"; return 1
+    fi
+    if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+        ring_why="the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)"
+        rm -rf "$tmp"; return 1
+    fi
+    rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
+    for slot in $slots; do
+        clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
+    done
+    ring_bound=1
+    logger -t kiwi-agent "$dev is bound to the Tang servers its pieces name: $want_u"
+}
 rings() {
-    local f dev devs listing slots slot want_t want_u have_t have_u tmp
+    local f dev devs uuid name at way table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
     [ -s "$eng/current" ] || return 0
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
     [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
     command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
-    devs=""
+    devs=""         # the disk the system is on: not its data disks (the role's table names those; they follow below)
     for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null); do
+        uuid=$(blkid -c /dev/null -o value -s UUID "$dev" 2>/dev/null)
+        [ -n "$uuid" ] && grep -qs "^[^ ]* $uuid " "$table" && continue
         clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
     done
     set -- $devs
@@ -218,38 +252,22 @@ rings() {
         else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
         return 0
     fi
-    dev=$1
-    listing=$(clevis luks list -d "$dev" 2>/dev/null)
-    slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
-    have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
-    have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
-    want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
-    want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then
-        [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"
+    if ring_bind "$1" "$f"; then
+        if [ -n "$ring_bound" ]; then echo "bound $(date +%s)" > "$eng/rings"
+        else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
+    else
+        [ "$ring_why" = busy ] || echo "waits $ring_why" > "$eng/rings"
         return 0
     fi
-    apply_lock || return 0          # an apply over SSH runs: it may bind it right now
-    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
-    chmod 0700 "$tmp"
-    for slot in $slots; do
-        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
-        : > "$tmp/key"
-    done
-    if [ ! -s "$tmp/key" ]; then
-        rm -rf "$tmp"
-        echo "waits none of the Tang servers its disk is bound to answers now" > "$eng/rings"; return 0
-    fi
-    if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
-        echo "waits the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)" > "$eng/rings"
-        rm -rf "$tmp"; return 0
-    fi
-    rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
-    for slot in $slots; do
-        clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
-    done
-    echo "bound $(date +%s)" > "$eng/rings"
-    logger -t kiwi-agent "its disk is bound to the Tang servers its pieces name: $want_u"
+    # its data disks that are bound to Tang servers follow the same tree (the first binding of one is the control
+    # node's: unlock.data_disks)
+    [ -s "$table" ] || return 0
+    while read -r name uuid at way; do
+        [ "$way" = tang ] || continue
+        dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || continue
+        clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' || continue
+        ring_bind "$dev" "$f" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
+    done < "$table"
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0

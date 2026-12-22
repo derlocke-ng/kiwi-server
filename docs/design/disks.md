@@ -3,8 +3,10 @@
 Status: decided by the owner on 12 Dec 2026. Built: a machine reports its disks (2.343.0), its
 Overview shows them (2.344.0), and **Use for data…** on a disk it reported: an empty one, one with
 data kept as it is, one with data erased after its name was typed; a second data disk at
-`/mnt/data2` (`lib/kiwiserver/datadisk.py`; the command, the API, the page and Kiwi Server). Not
-built yet: a data disk bound to the machine's Tang servers (see "How a data disk is keyed"), the switch in *Add machine* with the empty disk used at the first start, the apps' data
+`/mnt/data2` (`lib/kiwiserver/datadisk.py`; the command, the API, the page and Kiwi Server); a data
+disk bound to the machine's Tang servers, with no key in a role script (see "How a data disk is
+keyed"). Tried on virtual machines with real disks: `tests/drills/data-disk-vm.py`. Not built yet:
+the switch in *Add machine* with the empty disk used at the first start, the apps' data
 moved onto the first data disk, the apps' data on the data disk from the start, and a missing data
 disk as a problem with its model and size. It replaces the data-partition proposal of 17 Nov.
 
@@ -68,15 +70,59 @@ Built with *Use for data…* (`tests/test_datadisk.py`, `tests/test_datadisk_sur
 
 ## How a data disk is keyed
 
-A new data disk is encrypted with a key from the network's seed. The key lies on the machine's
-system disk, so only where that disk is encrypted. On a machine whose system disk is not
-encrypted, a data disk is not encrypted and no key reaches the machine; the text says so before
-the person confirms. A disk found in LUKS on such a machine ends the apply with that reason.
+Decided on 22 December 2026 (the security finding of the review of #1003): no key file on a disk
+that is not encrypted, and no key in a role script. Built (`unlock.data_way`, `unlock.data_disks`,
+`roles.mount_lines`; `tests/test_datadisk_keys.py`):
 
-Decided on 22 December 2026 and **not built yet**: on a machine bound to Tang servers the data
-disk is bound to the same ones (Clevis, opened after the network is up) and has the network's
-LUKS password as its second slot, as the system disk; and the key does not travel in the role
-script where a way without exists.
+| The machine | Its data disk |
+|---|---|
+| opens with Tang servers that it reaches by itself (`unlock.rings`, none of them needed through a forwarded port) | LUKS, bound to the same Tang servers with the same Clevis tree, and the machine's LUKS password in a second key slot. No key file. |
+| has an encrypted system disk and no such Tang servers | LUKS, a key from the network's seed in a file on the system disk (0600, root), and the machine's LUKS password in a second key slot. |
+| has a system disk that is not encrypted | not encrypted. No key reaches the machine. The text says so before the person confirms. A disk found in LUKS there ends the apply with that reason. |
+
+**How a key reaches a machine that keeps a key file:** over SSH on stdin before its role runs
+(`unlock.put_data_keys`, after the check that its system disk is encrypted), or as a file of its
+secrets bundle (`kiwi/disks/NAME.key`, mode 0600), which is encrypted for that machine. Never over
+a key file that is there: a new seed gives a new key, and `unlock.data_disks` adds it to the disk
+before it replaces the file, then removes the old key.
+
+**A machine with Tang servers.** The role cannot be given the machine's LUKS password (none
+travels in a bundle), and it must be able to set a disk up alone, at a first start too. So:
+
+1. The role encrypts the empty disk with a key it makes on the machine, in a file on the system
+   disk, which is encrypted. The key goes nowhere else.
+2. `unlock.data_disks` runs over SSH with the binding of the system disk (`unlock.bind`: every
+   apply, and the control node's `bind_tick` when the machine reports a data disk as `tang-file`).
+   It adds the machine's LUKS password, opened with the key file, and binds the disk to the Clevis
+   tree the system disk is bound to.
+3. Only when the Tang servers gave the disk's key from the machine in that same run (`clevis luks
+   pass`), and the LUKS password opens the disk, the key file's key slot and the key file go.
+   Clevis binds without asking a Tang server, so a binding alone proves nothing.
+
+Each step is made with something that opens the disk at that moment, and a new way in is tried
+before an old one goes. A run that is cut off leaves a disk that opens, and the next run goes on.
+
+**At boot.** A disk with a key file has a line in `/etc/crypttab`, as before. A disk bound to Tang
+servers has none: `kiwi-data-disks.service` opens it after `network-online.target` (`clevis luks
+unlock`, or the key file while there still is one) and mounts it. It asks every 10 seconds for 5
+minutes and then fails; systemd starts it again each minute. While a disk is locked or missing
+nothing is mounted at its place. The role writes the data disks into a table
+(`/etc/kiwi-server/disks/table`: name, LUKS UUID, place, way), which the service, the machine's
+report (`data_disks`: place, state, way) and the scripts below read.
+
+**The system disk's scripts.** A data disk in LUKS opens with the machine's LUKS password too.
+The scripts that bind the system disk or change its password took the first disk that password
+opens. They leave out the disks of the table now (`luks.SYSTEM_DISKS`), and so does the machine
+agent's own binding; the agent then binds each bound data disk to the same tree.
+
+**`rotate luks`** replaces the password on the system disk, then on each data disk
+(`luksChangeKey`). The old password stays on record (`secrets/luks/NAME.before`) while a data disk
+that was not there may still have it; every later run of `unlock.data_disks` replaces it, and the
+file goes when no disk is left.
+
+**Not covered:** a machine whose Tang servers are forwarded to its boot system keeps the key
+file. A machine installed anew opens a bound data disk with its Tang servers; the LUKS password
+of the old installation is not on record any more then (`luks.swap` replaces it).
 
 ## Open while building
 

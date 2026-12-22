@@ -6110,8 +6110,7 @@ class TestSshCa(Base):
         then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
-        body = re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
-            + re.search(r"^rings\(\) \{.*?^\}$", s, re.S | re.M).group(0)
+        body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("apply_lock", "ring_bind", "rings"))
         self.assertIn("(rings) || true", s)
         m = tempfile.mkdtemp(dir=self.tmp)
         eng, run, bin_, st = (os.path.join(m, x) for x in ("engine", "run", "bin", "clevis"))
@@ -7445,12 +7444,16 @@ class TestMounts(Base):
             "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
         self.assertIn("ks_role_apply_role() {", script)                  # the role's own steps, under another name
         tail = script.split("# ---- data disks (fleet.yaml mounts)", 1)[1]
-        self.assertRegex(tail, r"LABEL=data /mnt/data - 1 [A-Za-z0-9+/=]{20,}\nUUID=0a1b-2c /srv/media xfs 1 [A-Za-z0-9+/=]{20,}\nKS_MOUNTS")
-        keys = re.findall(r"^(?:LABEL|UUID)=\S+ \S+ \S+ 1 (\S+)$", tail, re.M)
+        # how each disk's key is kept, never the key (it comes before the role, or with the machine's pieces)
+        self.assertIn("LABEL=data /mnt/data - 1 file\nUUID=0a1b-2c /srv/media xfs 1 file\nKS_MOUNTS", tail)
+        keys = [unlock.data_key(h, at) for at in ("/mnt/data", "/srv/media")]
         self.assertEqual(len(set(keys)), 2)                              # a key of its own for each disk
-        again = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {
-            "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
-        self.assertIn(keys[0], again)                                    # from the seed: the same after an install anew
+        again = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}).hosts["x"]
+        self.assertEqual(unlock.data_key(again, "/mnt/data"), keys[0])   # from the seed: the same after an install anew
+        for k in keys:
+            self.assertNotIn(k, script)
+            self.assertNotIn(util.b64(k), script)
         self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --key-file", tail)
         self.assertIn("$etc/crypttab", tail)
         self.assertIn("etc=${KS_ETC:-/etc}", tail)
@@ -7464,7 +7467,8 @@ class TestMounts(Base):
         write(p, script)
         self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
         plain = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}}), "x")
-        self.assertNotIn("ks_mounts", plain)                             # a machine with one disk: nothing to mount
+        self.assertNotIn("KS_MOUNTS", plain)                             # a machine with one disk: nothing to mount,
+        self.assertIn("data disks: none", plain)                         # and what an earlier role set up for one goes
         del h
 
     def test_a_disk_that_is_not_there_changes_nothing_in_the_boot_configuration(self):
@@ -7484,8 +7488,9 @@ class TestMounts(Base):
         write(os.path.join(t, "etc", "fstab"), before)
         write(os.path.join(t, "etc", "crypttab"), "")
         rows = [("LABEL=a", os.path.join(t, "mnt", "a"), None, False), ("LABEL=b", os.path.join(t, "mnt", "b"), None, False)]
-        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {r[1]: "S0VZ" for r in rows})) + "\nks_mounts\n")
-        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"))
+        script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + "\n".join(rolesmod.mount_lines(rows, {})) + "\nks_mounts\n")
+        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"),
+                   KS_SBIN=os.path.join(t, "sbin"), KS_SYSTEMD_DIR=os.path.join(t, "units"), KIWI_DATA_RUN=os.path.join(t, "run"))
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("LABEL=b is not there", r.stdout)

@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Stand-ins for the disk tools the data disks' scripts call (tests/test_datadisk_keys.py): cryptsetup, clevis, blkid,
+findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first argument: the tool). The disks are a JSON file
+($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
+"fs", "open", "mounted"}}, "tang": does a Tang server answer}. A key slot opens with the key whose sum it holds, as LUKS
+does, so the tests see what really opens a disk after a script ran. Every call is a line of $FAKE_LUKS.log."""
+import hashlib
+import json
+import os
+import sys
+
+STATE = os.environ["FAKE_LUKS"]
+
+
+def load():
+    with open(STATE) as f:
+        return json.load(f)
+
+
+def save(s):
+    with open(STATE + ".new", "w") as f:
+        json.dump(s, f, indent=1, sort_keys=True)
+    os.replace(STATE + ".new", STATE)
+
+
+def sum_of(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def opt(args, name, default=None):
+    """The value of --name VALUE, --name=VALUE or -n VALUE; taken out of args."""
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            del args[i]
+            return args.pop(i)
+        if a.startswith(name + "="):
+            del args[i]
+            return a.split("=", 1)[1]
+    return default
+
+
+def flags(args, *names):
+    got = [n for n in names if n in args]
+    for n in got:
+        args.remove(n)
+    return got
+
+
+def disk(s, dev):
+    d = s["disks"].get(os.path.realpath(dev)) or s["disks"].get(dev)
+    if d is None:
+        sys.exit(4)
+    return d
+
+
+def free_slot(d):
+    n = 0
+    while str(n) in d["slots"] or str(n) in d["clevis"]:
+        n += 1
+    return str(n)
+
+
+def cryptsetup(args, s):
+    flags(args, "--batch-mode", "-q")
+    opt(args, "--type")
+    kf = opt(args, "--key-file")
+    test = flags(args, "--test-passphrase")
+    cmd = args.pop(0)
+    if cmd == "luksFormat":
+        d = disk(s, args[0])
+        d.update(luks=True, slots={"0": sum_of(kf)}, clevis={}, fs="", uuid=d.get("uuid") or "luks-" + hashlib.sha256(args[0].encode()).hexdigest()[:8])
+        return 0
+    if cmd == "open":
+        d = disk(s, args[0])
+        if not d.get("luks") or sum_of(kf) not in d["slots"].values():
+            return 2
+        if not test:
+            d["open"] = args[1]
+            open(os.path.join(os.environ.get("FAKE_MAPPER", "/nonexistent"), args[1]), "w").close()
+        return 0
+    if cmd == "luksAddKey":
+        d = disk(s, args[0])
+        if sum_of(kf) not in d["slots"].values():
+            return 2
+        d["slots"][free_slot(d)] = sum_of(args[1])
+        return 0
+    if cmd == "luksRemoveKey":
+        d = disk(s, args[0])
+        gone = [k for k, v in d["slots"].items() if v == sum_of(args[1])]
+        if not gone or len(d["slots"]) == 1:        # (the last key slot never goes this way)
+            return 2
+        for k in gone:
+            del d["slots"][k]
+        return 0
+    if cmd == "luksChangeKey":
+        d = disk(s, args[0])
+        old = [k for k, v in d["slots"].items() if v == sum_of(kf)]
+        if not old:
+            return 2
+        d["slots"][old[0]] = sum_of(args[1])
+        return 0
+    if cmd == "luksDump":
+        d = disk(s, args[0])
+        print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
+        return 0
+    return 1
+
+
+def clevis(args, s):
+    if args[:1] != ["luks"]:
+        return 1
+    cmd = args[1]
+    args = args[2:]
+    flags(args, "-y", "-f", "-q")
+    dev, slot, key, name = opt(args, "-d"), opt(args, "-s"), opt(args, "-k"), opt(args, "-n")
+    d = disk(s, dev)
+    if cmd == "list":
+        for k in sorted(d.get("clevis") or {}):
+            print("%s: sss '%s'" % (k, d["clevis"][k]["cfg"]))
+        return 0
+    if cmd == "bind":
+        if sum_of(key) not in d["slots"].values():
+            return 2
+        cfg = json.loads(args[-1])
+
+        def shown(c):       # (as clevis luks list prints a tree: the URLs, no advertisement)
+            pins = c.get("pins") or {}
+            out = {}
+            if pins.get("sss"):
+                out["sss"] = [{"t": x["t"], "pins": shown(x)} for x in pins["sss"]]
+            out["tang"] = [{"url": p["url"]} for p in pins.get("tang") or []]
+            return out
+        n = free_slot(d)
+        secret = "clevis-key-%s-%s" % (dev, n)
+        d["slots"][n] = hashlib.sha256(secret.encode()).hexdigest()
+        d["clevis"][n] = {"cfg": json.dumps({"t": cfg["t"], "pins": shown(cfg)}, separators=(",", ":")), "key": secret}
+        return 0
+    if cmd == "unbind":
+        if slot not in d["clevis"]:
+            return 2
+        del d["clevis"][slot]
+        d["slots"].pop(slot, None)
+        return 0
+    if cmd == "pass":
+        if slot not in d["clevis"] or not s.get("tang"):
+            return 2
+        sys.stdout.write(d["clevis"][slot]["key"])
+        return 0
+    if cmd == "unlock":
+        if not d.get("clevis") or not s.get("tang"):
+            return 2
+        d["open"] = name
+        open(os.path.join(os.environ.get("FAKE_MAPPER", "/nonexistent"), name), "w").close()
+        return 0
+    return 1
+
+
+def blkid(args, s):
+    opt(args, "-c")
+    by_uuid, want, tag, out = opt(args, "-U"), opt(args, "-s"), opt(args, "-t"), opt(args, "-o")
+    if by_uuid is not None:
+        for dev, d in s["disks"].items():
+            if d.get("uuid") == by_uuid and not d.get("gone"):
+                print(dev)
+                return 0
+        return 2
+    if tag == "TYPE=crypto_LUKS":
+        for dev, d in sorted(s["disks"].items()):
+            if d.get("luks") and not d.get("gone"):
+                print(dev)
+        return 0
+    dev = args[-1]
+    inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
+    if inner is not None:           # the opened volume: what is in it
+        if want == "TYPE" and inner.get("fs"):
+            print(inner["fs"])
+        return 0
+    d = disk(s, dev)
+    if want == "TYPE":
+        value = "crypto_LUKS" if d.get("luks") else d.get("fs") or ""
+    else:
+        value = d.get("uuid") or ""
+    if value:
+        print(value)
+    return 0 if value else 2
+
+
+def main():
+    tool, args = sys.argv[1], sys.argv[2:]
+    with open(STATE + ".log", "a") as f:
+        f.write("%s %s\n" % (tool, " ".join(args)))
+    s = load()
+    if tool == "cryptsetup":
+        sys.stdin.close()           # (it would read a password from there: nothing of a script's own lines may be lost to it)
+        rc = cryptsetup(args, s)
+    elif tool == "clevis":
+        rc = clevis(args, s)
+    elif tool == "blkid":
+        rc = blkid(args, s)
+    elif tool == "findfs":
+        dev = args[0]
+        rc = 0 if os.path.realpath(dev) in s["disks"] and not s["disks"][os.path.realpath(dev)].get("gone") else 1
+        if rc == 0:
+            print(os.path.realpath(dev))
+    elif tool == "wipefs":
+        d = disk(s, args[-1])
+        if "-n" in args and (d.get("fs") or d.get("luks") or d.get("signs")):
+            print("0x0 something")
+        rc = 0
+    elif tool.startswith("mkfs."):
+        dev = args[-1]
+        inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
+        (inner if inner is not None else disk(s, dev))["fs"] = tool.split(".", 1)[1]
+        rc = 0
+    elif tool == "findmnt":
+        at = args[-1]
+        rc = 0 if any(d.get("mounted") == at for d in s["disks"].values()) else 1
+    elif tool == "mount":
+        if len(args) == 1:          # by its fstab line: the disk whose place this is, when it can be mounted now
+            d = next((x for x in s["disks"].values() if x.get("at") == args[0]), None)
+            rc = 0 if d is not None and not d.get("gone") and (not d.get("luks") or d.get("open")) else 32
+            if rc == 0:
+                d["mounted"] = args[0]
+        else:
+            src, at = args
+            d = next((x for x in s["disks"].values() if x.get("open") and src.endswith("/" + x["open"])), None) or disk(s, src)
+            d["mounted"] = at
+            rc = 0
+    else:                           # systemctl, udevadm: nothing to do
+        rc = 0
+    save(s)
+    sys.exit(rc)
+
+
+main()

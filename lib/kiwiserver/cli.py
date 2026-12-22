@@ -1184,6 +1184,11 @@ class Renderer:
         announced = rotatemod.next_lines(self.fleet)
         if announced:
             whole[rotatemod.NEXT_FILE] = (announced.encode(), 0o644)
+        # the keys of its data disks, where the machine keeps them as files (unlock.data_way): in its secrets bundle,
+        # never in its role script
+        for at, way in unlock.data_rows(host):
+            if way == "file":
+                whole["kiwi/disks/%s.key" % unlock.data_name(at)] = (unlock.data_key(host, at).encode(), 0o600)
         whole.update(extra or {})
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
@@ -5091,6 +5096,8 @@ def cmd_apply(args):
             if not args.no_run and h.target == "coreos-ram" and ram_t.put_back(h, tgt):
                 util.say("%s: its certificates are back from the network data" % h.name)
             atrestmod.check(h, tgt)     # no secret onto a disk that is not encrypted (docs/security.md, Encrypted disks)
+            if not args.no_run and unlock.put_data_keys(h, tgt):    # (on stdin, onto its encrypted system disk: never in the script)
+                util.say("%s: the key of its data disk is on its system disk" % h.name)
             if names and views.get(h.name):
                 try:
                     remote.run(tgt, zonemod.PUT, names)
@@ -5193,6 +5200,7 @@ def cmd_apply(args):
                 if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                              or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                     unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
+                data_disk_keys(h, tgt)
                 if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine on site most of all
                     try:
                         unlock.boot_ssh(h, tgt)
@@ -5285,6 +5293,7 @@ def cmd_apply(args):
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                          or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
+            data_disk_keys(h, tgt)
             follow_ups(tgt)
             tgt = sshport.ensure(h, tgt)     # admin.ssh_port: moved without locking anyone out
             with book:
@@ -9032,6 +9041,7 @@ def cmd_disks(args):
                                    % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid")).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
+    keyed = unlock.data_way(host)                                        # else: how its key is kept (file, tang)
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     set_up = {m[0]: m[1] for m in mounts}
     bypath, signs, byid = {}, {}, []
@@ -9047,8 +9057,8 @@ def cmd_disks(args):
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
-                 at=datadisk.place(mounts) if can else "", plain=plain,
-                 says={w: datadisk.said(d, mounts, w, plain=plain) for w in can})
+                 at=datadisk.place(mounts) if can else "", plain=plain, keyed=keyed,
+                 says={w: datadisk.said(d, mounts, w, plain=plain, keyed=keyed) for w in can})
     if getattr(args, "use", False):
         return disk_use(args, fleet, host, drives, mounts)
     free = []
@@ -9083,6 +9093,18 @@ def cmd_disks(args):
 DRIVES_MARK = "KIWI-WHOLE-DISKS"
 
 
+def data_disk_keys(h, tgt):
+    """After a machine's role: its encrypted data disks get the machine's LUKS password, and the key file each needs
+    (unlock.data_disks). One bound to Tang servers is done by the binding of its system disk (unlock.bind). A disk
+    that could not be changed opens as before: said, and the apply goes on."""
+    if unlock.wanted(h) or not unlock.data_rows(h):
+        return
+    try:
+        unlock.data_disks(h, tgt)
+    except KiwiError as e:
+        util.warn("%s: the key slots of its data disks were not looked at: %s" % (h.name, str(e).splitlines()[-1][:160]))
+
+
 def disk_use(args, fleet, host, drives, mounts):
     """`disks NETWORK MACHINE DISK --use [--keep | --erase NAME --mark MARK]`: Use for data… (datadisk.py). The disk by
     the name of it that stays, as `disks` lists it; never /dev/sdX. A disk with data: --keep mounts it as it is;
@@ -9114,7 +9136,7 @@ def disk_use(args, fleet, host, drives, mounts):
             typed = input("Erasing it cannot be undone. Type its name (%s) to go ahead: " % drive["type_name"]).strip()
             mark = drive["mark"]
         datadisk.confirm(drive, typed, mark)
-    util.say(drive["says"][how] if args.format == "xfs" else datadisk.said(drive, mounts, how, args.format, drive["plain"]))
+    util.say(drive["says"][how] if args.format == "xfs" else datadisk.said(drive, mounts, how, args.format, drive["plain"], drive["keyed"]))
     if args.dry_run:
         util.say("nothing done. Its line in Data disks would be: %s" % line)
         return
@@ -9132,6 +9154,9 @@ def disk_use(args, fleet, host, drives, mounts):
         before = util.read_text(fleet.path)
         raw = (yaml_load(before).get("hosts") or {}).get(host.name)
         now = list((raw or {}).get("mounts") or [])
+        if any(str(m).split()[:1] == line.split()[:1] for m in now if not isinstance(m, dict)):
+            # (the file as it is now, not as it was at the look: a second command for the same disk got there first)
+            raise KiwiError("%s is in %s's Data disks already" % (drive["title"], host.name))
         text = fleettext.put(before, ["hosts", host.name, "mounts"], now + [line]) if isinstance(raw, dict) else None
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: add this line to %s's mounts: by hand:\n    %s"

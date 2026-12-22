@@ -36,7 +36,7 @@ def canned(mounts=(), change=None, plain=PLAIN):
     for d in drives:
         can, why = datadisk.ways(d, list(mounts))
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
-                 at=datadisk.place(list(mounts)) if can else "", plain=plain,
+                 at=datadisk.place(list(mounts)) if can else "", plain=plain, keyed="" if plain else "file",
                  says={w: datadisk.said(d, list(mounts), w, plain=plain) for w in can})
     return {"host": "x", "disks": [], "mounts": [list(m) for m in mounts], "drives": drives}
 
@@ -110,21 +110,26 @@ class TestTheCommand(test_kiwiserver.Base):
         self.assertNotIn("encrypted (LUKS", out)
         with mock.patch.object(unlock, "plain_system", lambda host: False):
             rc, out, err = self.run_cli("disks", self.f.path, "x", WD, "--use", "--dry-run")
-        self.assertIn("It is encrypted (LUKS, its key on the encrypted system disk)", out)
+        self.assertIn("It is encrypted (LUKS: its key on the encrypted system disk)", out)
         self.assertNotIn("Not encrypted", out)
 
     def test_no_key_reaches_a_machine_whose_system_disk_is_not_encrypted(self):
-        """The role script of such a machine carries no key of a data disk and writes no key file; the same machine with
-        an encrypted system disk gets the key, as before (the review of #1003, 8: no secret at rest in the clear)."""
+        """The role script of such a machine names no key of a data disk and no way to keep one; with an encrypted
+        system disk the script says how the key is kept, and still holds no key (the review of #1003, 8: no secret at
+        rest in the clear; the key comes over SSH before the role, or with the machine's pieces)."""
         self.assertEqual(self.run_cli("disks", self.f.path, "x", WD, "--use")[0], 0)
         host = config.Fleet.load(self.f.path).hosts["x"]
         script = self.render(config.Fleet.load(self.f.path), "x")
-        key = util.b64(host.secrets.derive_secret(host.hostname, "disk", "/mnt/data"))
+        key = host.secrets.derive_secret(host.hostname, "disk", "/mnt/data")
         self.assertIn("/dev/disk/by-id/%s /mnt/data xfs 0 -\nKS_MOUNTS" % WD, script)
-        self.assertNotIn(key, script)
         with mock.patch.object(unlock, "plain_system", lambda host: False):
-            script = self.render(config.Fleet.load(self.f.path), "x")
-        self.assertIn("/dev/disk/by-id/%s /mnt/data xfs 1 %s\nKS_MOUNTS" % (WD, key), script)
+            self.assertEqual(unlock.data_rows(host), [("/mnt/data", "file")])
+            with_key = self.render(config.Fleet.load(self.f.path), "x")
+        self.assertIn("/dev/disk/by-id/%s /mnt/data xfs 1 file\nKS_MOUNTS" % WD, with_key)
+        for text in (script, with_key):
+            self.assertNotIn(key, text)
+            self.assertNotIn(util.b64(key), text)
+        self.assertEqual(unlock.data_rows(host), [])                        # (its system disk is not encrypted: no key anywhere)
 
     def test_a_disk_with_data_is_erased_only_with_its_name_and_the_mark_shown(self):
         said = '2 partitions: ext4 "home", 500 GB; ntfs "Windows", 500 GB'
@@ -264,6 +269,30 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": SSD, "how": "erase", "name": SSD, "mark": MARK})
         self.assertEqual(st, 400, out)
         self.assertEqual((self.lines(), self.erases()), ([], []))
+
+    def test_a_second_click_while_the_first_one_runs_is_refused(self):
+        """From the look at the machine's disks to its new line, one Use for data at a time for a machine: a second
+        click would find the same disk free and write a second line for it."""
+        import threading
+        looking, go = threading.Event(), threading.Event()
+        first = {}
+
+        def slow(name):
+            looking.set()
+            go.wait(20)
+            return canned(config.mounts_of({"mounts": self.lines()}))
+        with mock.patch.object(self.c, "disks", slow):
+            t = threading.Thread(target=lambda: first.update(line=self.c.use_disk(self.host, WD, "use")))
+            t.start()
+            self.assertTrue(looking.wait(20))
+            st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": WD, "how": "use"})
+            self.assertEqual(st, 400, out)
+            self.assertIn("is being made a data disk right now", out["error"])
+            go.set()
+            t.join(30)
+        self.assertEqual(self.lines(), [first["line"]])                         # one line, the first click's
+        st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": ARCHIVE, "how": "keep"})
+        self.assertEqual(st, 200, out)                                          # afterwards the next one goes through
 
     def test_no_line_carries_an_erase(self):
         """There is no erase word: Settings and the settings API take no line with one, for this disk or another (the

@@ -45,6 +45,23 @@ still() { [ -n "$known" ] && [ -b "$kdev" ] && [ "$(headsum "$kdev")" = "$ksum" 
 '''
 
 
+# The machine's encrypted disks without its data disks. A data disk in LUKS opens with the machine's LUKS password too
+# (unlock.data_disks), and what the scripts here and in unlock.py look for is the disk the system is on: the first disk a
+# password opened was the one they changed or bound. The role keeps the data disks in a table (roles.mount_lines:
+# NAME LUKS-UUID PLACE WAY a line).
+DATA_TABLE = "/etc/kiwi-server/disks/table"
+DATA_OPENER = "/usr/local/sbin/kiwi-data-disks"         # opens and mounts them at boot (roles.DATA_OPENER_SH)
+SYSTEM_DISKS = r'''
+luks_devs() {
+    for x in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+        u=$(blkid -c /dev/null -o value -s UUID "$x" 2>/dev/null)
+        [ -n "$u" ] && grep -qs "^[^ ]* $u " %s && continue
+        echo "$x"
+    done
+}
+''' % DATA_TABLE
+
+
 def opens_path(host):
     return _path(host.fleet, host.name, "opens")
 
@@ -74,11 +91,11 @@ def keep_opens(host, key, said):
 
 # stdin: the one-time key, the key to replace it with, the key last given (may be empty).
 # stdout: swapped|already|current <device>, or none.
-SWAP_SCRIPT = _PRELUDE + r'''
+SWAP_SCRIPT = _PRELUDE + SYSTEM_DISKS + r'''
 IFS= read -r once; IFS= read -r next; IFS= read -r current
 printf %s "$once" > "$d/once"; printf %s "$next" > "$d/next"; printf %s "$current" > "$d/current"
 opens() { cryptsetup open --test-passphrase --key-file="$2" "$1" >/dev/null 2>&1; }
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+for dev in $(luks_devs); do
     if opens "$dev" "$d/once"; then
         if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
             echo "$dev: the key could not be replaced" >&2; exit 3
@@ -191,6 +208,28 @@ def key_file(host):
     return _path(host.fleet, host.name, "key")
 
 
+def earlier_keys(host):
+    """LUKS passwords this machine had before, which a data disk of it may still have: one that was not there when
+    the password was replaced (renew). A line each; gone once every data disk took the present one."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    return [ln for ln in _read(_path(host.fleet, host.name, "before")).splitlines() if ln]
+
+
+def keep_earlier(host, key):
+    path = _path(host.fleet, host.name, "before")
+    have = earlier_keys(host)
+    if key and key not in have:
+        util.guard_store_dir(os.path.dirname(path))
+        util.write_bytes(path, ("\n".join(have + [key]) + "\n").encode(), 0o600)
+
+
+def forget_earlier(host):
+    path = _path(host.fleet, host.name, "before")
+    if os.path.isfile(path):
+        os.remove(path)
+
+
 def make_key(host):
     return _make(key_file(host), KEY_LENGTH)
 
@@ -265,7 +304,9 @@ def renew(host, tgt, keep=lambda: None):
     """A new LUKS password for a machine that has one on record: somebody was told the old one, typed it on site, or left.
     The new one goes into the secret store first (`keep` writes it to the disk here), then into the disk in place of the old
     one, and is tried there; only then it is the one on record. A run that is cut off goes on where it was, with the same
-    new one. The Tang servers' bindings are key slots of their own and stay."""
+    new one. The Tang servers' bindings are key slots of their own and stay. Its data disks in LUKS have the same password
+    and take the new one with it (unlock.data_disks); one that is not there keeps the old one, which stays on record for
+    it (earlier_keys), and this says so."""
     key = current_key(host)
     if not key:
         raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
@@ -278,8 +319,23 @@ def renew(host, tgt, keep=lambda: None):
     if not words or words[0] not in ("swapped", "already"):
         os.remove(renew_path)
         raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+    # the one it had stays on record beside the new one until each of its data disks took the new one too (one that is
+    # not plugged in takes it at the apply after it is back): kept before the new one counts, so no run that is cut
+    # off forgets it
+    from . import unlock
+    data = bool(unlock.data_rows(host))
+    if data:
+        keep_earlier(host, key)
     util.settle(renew_path, key_file(host))
     if os.path.isfile(opens_path(host)):
         os.remove(opens_path(host))
     keep()
+    left = []
+    if data:
+        got = unlock.data_disks(host, tgt, password_only=True)
+        keep()
+        left = sorted(at for at, words in got.items() if words not in unlock.DATA_FINE)
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)
+    if left:
+        raise KiwiError("%s: its data disk at %s still opens with the old LUKS password: it takes the new one at the next "
+                        "apply that finds it there" % (host.name, ", ".join(left)))

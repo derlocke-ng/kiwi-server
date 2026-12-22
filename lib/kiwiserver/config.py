@@ -389,6 +389,8 @@ def mounts_of(cfg, system_plain=False):
             raise KiwiError("mounts: format is xfs or ext4 (got %r)" % fmt)
         if at in [x[1] for x in out]:
             raise KiwiError("mounts: two disks at %s" % at)
+        if dev in [x[0] for x in out]:      # (two Use for data for one disk at once would write it twice)
+            raise KiwiError("mounts: %s is there twice: one disk is one data disk" % dev)
         out.append((dev, at, fmt, enc))
     return out
 

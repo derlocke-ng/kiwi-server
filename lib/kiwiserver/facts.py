@@ -134,7 +134,21 @@ kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null
 """ + firmware.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 """ + DISK + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
-# its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
+# its data disks as the role set them up (roles.mount_lines: NAME LUKS-UUID PLACE WAY a line), each as it is now:
+# "PLACE STATE WAY", "|" between them. STATE: ok (mounted), missing (not plugged in), locked (in LUKS and not opened) or
+# unmounted. WAY: plain, file, tang, or tang-file (to be bound to its Tang servers: a key file still opens it)
+if [ -s /etc/kiwi-server/disks/table ]; then
+    kv datadisks "$(head -n 20 /etc/kiwi-server/disks/table | tr -cd '[:print:]\n' | tr -d '|' | while read -r name uuid at way; do
+        [ -n "$way" ] || continue
+        if findmnt -rn "$at" >/dev/null 2>&1; then st=ok
+        elif [ "$uuid" != - ] && ! blkid -c /dev/null -U "$uuid" >/dev/null 2>&1; then st=missing
+        elif [ "$uuid" != - ] && [ ! -e "/dev/mapper/$name" ]; then st=locked
+        elif [ "$uuid" = - ]; then st=missing
+        else st=unmounted; fi
+        if [ "$way" = tang ] && [ -s "/etc/kiwi-server/disks/$name.key" ]; then way=tang-file; fi
+        printf '%s %s %s|' "$at" "$st" "$way"
+    done)"
+fi
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
@@ -385,6 +399,21 @@ SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", 
                  "/home/user", "[SWAP]")
 
 
+DATA_STATES = ("ok", "missing", "locked", "unmounted")
+DATA_WAYS = ("plain", "file", "tang", "tang-file")
+
+
+def data_disks_of(text):
+    """A machine's data disks as it reported them ("PLACE STATE WAY|…"): [{at, state, way}], at most 20; what is not
+    a place and two words this knows is left out (nothing of a report is trusted)."""
+    out = []
+    for part in str(text or "").split("|")[:20]:
+        words = part.split()
+        if len(words) == 3 and re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", words[0]) and words[1] in DATA_STATES and words[2] in DATA_WAYS:
+            out.append({"at": words[0], "state": words[1], "way": words[2]})
+    return out
+
+
 def by_id(pairs):
     """{/dev/NAME: its by-id name} from (name, device) pairs of /dev/disk/by-id: for each whole disk the shortest
     name, as lsblk's ID-LINK picks it (of two as short, the first in the alphabet). No partition's name."""
@@ -398,7 +427,7 @@ def by_id(pairs):
 
 def disks_of(text, bypath=None, signs=None, byid=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
-    serial, wwn, tran, usb, is, mounts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
+    serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
     nothing with a UUID, and nothing wipefs finds where it was asked, `signs`: {path: its signatures}), has-data
     (anything else that is not mounted), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or
@@ -441,6 +470,7 @@ def disks_of(text, bypath=None, signs=None, byid=None):
                     "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
                     "serial": str(d.get("serial") or "").strip(), "wwn": str(d.get("wwn") or "").strip(),
                     "mounts": [m for m in mounts if m != "[SWAP]"][:6],
+                    "parts": len([x for x in all_ if x.get("type") == "part"]),     # (all of them: `holds` is cut at 32)
                     "holds": [{"name": str(x.get("name") or ""), "type": str(x.get("type") or ""),
                                "fstype": str(x.get("fstype") or ""), "label": str(x.get("label") or ""),
                                "size": int(x.get("size") or 0), "uuid": str(x.get("uuid") or "")}
@@ -729,6 +759,8 @@ def parse(data, local_now=None):
                              else ("bound" if _int(raw["luks"]) else "key"))
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
+    if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]
+        out["data_disks"] = data_disks_of(raw["datadisks"])
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
         out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name

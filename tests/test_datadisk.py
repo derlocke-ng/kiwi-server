@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -99,6 +100,18 @@ class TestWhatTheMachineSaid(unittest.TestCase):
             datadisk.confirm(DRIVES["sdg"], "", DRIVES["sdg"]["mark"])
         self.assertIn("Table, 500 GB, serial number TBL123", str(e.exception))
 
+    def test_every_partition_is_counted_and_a_long_list_is_cut(self):
+        """The report lists at most 32 of a disk's partitions: a disk with 100 was shown as one with 32 (seen on a VM,
+        tests/drills/data-disk-vm.py). What is lost is said by the number it has."""
+        blk = {"blockdevices": [{"name": "sdz", "path": "/dev/sdz", "size": 10 ** 12, "type": "disk", "ptuuid": "pt-z", "children": [
+            {"name": "sdz%d" % i, "type": "part", "fstype": "swap", "size": 8 * 10 ** 6, "uuid": "u-%d" % i} for i in range(1, 101)]}]}
+        d = facts.disks_of(json.dumps(blk), {}, {}, {"/dev/sdz": "ata-Z"})[0]
+        self.assertEqual((d["parts"], len(d["holds"]), d["is"]), (100, 32, "has-data"))
+        said = datadisk.what_is_on(d)
+        self.assertTrue(said.startswith("100 partitions: swap, 8 MB; "), said)
+        self.assertTrue(said.endswith("; and more") and said.count("swap") == datadisk.SAID, said)
+        self.assertEqual(d["mark"], datadisk.mark_of(["pt-z"] + ["u-%d" % i for i in range(1, 101)]))     # the mark is of all of them
+
     def test_a_partition_table_alone_is_not_empty(self):
         """One definition of empty, the role's: no filesystem and nothing for wipefs. A disk with a partition table
         and no partition was offered as empty, and every apply died at it (the review of #1003, 4)."""
@@ -145,6 +158,12 @@ class TestTheLine(unittest.TestCase):
         for no_name in ("", "/dev/sda"):
             with self.assertRaisesRegex(KiwiError, "no name that stays"):
                 datadisk.line(dict(DRIVES["sda"], id=no_name), [], "use")
+
+    def test_one_disk_is_one_data_disk(self):
+        """Two Use for data for one disk at the same moment would both find it free: the same disk twice is no setting."""
+        line = "/dev/disk/by-id/%s /mnt/data xfs" % SSD
+        with self.assertRaisesRegex(KiwiError, "is there twice: one disk is one data disk"):
+            config.mounts_of({"mounts": [line, line.replace("/mnt/data", "/mnt/data2")]})
 
     def test_a_second_data_disk_goes_to_data2(self):
         first = datadisk.line(DRIVES["sda"], [], "use")
@@ -198,7 +217,7 @@ class TestTheLine(unittest.TestCase):
         for line in (got + " erase=0123456789abcdef", "LABEL=x /mnt/x xfs erase=0123456789abcdef", got + " erase"):
             with self.assertRaisesRegex(KiwiError, "not a disk and a place"):
                 config.mounts_of({"mounts": [line]})
-        role = "\n".join(rolesmod.mount_lines([("/dev/disk/by-id/" + SSD, "/mnt/data", "xfs", True)], {"/mnt/data": "S0VZ"}))
+        role = "\n".join(rolesmod.mount_lines([("/dev/disk/by-id/" + SSD, "/mnt/data", "xfs", True)], {"/mnt/data": "file"}))
         self.assertNotIn("wipefs -a", role)                                 # no apply erases anything
         self.assertIn("wipefs -n", role)                                    # it formats only what is empty
 
@@ -207,8 +226,12 @@ class TestTheLine(unittest.TestCase):
         whose system disk is not encrypted, the new filesystem is plain, and no key lies on the machine."""
         said = datadisk.said(DRIVES["sdb"], [], "erase")
         self.assertIn('is erased now: 2 partitions: ext4 "home", 500 GB; ntfs "Windows", 500 GB.', said)
-        self.assertIn("Then it is encrypted (LUKS, its key on the encrypted system disk)", said)
+        self.assertIn("Then it is encrypted (LUKS: its key on the encrypted system disk)", said)
         self.assertIn("It is encrypted (LUKS", datadisk.said(DRIVES["sda"], [], "use"))
+        # a machine that opens with Tang servers: no key file is named, because none is kept (tests/test_datadisk_keys.py)
+        bound = datadisk.said(DRIVES["sda"], [], "use", keyed="tang")
+        self.assertIn("It is encrypted (LUKS: this machine's Tang servers open it, or its LUKS password), gets a filesystem (xfs)", bound)
+        self.assertNotIn("system disk", bound)
         for cfg, system_plain, why in (({"encryption": False}, False, "this machine has encryption off"),
                                        ({}, True, "this machine's system disk is not")):
             plain = datadisk.why_plain(cfg, system_plain)
@@ -227,10 +250,10 @@ class TestTheLine(unittest.TestCase):
         """The owner's rule: no secret at rest in the clear. A machine whose system disk is not encrypted gets no key
         file and no key in its role script; a disk found in LUKS there ends the script (the review of #1003, 8)."""
         rows = [("/dev/disk/by-id/" + SSD, "/mnt/data", "xfs", False)]
-        self.assertEqual(rolesmod.mount_rows(rows, {"/mnt/data": "S0VZ"}), ["/dev/disk/by-id/%s /mnt/data xfs 0 -" % SSD])
-        role = "\n".join(rolesmod.mount_lines(rows, {"/mnt/data": "S0VZ"}))
-        self.assertNotIn("S0VZ", role)
-        self.assertIn('[[ $key == - ]] || (umask 077; base64 -d', role)
+        self.assertEqual(rolesmod.mount_rows(rows, {"/mnt/data": "file"}), ["/dev/disk/by-id/%s /mnt/data xfs 0 -" % SSD])
+        self.assertEqual(rolesmod.mount_rows([rows[0][:3] + (True,)], {}), ["/dev/disk/by-id/%s /mnt/data xfs 0 -" % SSD])
+        role = "\n".join(rolesmod.mount_lines(rows, {"/mnt/data": "file"}))
+        self.assertNotIn("base64 -d", role)                                 # no key travels in a role script, on no machine
         self.assertIn("this machine keeps no key for it", role)
 
 
@@ -285,6 +308,22 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(self.said(), ["wipefs -a /dev/fake2", "wipefs -a /dev/fake1", "wipefs -a /dev/fake"])
         with self.assertRaisesRegex(KiwiError, "nothing was erased: it holds something else now"):
             self.run_erase()                                                    # the same act again: it is empty now
+        self.assertEqual(len(self.said()), 3)
+
+    def test_a_second_erase_while_one_runs_ends_at_once(self):
+        """One erase at a time on a machine (a second click, a second command): the lock is held, so nothing is asked
+        of the disk at all."""
+        if not shutil.which("flock"):
+            self.skipTest("flock missing")
+        import fcntl
+        lock = os.path.join(self.t, "lock")
+        with open(lock, "a") as held, mock.patch.dict(os.environ, {"KIWI_ERASE_LOCK": lock}):
+            fcntl.flock(held, fcntl.LOCK_EX)                                    # (the first erase, still at it)
+            with self.assertRaisesRegex(KiwiError, "a disk of this machine is being erased right now"):
+                self.run_erase()
+            self.assertEqual(self.said(), [])
+            fcntl.flock(held, fcntl.LOCK_UN)
+            self.run_erase()                                                    # the first one is done: this one erases
         self.assertEqual(len(self.said()), 3)
 
     def test_another_content_under_the_name_is_not_erased(self):

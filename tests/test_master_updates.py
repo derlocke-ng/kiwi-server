@@ -135,6 +135,16 @@ class TestTheControlNodesWord(Base):
             row["facts"] = {"encryption": "bound", "tang_urls": ["http://127.0.0.1:7509"]}
             self.assertEqual(c.bind_tick(), "job-1")            # to others than the network says: bound again
             jobs.pop()
+            # a data disk of it that a key file still opens (the role made it; docs/design/disks.md): bound the same way
+            now[0] += c.BIND_AGAIN * 2
+            row["facts"] = {"encryption": "bound", "tang_urls": ["http://127.0.0.1:7500"],
+                            "data_disks": [{"at": "/mnt/data", "state": "ok", "way": "tang-file"}]}
+            self.assertEqual(c.bind_tick(), "job-1")
+            self.assertEqual(jobs.pop(), ("nbde-on", ["sorbet"], "control"))
+            now[0] += c.BIND_AGAIN * 4
+            row["facts"]["data_disks"] = [{"at": "/mnt/data", "state": "ok", "way": "tang"}]
+            self.assertIsNone(c.bind_tick())                    # bound: nothing to do
+            now[0] += c.BIND_AGAIN * 4
             row["facts"] = {"encryption": "key"}
             now[0] += c.BIND_AGAIN
             row["state"] = "gone"

@@ -2,7 +2,9 @@
 
 What comes out is one line of the machine's `mounts` (config.mounts_of), so everything after it is what a typed line
 gets: mounted before the apps start and at every boot, an empty disk encrypted first (LUKS) where the machine's
-system disk is encrypted, with a key from the network's seed.
+system disk is encrypted. How its key is kept is the machine's (unlock.data_way): bound to the Tang servers the
+machine's own disk opens with, with the machine's LUKS password in a second key slot, or a key from the network's
+seed in a file on the encrypted system disk. No key lies on a disk that is not encrypted, and none is in a role script.
 
 Three ways, by what the machine said is on the disk (facts.disks_of):
 - use: an empty disk. A filesystem is made on it at the next apply.
@@ -25,6 +27,7 @@ PLACE = "/mnt/data"
 MOUNTABLE = ("xfs", "ext4", "btrfs")
 FORMATS = ("xfs", "ext4")
 WAYS = ("use", "keep", "erase")
+SAID = 6        # so many of a disk's filesystems are named in a sentence, then "and more"
 _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what a mounts line takes as a disk)
 
 
@@ -56,8 +59,11 @@ def what_is_on(drive):
     if drive.get("is") == "empty":
         return "empty"
     holds = [h for h in drive.get("holds") or [] if h.get("fstype")]
-    parts = len([h for h in drive.get("holds") or [] if h.get("type") == "part"])
+    # (how many it has, not how many of them the report lists: a disk with 100 partitions was shown as one with 32)
+    parts = drive.get("parts") if isinstance(drive.get("parts"), int) else len([h for h in drive.get("holds") or [] if h.get("type") == "part"])
     said = ["%s%s, %s" % (h["fstype"], ' "%s"' % h["label"] if h.get("label") else "", _size(h.get("size"))) for h in holds]
+    if len(said) > SAID:
+        said = said[:SAID] + ["and more"]
     head = "%d partition%s" % (parts, "" if parts == 1 else "s") if parts else ""
     if not said:
         return head or "a partition table, no partition"
@@ -144,7 +150,10 @@ def confirm(drive, typed, mark):
 
 # On the machine, as root: erase the disk $1 if it still holds what the mark $2 is of. One line says how it ended
 # (ERASED: the words). Never a disk of which something is mounted, or that carries LVM, RAID or an opened LUKS volume.
+# One erase at a time on a machine: a second one, started while the first runs (a second click), ends at once.
 ERASE_SH = r"""dev=%s; mark=%s
+lock=${KIWI_ERASE_LOCK:-/run/kiwi-erase.lock}
+if ( : >> "$lock" ) 2>/dev/null; then exec 9>> "$lock"; flock -n 9 || { echo "kiwi-erase: busy"; exit 0; }; fi
 [ -b "$dev" ] || { echo "kiwi-erase: gone"; exit 0; }
 case $dev in /dev/disk/by-id/*|/dev/disk/by-path/*) ;; *) echo "kiwi-erase: unnamed"; exit 0 ;; esac
 ids=$(lsblk -rno UUID,PTUUID "$dev" 2>/dev/null | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
@@ -161,6 +170,7 @@ udevadm settle 2>/dev/null || true
 echo "kiwi-erase: done"
 """
 ERASED = {"gone": "it is not there any more", "unnamed": "it is not named by its by-id name",
+          "busy": "a disk of this machine is being erased right now: look again when that is done",
           "changed": "it holds something else now than what was shown",
           "unreadable": "it could not be looked at", "in-use": "something on it is mounted or in use (LVM, RAID, an opened LUKS volume)"}
 
@@ -181,11 +191,15 @@ def erase(run, tgt, drive):
     raise KiwiError("%s: nothing was erased: %s" % (title(drive), ERASED.get(word, "its machine gave no answer")))
 
 
-def said(drive, mounts, how, fmt="xfs", plain=""):
+KEYED = {"file": "its key on the encrypted system disk", "tang": "this machine's Tang servers open it, or its LUKS password"}
+
+
+def said(drive, mounts, how, fmt="xfs", plain="", keyed="file"):
     """What becomes of the disk, in one sentence each, before anything is written. `plain`: why a new filesystem on
-    this machine is not encrypted ("" when it is: config.mounts_of, unlock.plain_system)."""
+    this machine is not encrypted ("" when it is: config.mounts_of, unlock.plain_system); `keyed`: how its key is kept
+    when it is (unlock.data_way: file, tang)."""
     at = place(mounts)
-    crypt = ("It is encrypted (LUKS, its key on the encrypted system disk), gets a filesystem (%s)" % fmt if not plain
+    crypt = ("It is encrypted (LUKS: %s), gets a filesystem (%s)" % (KEYED.get(keyed) or KEYED["file"], fmt) if not plain
              else "It gets a filesystem (%s)" % fmt)
     tail = "" if not plain else " Not encrypted: %s." % plain
     if how == "keep":

@@ -132,10 +132,9 @@ data…* makes one a data disk, with no line to type:
   then, or something on it is mounted or in use, nothing is erased. Nothing of
   the erase stays in the fleet file, so no later apply erases anything.
 
-Whether the new filesystem is encrypted is said before you confirm. It is
-encrypted (LUKS) on a machine whose system disk is encrypted: the data disk's
-key lies on that disk. On a machine whose system disk is not encrypted, the data
-disk is not encrypted either, because its key would lie there in the clear.
+Whether the new filesystem is encrypted, and what opens it, is said before you
+confirm. [How a data disk is encrypted](#how-a-data-disk-is-encrypted) has the
+three cases.
 
 The system disk, USB drives and disks that are data disks already are not
 offered. A disk with a partition table and nothing else counts as one that has
@@ -189,15 +188,60 @@ a disk with nothing on it, and it is encrypted first, as the system disk is:
     mounts: ["/dev/disk/by-id/ata-Samsung_SSD_870_S5Y1 /mnt/data xfs"]
 ```
 
-Its LUKS password comes from the network's seed, so the machine installed anew
-unlocks the same disk again; on the machine it is kept on the system disk, and
-the disk is unlocked at every boot after the system disk. A machine whose
-system disk is not encrypted gets no such key: its new data disks are not
-encrypted, and an encrypted one is not opened there. A fourth word `plain` (or a machine with `encryption: false`) leaves it
+A fourth word `plain` (or a machine with `encryption: false`) leaves it
 unencrypted. A disk that already holds data is mounted as it is;
 `kiwi-server status` says when a data disk is not encrypted. To encrypt one that
 holds data, copy the data off, empty the disk (`wipefs -a`) and give its entry
 the format word.
+
+### How a data disk is encrypted
+
+A new data disk is put in LUKS when the machine's system disk is encrypted. What
+opens it depends on how the machine's own disk opens:
+
+| The machine | The data disk |
+|---|---|
+| opens with Tang servers that it reaches without help | is bound to the same Tang servers (Clevis), and the machine's LUKS password is in a second key slot. No key file. |
+| has an encrypted system disk and no such Tang servers | has a key from the network's seed. The key is a file on the system disk, readable by root only. The machine's LUKS password opens it too. |
+| has a system disk that is not encrypted | is not encrypted. No key reaches the machine. A disk found in LUKS there ends the apply with that reason. |
+
+A Tang server that somebody forwards to a machine's boot system (`unlock.via`
+with `127.0.0.1`) does not answer once the machine runs. Such a machine keeps
+the key file.
+
+No key is in a role script. A key file's key reaches the machine over SSH
+before its role runs, or in its secrets bundle, which is encrypted for that
+machine.
+
+On a machine with Tang servers the steps are these:
+
+1. The role encrypts the empty disk with a key it makes on the machine. The key
+   is a file on the encrypted system disk and goes nowhere else.
+2. kiwi-server adds the machine's LUKS password and binds the disk to the Tang
+   servers. It does this over SSH, with the binding of the system disk: at an
+   apply, and from the control node when the machine reports a disk that still
+   has its key file.
+3. When the Tang servers gave the disk's key from the machine, the key file and
+   its key slot are removed. Until then the key file opens the disk.
+
+At boot, a disk with a key file is opened by systemd (`/etc/crypttab`). A disk
+bound to Tang servers is opened by `kiwi-data-disks.service` after the network
+is up. The service asks every 10 seconds for 5 minutes, then once a minute, so
+a Tang server that answers late still opens the disk. While a data disk is
+locked or missing, nothing is mounted at its place, and the machine's report
+says which disk it is.
+
+`kiwi-server rotate <network> luks <machine>` gives the machine's data disks the
+new LUKS password as well, and the old one opens none of them afterwards. A data
+disk that is not plugged in keeps the old password; the command says so, and the
+disk takes the new one at the next apply that finds it.
+
+When the network gets a new seed (`rotate seed`), a key file's key changes. The
+next apply adds the new key to the disk before it replaces the file, then
+removes the old key.
+
+`tests/drills/data-disk-vm.py` tries all of this on a virtual machine with real
+disks.
 
 ## Updates
 

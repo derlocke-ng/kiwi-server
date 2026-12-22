@@ -41,7 +41,8 @@ there.
   [Security](security-reference.md#nbde)). Otherwise its TPM stands in until the first
   apply binds the Tang servers (or leaves only its LUKS password). The install checks for a TPM 2.0
   and 4 GB of memory first and stops with what to do when one is missing;
-  `encryption: false` on the machine installs it plain, by choice, and every
+  *Disk encryption* off (its settings, Next install; `encryption: false` in the
+  network file) installs it plain, by choice, and every
   page says so afterwards (docs/design/encryption.md).
 - **Debian** media is the stock netinst with the preseed appended to the
   installer's initrd, so it answers from the first question on. The boot

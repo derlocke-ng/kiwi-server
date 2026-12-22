@@ -3509,7 +3509,7 @@ def find(index, text, most=40):
 # ---- Settings: a machine's, and those for every machine (form.groups) ----
 # Kiwi Server's settings: a list of sections beside the section one looks at (GtkListBox and GtkStack): the machine
 # itself (Machine, Role, LAN, OS updates, … Advanced), then its apps (Add or remove…, one section per app it runs).
-INSTALL_PATHS = (["target"], ["disk"], ["mounts"], ["install", "on_done"], ["locale"], ["keyboard"])
+INSTALL_PATHS = (["target"], ["disk"], ["encryption"], ["mounts"], ["install", "on_done"], ["locale"], ["keyboard"])
 APP_CATEGORIES = (("productivity", "Productivity"), ("storage", "Storage"), ("network", "Network"),
                   ("security", "Security"), ("gaming", "Gaming"), ("core", "Core"), ("system", "System"))
 EXPOSURE_DESC = "Always on the VPN; over Tor and the Internet as set here."

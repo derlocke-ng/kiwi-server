@@ -121,7 +121,7 @@ SECTION_LABELS = {"admin": "Local admin user", "coreos": "CoreOS", "post_script"
 # rarely changed: one page "Advanced" in the settings' list, a group each, instead of a page each
 ADVANCED_SECTIONS = ("admin", "ucore", "ram", "debian", "coreos", "post_script")
 # a machine's settings that matter for its next install only: folded under "Next install"
-INSTALL_FIELDS = {("target",), ("disk",), ("mounts",), ("install", "on_done"), ("locale",), ("keyboard",)}
+INSTALL_FIELDS = {("target",), ("disk",), ("encryption",), ("mounts",), ("install", "on_done"), ("locale",), ("keyboard",)}
 
 
 def find_cli():

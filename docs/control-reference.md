@@ -584,7 +584,7 @@ the invite ends with the first 32 hex digits of the SHA-256 of the network's CA 
 and the CA the control node shows must match all of them. An invite made by an older
 kiwi-server ends with 8 and is refused: make a new one. Without
 Kiwi Server: `kiwi-server control join ~/kiwi/fleet.yaml <link>`. Where roles count for the controllers
-([who may do what](design/controllers.md)), it fetches the network data only once an admin has set its
+([roles](design/controllers.md)), it fetches the network data only once an admin has set its
 person to an admin's account: then `kiwi-server control pull ~/kiwi/fleet.yaml`.
 
 A controller at home that is not on the VPN stays in sync too: when the control

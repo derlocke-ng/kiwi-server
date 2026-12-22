@@ -5603,7 +5603,8 @@ def control_take_over(args, fleet_dir, key):
     fleet, _roles, ms = load(args)
     h = sparemod.machine(fleet)
     if h is None:
-        raise KiwiError("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet))
+        raise util.Worded("this network has no spare control node: kiwi-server control spare %s MACHINE" % typed_path(args.fleet),
+                          "this network has no spare control node: choose one under Controllers")
     password = getpass.getpass("control page's password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     api = controlsync.spare_way(fleet_dir, sparemod.url(fleet, ms), agentmod.places(h))
     controlsync.take_over(api, password, args.force)

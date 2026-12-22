@@ -74,6 +74,14 @@ def is_public(key):
     return bool(_PUBLIC.fullmatch(str(key or "")))
 
 
+def fingerprint(key):
+    """What a person compares on two screens before a new controller is let in (docs/design/controllers.md, "A device
+    that is in says yes"): SHA-256 over the public key as sent, its first 10 bytes in base32, groups of four."""
+    import base64
+    b = base64.b32encode(hashlib.sha256(str(key).encode()).digest()[:10]).decode().rstrip("=")
+    return "-".join(b[i:i + 4] for i in range(0, len(b), 4))
+
+
 def is_identity(key):
     return bool(_IDENTITY.fullmatch(str(key or "")))
 

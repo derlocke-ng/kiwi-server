@@ -273,6 +273,22 @@ class TestNetbootApi(StoreBase):
         got = self.call("GET", "/api/machines/fig/netboot")[1]
         self.assertEqual((got["state"], got["node"], got["can"]), ("fetched", "lime", True))
         self.assertNotIn("secret", json.dumps(got))
+        # asked for again after it went, and another one refused (the scan of 20 Dec 2026): said once each, also when
+        # the netboot node says it at every report; what the node says of a name or an address is checked
+        said = ("kiwi-netboot listed\nkiwi-netboot fetched %s abc fig 1\nkiwi-netboot again %s abc fig 1700000100 192.168.2.99\n"
+                "kiwi-netboot refused %s abc fig 1700000050 192.168.2.98\nkiwi-netboot again %s abc $(x) 1700000200 a;b\n"
+                "kiwi-netboot again %s abc fig 1700000160 192.168.2.99\n"            # the same day again: said once
+                % (MAC, MAC, MAC, MAC, MAC))
+        for _ in range(2):
+            self.c.netboot_answer("lime", said.encode())
+        alarms = [e for e in self.c.audit_tail(50) if e["what"].startswith("install file")]
+        self.assertEqual(sorted((e["what"], e.get("address"), tuple(e["hosts"])) for e in alarms),
+                         [("install file asked for again", "192.168.2.99", ("fig", "lime")),
+                          ("install file refused to another device", "192.168.2.98", ("fig", "lime"))])
+        self.assertEqual(sorted(x["text"] for x in self.c.odd("laptop")),
+                         ["Another device asked for fig's install file and was refused",
+                          "Somebody else may have fig's install file: it was asked for again after it went"])
+        self.assertEqual(self.call("GET", "/api/machines/fig/netboot")[1]["state"], "fetched")     # its reinstall's word stays
 
     def form(self, path, fields, cookie=""):
         """(status, Location) of a page's form, posted as a browser posts it."""
@@ -287,6 +303,33 @@ class TestNetbootApi(StoreBase):
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, e.headers.get("location") or "", (e.headers.get("set-cookie") or "").split(";")[0]
+
+    def test_a_machine_from_install_media_asks_for_its_key_once(self):
+        """POST /api/agent/first-key, as its agent asks: no login, signed with the media's own key; once per media
+        (the security scan of 20 Dec 2026)."""
+        from kiwiserver import config, machineagent as agent
+        fleet = config.Fleet.load(self.f.path)
+        media, boot = "%08xabcd1234" % int(time.time()), "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+
+        def ask(boot):
+            now = str(int(time.time()))
+            sign = agent.first_key_signature(agent.media_key(fleet, fleet.hosts["fig"], media), "fig", now, boot, media)
+            req = urllib.request.Request(self.url + "/api/agent/first-key", data=b"", method="POST", headers={
+                "X-Kiwi-Host": "fig", "X-Kiwi-Time": now, "X-Kiwi-Boot": boot, "X-Kiwi-Media": media, "X-Kiwi-Sign": sign})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read().decode()
+        st, text = ask(boot)
+        self.assertEqual(st, 200, text)
+        self.assertRegex(text, r"^kiwi-key \d+ [0-9a-f]{64} \S+\n$")
+        self.assertNotIn(agent.key(fleet, fleet.hosts["fig"]), text)          # sealed
+        st, text = ask("ffffffff-4e5f-6071-8293-a4b5c6d7e8f9")
+        self.assertEqual(st, 403)
+        self.assertIn("used already", text)
+        self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media used again")
 
     def test_the_pages_forms(self):
         """The ⋮ entry's question (restart=1 when its switch is on) and the banner's Cancel: the API's functions."""

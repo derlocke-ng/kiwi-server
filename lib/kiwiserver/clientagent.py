@@ -130,7 +130,19 @@ st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 # network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22)
 lan_opt=()
 [ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
-luks() { lsblk -rpno NAME,FSTYPE 2>/dev/null | awk '$2 == "crypto_LUKS" {print $1; exit}'; }
+luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
+    # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
+    # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
+    local m src u
+    u=$(cat "$st/unlock.uuid" 2>/dev/null)
+    if [ -n "$u" ]; then [ -e "/dev/disk/by-uuid/$u" ] && readlink -f "/dev/disk/by-uuid/$u"; return 0; fi
+    for m in /sysroot /; do
+        src=$(findmnt -nvo SOURCE "$m" 2>/dev/null | head -n 1)
+        case $src in /dev/*) lsblk -sprno NAME,FSTYPE "$src" 2>/dev/null | awk '$2 == "crypto_LUKS" {print $1; exit}'; return 0 ;; esac
+    done
+    # no device under the system's root to be seen (a container, an odd mount): only a single LUKS disk is taken
+    lsblk -rpno NAME,FSTYPE 2>/dev/null | awk '$2 == "crypto_LUKS" {n++; d = $1} END {if (n == 1) print d}'
+}
 slots() { clevis luks list -d "$1" 2>/dev/null | cut -d: -f1 | sort; }
 if [ "${1:-}" = bind ]; then
     # once, by the person at the computer: its disk bound to the network's rings (its profile's
@@ -167,6 +179,7 @@ if [ "${1:-}" = bind ]; then
         clevis luks bind -y -d "$dev" sss "$(cat "$st/unlock.json")" || exit 1
     fi
     slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1 > "$st/unlock.slot"
+    cryptsetup luksUUID "$dev" > "$st/unlock.uuid" 2>/dev/null || rm -f "$st/unlock.uuid"
     sha256sum < "$st/unlock.json" | cut -d' ' -f1 > "$st/unlock.sum"
     command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u -k all >/dev/null 2>&1
     echo "bound: from the next start the disk unlocks by the network's Tang servers, and still by its LUKS password"
@@ -248,7 +261,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
         if [ -n "$slot" ] && [ -n "$dev" ] && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
             say "its disk no longer unlocks by the network's Tang servers: the profile has none"
         fi
-        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum"; return 0
+        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; return 0
     fi
     printf '%%s' "$cfg" > "$st/unlock.json"
     sum=$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Joining, prepared and still off:** a new controller waits until a device that is already in allows it, with a fingerprint to compare on both screens. The same code used a second time shows as a second request beside the first. It is switched on once a Kiwi that knows it is out (docs/design/controllers.md).
+- **Settings, a refused save** no longer forgets a password the secret store keeps, and a password the store did not take is not saved (it stayed in the fleet file while the page said saved). From the outside review of 20 Dec 2026.
+- **Data disks:** one that is not there changes nothing in the boot configuration; before, the disks after it were gone from it at the next start, and their apps started on empty folders.
+- **Desktops:** the disk the network unlocks is the one the system starts from, kept by its UUID; it was the first encrypted disk the system listed, which could be a stick. A join code that is too old no longer spends the good one on the install stick.
+- **kiwi-modules 0.217.0:** the netboot node's alarm, a new machine's first contact through the control node's proxy, TURN bandwidth limits.
+- **Install media no longer carry the machine's own key** (the security scan of 20 Dec 2026). Bare media (an ISO, a stick, a netboot install file) bring a key of their own; the machine trades it once for its own key at its first contact. A second use of the same media, media older than the ones the machine was installed with, or older than 400 days, are refused and said once: in the audit log, and a closed Kiwi tells it. So are media used while the machine runs. A stick in a drawer no longer opens the machine's secrets on the control node.
+- **Netboot: somebody else may have a machine's install file.** When it is asked for again after it went, or by another device, the control node says so once (audit log, Kiwi). Needs the netboot node of kiwi-modules 0.217.0.
+
 ## 2.412.0 — Who unlocks, and one switch for each
 
 - **A machine nobody opens is not restarted:** the control node sends LUKS passwords on its own LAN only. A machine behind another router counted as one it opens, so its maintenance window and *Update network* could restart it, and it waited for a person. It is asked now whether the control node can reach it at boot.

@@ -79,4 +79,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. The default is this repository's build (images/netboot)."
-    default: ghcr.io/derlocke-ng/netboot:1-kiwi1
+    default: ghcr.io/derlocke-ng/netboot:1-kiwi3

@@ -678,12 +678,48 @@ def answer_line(key, node, book, drops=(), clock=time.time):
     return "netboot %d %s %s" % (at, agent.netboot_signature(key, node, at, listed), listed)
 
 
+ALARMS = ("again", "refused")
+ALARMS_KEPT = 3 * 86400             # seconds an alarm is remembered as said: the node names it for two days
+
+
+def _alarm(book, node, f, clock):
+    """A netboot node's `kiwi-netboot again|refused MAC ID NAME TIME ADDRESS`: (mac, record, what) the first time it is
+    named, else None. again: a machine's own file was asked for after it went (somebody else may have taken it first);
+    refused: asked for by an address whose MAC is not the machine's."""
+    if len(f) < 7 or not f[5].isdigit():
+        return None
+    what, mac, name, at = f[1], f[2], f[4], int(f[5])
+    try:
+        peer = str(ipaddress.ip_address(f[6]))
+    except ValueError:
+        peer = ""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
+        return None                 # (its node writes the machine's name: anything else is no word of it)
+    path = os.path.join(book, ".alarms.json")
+    try:
+        seen = json.loads(util.read_text(path))
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    # once a day for each machine, whatever asks how often (an installer that tries again, a device that keeps asking)
+    key = " ".join((node, what, mac, time.strftime("%Y-%m-%d", time.gmtime(at))))
+    if key in seen:
+        return None
+    now = clock()
+    seen = {k: t for k, t in seen.items() if isinstance(t, (int, float)) and now - t < ALARMS_KEPT}
+    seen[key] = now
+    os.makedirs(book, mode=0o700, exist_ok=True)
+    util.write_text(path, json.dumps(seen, sort_keys=True) + "\n", 0o600)
+    return mac, {"name": name, "mac": mac, "via": node, "peer": peer, "at": at, "id": f[3][:64]}, what
+
+
 def told(queue, book, node, body, clock=time.time):
     """What the netboot node's report says (its kiwi-netboot lines). An installer it holds is marked held and
     gone from here (a restart may go on); one its machine fetched is over; one it held and no longer does (its
     app restarted, or its own time ran out; known when its app listed what it holds: "kiwi-netboot listed") is
-    over too; one it could not take is marked failed. ([(mac,
-    record, what)] of what changed, [macs it holds that nothing here names: it is told to drop them])."""
+    over too; one it could not take is marked failed; a request after a machine's file went, or from an address that
+    is not the machine's, is said once (again, refused: _alarm). ([(mac, record, what)] of what changed, [macs it holds
+    that nothing here names: it is told to drop them])."""
     text = body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")
     mine = {m: rec for m, rec in booked(book, clock).items() if rec.get("via") == node}
     out, drops, holds, fetched = [], [], set(), set()
@@ -693,7 +729,11 @@ def told(queue, book, node, body, clock=time.time):
             continue
         what, mac, ident = f[1], f[2], f[3]
         rec = mine.get(mac)
-        if what == "waits":
+        if what in ALARMS:
+            alarm = _alarm(book, node, f, clock)
+            if alarm:
+                out.append(alarm)
+        elif what == "waits":
             holds.add(mac)
             if rec is None:
                 drops.append(mac)           # nothing here names it: cancelled, past its time, or never from here

@@ -447,10 +447,18 @@ class Control:
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
+        # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
+        # understands `waits` is out; then on for every join
+        self.join_approval = os.environ.get("KIWI_JOIN_APPROVAL") == "1"
+        self._waiting = {}                    # name -> its join request: {key, fingerprint, invite, since, from, again, code, expires, meta, client}
+        self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
+        self._media_lock = threading.Lock()       # install media's keys: a first contact or a report's word, one at a time
+        self._media_open = {v.get("host") for v in self._media_now()[0].values() if not v.get("done") and not v.get("refused")}
+        self._media_tries = {}                     # address -> times of its first contacts in the last minute
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
@@ -2650,7 +2658,7 @@ class Control:
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
-        if not self._joins or self.locked():
+        if not (self._joins or (self.join_approval and self._waiting)) or self.locked():
             return None
         tried = self._join_tries.get(address)
         if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
@@ -2658,6 +2666,15 @@ class Control:
             return None
         h = hashlib.sha256((code or "").strip().encode()).hexdigest()
         hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
+        if hit is None and self.join_approval:
+            # the same code a second time while its first join waits: a second request beside it, both marked (the
+            # one clear sign of a code somebody else has)
+            self._waiting_sweep()
+            same = [w for w in self._waiting.values() if hmac.compare_digest(w["code"], h)]
+            if same:
+                if not storemod.is_public(key) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or same[0]["meta"].get("as") or ""):
+                    return None
+                return self._join_wait(same[0], h, name or same[0]["meta"].get("as") or "", key, address, client, same)
         if hit is None:
             n = (tried or {}).get("n", 0) + 1
             self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
@@ -2674,6 +2691,11 @@ class Control:
         taken = dict(self.controllers())
         if key in taken.values():
             return None
+        if self.join_approval:
+            invite = self._joins.pop(hit)       # used: a second try with it waits beside this one
+            self._join_tries.pop(address, None)
+            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta}, h, name, key,
+                                   address, client)
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
@@ -2688,6 +2710,91 @@ class Control:
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
+        return name
+
+    # ---- a new controller waits for a yes (docs/design/controllers.md, "A device that is in says yes") -------------
+    def _join_wait(self, first, code, name, key, address, client, same=()):
+        """A join request on hold: its name (numbered where taken or waiting). `first`: the invite's {invite, expires,
+        meta}, or the waiting request whose code this is again (`same`: all of those)."""
+        if key in dict(self.controllers()).values() or any(w["key"] == key for w in self._waiting.values()):
+            return None
+        taken = set(dict(self.controllers())) | set(self._waiting)
+        base, n = name, 2
+        while name in taken:
+            name, n = "%s-%d" % (base, n), n + 1
+        now = self.clock()
+        fp = storemod.fingerprint(key)
+        self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
+                               "from": address, "again": bool(same), "code": code, "expires": first["expires"],
+                               "meta": dict(first.get("meta") or {}), "client": client}
+        for w in same:
+            w["again"] = True
+        self.audit("?", "asks to manage the network%s" % (", with a controller invite that was used already" if same else ""),
+                   host=name, hosts=[name] + [w["name"] for w in same], address=address, fingerprint=fp)
+        return name
+
+    def _waiting_sweep(self):
+        """Requests nobody answered within their invite's time: gone, and said ("odd")."""
+        now = self.clock()
+        for name, w in list(self._waiting.items()):
+            if w["expires"] < now:
+                self._waiting.pop(name, None)
+                self._refused[name] = now + 900
+                self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
+        self._refused = {n: t for n, t in self._refused.items() if t >= now}
+
+    def join_state(self, name):
+        """For the joining device's poll (hello): ("waits", fingerprint), ("refused", None), or None (allowed, or unknown)."""
+        self._waiting_sweep()
+        w = self._waiting.get(name or "")
+        if w is not None:
+            return "waits", w["fingerprint"]
+        if (name or "") in self._refused:
+            return "refused", None
+        return None
+
+    def waiting_fingerprint(self, name):
+        w = self._waiting.get(name or "")
+        return w["fingerprint"] if w else None
+
+    def joining(self):
+        """[{name, fingerprint, invite, since, from, again}]: the requests that wait for a yes, oldest first."""
+        self._waiting_sweep()
+        return [{k: w[k] for k in ("name", "fingerprint", "invite", "since", "from", "again")}
+                for w in sorted(self._waiting.values(), key=lambda w: w["since"])]
+
+    def answer_join(self, name, allow, user="admin"):
+        """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
+        requests with the same code are refused. Returns the name."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        self._waiting_sweep()
+        w = self._waiting.pop(name or "", None)
+        if w is None:
+            raise KiwiError("nobody asks as %s now" % name)
+        if not allow:
+            self._refused[name] = self.clock() + 900
+            self.audit(user, "refused %s, who asked to manage the network" % name, host=name, fingerprint=w["fingerprint"])
+            if w["meta"].get("bootstrap") and not any(o["code"] == w["code"] for o in self._waiting.values()):
+                self._phone_code_put(w["meta"]["bootstrap"], until=self.clock())        # its one-time VPN key ends
+            return name
+        other = storemod.kind_error(w["key"], self.store.pq())
+        if other:
+            raise storemod.KindError(other)
+        with self.lock:
+            self.store.add(name, w["key"])
+            self._for_the_keys_now()
+            self.note_kind(name, "phone" if w["meta"].get("bootstrap") or w["client"] == "kiwi-app" else
+                           "computer" if w["client"] == "kiwi-server" else "")
+        self.audit(user, "allowed %s to manage the network" % name, host=name, fingerprint=w["fingerprint"])
+        self.audit(name, "joined as controller with a controller invite", address=w["from"])
+        if w["meta"].get("bootstrap"):          # a phone: its one-time VPN key goes an hour from now
+            self._phone_code_put(w["meta"]["bootstrap"], until=self.clock() + 3600, joined=name)
+        for o in [o for o in self._waiting.values() if o["code"] == w["code"]]:
+            self._waiting.pop(o["name"], None)
+            self._refused[o["name"]] = self.clock() + 900
+            self.audit(user, "refused %s: another request with the same controller invite was allowed" % o["name"],
+                       host=o["name"], fingerprint=o["fingerprint"])
         return name
 
     def remove(self, name, user="admin"):
@@ -4964,16 +5071,16 @@ class Control:
             forget = {self._pin_key(host, p, kept): (p if isinstance(p, str) else ".".join(p))
                       for p, v in changes.items() if v is None and self._pin_key(host, p, kept) in kept["pins"]}
             keys = doc.apply(host, changes)
-            if forget:
-                for k in forget:
-                    kept["pins"].pop(k, None)
-                util.write_text(os.path.join(self.fleet_dir, "secrets", "pins.json"),
-                                json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
-                keys += [n for n in forget.values() if n not in keys]
+            keys += [n for n in forget.values() if n not in keys]
             if not keys:
                 return []
             text = doc.dump()
-            kept = False
+            # the fleet file and the pins go together, or neither: a refused save forgot a kept password before
+            # (the outside review of 20 Dec 2026, C3), and a password that did not reach the secret store stayed in the file
+            pins_path = os.path.join(self.fleet_dir, "secrets", "pins.json")
+            pins_before = util.read_text(pins_path) if os.path.isfile(pins_path) else None
+            secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
+            done = False
             try:
                 util.write_text(path, text, 0o600)
                 wrong = self._problems()
@@ -4989,15 +5096,26 @@ class Control:
                         refused.field = form.named(wrong[0], found, host)      # (a controller shows it on that field)
                         raise refused
                     util.write_text(path, text, 0o600)
-                kept = True
+                if forget:
+                    for k in forget:
+                        kept["pins"].pop(k, None)
+                    util.write_text(pins_path, json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
+                if secret:
+                    # a password typed into the form goes into the secret store, not the fleet file, which
+                    # computers that join keep on their disks (`secrets keep`; the same value)
+                    r = subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
+                                       text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+                    if r.returncode != 0:
+                        raise KiwiError("not saved: the secret store did not take the password: %s"
+                                        % util.failed(r.stderr or r.stdout, "it gave no reason"))
+                done = True
             finally:
-                if not kept:        # whatever went wrong: the file as it was
+                if not done:        # whatever went wrong: both files as they were
                     util.write_text(path, before, 0o600)
-            if any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys):
-                # a password typed into the form goes into the secret store, not the fleet file, which
-                # computers that join keep on their disks (`secrets keep`; the same value)
-                subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
-                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
+                    if pins_before is not None:
+                        util.write_text(pins_path, pins_before, 0o600)
+                    elif os.path.isfile(pins_path):
+                        os.remove(pins_path)
             self.save_fleet()
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)
@@ -6109,7 +6227,10 @@ class Control:
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
-            if got:         # it is in now: a second code of it, on a stick say, would only let somebody else in
+            if got and got.get("until", 0) >= self.clock():
+                # it is in now: a second code of it, on a stick say, would only let somebody else in. (Only a code that
+                # is still good spends the others: an old one spent the good code on the stick with it, the outside
+                # review of 20 Dec 2026, L3)
                 held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         if not got or got.get("until", 0) < self.clock():
@@ -6191,6 +6312,15 @@ class Control:
 
     def _netboot_said(self, node, rec, what):
         host, mac = rec.get("name") or "?", rec.get("mac") or "?"
+        if what in ("again", "refused"):
+            # somebody asked for a machine's own install file: after it went, or with another MAC (the scan of 20 Dec
+            # 2026). In the audit log by a fixed name (odd: a closed Kiwi says it), with the address that asked
+            self.audit("control", "install file asked for again" if what == "again" else "install file refused to another device",
+                       host=host, hosts=[h for h in (host, node) if h and h != "?"][:1 if host == node else 2],
+                       address=rec.get("peer") or "", mac=mac)
+            util.warn("control: %s's install file (%s) was asked for %s from %s" % (
+                host, mac, "again after it went" if what == "again" else "by another device", rec.get("peer") or "?"))
+            return
         text = {
             "held": "%s holds %s's installer (%s): %s installs itself at its next network boot" % (node, host, mac, host),
             "fetched": "%s fetched its installer from %s (%s): it installs itself" % (host, node, mac),
@@ -6488,6 +6618,126 @@ class Control:
                                           sign(key, name, o["id"], o["what"], o["target"], o["at"]))
                 for o in lines]
 
+    # ---- install media's own key: taken once, for the first contact (machineagent.first_key) --------------------
+    MEDIA_KEPT = 400 * 86400        # seconds install media count from when they were made (their id says it); then refused
+    MEDIA_TRIES = 12                # first contacts a minute from one address, at most
+    MEDIA_RUNNING = 600             # seconds: media used while the machine reported with its own key that recently: said
+
+    @property
+    def _media_path(self):
+        """On disk: {"ids": {media id: {host, made, boot, at, address, done, refused, said}}, "settled": {machine: when
+        the newest media it took its key with were made}}. No secret."""
+        return os.path.join(self.dir, "media-keys.json")
+
+    def _media_now(self):
+        try:
+            data = json.loads(util.read_text(self._media_path))
+        except (OSError, ValueError):
+            data = {}
+        ids, settled = (data.get("ids"), data.get("settled")) if isinstance(data, dict) else ({}, {})
+        ids = {k: v for k, v in ids.items() if isinstance(v, dict)} if isinstance(ids, dict) else {}
+        settled = {k: v for k, v in settled.items() if isinstance(v, (int, float))} if isinstance(settled, dict) else {}
+        return ids, settled
+
+    def _media_keep(self, ids, settled):
+        old = self.clock() - self.MEDIA_KEPT
+        ids = {k: v for k, v in ids.items() if float(v.get("made") or 0) >= old}      # older ones are refused by their age
+        util.write_text(self._media_path, json.dumps({"ids": ids, "settled": settled}, sort_keys=True) + "\n", 0o600)
+        self._media_open = {v.get("host") for v in ids.values() if not v.get("done") and not v.get("refused")}
+
+    def _media_settled(self, name):
+        """A report signed with the machine's own key: it has its key, its media's first contact is over, and media made
+        before the newest ones it took its key with count no more for it."""
+        with self._media_lock:
+            ids, settled = self._media_now()
+            for v in ids.values():
+                if v.get("host") == name and not v.get("refused") and not v.get("done"):
+                    v["done"] = True
+                    settled[name] = max(int(settled.get(name) or 0), int(v.get("made") or 0))
+            self._media_keep(ids, settled)
+
+    def _media_refused(self, ids, media, rec, what, address):
+        """A use of install media that is not let through: said once for these media (the audit log, odd), never again
+        at the agent's next minute."""
+        if not rec.get("said"):
+            rec["said"] = True
+            name = rec.get("host") or "?"
+            self.audit("control", what, host=name, hosts=[name], address=address or "", media=rec.get("media") or "")
+            util.warn("control: %s's install media: %s%s" % (name, what, " (from %s)" % address if address else ""))
+        ids[rec.get("media")] = rec
+
+    def first_key(self, name, when, boot, media, sign, address=""):
+        """A machine from bare install media asks for its own key with the media's (machineagent.first_key): (the
+        line that answers it, None) or (None, why not). Each media's key is taken once: again for the same start of
+        the same machine while it has not reported with its own key yet (its answer went missing), never after that
+        or for another start. Media made before the newest ones the machine took its key with, or more than MEDIA_KEPT
+        ago (their id begins with the time they were made), are refused too. Each refused media are said once (odd); so
+        are media used while the machine reported with its own key a moment ago."""
+        from . import config, machineagent as agent
+        if self.locked():
+            return None, "the control node is locked"
+        if not HOST.match(name or "") or not agent.MEDIA_ID.match(media or "") or not re.match(r"^[0-9a-f-]{8,64}$", boot or ""):
+            return None, "no such machine"
+        now = self.clock()
+        tries = [t for t in self._media_tries.get(address, []) if now - t < 60]
+        if len(tries) >= self.MEDIA_TRIES:
+            return None, "too many tries from here: again in a minute"
+        self._media_tries[address] = tries + [now]
+        if len(self._media_tries) > 1000:
+            self._media_tries = {a: ts for a, ts in self._media_tries.items() if ts and now - ts[-1] < 60}
+        try:
+            if name not in self._agent_keys():
+                return None, "not signed with its install media's key"
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError) as e:
+            return None, "the fleet file could not be read: %s" % e
+        host = fleet.hosts.get(name)
+        if host is None:
+            return None, "not signed with its install media's key"
+        mkey = agent.media_key(fleet, host, media)
+        why = agent.check_first_key(mkey, name, when, boot, media, sign, now=now)
+        if why:
+            return None, why
+        made = agent.media_made(media)
+        with self._media_lock:
+            ids, settled = self._media_now()
+            had = ids.get(media)
+            if had is None and (now - made > self.MEDIA_KEPT or made > now + 3600 or made <= int(settled.get(name) or 0)):
+                self._media_refused(ids, media, {"media": media, "host": name, "made": made, "at": int(now), "boot": boot,
+                                                 "address": address or "", "refused": True}, "old install media used", address)
+                self._media_keep(ids, settled)
+                return None, "these install media are older than the ones %s was installed with: make new ones" % name
+            if had is not None and (had.get("refused") or had.get("host") != name or had.get("boot") != boot or had.get("done")):
+                if not had.get("said"):
+                    self._media_refused(ids, media, dict(had, media=media), "install media used again", address)
+                    self._media_keep(ids, settled)
+                return None, "these install media were used already: make new ones"
+            if had is None:
+                ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
+                self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
+                if self._reported_lately(name):
+                    # another start than the one that runs: a reinstall says goodbye first (kiwi-last); somebody else
+                    # with these media does not
+                    self._media_refused(ids, media, dict(ids[media]), "install media used while it ran", address)
+                    ids[media].update(said=True)
+                self._media_keep(ids, settled)
+        own = self._agent_keys().get(name)
+        if not own:
+            return None, "not signed with its install media's key"
+        return agent.key_line(mkey, name, int(now), own), None
+
+    def _reported_lately(self, name):
+        """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""
+        try:
+            got = os.path.getmtime(os.path.join(self.reports_dir, name + ".txt"))
+        except OSError:
+            return False
+        try:
+            down = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+        except OSError:
+            down = 0
+        return self.clock() - got < self.MEDIA_RUNNING and down < got
+
     def report(self, name, when, boot, sign, body):
         """A machine's agent says how the machine is. None when taken; else why not (the page
         answers 403 with it). A report that is taken is the machine's state for the next look,
@@ -6506,6 +6756,8 @@ class Control:
         why = agent.check(key, name, when, boot, sign, body, now=self.clock())
         if why:
             return why
+        if name in self._media_open:
+            self._media_settled(name)
         if body.startswith(b"kiwi-last "):
             # its last report: it goes down, and says why (a reboot, switched off, an update). Kept
             # beside its reports; the look at machines that are gone reads it (watchdog.step)
@@ -7006,7 +7258,14 @@ class Control:
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
            "changed the control password": "The control page's password was changed",
            "the recovery key set a new control password": "The control page's password was changed with the recovery key",
-           "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key"}
+           "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
+           "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
+           "install file refused to another device": "Another device asked for %s's install file and was refused",
+           "install media used again": "Somebody used %s's install media again after it was set up",
+           "old install media used": "Somebody used old install media of %s",
+           "install media used while it ran": "Install media of %s were used while it was running",
+           "join request not answered": "Nobody answered %s's request to manage the network",
+           "asks to manage the network, with a controller invite that was used already": "A controller invite was used a second time (%s)"}
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 

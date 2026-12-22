@@ -37,7 +37,7 @@ list (until the decision below is built). A phone gets its controller invite and
 **Remove** takes the controller key out again, re-encrypts the secret store and the fleet
 file, and (later) opens a rotation (below) for what that controller could read.
 
-### A device that is in says yes (decided 20 December 2026, not built)
+### A device that is in says yes (decided 20 December 2026; the server side is built and off)
 
 The security scan of 20 December 2026: whoever gets a phone's code first joins as a controller, and
 nobody sees it before it reads the network data. Another app on the phone can register `kiwi://` and
@@ -72,6 +72,8 @@ the Kiwi session on 22 December 2026:
    "odd" afterwards.
 8. In the audit log: who asked, from where, the fingerprint, who allowed or refused it.
 
+The server side is `Control.join_approval`, off until a Kiwi that knows `waits` is out
+(`KIWI_JOIN_APPROVAL=1` turns it on for a try). Still to build: the page's Allow and Refuse, Kiwi's side.
 Kiwi Server's own **Join as controller** waits the same way. A network with no controller left uses its
 recovery key, as now. Order: the server answers `waits` only once a Kiwi that understands it is out;
 an older server never sends it, so a newer Kiwi changes nothing there.

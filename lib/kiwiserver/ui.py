@@ -558,18 +558,22 @@ def summary(net, n):
     return group("", [row(text, sub, icon=[icon, level, ""], lines=0, mark=("summary", level))])
 
 
-def going(down):
+def going(down, ending=None):
     """What an open page shows when the control node itself goes down on purpose (control.down), before it goes and while it is
-    away: {title, line}, neutral; None when it stays. Another machine that restarts is a state in the lists: Restarting."""
+    away: {title, line, back, quiet}, neutral; None when it stays. `back`: it comes back by itself, so the page says that it
+    loads again (one that may). `ending` (control.ending): a job that ends with this node's restart; `quiet`: shown only
+    while the node is away, as it answers until then. Another machine that restarts is a state in the lists: Restarting."""
     x = next((x for x in down or [] if x.get("control")), None)
+    quiet = not x and bool(ending)
+    x = x or ending
     if not x:
         return None
-    line = "Planned%s, since %s." % (" by %s" % x["by"] if x.get("by") else "", time.strftime("%H:%M", time.localtime(x["at"])))
+    line = "Planned%s, since %s." % (" by %s" % x["by"] if x.get("by") else "", util.at(x["at"]))
     if x["why"] == "poweroff":
-        return {"title": "%s is switched off" % x["name"], "line": line}
-    return {"title": "%s %s" % (x["name"], "updates" if x["why"] == "update" else "restarts"),
-            "line": line + (" Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server." if x.get("unlock")
-                            else " This page loads again when it is back.")}
+        return {"title": "%s is switched off" % x["name"], "line": line, "back": False, "quiet": False}
+    return {"title": "%s %s" % (x["name"] or "The control node", "updates" if x["why"] == "update" else "restarts"),
+            "line": line + (" Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server." if x.get("unlock") else ""),
+            "back": not x.get("unlock"), "quiet": quiet}
 
 
 def checked_line(net):

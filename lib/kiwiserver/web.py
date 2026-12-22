@@ -51,14 +51,14 @@ FAVICON = '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64
 # has typed, ticked, opened or clicked something on it keeps the page as it is and gets a line
 # that says so instead. A hidden tab lets go of its stream (a browser keeps only six per address).
 LIVE = """<script>(function () {
-  var meta = document.querySelector('meta[name="kiwi-mark"]'), es = null, touched = false;
+  var meta = document.querySelector('meta[name="kiwi-mark"]'), es = null, touched = false, typed = false;
   if (!window.EventSource || !window.fetch || !window.DOMParser) return;
   var mark = meta ? meta.content : "";              /* (a page without a mark stays as it is; it hears of a restart) */
   function main() { return document.querySelector("main"); }
   /* what a person does (not "toggle": an open <details> sends one by itself as the page loads) */
   ["input", "change", "click", "keydown"].forEach(function (t) {
     document.addEventListener(t, function (e) {
-      var m = main(); if (m && m.contains(e.target) && !(t === "click" && e.target.closest("a"))) touched = true;
+      var m = main(); if (m && m.contains(e.target) && !(t === "click" && e.target.closest("a"))) { touched = true; if (t === "input" || t === "change") typed = true; }
     }, true);
   });
   function say() {
@@ -98,25 +98,28 @@ LIVE = """<script>(function () {
   var planned = null, asks = 0, missed = 0, since = 0, reopened = 0;
   function goes(say, back) {
     var b = document.getElementById("kiwi-down");
-    if (!say) { if (b) b.remove(); return; }
+    if (!say || window.kiwiAway) { if (b) b.remove(); return; }      /* (a job's own page counts by itself) */
     if (!b) { b = document.createElement("div"); b.id = "kiwi-down"; b.className = "banner"; b.setAttribute("role", "status"); document.body.appendChild(b); }
     var t = document.createElement("strong"), l = document.createElement("span"), a = document.createElement("a");
-    t.textContent = say.title; l.textContent = say.line; a.textContent = "Reload"; a.href = "";
+    t.textContent = say.title; l.textContent = say.line + (say.back && meta && !typed ? " This page loads again when it is back." : ""); a.textContent = "Reload"; a.href = "";
     b.replaceChildren(t, l); if (back) b.append(a);
   }
   function ask() {
     fetch("/healthz", {cache: "no-store"}).then(function (r) { if (!r.ok) throw 0; }).then(function () {
       if (missed) {                                 /* it was away: what it says now, but nothing typed here is lost */
         clearInterval(asks); asks = 0; missed = 0;
-        if (touched) goes({title: "The control node is back", line: "What you typed here is not saved."}, true); else location.reload();
-      } else if (!planned) {                        /* only the stream ended */
+        /* a page without a mark is the answer to a form: it may show something once (a token, a code), so it stays */
+        if (typed || !meta) goes({title: "The control node is back", line: typed ? "What you typed here is not saved." : "What this page shows may be shown only once."}, true);
+        else location.reload();
+      } else if (!planned || planned.quiet) {       /* only the stream ended */
         clearInterval(asks); asks = 0;
-        if (es && es.readyState === 2) { es = null; if (!reopened++) start(); else if (!touched) location.reload(); }   /* (or the login) */
+        if (es && es.readyState === 2) { es = null; if (!reopened++) start(); else if (!touched && meta) location.reload(); }   /* (or the login) */
       }
     }).catch(function () {
       if (!missed++) since = new Date();
-      if (!planned && missed === 3) goes({title: "The control node does not answer", line: "Since " + since.toTimeString().slice(0, 5) +
-        ", not planned. Check its power, its network and your VPN."});
+      if (planned) { if (planned.quiet) goes(planned); }
+      else if (missed === 3) goes({title: "The control node does not answer", line: "Since " + since.toTimeString().slice(0, 5) +
+        ". Check its power, its network and your VPN."});
     });
   }
   function away() { if (!asks) asks = setInterval(ask, 4000); }
@@ -142,10 +145,11 @@ LIVE = """<script>(function () {
     es.addEventListener("change", function (e) { if (!meta) return; var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; if (document.hidden) later = true; else take(); } });
     es.addEventListener("waiting", function (e) { waits(JSON.parse(e.data).waiting); });
     es.addEventListener("gone", stop);
+    es.onopen = function () { if (planned && planned.quiet) planned = null; };        /* (a new stream says it again, if it still holds) */
     es.addEventListener("down", function (e) {
-      planned = JSON.parse(e.data).say; if (planned) { goes(planned); away(); } else if (!missed) goes(null);
+      planned = JSON.parse(e.data).say; if (planned && !planned.quiet) { goes(planned); away(); } else if (!missed) goes(null);
     });
-    es.onerror = function () { if (planned) missed = missed || 1; away(); };
+    es.onerror = function () { if (planned && !planned.quiet) missed = missed || 1; away(); };
   }
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { if (!allowed() && !asks) stop(); } else { start(); if (later) { later = false; take(); } }
@@ -1453,7 +1457,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 const say={{ say|tojson }};let off=0,since=0;const log=document.getElementById("log"),el=document.getElementById("say");
 function clock(){const s=Math.round((Date.now()-since)/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}
 // the control node restarts (its own apply, an update): a count while it is away, the page again when it is back
-async function away(){if(!since)since=Date.now();el.className="banner warn";
+async function away(){if(!since)since=Date.now();window.kiwiAway=1;const kd=document.getElementById("kiwi-down");if(kd)kd.remove();el.className="banner warn";
 el.textContent="The control node restarts{{ ' to update itself' if job.restarts_control and job.action != 'reboot' else '' }} · "+clock()+". This page reloads when it is back.";
 let up=false;try{up=(await fetch("/healthz",{cache:"no-store"})).ok}catch(e){}
 if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
@@ -9766,7 +9770,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "log in"}, status_code=401)
 
         async def stream():
-            last, quiet, waited, told = None, 0, [], []
+            last, quiet, waited, told, said = None, 0, [], [], None
             while not await request.is_disconnected():
                 if quiet >= EVENT_QUIET:
                     if not (user(request) or bearer(request)):
@@ -9777,12 +9781,13 @@ def make_app(control: Control):
                 # the machines that go down on purpose, before they do: this node itself waits a few seconds for it
                 going = await run_in_threadpool(control.down)
                 mark = await run_in_threadpool(control.changes)
-                if (going != told or mark != last) and not (user(request) or bearer(request)):
+                say = uimod.going(going, control.ending())
+                if (going != told or say != said or mark != last) and not (user(request) or bearer(request)):
                     yield "event: gone\ndata: {}\n\n"        # (asked before anything is said, not only when it is quiet)
                     return
-                if going != told:
-                    yield "event: down\ndata: %s\n\n" % json.dumps({"down": going, "say": uimod.going(going)})
-                    told, quiet = going, 0
+                if going != told or say != said:
+                    yield "event: down\ndata: %s\n\n" % json.dumps({"down": going, "say": say})
+                    told, said, quiet = going, say, 0
                 if mark != last:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})
                     last, quiet = mark, 0

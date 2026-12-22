@@ -442,6 +442,7 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
+        self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -3637,12 +3638,16 @@ class Control:
             mine = list(self._working.values())
             return None if not mine else EVERY if any(m is EVERY for m in mine) else set().union(*mine)
         self._working[meta["id"]] = self._machines_of(meta)
+        if meta["action"] == "self-update" or meta.get("restarts_control") and meta["action"] not in self.GOING:
+            self._ends_here[meta["id"]] = {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "by": meta.get("person") or meta["user"],
+                                           "why": "update" if "update" in meta["action"] else "apply", "at": int(self.clock()), "control": True}
         self._busy = union()
         self._note_working(meta)
         try:
             yield
         finally:
             self._working.pop(meta["id"], None)
+            self._ends_here.pop(meta["id"], None)
             self._busy = union()
             self._note_working()
 
@@ -7743,6 +7748,11 @@ class Control:
         for x in out:
             x["unlock"] = self._waits_for_person(x["name"], x["at"])
         return out
+
+    def ending(self):
+        """The job that ends with a restart of this node's own service (its apply, an update), as down() has a machine, or
+        None. The node answers until then, so an open page shows it only once it does not (ui.going: quiet)."""
+        return next(iter(list(self._ends_here.values())), None)
 
     def _waits_for_person(self, name, at):
         """Does this machine's disk wait for a person after a restart? From the fleet, asked once per going down."""

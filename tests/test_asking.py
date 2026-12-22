@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import config, machineagent, pieces, ui  # noqa: E402
+from kiwiserver import config, machineagent, pieces, ui, util  # noqa: E402
 try:
     from kiwiserver import web
 except ImportError:         # (the page's packages are not everywhere the tests run)
@@ -22,13 +22,13 @@ except ImportError:         # (the page's packages are not everywhere the tests 
 
 # as much of a browser as the page's live script needs (web.LIVE)
 DOM = r"""
-var up = true, streams = [], timers = {}, count = 0, loads = 0, body = [], listeners = {};
+var META = true, up = true, streams = [], timers = {}, count = 0, loads = 0, body = [], listeners = {};
 function el() { return {children: [], textContent: "", setAttribute: function () {}, contains: function () { return true; },
   remove: function () { body = body.filter((x) => x !== this); }, append: function () { this.children.push(...arguments); },
   replaceChildren: function () { this.children = [...arguments]; }}; }
 var main = el(), location = {href: "http://127.0.0.1/", reload: function () { loads++; }}, localStorage = {getItem: () => null, setItem: () => null};
 var document = {hidden: false, body: {appendChild: (x) => body.push(x)}, createElement: el, getElementById: (id) => body.find((x) => x.id === id) || null,
-  querySelector: (s) => s === "main" ? main : null, addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f)};
+  querySelector: (s) => s === "main" ? main : META ? {content: "m"} : null, addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f)};
 function EventSource() { this.on = {}; this.readyState = 1; streams.push(this); }
 EventSource.prototype = {addEventListener: function (t, f) { this.on[t] = f; }, close: function () { this.readyState = 2; }};
 var window = {EventSource: EventSource, fetch: 1, DOMParser: function () {}};
@@ -39,6 +39,7 @@ function tick() { Object.values(timers).forEach((f) => f()); }
 function ev(t, d) { streams[streams.length - 1].on[t]({data: JSON.stringify(d)}); }
 function broken() { var s = streams[streams.length - 1]; s.readyState = 2; s.onerror(); }
 function type() { listeners.input[0]({target: main}); }
+function click() { listeners.click[0]({target: {closest: function () { return null; }}}); }
 function settle() { return new Promise((r) => setTimeout(r, 5)); }
 function state() { return {text: body.map((b) => b.children.map((c) => c.textContent).join("|")).join(""), loads: loads, asks: Object.keys(timers).length > 0}; }
 """
@@ -125,15 +126,24 @@ class DownWordsTest(unittest.TestCase):
         return ui.going([dict({"name": "papaya", "why": "reboot", "by": "anna", "at": 1_800_000_000, "control": True, "unlock": False}, **more)])
 
     def test_the_words(self):
-        at = time.strftime("%H:%M", time.localtime(1_800_000_000))
-        self.assertEqual(self.going(), {"title": "papaya restarts", "line": "Planned by anna, since %s. This page loads again when it is back." % at})
+        at = util.at(1_800_000_000)
+        self.assertEqual(self.going(), {"title": "papaya restarts", "line": "Planned by anna, since %s." % at, "back": True, "quiet": False})
         self.assertEqual(self.going(why="update", by="")["title"], "papaya updates")
-        self.assertEqual(self.going(by="")["line"], "Planned, since %s. This page loads again when it is back." % at)
-        self.assertEqual(self.going(why="poweroff"), {"title": "papaya is switched off", "line": "Planned by anna, since %s." % at})
+        self.assertEqual(self.going(by="")["line"], "Planned, since %s." % at)
+        self.assertEqual(self.going(why="poweroff"), {"title": "papaya is switched off", "line": "Planned by anna, since %s." % at, "back": False, "quiet": False})
         self.assertIn("Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server.", self.going(unlock=True)["line"])
+        self.assertFalse(self.going(unlock=True)["back"])
         for x in (self.going(), self.going(unlock=True), self.going(why="poweroff", unlock=True)):
             self.assertLessEqual(len(x["title"].split()), 4)
             self.assertNotIn("…", x["line"])
+
+    def test_a_job_that_ends_with_this_nodes_restart(self):
+        """Its own apply, an update: the page called it "not planned" 8 seconds after it was away (review, 22 Dec 2026)."""
+        job = {"name": "papaya", "why": "update", "by": "anna", "at": 1_800_000_000, "control": True}
+        got = ui.going([], job)
+        self.assertEqual((got["title"], got["quiet"], got["back"]), ("papaya updates", True, True))
+        self.assertEqual(ui.going([], dict(job, why="apply", name=""))["title"], "The control node restarts")
+        self.assertFalse(ui.going([dict(job, why="reboot", unlock=False)], job)["quiet"])
 
     def test_nothing_for_another_machine(self):
         self.assertIsNone(self.going(control=False))            # (Home and Machines say it: Restarting)
@@ -167,9 +177,9 @@ class DownOnThePageTest(WebBase):
 class OpenPageTest(unittest.TestCase):
     def test_what_an_open_page_shows_from_the_word_to_the_way_back(self):
         """The page's script with a made-up browser: `ev` sends an event of the stream, `tick` lets the next question go out."""
-        def shown(*steps, typed=False):
-            js = DOM + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
-                "%s; await settle();" % x for x in (["type()"] if typed else []) + list(steps)) + "console.log(JSON.stringify(state()))})();"
+        def shown(*steps, typed=False, mark=True, first=""):
+            js = (DOM if mark else DOM.replace("META = true", "META = false")) + web.LIVE.removeprefix("<script>").removesuffix("</script>") + "\n(async function () {" + "".join(
+                "%s; await settle();" % x for x in (["type()"] if typed else []) + ([first] if first else []) + list(steps)) + "console.log(JSON.stringify(state()))})();"
             r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
             return json.loads(r.stdout)
@@ -183,12 +193,28 @@ class OpenPageTest(unittest.TestCase):
         # nothing typed is lost
         got = shown(told, cut, "up = false", "tick()", "up = true", "tick()", typed=True)
         self.assertEqual((got["loads"], got["text"]), (0, "The control node is back|What you typed here is not saved.|Reload"))
+        # a click is not typing; the page says that it loads again only when it will
+        back = told.replace('since 15:02."', 'since 15:02.", "back": true')
+        self.assertTrue(shown(back)["text"].endswith("since 15:02. This page loads again when it is back."))
+        self.assertEqual(shown(told, cut, "up = false", "tick()", "up = true", "tick()", first="click()")["loads"], 1)
+        self.assertTrue(shown(back, typed=True)["text"].endswith("since 15:02."))
+        # a page a form answered (a token, a code: shown once) stays, and says so
+        got = shown(back, cut, "up = false", "tick()", "up = true", "tick()", mark=False)
+        self.assertEqual((got["loads"], got["text"]), (0, "The control node is back|What this page shows may be shown only once.|Reload"))
+        self.assertTrue(shown(back, mark=False)["text"].endswith("since 15:02."))
+        # a job that ends with its restart: nothing while it answers, the job's words as soon as it does not
+        job = told.replace('since 15:02."', 'since 15:02.", "back": true, "quiet": true')
+        self.assertEqual(shown(job, "tick()"), {"text": "", "loads": 0, "asks": False})
+        self.assertIn("papaya restarts|Planned by anna", shown(job, cut, "up = false", *["tick()"] * 5)["text"])
+        self.assertEqual(shown(job, cut, "up = false", "tick()", "up = true", "tick()")["loads"], 1)
+        self.assertEqual(shown(job, cut, "tick()"), {"text": "", "loads": 0, "asks": False})           # (only the stream ended)
+        self.assertEqual(shown("window.kiwiAway = 1", job, cut, "up = false", *["tick()"] * 5)["text"], "")     # (the job's own page)
         # it did not go after all
         self.assertEqual(shown(told, none, "tick()"), {"text": "", "loads": 0, "asks": False})
         # not planned: said after a while, not at the first miss
         self.assertEqual(shown(cut, "up = false", "tick()", "tick()")["text"], "")
         self.assertRegex(shown(cut, "up = false", *["tick()"] * 4)["text"],
-                         r"^The control node does not answer\|Since \d\d:\d\d, not planned\. Check its power, its network and your VPN\.$")
+                         r"^The control node does not answer\|Since \d\d:\d\d\. Check its power, its network and your VPN\.$")
         # only the stream ended: opened again, nothing said
         self.assertEqual(shown(cut, "tick()"), {"text": "", "loads": 0, "asks": False})
 

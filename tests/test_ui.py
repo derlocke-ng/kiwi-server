@@ -614,14 +614,14 @@ class PlacesTest(unittest.TestCase):
         place = ui.backups(made_up_net())
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
-        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
+        # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, and
+        # Restore… (the owner, 22 Dec 2026: "give Restore its own button"; it was behind ⋮)
         self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
-        self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
-        self.assertEqual(quince["menu"][0]["label"], "Restore…")
+        self.assertEqual([(b["label"], b["do"]) for b in quince["buttons"]], [("Back up now", "backup-now:quince"), ("Restore…", "snapshots:quince")])
         # then where else it could back up to (backlog 114), each with its question; four at most
-        more = quince["menu"][1:]
+        more = quince["menu"]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
         self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
@@ -1081,6 +1081,12 @@ class PlacesTest(unittest.TestCase):
         m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
         self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
         self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+        # Restore… where there is something to restore; no ⋮ where nothing is in it, and its place stays empty
+        never = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": ""}))
+        rebuilt = dict(m, facts=dict(m["facts"], backup={"last": None, "age": None, "copies": [], "held": "papaya was rebuilt"}))
+        for machine, has in ((m, ["Back up now", "Restore…"]), (never, ["Back up now"]), (rebuilt, ["Back up now", "Restore…"])):
+            r = ui.backup_rows(machine, listed=True)[0]
+            self.assertEqual(([b["label"] for b in r["buttons"]], r["menu"], r["gap"]), (has, [], True))
         # a late one says so in words, not only with its red dot; none yet is no "Backup never"
         for age, last, says in ((3 * 86400 + 3600, 1, "Late: last backup 3 d 1 h ago"), (None, None, "No backup yet")):
             old = dict(m, facts=dict(m["facts"], backup=dict(m["facts"]["backup"], age=age, last=last, copies=[])))

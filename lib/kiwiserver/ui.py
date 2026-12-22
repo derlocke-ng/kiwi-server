@@ -1251,7 +1251,8 @@ def backups(net):
             row("Restore network", "On a new control node, or in Kiwi Server", where="page")]
     parts = [group("Network backup", rows, info="Network settings and keys. Backup plus recovery key restore the network; keep it offsite. Only the recovery key decrypts it.")]
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
-    # its last backup with Back up now beside it and Restore… under its ⋮ (the row opens it too); a rebuilt machine that
+    # its last backup with Back up now and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
+    # the row opens it too), and under its ⋮ where else it could back up to; a rebuilt machine that
     # waits and a backup server's repository below it; a machine nothing is backed up on opens its apps
     rows, plain, waiting, servers = [], [], net.get("locked"), []
     for m in net["machines"]:
@@ -1332,9 +1333,10 @@ def backup_rows(m, listed=False, places=()):
             said = "No backup yet" if last == "never" else "%s %s%s" % (late, last, " t" + copies[1:] if copies else "")
             rows.append(row(name, said if len(said) <= TEXT_LIMITS["sub"] else "%s %s" % (late, last),
                             info=info_of(copies) if len(said) > TEXT_LIMITS["sub"] else "", dot=level or "ok",
-                            buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
-                            menu=[{"label": "Restore…", "line": "Its backups: an app back as it was then", "do": "snapshots:%s" % name}]
-                            + list(places)))
+                            # (nothing to restore before its first backup; a rebuilt one that waits has its old ones)
+                            buttons=[button("Back up now", "backup-now:%s" % name)]
+                            + ([button("Restore…", "snapshots:%s" % name)] if last != "never" or b.get("held") else []),
+                            go="snapshots:%s" % name, mark=("backup", name), menu=list(places), gap=True))
         else:
             rows.append(row("Backup %s" % last, copies, dot=level,
                             buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))

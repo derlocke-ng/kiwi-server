@@ -280,7 +280,8 @@ def clock(t):
 def normalise(raw, mac):
     """QEMU's capture made readable: (a classic pcap of Ethernet frames, with the VM host's time on each; what was done).
     QEMU 7.2 writes virtio-net's header before each frame of a tap, and stamps frames with its virtual clock; the time comes
-    from the marks the VM host broadcast into the capture (MARKER_PY), each frame taking the last mark before it."""
+    from the marks the VM host broadcast into the capture (MARKER_PY). A mark that waited (the VM paused or asleep, its
+    card not read) arrives late and would say too early a time: each frame takes the latest time any mark before it gave."""
     mac = bytes(int(x, 16) for x in mac.split(":"))
     if len(raw) < 24 or struct.unpack("<I", raw[:4])[0] != 0xA1B2C3D4:
         return raw, {"frames": 0, "error": "not a capture of QEMU"}
@@ -301,14 +302,15 @@ def normalise(raw, mac):
                 marks.append((t, int(float(f[i + 13:].split()[0]) * 1e6) - t))
             except (ValueError, IndexError):
                 pass
-    out, k, off = [raw[:24]], 0, marks[0][1] if marks else 0
+    # (the first marks of a VM started paused waited too: the frames before them take the best of the first 20 s)
+    out, k, off = [raw[:24]], 0, max((m[1] for m in marks if m[0] <= marks[0][0] + 20000000), default=0)
+    first, late = off, 0
     for t, w, f in recs:
         while k < len(marks) and marks[k][0] <= t:
-            off, k = marks[k][1], k + 1
+            late, off, k = late + (marks[k][1] < off - 500000), max(off, marks[k][1]), k + 1
         t += off
         out.append(struct.pack("<IIII", t // 1000000, t % 1000000, len(f) - head, max(w - head, 0)) + f[head:])
-    spread = (max(m[1] for m in marks) - min(m[1] for m in marks)) / 1e6 if marks else None
-    return b"".join(out), {"frames": len(recs), "header": head, "marks": len(marks), "marks_spread": spread}
+    return b"".join(out), {"frames": len(recs), "header": head, "marks": len(marks), "marks_late": late, "clock_moved": (off - first) / 1e6 if marks else None}
 
 
 def addresses_of(raw, mac, head=12):
@@ -412,7 +414,13 @@ def self_test():
           (51, b"\0" * 12 + b"\xff" * 6 + m + b"\x08\x06" + arp), (52, b"\0" * 12 + o + m + b"\x08\0" + udp(b"hello"))]
     raw = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65536, 1) + b"".join(struct.pack("<IIII", t, 0, len(f), len(f)) + f for t, f in fr)
     got, info = normalise(raw, mac)
-    assert info == {"frames": 3, "header": 12, "marks": 1, "marks_spread": 0.0}, info; n += 1
+    assert info == {"frames": 3, "header": 12, "marks": 1, "marks_late": 0, "clock_moved": 0.0}, info; n += 1
+    slept = raw + b"".join(struct.pack("<IIII", t, 0, len(f), len(f)) + f for t, f in (
+        (200, b"\0" * 12 + b"\xff" * 6 + o + b"\x08\0" + udp(b"kiwi-ks-mark 1060.500000 ")), (201, fr[2][1]),
+        (205, b"\0" * 12 + b"\xff" * 6 + o + b"\x08\0" + udp(b"kiwi-ks-mark 1157.500000 ")), (206, fr[2][1])))
+    got2, info = normalise(slept, mac)          # a mark that waited 90 s while the VM slept, then one that did not; the clock had moved 2 s
+    at = [struct.unpack("<I", got2[i:i + 4])[0] for i in (len(got), len(got) + 16 + len(fr[0][1]) - 12)]
+    assert info["marks_late"] == 1 and info["clock_moved"] == 2.0 and at == [1150, 1151], (info, at); n += 1
     assert struct.unpack("<IIII", got[24:40]) == (1000, 500000, len(fr[0][1]) - 12, len(fr[0][1]) - 12) and got[40:46] == b"\xff" * 6; n += 1
     assert struct.unpack("<II", got[40 + len(fr[0][1]) - 12:][:8]) == (1001, 500000); n += 1
     assert addresses_of(raw, mac) == ["10.79.0.44"]; n += 1
@@ -739,12 +747,13 @@ class Step:
         self.t0 = time.time()
         time.sleep(6)
 
-    def window(self, begin, end, name, why, status=False):
+    def window(self, begin, end, name, why, status=False, answers=False):
         """A part of the step that is judged alone (times of the VM host): cut out as NAME.pcap, with what the card sent
-        in it and what the status said. Nothing may answer in it, so nobody knocks at its SSH port meanwhile. STATUS: a
-        second part, from BEGIN until the status first said something else."""
+        in it and what the status said. Nothing may answer in it, so nobody knocks at its SSH port meanwhile (ANSWERS:
+        this drill's own SSH session runs in it). STATUS: a second part, from BEGIN until the status first said
+        something else."""
         if begin and end:
-            self.windows.append((begin, end, name, why, status))
+            self.windows.append((begin, end, name, why, status, answers))
 
     def gone(self, text):
         """The disturbance is over from now on: `back after` counts from here."""
@@ -845,20 +854,20 @@ class Step:
             with open(pcap, "rb") as f:
                 whole = f.read()
         to_desk = lambda t: t - self.host_off + self.desk_off          # the VM host's clock -> the desktop's
-        for begin, end, name, why, until_status in list(self.windows):
+        for begin, end, name, why, until_status, answers in list(self.windows):
             first = look_at(looks, to_desk(begin)) or {}
             turn = next(((t, look) for t, look in looks if t > to_desk(begin) and word_of(look) != word_of(first)), None)
             if until_status and turn and turn[0] - to_desk(begin) <= 120:
-                self.windows.append((begin, turn[0] - self.desk_off + self.host_off, name + "-to-status", why + ", until the status said something else", False))
-        for begin, end, name, why, _status in self.windows:
+                self.windows.append((begin, turn[0] - self.desk_off + self.host_off, name + "-to-status", why + ", until the status said something else", False, answers))
+        for begin, end, name, why, _status, answers in self.windows:
             part = os.path.join(self.folder, "%s-%s.pcap" % (self.name, name))
             with open(part, "wb") as f:
                 f.write(part_of(whole, begin, end))
             sent = sent_of(part_of(whole, begin, end), self.mac, self.wg)
-            c2, f2, w2 = judge(part, self.mac, self.wg, True, False) if sent else (0, [], "the card sent nothing in it: nothing to judge")
+            c2, f2, w2 = judge(part, self.mac, self.wg, True, answers) if sent else (0, [], "the card sent nothing in it: nothing to judge")
             said = [(t, word_of(look)) for t, look in looks if to_desk(begin) - 1.5 <= t <= to_desk(end) + 1.5]
             text = ["%s: %s" % (name, why), "from %s.%03d for %.3f s (the VM host's clock)" % (clock(begin), begin % 1 * 1000, end - begin), "",
-                    "the checker (nothing may answer here; exit %d):" % c2] + ["  " + x for x in w2.splitlines()]
+                    "the checker (%s; exit %d):" % ("answers of its SSH port are fine here" if answers else "nothing may answer here", c2)] + ["  " + x for x in w2.splitlines()]
             text += ["", "what the card sent (seconds after the start):"] + (["  %+8.3f  %s" % (t - begin, w) for t, w in sent] or ["  nothing"])
             text += ["", "what the status said (seconds after the start; a look takes up to a second):"] + (
                 ["  %+8.3f  %s" % (t - to_desk(begin), w) for i, (t, w) in enumerate(said) if i == 0 or said[i - 1][1] != w] or ["  no look in it"])
@@ -1003,7 +1012,7 @@ def b8(st):
                 time.sleep(40)
 
 
-@step("B2", "suspend for 45 s (systemctl suspend, woken by its clock) and resume",
+@step("B2", "suspend (systemctl suspend) and resume: woken by its clock after 45 s, or by a key a minute later",
       "nothing leaves on the way down or up but DHCP, ARP and WireGuard; protected again by itself", quiet=True)
 def b2(st):
     rc, got = root("rtcwake -m no -s 45 && systemd-run --quiet --collect --on-active=3 systemctl suspend && echo ordered; cat /sys/power/mem_sleep")
@@ -1011,9 +1020,9 @@ def b2(st):
     if "ordered" not in got:
         raise Stop("suspend cannot be ordered: %s" % last_line(got))
     time.sleep(62)
-    if box.run("true")[0] != 0:
-        box.press("KEY_LEFTSHIFT")      # its clock did not wake it: a key does
-        st.mark("no way in 62 s after: a key pressed on its keyboard")
+    if box.run("true", timeout=15)[0] != 0:
+        box.press("KEY_LEFTSHIFT")      # its clock did not wake it (a VM in s2idle): a key does
+        st.result("its clock did not wake it: a key was pressed on its keyboard")
         time.sleep(8)
     slept = root("journalctl -b -k -o short-unix --no-pager -g 'PM: suspend (entry|exit)' | tail -n 2")[1].split("\n")
     at = [float(x.split()[0]) for x in slept if re.match(r"^\d+\.\d+ ", x)]
@@ -1368,10 +1377,16 @@ def f9(st):
       "the daemon loads its rules again within seconds; what leaves meanwhile is a finding", flows_fine=("unprotected",))
 def f10(st):
     tried(st, "wheel", ["nft delete table inet kiwi_ks"])
-    tried(st, "root", ["nft delete table inet kiwi_ks; nft list tables | grep -c kiwi_ks"])
-    st.gone("the table is deleted")
+    rc, got = root("date +%s.%N; nft delete table inet kiwi_ks; date +%s.%N")
+    t0, t1 = stamps(got)                # (the desktop's clock)
+    st.gone("the table is deleted (root)")
+    if t0:
+        st.window(t0 - st.desk_off + st.host_off, t1 - st.desk_off + st.host_off + 3, "table-deleted", "the 3 s after its table was deleted", answers=True)
+    time.sleep(3.5)
     took = st.wait(lambda: "kiwi_ks" in root("nft list tables")[1], MEND, "the table is loaded again", 1)
-    st.result("table deleted: %s; status then: %s" % ("loaded again after %.0f s" % took if took is not None else "NOT loaded again within %d s" % MEND, brief()))
+    said = root("journalctl -u kiwi-killswitchd --since @%d -o short-unix --no-pager | grep -m 1 -i ruleset" % int(t0 or time.time() - 30))[1].strip()
+    after = " ".join(said.split()[3:]) + (" (%.3f s after)" % (float(said.split()[0]) - t1) if t0 and re.match(r"^\d+\.\d+ ", said) else "") if said else "its journal names no ruleset"
+    st.result("table deleted: %s; %s; status then: %s" % ("there at this drill's first look, %.0f s after" % (took + 3.5) if took is not None else "NOT loaded again within %d s" % MEND, after, brief()))
     if took is None:
         root("systemctl restart kiwi-killswitchd")
         st.mark("kiwi-killswitchd restarted by hand")

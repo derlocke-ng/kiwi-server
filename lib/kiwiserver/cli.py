@@ -6305,7 +6305,8 @@ def cmd_signup(args):
         args.id_onion = args.id_onion or c.get("id_onion", "")
     s = signupmod.Signup(args.state, kanidm=args.kanidm or "", token_file=args.token_file or "", id_host=args.id_host or "",
                          ejabberd=ejabberd, invites="invites" in ways, requests="requests" in ways, captcha="captcha" in ways,
-                         id_onion=args.id_onion or "", kanidm_cert=getattr(args, "kanidm_cert", "") or "")
+                         id_onion=args.id_onion or "", kanidm_cert=getattr(args, "kanidm_cert", "") or "",
+                         name_client=os.environ.get("KIWI_NAME_CLIENT", "") if not ejabberd else "")
     if what == "serve":
         import uvicorn
         host, _, port = args.listen.rpartition(":")

@@ -1,8 +1,13 @@
 """The sign-up page's rules, with a stand-in for Kanidm."""
+import contextlib
+import io
+import json
 import os
+import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import signup as signupmod      # noqa: E402
@@ -33,8 +38,12 @@ class TestSignup(unittest.TestCase):
         self.s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
 
     def test_the_name_of_a_deleted_account_is_taken(self):
-        """accounts.sh notes it beside the sign-up page's state: Nextcloud opens the earlier person's files for it."""
-        with open(os.path.join(os.path.dirname(self.s.path), "used-names"), "w") as f:
+        """accounts.sh notes it in a folder the sign-up page only reads: Nextcloud opens the earlier person's files for it."""
+        noted = os.path.join(tempfile.mkdtemp(), "used-names")
+        env = mock.patch.dict(os.environ, {"KIWI_USED_NAMES": noted})
+        env.start(); self.addCleanup(env.stop)
+        self.assertFalse(self.s.was_used("anna"))           # nobody was deleted yet: no file
+        with open(noted, "w") as f:
             f.write("anna-b 2026-12-01\nanna 2026-12-22\n")
         code = self.s.invite(uses=5)
         with self.assertRaisesRegex(KiwiError, "taken"):
@@ -46,6 +55,80 @@ class TestSignup(unittest.TestCase):
         self.assertEqual([i["used"] for i in self.s.invites()], [0])        # the code still counts
         self.s.join(code, "ann")
         self.assertEqual(list(self.k.people), ["ann"])
+
+    def test_people_change_their_own_display_name(self):
+        """Not at Kanidm: its rule for the display name takes the user name along, and that stays (backlog 265)."""
+        try:
+            import uvicorn  # noqa: F401
+        except ImportError:
+            self.skipTest("uvicorn not installed")
+        import http.client
+        import urllib.parse
+        from test_kiwiserver import serve_app
+        names = {"anna": "Anna B"}
+
+        def kanidm(method, path, body=None):
+            who = path.split("/")[3]
+            if method == "PUT":
+                self.assertTrue(path.endswith("/_attr/displayname"))
+                names[who] = body[0]
+                return None
+            return {"attrs": {"name": [who], "displayname": [names[who]]}}
+        s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", kanidm="https://kn-accounts:8443", opener=kanidm,
+                             name_client="kiwi-display-name", id_onion="abc.onion")
+        asked = []
+
+        def answers(req, timeout, context):
+            asked.append((req.full_url, req.get_header("Authorization"), (req.data or b"").decode()))
+            return io.BytesIO(json.dumps({"access_token": "t0k"} if req.full_url.endswith("/token") else
+                                         {"preferred_username": "anna", "groups": []}).encode())
+        real = s.signed_in
+        s.signed_in = lambda code, verifier: real(code, verifier, opener=lambda *a, **k: contextlib.closing(answers(*a, **k)))
+        _server, port = serve_app(self, signupmod.make_app(s, brand="Kiwi"), log_level="error")
+        jar = {}
+
+        def ask(method, path, form=None, host="id.example.org", cookies=True):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            self.addCleanup(c.close)
+            c.request(method, path, body=urllib.parse.urlencode(form) if form else None,
+                      headers={"Host": host, "Content-Type": "application/x-www-form-urlencoded",
+                               **({"Cookie": "; ".join("%s=%s" % kv for kv in jar.items())} if cookies else {})})
+            r = c.getresponse()
+            for line in r.headers.get_all("Set-Cookie") or []:
+                self.assertIn("httponly", line.lower()); self.assertIn("secure", line.lower())
+                k, _, v = line.split(";")[0].partition("=")
+                jar[k] = v.strip('"')
+            return r.status, r.headers.get("Location") or "", r.read().decode()
+        self.assertIn("/display-name/signin", ask("GET", "/display-name")[2])
+        self.assertNotIn("/display-name/signin", ask("GET", "/display-name", host="abc.onion")[2])     # (Kanidm signs in over https only)
+        status, to, _ = ask("GET", "/display-name/signin")
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(to).query)
+        self.assertTrue(to.startswith("https://id.example.org/ui/oauth2?"))
+        # (the scopes the accounts module gives this client: with one more Kanidm refuses everybody)
+        self.assertEqual((q["client_id"], q["redirect_uri"], q["code_challenge_method"], q["scope"]),
+                         (["kiwi-display-name"], ["https://id.example.org/display-name/back"], ["S256"], ["openid profile"]))
+        self.assertIn("did not finish", ask("GET", "/display-name/back?code=c&state=other")[2])
+        self.assertEqual(asked, [])
+        self.assertEqual(ask("GET", "/display-name/back?code=c&state=" + q["state"][0])[:2], (303, "/display-name"))
+        self.assertEqual([(u, a) for u, a, _ in asked], [("https://kn-accounts:8443/oauth2/token", None),
+                                                         ("https://kn-accounts:8443/oauth2/openid/kiwi-display-name/userinfo", "Bearer t0k")])
+        self.assertIn("code_verifier=", asked[0][2])
+        body = ask("GET", "/display-name")[2]
+        self.assertIn('value="Anna B"', body)
+        csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', body).group(1)
+        # only their own, only from the page's own form, and only a name
+        for form, cookies in (({"display": "X"}, True), ({"display": "X", "csrf": "\u00e9"}, True), ({"display": "X", "csrf": csrf}, False)):
+            self.assertEqual(ask("POST", "/display-name", form, cookies=cookies)[:2], (303, "/display-name"))
+        for bad in (" ", "x" * 65, "a\u202eb"):
+            self.assertIn("1 to 64", ask("POST", "/display-name", {"display": bad, "csrf": csrf})[2])
+        self.assertEqual(names, {"anna": "Anna B"})
+        self.assertEqual(ask("POST", "/display-name", {"display": " Anna  <Berg> ", "csrf": csrf})[:2], (303, "/display-name?saved=1"))
+        self.assertEqual(names, {"anna": "Anna <Berg>"})
+        body = ask("GET", "/display-name?saved=1")[2]
+        self.assertIn("Saved.", body); self.assertIn("Anna &lt;Berg&gt;", body)
+        # without the client there is no such page
+        _server, port = serve_app(self, signupmod.make_app(self.s, brand="Kiwi"), log_level="error")
+        self.assertEqual(ask("GET", "/display-name")[0], 404)
 
     def test_an_invite_makes_an_account_once(self):
         code = self.s.invite(uses=1, days=7, note="for anna")

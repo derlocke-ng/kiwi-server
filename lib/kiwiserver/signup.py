@@ -14,6 +14,10 @@ What is kept (one JSON file in the container's folder, no password in it): the i
 how often each may still be used, and the requests with their state. The link of an accepted
 request is kept until it is shown or a day has passed. Kanidm is asked with the token of a
 service account that may make people and their links, nothing else.
+
+/display-name: someone with an account changes their own display name. Kanidm has one rule for it and for the
+user name, and the user name is what the apps know a person by: where that stays fixed (the accounts module's
+self_rename), its own page lets nobody change either.
 """
 import hashlib
 import hmac
@@ -28,7 +32,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import util
+from . import play, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -41,6 +45,8 @@ PENDING_MAX = 100       # requests waiting at once: more are refused until some 
 OPEN_EVERY = 600        # the open way: one new address per Internet address in ten minutes
 PICTURE_SECONDS = 600   # a picture test is good for ten minutes, once
 PICTURES_MAX = 2000     # picture tests kept at once (in memory)
+NAME_COOKIE = "kiwi_name"
+NAME_STATE = "kiwi_name_state"
 PICTURE_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"     # no 0/o, 1/l/i
 
 
@@ -61,7 +67,7 @@ class Signup:
     """`ejabberd`: {page name: {"api": URL of its HTTP API, "host": the Jabber domain}} makes Jabber
     accounts (the person chooses a password, or gets one) instead of the network's accounts."""
     def __init__(self, state_dir, kanidm="", token_file="", id_host="", opener=None, clock=_now, ejabberd=None,
-                 invites=True, requests=True, captcha=False, id_onion="", kanidm_cert=""):
+                 invites=True, requests=True, captcha=False, id_onion="", kanidm_cert="", name_client=""):
         self.dir = state_dir
         self.path = os.path.join(state_dir, "signup.json")
         self.kanidm_url = kanidm.rstrip("/")
@@ -74,6 +80,8 @@ class Signup:
         self.id_onion = id_onion        # the accounts' own hidden service: links stay on Tor for who came over Tor
         self.kanidm_cert = kanidm_cert  # the chain Kanidm shows: pinned (its name on the stack network is no name in it)
         self.ways = {"invites": invites, "requests": requests, "captcha": captcha}
+        self.name_client = name_client  # the page's own client at Kanidm (public, PKCE); "": no page for the display name
+        self.key = secrets.token_bytes(32)      # its sign-ins: gone with a restart, the person signs in again
         self.pictures = {}              # picture test id -> [its letters, their digest, good until]; memory only
         os.makedirs(state_dir, mode=0o700, exist_ok=True)
 
@@ -142,9 +150,9 @@ class Signup:
         return {"link": self.link(name, onion=bool(self.id_onion) and page == self.id_onion)}
 
     def was_used(self, name):
-        """Whether a deleted account had this name (accounts.sh notes it beside our state, "NAME DAY" a line)."""
+        """Whether a deleted account had this name (accounts.sh notes it, "NAME DAY" a line, in a folder this container only reads)."""
         try:
-            with open(os.path.join(os.path.dirname(self.path), "used-names")) as fh:
+            with open(os.environ.get("KIWI_USED_NAMES") or os.devnull) as fh:
                 return any(line.split()[:1] == [name] for line in fh)
         except FileNotFoundError:
             return False
@@ -181,6 +189,33 @@ class Signup:
         if onion and self.id_onion:
             return "http://%s/ui/reset?token=%s" % (self.id_onion, token)
         return "https://%s/ui/reset?token=%s" % (self.id_host, token)
+
+    # ---- a person's own display name -----------------------------------------------------
+    def name_conf(self):
+        """Kanidm as the page's sign-in: the browser goes to its login at the accounts' name, this container asks it on the
+        stack network."""
+        return {"authorization_endpoint": "https://%s/ui/oauth2" % self.id_host, "token_endpoint": self.kanidm_url + "/oauth2/token",
+                "userinfo_endpoint": "%s/oauth2/openid/%s/userinfo" % (self.kanidm_url, self.name_client)}
+
+    def name_back(self):
+        return "https://%s/display-name/back" % self.id_host
+
+    def signed_in(self, code, verifier, opener=None):
+        """The user name of who signed in for this page."""
+        def ask(req, timeout, context):
+            return urllib.request.urlopen(req, timeout=timeout, context=self._kanidm_tls())
+        return play.finish(self.name_conf(), self.name_client, "", code, verifier, self.name_back(), None, None, opener=opener or ask)
+
+    def display_name(self, name):
+        entry = self.kanidm("GET", "/v1/person/" + name) or {}
+        return ((entry.get("attrs") or {}).get("displayname") or [name])[0]
+
+    def set_display_name(self, name, new):
+        new = " ".join((new or "").split())
+        if not 1 <= len(new) <= 64 or not new.isprintable():
+            raise KiwiError("A display name is 1 to 64 letters, digits, spaces and signs.")
+        self.kanidm("PUT", "/v1/person/%s/_attr/displayname" % name, [new])
+        return new
 
     # ---- checks --------------------------------------------------------------------------
     @staticmethod
@@ -424,6 +459,22 @@ placeholder="lowercase letters and digits">
 {% if terms %}<h2>The rules</h2><div class="card">{% for line in terms.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>{% endif %}
 {% endblock %}"""
 
+DISPLAY_NAME = """{% extends "base.html" %}{% block title %}{{ brand }}: display name{% endblock %}{% block main %}
+<style>main{max-width:560px}</style>
+<div class="row" style="margin-top:8px"><h1 style="display:flex;align-items:center;gap:10px;margin:0"><span style="width:26px;height:26px;display:inline-flex">{{ icon("kiwi") }}</span>{{ brand }}</h1>
+<a class="small" href="https://{{ id_host }}/ui/profile">My account</a></div>
+{% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
+{% if saved %}<div class="banner ok">Saved. The apps show it after your next sign-in.</div>{% endif %}
+<div class="card"><h2 style="margin-top:0">Display name</h2>
+{% if person %}<form method="post" action="/display-name"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="d-name">The name others see</label><input id="d-name" name="display" value="{{ display }}" required maxlength="64" autocomplete="name">
+<div class="actions"><button class="primary">Save</button></div></form>
+<p class="muted small">Your user name is <b>{{ person }}</b>. It stays: the apps know you by it.</p>
+{% elif over_tor %}<p>Over Tor it cannot be changed here. The people who run this network can do it for you.</p>
+{% else %}<p>Sign in to change the name that others see.</p>
+<div class="actions"><a class="btn primary" href="/display-name/signin">Sign in</a></div>{% endif %}
+</div>{% endblock %}"""
+
 TERMS = """No spam, no malware, no harassment, nothing against the law.
 The people who run this network may close an account that breaks these rules.
 Nobody can reset your password by email: keep it safe, or add a passkey."""
@@ -434,7 +485,8 @@ def make_app(signup: Signup, brand="", terms=""):
     from fastapi import FastAPI, Form, Request
     from fastapi.responses import HTMLResponse, RedirectResponse, Response
     from . import web
-    env = jinja2.Environment(loader=jinja2.DictLoader({"base.html": web.TEMPLATES["base.html"], "join.html": JOIN}), autoescape=True)
+    env = jinja2.Environment(loader=jinja2.DictLoader({"base.html": web.TEMPLATES["base.html"], "join.html": JOIN,
+                                                      "name.html": DISPLAY_NAME}), autoescape=True)
     env.globals.update(icon=web.icon, version="")
     app = FastAPI(title="Kiwi sign-up", docs_url=None, redoc_url=None, openapi_url=None)
     brand = brand or "Kiwi"
@@ -507,6 +559,56 @@ def make_app(signup: Signup, brand="", terms=""):
     def join_status(request: Request, code: str = ""):
         state, made = signup.status(code)
         return page(request, made=made, name="", state="" if made else state)
+
+    # ---- a person's own display name -----------------------------------------------------
+    def name_page(request, **kw):
+        tok = request.cookies.get(NAME_COOKIE) or ""
+        person = play.who(signup.key, tok)
+        if person and "display" not in kw:
+            try:
+                kw["display"] = signup.display_name(person)
+            except KiwiError as e:
+                kw.setdefault("error", str(e))
+        return HTMLResponse(env.get_template("name.html").render(
+            brand=brand, id_host=signup.id_host, nav=None, person=person, csrf=play.csrf(signup.key, tok),
+            over_tor=bool(signup.id_onion) and page_host(request) == signup.id_onion, **kw), headers={"Cache-Control": "no-store"})
+
+    def name_cookie(answer, key, value, seconds):
+        answer.set_cookie(key, value, httponly=True, samesite="lax", secure=True, max_age=seconds, path="/display-name")
+        return answer
+
+    if signup.name_client:
+        @app.get("/display-name")
+        def name_home(request: Request, saved: str = ""):
+            return name_page(request, saved=bool(saved))
+
+        @app.get("/display-name/signin")
+        def name_signin():
+            where, state = play.begin(signup.key, signup.name_client, signup.name_conf(), signup.name_back(), "openid profile")
+            return name_cookie(RedirectResponse(where, 303), NAME_STATE, state, 600)
+
+        @app.get("/display-name/back")
+        def name_return(request: Request, code: str = "", state: str = ""):
+            verifier = play.verifier_of(signup.key, request.cookies.get(NAME_STATE), state)
+            if not code or not verifier:
+                return name_page(request, error="The sign-in did not finish. Try again.")
+            try:
+                person = signup.signed_in(code, verifier)
+            except KiwiError as e:
+                return name_page(request, error=str(e))
+            return name_cookie(RedirectResponse("/display-name", 303), NAME_COOKIE, play.token(signup.key, person, hours=1), 3600)
+
+        @app.post("/display-name")
+        def name_save(request: Request, display: str = Form(""), csrf: str = Form("")):
+            tok = request.cookies.get(NAME_COOKIE) or ""
+            person = play.who(signup.key, tok)
+            if not person or not hmac.compare_digest(play.csrf(signup.key, tok).encode(), csrf.encode()):
+                return RedirectResponse("/display-name", 303)
+            try:
+                signup.set_display_name(person, display)
+            except KiwiError as e:
+                return name_page(request, error=str(e), display=display)
+            return RedirectResponse("/display-name?saved=1", 303)
 
     @app.get("/join/healthz")
     def healthz():

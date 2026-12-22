@@ -100,6 +100,15 @@ network notes the name of a deleted account:
 
 People cannot change their account name themselves, unless `self_rename` is on in the accounts app's settings.
 
+## People change their display name
+
+Everyone can change their own display name, the name that others see: at `https://<accounts name>/display-name`, or with **Display name** in
+their list of apps on the accounts page. They sign in there with their account. Kanidm asks once whether that page may know who they are.
+The apps show the new name after the next sign-in.
+
+It is a page of its own because Kanidm has one permission for the display name and the account name together. Kanidm accepts a sign-in for
+such a page only over HTTPS, so it does not work at the accounts' onion address.
+
 Erasing everywhere is new: it has been tested against stand-ins of the services, not on a real network.
 [What it looks for in each service](control-reference.md#erase-a-person-everywhere).
 

@@ -507,6 +507,18 @@ class TestNames(unittest.TestCase):
         self.assertIn("kept-in-store", util.said(err.getvalue()).names, out.getvalue() + err.getvalue())
         self.assertIn("is in the secret store now", out.getvalue())
 
+    def test_recovery_not_sent(self):
+        """secrets recovery on a controller, and the control node does not take the push: the old key counts there."""
+        asked = []
+        st = types.SimpleNamespace(dir=self.tmp, exists=lambda: True, is_open=lambda: True, sync=lambda: False,
+                                   new_recovery=lambda *a, **kw: asked.append(kw))
+        with mock.patch.object(store.Store, "for_fleet", lambda *a, **kw: st), mock.patch("sys.stdin", io.StringIO("AGE-SECRET-KEY-1X\n")), \
+                mock.patch.object(cli, "share", mock.Mock(side_effect=KiwiError("the control node does not answer"))):
+            rc, out, err = self.run_cli("secrets", "recovery", self.path, "--key-stdin")
+        self.assertEqual((rc, err.names), (1, ("recovery-not-sent",)), out + err)
+        self.assertEqual(asked, [{"secret": "AGE-SECRET-KEY-1X"}])
+        self.assertIn("keep both recovery keys", err)
+
     def test_sign_in_page(self):
         """vps login: the line before the page to open (the app opens it: nobody reads a closed output)."""
         with mock.patch("kiwiserver.netcup.Netcup.login", lambda self, show: show("https://www.servercontrolpanel.de/x")):

@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, util
+from . import areas, facts, health, machtable, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -271,6 +271,17 @@ def tags(modules, facts=None):
 def capital(text):
     text = str(text or "")
     return text[:1].upper() + text[1:]
+
+
+def job_ended(what, ok, said=""):
+    """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
+    `error:` or else its last line."""
+    what = str(what or "").rstrip("…. ") or "The job"
+    if ok:
+        return what + ": done"
+    lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
+    why = next((x[7:] for x in reversed(lines) if x.startswith("error: ")), lines[-1] if lines else "")
+    return what + ": failed" + (": " + why if why else "")
 
 
 def settings_problem(name):
@@ -529,8 +540,8 @@ def home(net):
 def incident_row(e):
     """An incident: a machine the network needs is gone, since when, who acknowledged it, else its Acknowledge; what the
     look at it found behind the ⓘ."""
-    at = time.localtime(e.get("since") or 0)
-    since = "Since %s" % time.strftime("%H:%M" if at[:3] == time.localtime()[:3] else "%d %b %H:%M", at) if e.get("since") else ""
+    at = e.get("since") or 0
+    since = "Since %s" % util.at(at, "%H:%M" if util.local(at).date() == util.local(time.time()).date() else "%d %b %H:%M") if at else ""
     return row("%s is unreachable" % str(e.get("key") or "").partition(":")[2], " · ".join(x for x in (
         since, "acknowledged by %s" % e["by"] if e.get("by") else "") if x), info=info_of(e.get("text")), dot="bad",
                buttons=[] if e.get("by") else [button("Acknowledge", "ack:%s" % (e.get("key") or ""))])
@@ -567,7 +578,7 @@ def summary(net, n):
 def checked_line(net):
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
-    return "checked %s" % time.strftime("%H:%M:%S", time.localtime(net["checked"])) if net.get("checked") else ""
+    return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""
 
 
 # ---- a machine ----
@@ -686,9 +697,7 @@ def netboot_entry(m):
 def clock_at(t, now=None):
     """HH:MM of a time ahead, "tomorrow HH:MM" when it is not today."""
     now = now or time.time()
-    at = time.localtime(t)
-    hhmm = time.strftime("%H:%M", at)
-    return hhmm if time.localtime(now)[:3] == at[:3] else "tomorrow " + hhmm
+    return util.at(t) if util.local(now).date() == util.local(t).date() else "tomorrow " + util.at(t)
 
 
 def netboot_banner(m, now=None):
@@ -1672,7 +1681,7 @@ def server_place(name, server, shown=None):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
-        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        when = timeline.said_at(s.get("creationTime"))
         rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
                         buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
     parts.append(group("", rows))
@@ -2365,7 +2374,7 @@ def desktop_jobs(v):
         return [{"kind": "status", "icon": "document-open-recent-symbolic", "title": "Not known",
                  "desc": v.get("why") or "The control node did not answer."}]
     rows = [row(ORDER_WORDS.get(o.get("what"), o.get("what") or "?"),
-                " · ".join(x for x in (time.strftime("%d %b %H:%M", time.localtime(int(o.get("at") or 0))),
+                " · ".join(x for x in (util.at(int(o.get("at") or 0), "%d %b %H:%M"),
                                        ORDER_STATES.get(o.get("state"), o.get("state") or ""), o.get("said") or "") if x),
                 lines=0, pills=[("failed", "bad")] if o.get("state") == "failed" else [])
             for o in orders]
@@ -2478,7 +2487,6 @@ def audit_log(items, show="all", missing=(), host=None):
     """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
     journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
     thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
-    from . import timeline
     shown = timeline.keep(items, show)
     parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
               "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
@@ -2778,7 +2786,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                                     lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
                                                       for m in apply])], where="page"))
     if error:
-        parts.append(group("", [failed("Not saved", error)]))
+        parts.append(group("", [failed("Not read", error)]))
     if not partners:
         parts.append({"kind": "status", "icon": "network-workgroup-symbolic", "title": "No linked networks",
                       "desc": "Each reaches only what you share with it; one can be the other's exit.",
@@ -2994,7 +3002,7 @@ def scim_place(v, shown=None):
     rows = [row("Tenant URL", url, copy=True, lines=0, gap=bool(made),
                 buttons=[button("Copy", "copy:" + url, icon="edit-copy-symbolic")] if url else [])]
     if made:
-        rows.append(row("Token", "Made %s by %s" % (time.strftime("%d %b %Y", time.localtime(made.get("made") or 0)), made.get("by") or "?"),
+        rows.append(row("Token", "Made %s by %s" % (util.at(made.get("made") or 0, "%d %b %Y"), made.get("by") or "?"),
                         buttons=[button("New token", "scim-make", "", ["Replace the SCIM token?", "The current token stops working.",
                                                                        "Replace"])],
                         menu=[{"label": "Withdraw…", "line": "Provisioning stops", "do": "scim-drop", "apart": True,
@@ -3283,7 +3291,7 @@ def controllers(net):
     if inv:
         parts.append(group("Controller invites", [
             row(i.get("for") or "a controller",
-                " · ".join(x for x in ("until %s" % time.strftime("%H:%M", time.localtime(int(i.get("expires") or 0))),
+                " · ".join(x for x in ("until %s" % util.at(int(i.get("expires") or 0)),
                                        "made by %s" % (i.get("by") or "?"), "a phone's QR code" if i.get("phone") else "") if x),
                 mark=("invite", i["id"]),
                 menu=[{"label": "Revoke…", "line": "Invalidated" + (", with its one-time VPN" if i.get("phone") else ""),
@@ -3401,7 +3409,7 @@ def rotate_job(rest):
 
 
 def _day(t):
-    return (t or "")[:10]
+    return timeline.said_at(t, "%Y-%m-%d")
 
 
 def _names(xs, n=4):
@@ -3938,17 +3946,13 @@ def page_warning(listed, installed=True):
     return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
-def settings_saved(host, saved, running, error="", warning=""):
+def settings_saved(host, saved, running, warning=""):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
     and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
     warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
     restarts, say)."""
-    if error:
-        return [group("", [failed("Not saved", error)], where="page")]
-    if warning and saved not in ("0", "1"):
+    if warning and saved != "1":
         return [group("", [dict(failed("Check its settings", warning), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
-    if saved == "0":
-        return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
     if saved != "1":
         return []
     ok = ["emblem-ok-symbolic", "ok", ""]

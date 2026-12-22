@@ -2,7 +2,6 @@
 with --porcelain and parses JSON, so the CLI stays the single source of truth."""
 import argparse
 import copy
-import calendar
 import concurrent.futures
 import threading
 import ipaddress
@@ -25,7 +24,7 @@ from . import VERSION, access as accessmod, address as addressmod, adopt as adop
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import linkinfo
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -3688,7 +3687,7 @@ def vps_snapshots(args, client, server, label):
     if not rows:
         print("%s has no server snapshots at netcup" % label)
     for r in rows:
-        print("%-22s %-20s %-7s %s" % (r.get("name"), (r.get("creationTime") or "")[:16].replace("T", " "),
+        print("%-22s %-20s %-7s %s" % (r.get("name"), timeline.said_at(r.get("creationTime")),
                                        "online" if r.get("online") else "offline", r.get("description") or ""))
 
 
@@ -5817,21 +5816,15 @@ def activity_lines(out):
     def when(j):                        # a task's start is a number of seconds (a crash until 2.268.0); its id says the day
         t = j.get("started")
         if isinstance(t, (int, float)) and not isinstance(t, bool) and t:
-            return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
-        return str(t or j.get("id") or "")[:16].replace("T", " ")
+            return util.at(t, "%Y-%m-%d %H:%M")
+        return timeline.said_at(t or j.get("id"))[:16]
     lines = ["Jobs"]
     for j in out.get("jobs") or []:
         lines.append("  %-16s %-8s %s %s  (%s)" % (when(j), j.get("state") or "", j.get("action") or "",
                                                   " ".join(j.get("hosts") or []), j.get("user") or ""))
-    def logged(e):                      # the log's times are UTC; said in this computer's time, as the tasks' are
-        t = str(e.get("time") or "")
-        try:
-            return time.strftime("%Y-%m-%d %H:%M", time.localtime(calendar.timegm(time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))))
-        except ValueError:
-            return t[:16].replace("T", " ")
     lines.append("Audit log")
     for e in out.get("entries") or []:
-        lines.append("  %-16s %s %s  (%s%s)" % (logged(e), e.get("what") or "",
+        lines.append("  %-16s %s %s  (%s%s)" % (timeline.said_at(e.get("time")), e.get("what") or "",
                                                " ".join(e.get("hosts") or []),
                                                "%s (%s)" % (e["person"], e.get("user")) if e.get("person") else e.get("user") or "",
                                                ", " + e["address"] if e.get("address") else ""))
@@ -6113,7 +6106,7 @@ def cmd_control(args):
             return
         for i in out:
             print("%s  %-24s made by %-12s until %s" % (i["id"], i.get("for") or "a controller", i.get("by") or "?",
-                                                        time.strftime("%H:%M", time.localtime(i["expires"]))))
+                                                        util.at(i["expires"])))
         if not out:
             util.say("no controller invite is out")
         return
@@ -6140,7 +6133,7 @@ def cmd_control(args):
             return
         made = got.get("made")
         util.say("tenant URL %s; %s" % (got.get("url"), "SCIM token made %s by %s" % (
-            time.strftime("%Y-%m-%d %H:%M", time.localtime(made["made"])), made["by"]) if made else "no SCIM token"))
+            util.at(made["made"], "%Y-%m-%d %H:%M"), made["by"]) if made else "no SCIM token"))
         return
     if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
         person = None
@@ -6272,7 +6265,7 @@ def cmd_control(args):
                 print(json.dumps(list(controlsync.orders_api(fleet_dir, args.link, key))))
                 return
             for o in controlsync.orders_api(fleet_dir, args.link, key):
-                print("%s  %-9s %-8s %-7s %-14s %s" % (time.strftime("%d %b %H:%M", time.localtime(o.get("at") or 0)), o.get("host"),
+                print("%s  %-9s %-8s %-7s %-14s %s" % (util.at(o.get("at") or 0, "%d %b %H:%M"), o.get("host"),
                                                        o.get("state"), o.get("what"), o.get("target"), o.get("said") or ""))
             return
         what = (args.more or [""])[0]
@@ -7751,7 +7744,7 @@ def cmd_client(args):
             util.say("no desktops yet: kiwi-server desktop add %s NAME" % typed_path(args.fleet))
         for r in rows:
             f = r.get("facts") or {}
-            seen = time.strftime("%d %b %H:%M", time.localtime(r["seen"])) if r.get("seen") else "never"
+            seen = util.at(r["seen"], "%d %b %H:%M") if r.get("seen") else "never"
             vpn = ", ".join(v["link"] for v in f.get("vpn") or []) or "no VPN"
             print("%-16s %-6s %-13s %-28s %s%s" % (r["name"], r["state"], seen, (f.get("os") or "")[:28], vpn,
                                                   ("  on VM host %s" % r["box_of"]) if r.get("box_of") else ""))
@@ -8477,7 +8470,7 @@ def cmd_backups(args):
         for sv in servers:
             print("== %s%s" % (sv["server"], "" if sv["ok"] else ": nothing found (not reached, or no repository of this machine)"))
             for sn in sv["snapshots"]:
-                print("   %s  %-12s %-6s %s" % (sn["time"][:19].replace("T", " "), sn["module"], sn["kind"], sn["id"]))
+                print("   %s  %-12s %-6s %s" % (timeline.said_at(sn["time"], "%Y-%m-%d %H:%M:%S"), sn["module"], sn["kind"], sn["id"]))
         return
     if rc != 0:
         raise util.Worded("%s: kiwi-stack exited with %d" % (h.name, rc),
@@ -9431,8 +9424,7 @@ def history_entries(out):
             m = re.search(r"\w{3} (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)", line)
             if m:
                 found.append({"time": "%sT%s" % m.groups(), "what": "started", "kind": "boot"})
-    from . import timeline         # times with and without their zone, compared as times
-    found.sort(key=lambda e: timeline._ts(e["time"]), reverse=True)
+    found.sort(key=lambda e: timeline._ts(e["time"]), reverse=True)      # with and without their zone, compared as times
     return found[:200]
 
 
@@ -9449,7 +9441,7 @@ def cmd_history(args):
     if not entries:
         util.say("%s remembers nothing of the last %d days" % (h.name, args.days))
     for e in entries:
-        print("  %s  %-8s %s" % (e["time"][:16].replace("T", " "), e["kind"], e["what"]))
+        print("  %s  %-8s %s" % (timeline.said_at(e["time"]), e["kind"], e["what"]))
 
 
 def cmd_ai(args):
@@ -10621,7 +10613,7 @@ def cmd_netboot(args):
             names = ", ".join("%s (%s)" % (w["name"] or w["mac"], w["mac"]) for w in data.get("waiting") or []) or "nobody"
             util.say("%s: waiting for a reinstall: %s" % (n.name, names))
             for e in (data.get("events") or [])[-5:]:
-                util.say("  %s %s %s %s" % (time.strftime("%d %b %H:%M", time.localtime(e.get("t", 0))), e.get("name") or e.get("mac"),
+                util.say("  %s %s %s %s" % (util.at(e.get("t", 0), "%d %b %H:%M"), e.get("name") or e.get("mac"),
                                             e.get("what"), e.get("detail") or ""))
         return
     host = fleet.select([args.host])[0]
@@ -12510,6 +12502,8 @@ def main(argv=None):
         print(USAGE)
         return 0
     util.QUIET = bool(getattr(args, "quiet", False))
+    if getattr(args, "fleet", None):
+        util.network_zone(os.path.abspath(args.fleet))
     try:
         args.fn(args)
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush

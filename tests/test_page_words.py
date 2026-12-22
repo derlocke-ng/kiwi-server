@@ -245,7 +245,7 @@ class LinkedNetworksPageWordsTest(StoreBase):
         waits = lambda fresh=False: dict(real(fresh=fresh) or {}, changed=[master, node])   # noqa: E731
         with mock.patch.object(self.c, "fleet_info", waits):
             status, where, _c = self.page("/federation", {"csrf": self.csrf(), "share.kiwi2": "cloud.%s" % node, "from.kiwi2": ""})
-            self.assertEqual((status, where), (303, "/federation?saved=1"))
+            self.assertEqual((status, where.split("&answer=")[0]), (303, "/federation?saved=1"))
             body = self.page(where)[1]
             said = body[body.rindex("<section", 0, body.index(">Saved<")):]
             said = said[:said.index("</section>")]
@@ -671,7 +671,7 @@ class RemoveAgainTest(StoreBase):
         # another error: said, and no Remove again
         os.environ.update(STANDIN_CLI="the master did not answer", STANDIN_PAGE="", STANDIN_NAME="")
         body = self.page("/devices/remove", {"csrf": csrf, "name": "lost-phone"})[1]
-        self.assertIn("the master did not answer", body)
+        self.assertIn("The master did not answer", body)
         self.assertNotIn("Remove again", body)
         # Kiwi: the same words
         os.environ.update(STANDIN_CLI=cli, STANDIN_PAGE=words, STANDIN_NAME="vpn-place-kept")

@@ -6471,7 +6471,8 @@ class TestGatewaysForTheKillSwitch(Base):
         self.assertNotIn("gateway", hosts["fig"][1])
         from kiwiserver import clientagent
         got = clientagent.gateways_of(list(hosts.values()), {"mango": "52:54:00:aa:bb:cc", "fig": "52:54:00:aa:bb:cd"}.get)
-        self.assertEqual(got, [{"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:aa:bb:cc"]}])
+        # (its preset brings a reverse proxy: its own page is a place to check its LAN, clientagent.gateway_checks)
+        self.assertEqual(got, [{"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:aa:bb:cc"], "pages": ["mango"]}])
 
 
 class TestCheck(Base):

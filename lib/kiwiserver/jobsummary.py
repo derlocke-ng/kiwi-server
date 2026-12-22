@@ -32,7 +32,7 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _SKIPPED, _STOPPED, _APPLIED))
+    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
 
 
 class Kept:

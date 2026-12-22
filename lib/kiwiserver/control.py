@@ -3596,7 +3596,11 @@ class Control:
         for f in sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []:
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
                 j = json.loads(util.read_text(os.path.join(d, f)))
-                if j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
+                if "went" in j:         # (of several: those it did not wait for, or was at when this node went)
+                    for h, at in j["went"].items():
+                        if h not in j["came"] and h != os.environ.get("KIWI_CONTROL_HOST") and 0 <= time.time() - at < watchdog.PLANNED_WAIT:
+                            self._down[h] = {"why": "reboot", "by": j.get("person") or j.get("user") or "", "job": None, "at": at, "boot": None}
+                elif j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
                         and 0 <= time.time() - float(j["ended"]) < watchdog.PLANNED_WAIT:
                     for h in j.get("hosts") or []:
                         if h != os.environ.get("KIWI_CONTROL_HOST"):        # (its own restart: it is back, _restarted_jobs)
@@ -3862,7 +3866,10 @@ class Control:
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw), "password": pw}
 
     def _failed_hosts(self, meta):
-        """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
+        """The machines a job of several names as failed (`failed: a, b`, its last words), or None. Of a restart: those that
+        did not restart, or are not back."""
+        if meta["action"] == "reboot":
+            return {s["name"] for s in self.summary(meta)["steps"] if s["state"] != "ok"} or None
         try:
             with open(self._log_path(meta["id"])) as fh:
                 tail = fh.read()[-2000:]
@@ -5577,14 +5584,15 @@ class Control:
         job held every other one, the look and the RAM masters' watch, and only a console ended it): it is stopped as
         Stop stops it, by the control node, and the next job goes on."""
         several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
-        told = set()
+        if several:
+            meta.update(went={}, came=[])
         while True:
             try:
                 rc = proc.wait(timeout=self.TOLD_TICK if several else self.QUIET_TICK)
             except subprocess.TimeoutExpired:
                 rc = None
             if several:
-                self._told_down(meta, told)
+                self._told_down(meta)
             if rc is not None:
                 return rc
             if meta["action"] in self.QUIET_FREE:
@@ -7386,14 +7394,23 @@ class Control:
     TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
     TOLD_TICK = 2           # seconds between two looks for the machine whose turn it is, when several restart (careful.TOLD waits for it)
 
-    def _told_down(self, meta, told):
-        """Several machines restart one after the other: each goes down on purpose from the moment its job says so."""
+    def _told_down(self, meta):
+        """Several machines restart one after the other: each goes down on purpose from the moment its job says so. Kept with
+        the job, on the disk too when it ends with this node's own restart: `went` (when, by machine), `came` (those back)."""
+        was = len(meta["went"]) + len(meta["came"])
         with contextlib.suppress(OSError), open(self._log_path(meta["id"]), errors="replace") as fh:
             for line in fh:
-                name = line.strip()[3:-len(": rebooting")] if line.startswith(":: ") and line.rstrip().endswith(": rebooting") else ""
-                if name in meta["hosts"] and name not in told:
-                    told.add(name)
+                name, _, said = line.strip()[3:].partition(": ") if line.startswith(":: ") else ("", "", "")
+                if name in meta["hosts"] and said == "rebooting" and name not in meta["went"]:
+                    meta["went"][name] = int(self.clock())
                     self._goes_down(name, self.GOING[meta["action"]], by=meta.get("person") or meta["user"])
+                elif name in meta["went"] and said.startswith("back from its reboot") and name not in meta["came"]:
+                    meta["came"].append(name)
+        if len(meta["went"]) + len(meta["came"]) != was:
+            self._write(meta)
+            if meta.get("restarts_control"):
+                with contextlib.suppress(OSError, ValueError):
+                    self._keep(meta)
 
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays

@@ -147,6 +147,28 @@ class WhereKeptTest(Base):
             self.assertEqual(c._pieces_stamp, "nobody moved")
             published.assert_called_once_with()
 
+    def test_a_move_noted_while_the_pieces_are_being_made_is_not_lost(self):
+        """The run under way has read the network as it was: it must not count as the one that was asked for meanwhile."""
+        os.makedirs(os.path.join(self.tmp, "node"))
+        path = os.path.join(self.tmp, "node", "fleet.yaml")
+        util.write_text(path, "defaults: {}\nhosts: {}\n")
+        c = controlmod.Control(path, run_dir=os.path.join(self.tmp, "ram"))
+        runs = []
+
+        def make(argv, **_kw):
+            runs.append(argv)
+            if len(runs) == 1:              # (the machine's report comes in now)
+                c._pieces_stamp = None
+                c.publish()
+            return types.SimpleNamespace(returncode=0, stdout="papaya\n", stderr="")
+        with mock.patch.object(controlmod.subprocess, "run", make), mock.patch.object(c, "locked", return_value=False), \
+                mock.patch.object(c, "_know_names"):
+            c.publish(wait=True)
+            c.publish(wait=True)            # the next report
+            self.assertEqual(len(runs), 2)
+            c.publish(wait=True)            # made since: nothing left to do
+            self.assertEqual(len(runs), 2)
+
 
 class ListedTest(Base):
     def test_list_says_where_it_reports_from_beside_its_written_site(self):

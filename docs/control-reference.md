@@ -17,27 +17,31 @@ Tang server …); a service is one web address of an app. The control page has t
 
 | | |
 |---|---|
-| **Home** | how the network is, in one line and four numbers (machines on, containers running, the oldest last backup, devices); *Problems*, the list of everything that is not OK, and what each problem means; the *Network map*: who is linked to the master, its standby master, the linked networks, and a zone per site |
+| **Overview** | how the network is, in one line and four numbers (machines on, containers running, the oldest last backup, devices); *Problems*, the list of everything that is not OK, and what each problem means; the *Network map*: who is linked to the master, its standby master, the linked networks, and a zone per site |
 | **Machines** | every machine in a table by site, with a filter; *Add machine*; *Update network* |
 | **Services** | every service in one table: its state and its availability over the last 90 days, its response time, its *Exposure* (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own admin page, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
-| **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
+| **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*VPN traffic*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
 | **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
 | **Access rules** | each VPN group, LAN group and linked network with its current access, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
 | **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): its access here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
 | **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a backup; *Download network backup*, or *Back up the network now* to the machines. The backup servers: whose backups each keeps, *Prune now*, and its *Offsite copy* (*Set up…*). A machine's *Backups* tab has its own backups, what a backup server stores for the others, *Move app* and *Warm standby* |
 | **Controllers** | the controllers; *Add controller* makes a controller invite, a link for a new one |
-| **Audit log**, **Help** | the record of what was done by whom; how do I…, and the glossary |
+| **Recovery plan** | whether the network would come back, gap by gap, and what to do in each case |
+| **Disk unlock** | how each machine's disk is unlocked at boot: its Tang servers and their switches (network unlock, NBDE), or its LUKS password |
+| **Network settings** | what every machine takes unless it sets its own; *Documents for audits* |
+| **Activity**, **Help** | the audit log: the record of what was done by whom; how do I…, and the glossary |
 | **The status page** | for everyone on the network, without a login, at `https://status.<host>`: every service with what it is for and its state, the game servers, how to get an account |
 | **Public status page** | under a public name (`control: { public_status_hostname: … }`): the services open to the Internet, their state, how to get an account |
 
-The menu is in groups: Home, Machines and Services; *Access* (Devices, Accounts,
-Access rules, Linked networks); *Safety* (Backups, Recovery, NBDE, Controllers); *More*.
-NBDE (Network-Bound Disk Encryption) means that each machine's disk is bound with Clevis
+The menu is in groups: Overview, Machines, Services and Activity; *Network* (Devices, Accounts,
+Access rules, Linked networks); *Recovery* (Backups, Recovery plan, Disk unlock); *Administration*
+(Controllers, Network settings, Module sources, Compliance, Help).
+Network unlock (NBDE, Network-bound disk encryption) means that each machine's disk is bound with Clevis
 to Tang servers on other machines, which unlock it at boot.
 On a computer the menu is at the side, with how the machines are below it. On a phone
 (under 760 px, as Kiwi Server's narrowest window) the header bar's first button opens that
-side over the page, with Find and ☰; a bar at the bottom keeps Home, Machines and Services,
+side over the page, with Find and ☰; a bar at the bottom keeps Overview, Machines and Services,
 and its "More" opens the side as well. The page follows the browser's
 light or dark setting, and Style under ⚙ switches it (the moon button in the former look;
 kept in a cookie of that browser). Styles, drawings and the network map come from the node itself: nothing is
@@ -60,18 +64,18 @@ Server's: *Smartphone or PC* (*Add smartphone or PC*), *Machine* (*Add machine*)
 (which machine, then the apps in its settings), *Account*, *Linked network* and
 *Controller* (*Add controller*). Each opens the page that has that flow.
 
-Settings are changed on the page too: *Settings* in the menu or on a machine's page, and *Settings
-for every machine* on Home for what all of them inherit. They are the fields Kiwi Server
+Settings are changed on the page too: *Settings* on a machine's page, and *Network settings*
+in the menu for what all of them inherit. They are the fields Kiwi Server
 shows, from one shared list. A change is checked before it is saved; *Apply* then
 brings it to the machine. Kiwi Server does the same on a controller and sends its changes
 here automatically.
-Under *Defaults*, *Documents for audits* gives drafts of the documents an
+Under *Network settings*, *Documents for audits* gives drafts of the documents an
 audit asks for, as one zip file: see [Documents for audits](security-reference.md#documents-for-audits).
 
 ## Set it up
 
 In Kiwi Server: *Controllers*, **The control node** (while the network has no control
-node, Home offers it as **Set up control node**). Pick the node and type a password twice.
+node, Overview offers it as **Set up control node**). Pick the node and type a password twice.
 That is all.
 
 By hand, the same steps:
@@ -157,16 +161,16 @@ minutes old. Kiwi trusts the page's own certificate by its fingerprint: see
 
 ### Then the machines
 
-Home lists, under *Setup steps*, the machines that are still to be set up, the master first,
+Overview lists, under *Setup steps*, the machines that are still to be set up, the master first,
 each with its next step as a button:
 
 | Step | What the button does |
 |---|---|
-| Make its install media | builds the machine's install media, an ISO file (about 1 GB, a few minutes) |
-| Fetch the install media | downloads it to your computer, for a USB stick or your hosting provider's ISO upload |
-| Install it at netcup | for a master at a hosting provider: makes the install media, logs in (the job shows the page to open) and installs it there; everything on that server is erased |
-| Give it its VPN | puts a node on the VPN, once the master runs |
-| Set it up | when the machine is installed and on: applies it |
+| Make install media | builds the machine's install media, an ISO file (about 1 GB, a few minutes) |
+| Fetch install media | downloads it to your computer, for a USB stick or your hosting provider's ISO upload |
+| Install at netcup | for a master at a hosting provider: makes the install media, logs in (the job shows the page to open) and installs it there; everything on that server is erased |
+| Connect to VPN | puts a node on the VPN, once the master runs |
+| Set up | when the machine is installed and on: applies it |
 
 A machine's page has tabs, as Kiwi Server's: Overview, Services (with the logins), Settings,
 Backups and Audit log (what was done to it and how it ended). Overview's *Actions* has *Check now*, *Preview*,
@@ -179,7 +183,7 @@ the rarer actions, each asking first as before: *Reboot…*, *Power off…*, *Me
 
 | Entry | What it has |
 |---|---|
-| Install media | *Make its install media…* (a job on the control node; asks first, the media wipe the disk they are told to), then the file to *Fetch* and *Remove* from here. Kept in the control node's memory, gone after its restart |
+| Install media | *Make install media…* (a job on the control node; asks first, the media wipe the disk they are told to), then the file to *Fetch* and *Remove* from here. Kept in the control node's memory, gone after its restart |
 | Inspect | *Full status*: the machine's last answer as the control node knows it, as `kiwi-server status` prints it, and its facts. *Compose file* and *Role script*: rendered now from its settings, every secret shown as `••••` and the name of its setting |
 
 A machine whose name does not
@@ -211,7 +215,7 @@ state (*Reporting*, *Away* or *Not enrolled*) and their operating system; one th
 from a place where no machine stands is under *elsewhere*. Ticked desktops get *Update OS* and
 *Apply profile*. A desktop's name leads to its own page: Overview, Settings (*VPN group*, *Managed desktop*),
 Audit log (its updates and profiles), and in its ⋮ menu at the top right *Enrolment code…*,
-*Make install media* (the control node makes them, then *Fetch the install media*), *Install
+*Make install media* (the control node makes them, then *Fetch install media*), *Install
 settings* (its operating system and keyboard layout for the install media) and *Remove…*.
 
 A machine has one state: *OK*, *Warning*, *Critical*, *Unreachable*, *Waiting for unlock* (its
@@ -232,7 +236,22 @@ page's address, so a view can be bookmarked:
 Several filters narrow the list; the same kind twice is either-or (`state:down state:bad`).
 
 Tick machines (the checkbox in a site's heading ticks the whole site) and a bar appears:
-*Check now*, *Preview* or *Apply* the ticked ones, one after the other.
+*Check now*, *Preview*, *Apply*, *Update* or *Reboot* the ticked ones, one after the other.
+
+*Reboot* goes to the next machine when the one before is back, its containers have started and its services answer;
+a master's VPN server and Pi-hole run then, and its peers have shaken hands with it again. It stops at a machine that is not back within 15 minutes, or whose
+services do not answer; *Retry* on the job goes on with the rest. The order:
+
+1. The machines that unlock automatically, those that others need (DNS, Tang servers, gateways) after the rest,
+   the masters after them. With two masters, one reboots only while the VPN server and the Pi-hole of the other one
+   answer; otherwise it is left out and the job says so. So is a machine whose Tang servers do not answer.
+2. The machines whose disk waits for its LUKS password, and masters in RAM. The job does not wait for them. The
+   question before it names the ones that need a password.
+3. The control node. It is left out when its disk opens with a Tang server on a machine of step 2 that is not back:
+   unlock that one first, then *Retry*.
+
+The same on the command line: `kiwi-server machine restart <network> <machine> <machine> …`. A network with a
+control node runs it there as a job.
 
 ### Two masters
 
@@ -240,7 +259,7 @@ A network can have two masters in use, each with a VPN subnet of its own (see
 [the design](design/two-masters.md)). Then the page shows both where it matters. With one
 master none of this shows.
 
-- **Home**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
+- **Overview**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
   as the last status check saw it. When one is unreachable, the card says who carries the
   network: "gate-b is unreachable: gate carries the network until it is back."
 - **Machines**: each master's VPN subnet beside its name.
@@ -282,7 +301,7 @@ carries out itself:
 
 - *It runs the starter stick*: its address and setup code (below).
 - *Install media made here*: the machine is added, and its page shows each next step as a
-  button: *Give it its VPN*, its install media, *Set it up* once it runs.
+  button: *Connect to VPN*, its install media, *Set up* once it runs.
 - *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
   The password is used once, to put the network's SSH key on it and for `sudo`, and kept
   nowhere; then the machine is adopted and set up as it is, at the IP address it has. A
@@ -309,7 +328,7 @@ taken from the machines the network has, and while none of them names it the for
 are off the VPN and answer at their static IP addresses at home; the first one answers DNS
 queries for the names. Away from home nothing opens. *Add machine*, *A rented server*, takes
 its public IP address, or logs in at netcup and lets you pick the server; the nodes then go
-onto its VPN, and Home lists the *Setup steps*: the master first, then for each machine *Give it its
+onto its VPN, and Overview lists the *Setup steps*: the master first, then for each machine *Give it its
 VPN* and its setup.
 
 **A machine started from the starter stick** needs no install media: start it on the
@@ -331,7 +350,7 @@ local network it is not needed: its own default gateway is taken.
 
 Install media hold the machine's secrets, so they are made in memory and never on the
 control node's disk: they are gone after it restarts and after the machine is set up, and
-"Make the install media again" brings them back. Media of Fedora CoreOS and uCore take
+"Make install media" brings them back. Media of Fedora CoreOS and uCore take
 next to no memory: only what is the machine's own is kept there, about 200 KB, and the rest is read
 from Fedora's public image on the disk while you download. Debian's and a desktop's are whole files of
 about 1 GB each. Two of those fit at a time with the control node's default memory (`ram_mb: 2048`).
@@ -341,7 +360,7 @@ about 1 GB each. Two of those fit at a time with the control node's default memo
 The *Services* tab of a machine's page has a card *Logins* with one row for each service: its
 name as a link to it, and its user name. *Show password* fetches the password
 and *Copy* copies it. The password is not in the page before you ask for
-it. The *Audit log* then records that the logins of that machine were shown. It
+it. The audit log then records that the logins of that machine were shown. It
 does not record the passwords.
 
 In the *Services* area, the link *login* beside a service leads to that card. What the list
@@ -419,11 +438,11 @@ takes a network backup you have, and a new password:
 | Setup code | from `podman logs kn-control`, as for a new network |
 | A new password, twice | 12 characters at least |
 
-The page then opens on Home, logged in, with the machines of the network. Nothing of the
+The page then opens on Overview, logged in, with the machines of the network. Nothing of the
 restored network reaches the machines yet: they keep running what they run. A network backup can
 be older than they are, and an app moved since would start again on its old machine, on the data
-left there. Home says so in a banner; once you have checked what changed since that network
-backup, **Publish the restored network** lets the machines follow it, as after any change.
+left there. Overview says so in a banner; once you have checked what changed since that network
+backup, **Publish network** lets the machines follow it, as after any change.
 
 The control node makes a network backup automatically once a day (to `backup.hosts`, or to every
 machine that is set up), beside the one each Apply makes and **Back up the network now**.
@@ -460,7 +479,7 @@ backup that is not your network's: write access to where the file is kept is not
 put another network in its place. One made before 2.170.0 has no signature; it opens only
 with the tick *Open it without a signature*, so use that only for one you know is yours. A
 network backup with a wrong signature is never opened. After a restore, look at the
-machines' names on Home: they should be yours. [Backups](backups-reference.md#what-a-network-backup-holds)
+machines' names on Overview: they should be yours. [Backups](backups-reference.md#what-a-network-backup-holds)
 says what a network backup holds.
 
 ## Secrets
@@ -472,7 +491,7 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 |---|---|
 | The password | makes an age key (scrypt, with the salt); that age key is one of the secret store's keys, hybrid for a secret store whose keys are hybrid (classical and post-quantum combined). No hash of it and no key file is stored. |
 | Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. A job's log is kept when the control service restarts (the end of every update): all of it up to 2 MiB, of a longer one its start, its end and each machine's result. It is gone when the machine restarts. |
-| A restart, a power cut, **Close the secret store now** | closed again: the node takes no automatic action until the next login. |
+| A restart, a power cut, **Close store** | closed again: the node takes no automatic action until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |
 
 A secret store with classic keys can be rekeyed to hybrid keys (classical and
@@ -520,18 +539,19 @@ papaya:
   unlock: { control: [house, attic, home], control_threshold: 2 }
 ```
 
-Both are also settings of the machine on the page and in Kiwi Server (*NBDE*).
+Both are also settings of the machine on the page and in Kiwi Server (*Disk unlock*, under *Secret store*:
+*Tang servers* and *Required responses*).
 A Tang server that does not answer while the age key is encrypted for the Tang servers is
 left out with a note, as long as enough others answer; the next login tries again.
 `kiwi-server recovery` counts each of them when it says which machines come back
 automatically after a power cut.
 A stolen disk alone opens nothing; a thief would also need to reach the Tang server
-on your network, the same trade NBDE makes for your encrypted disks. The control node
+on your network, the same trade network unlock (NBDE) makes for your encrypted disks. The control node
 dialog in Kiwi Server offers this as "After a power cut".
 
 ## Add smartphone or PC
 
-One button on Home and on Devices, **Add smartphone or PC**, asks first what the
+One button on Overview and on Devices, **Add smartphone or PC**, asks first what the
 new thing is, and then only what that kind needs. Kiwi Server has the same steps
 (Devices, *Add smartphone or PC…*), and so has the API (`/api/add`, below).
 
@@ -545,12 +565,12 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
     (`kiwi://…`, for the phone itself; in a browser on Android a link that only the Kiwi app
     can open, from Kiwi 0.1.344 on). In Kiwi on the phone, *Join as controller*, scan
     it. It puts the phone on the VPN and joins it as a controller, in one go and from
-    anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
+    anywhere. *VPN traffic* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine
     (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
     nothing else waits there, and asks you to make the code again when that is done. How
     the one code works: [phone-vpn.md](design/phone-vpn.md#one-qr-code).
-  - Not ticked: *Traffic through the VPN* (*Full tunnel*, or *Split tunnel* for only the
+  - Not ticked: *VPN traffic* (*Full tunnel*, or *Split tunnel* for only the
     network: for a laptop at home that keeps its own Internet), then the device's QR code.
     In Kiwi on the phone: *More*, *VPN* (or *VPN* on its start screen), *Scan a device's
     QR code*. A device without Kiwi (an iPhone, a laptop) uses the WireGuard app or the
@@ -558,7 +578,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
 - **PC or laptop**, then how it is looked after:
   - *Desktop*: the machine agent on it keeps its VPN, the network's CA certificate, its
     disk and its OS updates; its person is its admin. Then its enrolment code for *Kiwi
-    Agent*, as under [Desktops](machines-reference.md#desktops). *Traffic through the VPN* starts at
+    Agent*, as under [Desktops](machines-reference.md#desktops). *VPN traffic* starts at
     *Split tunnel*, as for every desktop.
   - *Managed desktop*: the same, but the network sets its settings, and its people log in
     with the network's accounts.
@@ -609,16 +629,16 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while the secret store is closed. Beside the `site` in its settings, each machine has `where`, the site the Machines area shows it at, and `moved`, which is `true` when it reports from another site than its settings say. `reported` (`site`, `since`) is the site the control node has kept for it since that time, `null` when it stands where its settings say. `media` holds `state` and `size` of its install media; `netboot` (`state`, `until`, `node`, `why`, `job`) is there while a reinstall over the network is under way or ended a short while ago, as `GET /api/machines/{name}/netboot` says it. A master's `where` is the site in its settings; the page lists the masters in a group of their own |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
 | `POST /api/check` | the header bar's *Check now*: every machine checked in the background, as the page's; `{checking}` (`false` while the secret store is closed). Then read `/api/status` or `/api/home` again |
-| `GET /api/home` | Home as the page shows it, in its words: `banner` (`text`, `level`), `tiles` (each with `value`, `words`, `level` ok/warn/bad/plain, `to` and `tip`; `to` is a page path, filters included, or `null`), `masters` and `carries` (two masters in use), `down` (each with `title`, `text`, `machine`, `url`), `problems` (each with `machine`, `level`, `key`, `text`, `hint`, `target`, `actions` as `/api/status` has them, and the page's `buttons`), `limits` (what the network has more of than the kill switch on its desktops takes, each with `title`, `text`, `hint`), `facts` (the Network card: `label`, `value`), `shortcuts` (`to`, `title`, `text`; `to` is a page path or an action such as `add:device`). A button's `ask` is `null` or the page's question before it runs, `[question, detail, button label]` and `map`, the network map at phone width (`w`, `h`, `boxes`, `lines`, `zones`; each box with `to`), or `null`. The restored banner, the setup steps and incidents are in `/api/machines`, `/api/steps` and `/api/status` |
+| `GET /api/home` | Overview as the page shows it, in its words: `banner` (`text`, `level`), `tiles` (each with `value`, `words`, `level` ok/warn/bad/plain, `to` and `tip`; `to` is a page path, filters included, or `null`), `masters` and `carries` (two masters in use), `down` (each with `title`, `text`, `machine`, `url`), `problems` (each with `machine`, `level`, `key`, `text`, `hint`, `target`, `actions` as `/api/status` has them, and the page's `buttons`), `limits` (what the network has more of than the kill switch on its desktops takes, each with `title`, `text`, `hint`), `facts` (the Network card: `label`, `value`), `shortcuts` (`to`, `title`, `text`; `to` is a page path or an action such as `add:device`). A button's `ask` is `null` or the page's question before it runs, `[question, detail, button label]` and `map`, the network map at phone width (`w`, `h`, `boxes`, `lines`, `zones`; each box with `to`), or `null`. The restored banner, the setup steps and incidents are in `/api/machines`, `/api/steps` and `/api/status` |
 | `GET /api/services` | Services as the page shows them: `tiles`, `groups` (each with `machine`, `kind`, `hostname`, `logins` and `services`), `foot` (`text`, `links` with `label`, `to`) and `empty` while there is none. A service has `title`, `address`, `url`, `since`, `up` (`null` while the control node does not watch it yet), `asked`, `uptime`, `ms`, `public`, `tor`, `onion` (`text`, `address`, `answers`), `bars` (its 90 days, each with `day`, `pct`, `ms` and `level`: none, up, dip, part, down) and `menu` (`label`, `line`, `to`, as its ⋮) |
-| `GET /api/steps` | Home's *Still to set up*: `steps`, one per card, in Home's order. Each has `machine`, `role`, `standby_of`, `phase` (invalid, bare, enroll, build, install), `here`, `title` and `text` (the card's sentences, one line per paragraph) and `actions`. An action has a `label` and either a `job`, which `POST /api/jobs` takes as it is, or an `href`, a page of the control page to open (*Remove them from here* opens the machine's page, where its button is). `confirm` is the page's question before the job; `needs: ["at"]` with `ask` asks for the machine's address right now, which goes into the job as `at`. `provider` names a rented server's hoster, `media_mb` is the size of the install media, `moves_to` is where the page goes when the machine it runs on is set up. `reach` comes with it, `{ok, waiting}`: whether a device that may open the page there has connected to the VPN, and those that may and have not yet. While `ok` is false the card puts that first. `media` is the machine's install media as `GET /api/machines/{name}/media?info=1` gives them, with `url` for Kiwi to fetch them with its token (`sha256` is `null` until the build that made them has taken it). `?machine=NAME`: that machine's card; on a machine that is set up, the steps of its first install again (`rebuild: true`), as *This machine is lost or was replaced* on its page has them |
+| `GET /api/steps` | Overview's *Setup steps*: `steps`, one per card, in Overview's order. Each has `machine`, `role`, `standby_of`, `phase` (invalid, bare, enroll, build, install), `here`, `title` and `text` (the card's sentences, one line per paragraph) and `actions`. An action has a `label` and either a `job`, which `POST /api/jobs` takes as it is, or an `href`, a page of the control page to open (*Remove install media* opens the machine's page, where its button is). `confirm` is the page's question before the job; `needs: ["at"]` with `ask` asks for the machine's address right now, which goes into the job as `at`. `provider` names a rented server's hoster, `media_mb` is the size of the install media, `moves_to` is where the page goes when the machine it runs on is set up. `reach` comes with it, `{ok, waiting}`: whether a device that may open the page there has connected to the VPN, and those that may and have not yet. While `ok` is false the card puts that first. `media` is the machine's install media as `GET /api/machines/{name}/media?info=1` gives them, with `url` for Kiwi to fetch them with its token (`sha256` is `null` until the build that made them has taken it). `?machine=NAME`: that machine's card; on a machine that is set up, the steps of its first install again (`rebuild: true`), as *This machine is lost or was replaced* on its page has them |
 | `GET /api/machines/add` | what *Add machine* offers, as its page asks it: `steps` (the words of its three steps), `kinds` (each with `kind`, `title`, `text` and `ways`; a way has `way`, `title`, `text`, `form` and the `fields` of its form), `apps` (the picker's categories, each app by its module name), `presets`, `boards`, `targets`, `providers` (`login_kept`: the network keeps a login at that hosting provider), `sites`, `groups`, `default_group`, `default_gateway` and `master`. A field has `name`, `label`, `type`, `help`, `required` and `default`, and `choices`, `placeholder`, `info`, `suggestions` or `advanced` where the page's form has them. Its `type` is text, password, choice, check (true or false), apps (a list of module names), sign-in or server (the login at a hosting provider and the server picked from its list) |
 | `POST /api/machines/add` | `{kind, way, field: value…}` does what the page's form of that way does, with the same checks and the same functions, and the audit log names the controller. A machine gives `{kind: machine, name, machine, job, next}`: `job` is the job that adopts it (starter stick, Debian), `next` its card as `GET /api/steps` gives it. A desktop gives `{kind: desktop, name, join_code}` (the enrolment code), a router `{kind: device, name, job}`. A field left out takes its default. 400 gives `{error, wrong: {field: why}}`; 409: the name is taken, or the network has a master already, or none yet |
 | `POST /api/machines/take-in` | `{address, code, preset, modules, name, gateway}`: a machine that runs the starter stick, adopted with the setup code on its screen; the same as the way `stick` of *Add machine* |
 | `POST /api/machines/adopt` | `{kind, address, login, password, preset, modules, name, gateway, plain}`: a running machine (`kind` `home` or `board`) adopted with its login's password; `plain: true` accepts a disk that is not encrypted. With `kind: router`, an OpenWrt router as `POST /api/routers` takes it. The password is used once: it goes to the job's input and into no command line, file, log or audit line |
 | `POST /api/routers` | `{name, address, password, full}`: an OpenWrt router onto the VPN, its script run on it by a job with its root password, as the page's Router does; `full: true` is a full tunnel |
 | `POST /api/hosters/{provider}/login` | starts a login at the hosting provider (`netcup`) on the control node, as the page's *Log in at netcup and pick it*: `{handle, url, user_code, state, error}`. Kiwi opens `url` |
-| `GET /api/hosters/{provider}/login/{handle}` | how the login goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed. To use a server: `POST /api/machines/add` with `kind: rented`, `way: netcup`, `hoster` (the handle) and `provider_server` (its `id`). The new master's `next` holds *Install it at netcup*: a `setup` job, and a `confirm` that says everything on that server is erased |
+| `GET /api/hosters/{provider}/login/{handle}` | how the login goes: `state` (starting, signing-in, listed, failed), `url`, `user_code`, `error` and `servers: [{id, name, address}]` once listed. To use a server: `POST /api/machines/add` with `kind: rented`, `way: netcup`, `hoster` (the handle) and `provider_server` (its `id`). The new master's `next` holds *Install at netcup*: a `setup` job, and a `confirm` that says everything on that server is erased |
 | `GET /api/machines/{name}/media` | the machine's install media (an ISO, or a board's disk image), for a controller only: `Content-Length`, `X-Content-SHA256` (the file's SHA-256), `Cache-Control: no-store`, and `Range` to go on with a download that broke off. Each download is written in the audit log. `?info=1`, also for the page's login: `{state, size, kind, file, sha256, url}`, with `state` none, building (a job makes them) or ready and `kind` iso, img or img.xz. 404 without install media, 409 while a job makes them |
 | `POST /api/machines/{name}/media` | `{what: make}` makes its install media by a `build` job, `{what: drop}` removes them from the control node; gives `{job, media}` |
 | `GET /api/machines/{name}/netboot` | the machine's reinstall over the network ([machines.md](machines-reference.md#reinstall-over-the-network)): `state` is `none`, `waiting` (a job makes its installer, `job`, or it waits on the control node for the netboot node), `held` (the netboot node holds it: the machine's disk is wiped at its next network boot), `fetched` (the machine fetched it and installs itself; for an hour) or `failed` (`why`: the netboot node could not take it or no longer holds it, a restart of the control node lost it, or the job failed, `job`). `node` is the netboot node, `mac` the machine's MAC address, `until` how long it waits and `at` since when (seconds since 1970). `can` says whether a reinstall can be asked for as things are; when not, `cant_why` gives `kiwi-server netboot`'s reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound to Tang servers (as its last report says), no MAC address known, the machine is the netboot node itself or runs the control node. Only reads |
@@ -635,17 +655,17 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/controllers/password` | `{emergency_only: true\|false}`: the network password logs in only while the store is closed or the accounts are down, or it is the daily login again. Audited |
 | `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
 | `GET /api/store` | the secret store's keys as *Controller keys* shows them: `keys` (classic or combined), `old` (the files from before a rekey that this machine still keeps), and what *Rekey to hybrid* would do: `can`, `why` (when it cannot), `join_again` (the controllers that join again after it; the controller asking is not among them, it keeps its access with its new key through `POST /api/store/move`) |
-| `POST /api/store/lock` | *Close the secret store now*, as the *Audit log* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
-| `POST /api/control/password` | `{old, new, again}` changes the control page's password as *Change the password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
+| `POST /api/store/lock` | *Close store*, as the *Activity* page's button: `{closed: true}`, after the running job, written in the audit log under the controller asking. No automatic check or job runs until the next login. `POST /api/store/close` is the same |
+| `POST /api/control/password` | `{old, new, again}` changes the control page's password as *Change password* on Controllers, with its checks and words: `again`, when given, must be `new`, the new one has 12 characters at least, `old` must be right (400 with the reason), 409 while the secret store is closed. `{changed: true}`; the audit log names the controller, and neither password goes into a log or an answer |
 | `GET /api/sshca` | the network's SSH CA as Controllers shows it: `{made, fingerprint}` |
 | `POST /api/sshca` | *Create…* under *SSH CA*: gives `{made, fingerprint}`; each machine takes it at its next apply. 409: there is one already, or the secret store is closed |
 | `POST /api/sshca/sign` | *Sign SSH key*: `{public_key, days}` (one line of a `.pub` file; `days` from 1 to 365, 30 when left out) gives `{certificate, days}`, the certificate that lets that SSH key in on every machine as the network's admin user, to be saved beside the key with `-cert.pub` at the end of its name. 400: not a public SSH key, or `days` out of range; 409: no SSH CA yet |
 | `GET /api/hosts/{name}/firmware` | the firmware updates fwupd offers on the machine, as its page shows them: `firmware` is null when none is offered, else `list`, `count`, `only`, `restart`, `needs_restart`, `window`, `now`, `ask` and `ask_now` (the page's two questions). To install: `POST /api/jobs` with `action` `firmware` or `firmware-now`, `hosts: [name]` and `at` set to `only` |
 | `GET /api/activity` | the newest jobs and who did what (the audit log). A job has `id`, `action`, `hosts`, `user`, `state`, `started`, `ended`, `rc` and `module`: what the job is about where its action needs one (a reinstall over the network: `cancel` when it cancels one), else `null`. `GET /api/jobs` and `GET /api/jobs/{job}` give the same fields |
-| `GET /api/timeline?show=KEY` | the *Audit log* page as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
+| `GET /api/timeline?show=KEY` | the *Activity* page (the audit log) as it shows it: `show` (the filter used), `filters` (`[key, label]` pairs: all, changes, backups, problems; another key shows all), and `days`, newest first, each with `day` (Today, Yesterday, then the weekday and the date) and `items`, at most 150 a day. An item has `what`, `detail`, `job` (the job's id, or empty), `state` (ok, failed, running, waiting, or empty), `badge` (the page's word for how it ended, empty when it went well), `clock` (HH:MM on the control node), `who`, `hosts` and `time` |
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
-| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one |
+| `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `reboot` with several `hosts` reboots them one after the other, in the order of [the table's *Reboot*](#the-machines-table), with a `summary` as an update has it. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one |
 | `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed), and `waits` while it waits ("2 jobs before it") |
 | `GET /api/jobs` | the newest jobs, and `queue`: the jobs that wait, in their order, each with `id`, `action`, `hosts`, `user`, `person`, `priority` (person or control), `asked`, `position` and `waits`. A person's job goes before the control node's own; a job passes jobs on other machines. `POST /api/jobs/{job}/stop` takes a waiting job out |
 | `POST /api/orders` | a job for a machine agent: `{host, what, target}` with `what` one of restart, start, stop (`target`: one of the machine's containers, like `kn-vault`) or update; gives the job with its `id` |
@@ -654,7 +674,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/devices` | a new device, as the Devices area adds one: `{name, group, split}` gives `{name, config, qr, dns_search}`. `config` holds the device's private key and is shown this once; `dns_search` is the NetworkManager line's domains for a split tunnel |
 | `POST /api/devices` with `public_key` | a new device with the WireGuard key the phone made (`{name, public_key, group, split}`, the public key only, 44 letters and digits ending in `=`): every master in use takes that public key and keeps no private key of it. `config` has an empty `PrivateKey =` line for the phone to fill in, `qr` is empty. Without `group` it goes into one that opens the admin pages (`devices`). The masters take the public key on their running VPN servers, with no restart (docs/design/phone-vpn.md) |
 | `POST /api/store/open` | `{password}`: a controller opens the closed secret store with the control page's password (after the control node restarted), with the login's checks: five wrong ones from one address in ten minutes wait. `{open: true}`; 403 for a wrong password or while it waits. The audit log names the controller. `/api/status` and `/api/home` say `locked` |
-| `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Home's banner's **Publish the restored network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
+| `POST /api/restored/publish` | a network restored from a network backup reaches the machines (Overview's banner's **Publish network**): `{published}`, false when nothing waited. `GET /api/machines` carries `restored` (`{at}`, or null) while it waits |
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next}`. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (the master's VPN address and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
@@ -664,7 +684,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add smartphone or PC* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
 | `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn, tunnel_choice}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel); for `managed` it is the tunnel the network sets, and `tunnel_choice: true` lets its person change it. A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. An answer with an invite has its `id`, as `GET /api/invites` lists it. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
-| `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Defaults*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
+| `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Network settings*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `POST /api/watch` | a watch token for the controller asking (`{token}`, shown once): it reads `GET /api/watch` and nothing else, so an app can keep it outside its lock. One per controller; it ends when the controller is removed or its key changes, and with `DELETE /api/watch` |
 | `GET /api/watch` | with a watch token: `{waiting: [{name, since}], down}`, the machines that wait for their unlock now and since when, and those down on purpose (`down`: `{name, why, by, at, control, unlock}` each; `why` is `reboot`, `poweroff` or `update`; also in `GET /api/status` and as the event `down` of `GET /api/v1/events`, sent before the control node itself restarts from its page or an app); 401 once the token is no longer valid. `?device=NAME` adds that device's `vpn_next` (a master's next WireGuard key: addresses and public keys), so a phone follows a key rotation while its app is closed. From the VPN and from a controller LAN |
@@ -695,7 +715,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}` |
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
-| `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the NBDE area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
+| `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
 | `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`. Each fetch is in the audit log |
 | `POST /api/unlock/key` | `{public}`: the controller's own SSH key (`ssh-ed25519 …`) for the boot systems, which let it run `unlock` only; `{job}` writes it there at once. `{public: null}` takes it away |
 | `POST /api/hosts/{name}/quiet` | `{key}`: the warning a problem's *Mute* leaves out on this machine from now on, as the page's *Mute*: written into its setting `quiet`, gone from the pages at once, kept as a note; the audit log names the controller. Gives `{quiet: [...]}`, the machine's list. 400: not a warning that can be left out (what is broken never goes quiet); 404: no such machine |
@@ -706,12 +726,12 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 `GET /api/desktops/{name}/settings`,
 `GET /api/store`, `GET /api/sshca`, `/api/timeline`, a machine's `history` and
 `/api/v1/events` also answer the page's login, only read: they leave no line in the audit log, and
-they do not keep a login alive. Kiwi reads its Home, Machines and Services from
+they do not keep a login alive. Kiwi reads its Overview, Machines and Services from
 them.
 `/api/v1/status`, `/api/v1/machines` and `/api/v1/activity` are the same answers
 under the API's first version number; the routes without it stay.
 
-The page's own Home, Machines, Services, Audit log, Backups and a machine's page
+The page's own Overview, Machines, Services, Activity, Backups and a machine's page
 follow `/api/v1/events`: when something changes they take the new state without
 loading themselves again. A page on which you ticked, typed or clicked something
 keeps it and says "Something changed meanwhile" with a link instead.
@@ -862,7 +882,7 @@ each machine was applied and with what, what a machine holds back, which is powe
 on purpose, where network backups went (`.kiwi-state.json` in the fleet file's folder).
 A controller reads the control node's with every sync and sends what it did itself (an apply
 from this controller, `power off`) with the next one. So Kiwi Server shows a machine as
-*Changes not applied yet* only when it really is behind, whoever applied it last. Only one
+*Not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
 
 ## A spare control node
@@ -976,7 +996,7 @@ asks to be erased (GDPR Art. 17).
    Two users that both fit the person (in Paperless or Immich) are not guessed
    between: the list says so, and you settle it in that app first.
 
-The *Audit log* keeps one line: who erased, the account's name, and which apps erased,
+The audit log keeps one line: who erased, the account's name, and which apps erased,
 kept or failed. Nothing more of the person.
 
 For someone deleted before, *Erase someone deleted before* under the accounts
@@ -991,8 +1011,9 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
 them; without it, the ticked ones. The account is always erased.
 
-Status: to try out. The tests run it against stand-ins of the apps; it has not
-run on a real machine yet. Known gaps:
+Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
+22 December 2026): the person's albums and logins went at once, their photos with Immich's
+nightly cleanup. The tests run the other parts against stand-ins. Known gaps:
 
 - Kanidm keeps a deleted account in its recycle bin for a while before it is
   deleted permanently.
@@ -1046,13 +1067,13 @@ notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,
 Immich, Paperless, Forgejo and XMPP parts ran once each against a real Nextcloud
-(AIO), Immich (v3), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
+(AIO), Immich (v3 and v4), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
 network.
 
 ## What the control node did
 
-The page's *Audit log* lists the newest jobs and who did what. A controller sees the
-same list in Kiwi Server (the *Audit log* area) or in a terminal:
+The page's *Activity* lists the newest jobs and who did what: the audit log. A controller sees the
+same list in Kiwi Server (the *Activity* area) or in a terminal:
 
 ```bash
 kiwi-server control activity ~/kiwi/fleet.yaml
@@ -1084,7 +1105,7 @@ kiwi-server control orders ~/kiwi/fleet.yaml
 ```
 
 `order` waits for the answer (up to three minutes); every such job and its answer is in the
-*Audit log*.
+audit log (*Activity*).
 
 ## One admin: applies run on the control node
 
@@ -1102,15 +1123,40 @@ controller applies itself as before.
 
 ### The control node's own release
 
-The control page comes with kiwi-server, as a container image. An apply from a controller
-brings the control page of that controller's kiwi-server. From the page, **Update network**
-also updates the page itself: the control node pulls the newest release of its container image
-when it updates its own machine (its own machine comes last, and the page is away for a
-moment). `/healthz` on the control page says which release it runs.
+The control page comes with kiwi-server, as a container image. Its unit on the control node
+always names the image of one exact release, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`. An apply from a controller brings the control
+page of that controller's kiwi-server. From the page, **Update network** also updates the page
+itself: when the control node updates its own machine, it asks which release is the newest and
+names that one (its own machine comes last, and the page is away for a moment). When no newer
+release is out, its unit stays as it is and the page is not restarted. `/healthz` on the control
+page says which release it runs.
+
+The control node asks the registry that holds its image (`ghcr.io`) which releases there are,
+and GitHub when the registry gives no answer. It only takes a release of its own major version:
+with 3.0.0 out, a control node on 2.x stays on 2.x, and Home says that the new major release is
+out. When nobody answers the question twice in a row, Home says *Newest release unknown* and
+since when; the control node stays on its release until someone answers again.
+
+When the page does not answer within five minutes after its restart onto another image, the
+control node's machine starts the image it ran before again, for the control page and the public
+page, and their units name that image again. What the page ran is noted on the machine's disk
+before the update, so a machine that lost power in between finishes this after its next start.
+The Audit log says that it happened once a page answers again. It says so too when nothing could go
+back, because the image before is gone from the machine.
+
+One case is left as it is: a release can change what the control node keeps in its folder so
+that the release before cannot read it. The folder carries a number for that (`control/data-shape`),
+which such a release raises, with its own version beside it. The control node's own update never
+goes back to a release that reads less than this number: the page stays on the newer release, and the
+Audit log says why. The same release built anew reads the same folder, so the weekly build always goes
+back. An apply from a controller whose kiwi-server reads less than this number is refused before it
+changes anything, and it names the release you need. If you set an image of your own for the control
+app (its setting `image`, with a tag that is no release version), nothing checks what it reads.
 
 When a newer kiwi-server release is out, **Update network** first updates the control node
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the
-update itself then helps the same update. The Audit log shows *Updating the control node
+update itself then helps the same update. The audit log shows *Updating the control node
 first*; the page is away for a moment, and the control node that comes back on the newer
 release starts the network's update automatically, in the name of whoever pressed the button. If
 the control node does not restart (the newer release did not arrive), the network's update
@@ -1174,12 +1220,12 @@ release. A change to one app alone runs only its Compose project.
 
 An apply that fails leaves the machine on what it ran before, and after three tries it waits
 for new bundles; *Try again* on its page has it try once more. Such a machine is not listed
-under *Changes not applied yet*.
+under *Not applied yet*.
 
 What this needs: a control node that is logged in (its secret store open; a closed one hands
 out nothing), and machines applied once with kiwi-server 2.336.0 or later, which brings their
 machine agent up to it. A machine whose machine agent is older applies its apps only, and stays
-under *Changes not applied yet* for the rest. Not this way yet: its disk's Clevis binding to
+under *Not applied yet* for the rest. Not this way yet: its disk's Clevis binding to
 Tang servers and its SSH certificate, which still come with an apply. The design, and what is
 still to build, is in [design/engine.md](design/engine.md).
 
@@ -1208,7 +1254,7 @@ On the machine: `systemctl status kiwi-agent.timer`, `journalctl -t kiwi-agent`.
 ## When a machine is unreachable
 
 The control node runs a status check of every machine every ten minutes, and every minute of
-the machines that reported. One that is unreachable is named on Home, with how long it has
+the machines that reported. One that is unreachable is named on Overview, with how long it has
 been unreachable. By default nothing more happens. The fleet file can allow more:
 
 ```yaml
@@ -1218,7 +1264,7 @@ defaults:
     node:   { after: 60, do: tell }
 ```
 
-On the page this is *Defaults*, *Runbook* (the rules, set beforehand, for a
+On the page this is *Network settings*, *Runbook* (the rules, set beforehand, for a
 machine that is unreachable).
 
 `restart` powers the machine off and on at its hosting provider, and touches nothing
@@ -1241,7 +1287,7 @@ in a fixed order, and keeps what it found as one record for the whole case:
 
 1. **Did it say it goes down?** Every machine sends a last report when it shuts down: a
    reboot or a power-off, and why when kiwi-server asked for it (an update in its maintenance
-   window, `kiwi-server power`, the leash). A machine that said it reboots is waited for
+   window, `kiwi-server power`, Reboot on Tang loss). A machine that said it reboots is waited for
    10 minutes (or the policy's `after`, if longer), without a notification and without a
    restart. One that `kiwi-server power off` powered off is left alone; one that powered off
    without a reason (its hosting provider's maintenance, the power button) is checked like any
@@ -1385,7 +1431,7 @@ lychee's services, their state, and whether lychee is reachable, with a link to
 the whole network. It shows no admin page and no setting, and it is named Kiwi: `brand_name`
 names the page for the Internet only. Access to it is set as for any service
 ([Access rules](network-reference.md#access-rules)); `status_page: false` in the node's
-`control:` block turns it off. Home shows the same to the admins of the network, with the
+`control:` block turns it off. Overview shows the same to the admins of the network, with the
 machine to open.
 
 **Onion services**, at the end of the status page: each onion service with its onion
@@ -1414,7 +1460,7 @@ Kanidm's own pages, which show the kiwi too:
 when it is OK again: an unreachable machine or service, a problem a
 machine reports (a full disk, a backup that is too old), and what the control
 node did automatically (a master restarted, a disk unlocked, an app switched over to its warm
-standby). *Defaults* has the fields, under *Notifications*:
+standby). *Network settings* has the fields, under *Notifications*:
 
 ```yaml
 defaults:
@@ -1430,7 +1476,7 @@ One, two or all three; one that fails says why in the audit log and does not sto
 the others. What the control node did automatically, or could not do and leaves to you (an app a
 person has to switch over, a machine restarted three times today), is notified at once and,
 while it lasts, again after 1, 6 and 24 hours, then once a day. *Send test notification* on
-the settings page tries them (in Kiwi Server: *Defaults*, under
+the settings page tries them (in Kiwi Server: *Network settings*, under
 *Notifications*, beside "Open the status page"), as does:
 
 ```bash
@@ -1445,7 +1491,7 @@ every status check and tells you when the asking stops.
 server, a Tang server, the control node; see [What happens to each app](#what-happens-to-each-app))
 and is unreachable: an outage that someone has to take on. Its notification goes out after two
 minutes on every channel that is set, at ntfy's highest priority, marked as an incident in the
-title, and again every 15 minutes until someone presses *Acknowledge*: the button on Home, in
+title, and again every 15 minutes until someone presses *Acknowledge*: the button on Overview, in
 Kiwi Server, or the link in the notification, or
 
 ```bash

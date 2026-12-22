@@ -2478,7 +2478,7 @@ def gateway_hosts(fleet):
 
 def killswitch_over(fleet):
     """What the network has more of than kiwi-killswitch takes in a desktop's file: which list, how many, the limit, as
-    [{title, line, info, text}]: a row of Home on every surface (title, line, info), and `validate`'s sentence (text). The
+    [{title, line, info, text}]: a row of Overview on every surface (title, line, info), and `validate`'s sentence (text). The
     file is written all the same, with the first of each (killswitch_masters): never one it would refuse. [] for a network
     without desktops."""
     desks = names(fleet)

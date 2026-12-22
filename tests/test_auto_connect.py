@@ -269,7 +269,7 @@ class TestTheProfile(unittest.TestCase):
         self.assertIn("the network has 258 gateways", said[0])
         self.assertIn("kiwi-killswitch takes 256 in a desktop's file", said[0])
         self.assertIn("the moving address 10.80.0.1 is held by 17 machines, and kiwi-killswitch takes 16 MAC addresses", said[1])
-        # the same as rows of Home, on every surface: short enough, and nothing without them
+        # the same as rows of Overview, on every surface: short enough, and nothing without them
         from kiwiserver import ui
         from test_ui import made_up_net
         rows = clientagent.killswitch_over(f)

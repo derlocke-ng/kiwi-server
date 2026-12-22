@@ -1,6 +1,6 @@
 """Documents for audits (docs/design/compliance.md, proposal 3): drafts of what an audit asks for,
 written from what the fleet knows. `kiwi-server compliance <fleet>`; "Documents for audits" on the
-control page's Defaults and in the app's do the same and give a zip.
+control page's Network settings and in the app's do the same and give a zip.
 
 Seven files: a note on what they are, the technical and organisational measures (GDPR Art. 32),
 the record of processing (Art. 30), the crypto concept, the backup concept, an outline of a

@@ -58,7 +58,7 @@ PY
     printf '%s\n' "${LAB_CONTROL_PASSWORD:-kiwilab-control1}" | on "$CTL" 'sudo podman exec -i kn-control python3 /tmp/login.py' ;;
 desk-media)
     # a desktop's install media as a person makes them on its page: log in, Install media, Make them, wait for the
-    # task, Fetch the install media. The file goes from the control node straight to the VM host (DEST there)
+    # task, Fetch install media. The file goes from the control node straight to the VM host (DEST there)
     name=${2:?the desktop}; dest=${3:?where on the VM host}
     cat > "$L/desk-media.py" <<'PY'
 import re, sys, time, urllib.request, urllib.parse, urllib.error
@@ -94,7 +94,7 @@ print(meta.get("state"), log[-1200:], file=sys.stderr)
 if meta.get("state") != "ok":
     sys.exit(1)
 st, h, data = ask("/desktops/%s/media" % name, cookie=cookie)
-assert st == 200 and len(data) > 100 * 2**20, "Fetch the install media: %s, %d bytes" % (st, len(data))
+assert st == 200 and len(data) > 100 * 2**20, "Fetch install media: %s, %d bytes" % (st, len(data))
 sys.stdout.buffer.write(data)
 PY
     on "$CTL" 'cat > /tmp/desk-media.py && sudo podman cp /tmp/desk-media.py kn-control:/tmp/desk-media.py; rm -f /tmp/desk-media.py' < "$L/desk-media.py"

@@ -31,7 +31,7 @@ machines and the network backup goes to them, into
 kiwi-server backup ~/kiwi/fleet.yaml sorbet papaya
 ```
 
-With this in *Defaults*, every successful render or build
+With this in the fleet file's `defaults`, every successful render or build
 sends a network backup to those machines:
 
 ```yaml
@@ -55,7 +55,7 @@ network backup is a plain tar of these files:
 | `secrets.recipients` | the public keys the secret store is encrypted for |
 | `fleet.yaml.age` | the fleet file |
 | `federation.yaml.age` | the linked networks, when there are any |
-| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery**, and listed as `without` in the manifest |
+| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest |
 
 Every `.age` file is encrypted with `age` for the secret store's keys. So the
 recovery key opens a network backup, as it opens the secret store. No backup
@@ -91,7 +91,7 @@ kiwi-server secrets copy-key ~/kiwi/fleet.yaml --identity recovery.key
 An older network backup of yours has no signature; `restore … --unsigned`
 opens it (anyone could make a network backup without one, so only for one you
 know is yours). Kiwi Server says so when it meets one and has
-*Open it anyway*; the control node's first page has the tick
+*Open anyway*; the control node's first page has the tick
 *Open it without a signature*. A network backup with a wrong signature is never
 opened.
 
@@ -303,9 +303,12 @@ repositories, then the other machines.
   instead, and its backups start anew.
 - An app with a database and files gets both from the same run. A run that
   stored only one of them is passed over.
-- When a restore breaks off, the app stays down: only a part of its data is there.
-  Restore it again, or start it on what is there with
-  `sudo kiwi/backup.sh start-anyway vault`.
+- When a restore breaks off, the app stays down: only a part of its data is there, and
+  it is not backed up. Its machine's page and Home say "vault stays down" with two buttons.
+  **Restore again** takes its newest backup; an app that was moving here comes from the
+  backups of the machine it came from. **Start anyway** starts it on what is there. From a
+  terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore`, or
+  `--start-anyway` in its place.
 - A folder that is gone or empty while its last backup has something in it is
   not stored: its disk is probably not there. The backup says so and fails for
   that app until the folder is back. When you emptied it on purpose, run
@@ -387,7 +390,7 @@ Each app's last result is a line in `kiwi/backup/restore-test` in the stack
 folder: the time, the app, its backup and backup server, counts, and why it
 failed. It never holds a file's name. The machine reports it when it is asked:
 
-- The area **Recovery** ([Recovery](recovery.md)) has a line for each machine
+- The area **Recovery plan** ([Recovery](recovery.md)) has a line for each machine
   with backups: when it last tested a restore, and what the test found.
 - An app whose last test failed is a Warning in the machine's state.
 
@@ -449,7 +452,8 @@ address:
 5. The old machine is applied, then every machine the change reaches (the ones that answer for
    names).
 6. The new machine starts a backup: from then on the app is in the new machine's own
-   repository. Its backups from before the move stay in the old machine's.
+   repository. Its backups from before the move stay in the old machine's, and age out as if
+   the app had stayed ([Pruning](#pruning)).
 
 An app with a public name (`paste.example.org`: a name outside the network's domain, reached
 from the Internet through the master) keeps answering after the move. The new machine's reverse
@@ -472,7 +476,7 @@ stays, and the audit log names it, so that you can delete it by hand. A machine 
 answer is tried again later, first after an hour and then at most once a day. Moving the backup
 server (the backup-server app) leaves its store behind, with the backups from before the move.
 That store is removed in the same way. You set the number of days with `recovery.old_data_days`
-in the defaults of the fleet file, or on the page under *Defaults*, *Machine gone*, *Moved app
+in the defaults of the fleet file, or on the page under *Network settings*, *Runbook*, *Moved app
 data*. With 0 the data stays. Without a control node nothing is removed, and you delete the data
 by hand when the app runs well in its new place.
 
@@ -575,6 +579,10 @@ controls one cannot destroy them.
   `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
   unless set. The backup server's setting `prune_every` makes that `day`, or
   `off`.
+- An app that moved to another machine has backups in two repositories. The retention
+  policy counts them together: the old machine's go as the new machine's take their place,
+  and none is left there once the policy is full (after six months unless set). When the
+  new machine's backups cannot be read, the old ones stay.
 - `kiwi-server prune <fleet>` does the same from your controller, where the
   secret store is. Without a control node, `kiwi-server prune <fleet> --every
   week` sets up a timer on that controller that does it.

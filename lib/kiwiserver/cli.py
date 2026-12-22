@@ -24,7 +24,7 @@ import urllib.parse
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
-from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod
+from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
 from .util import KiwiError
@@ -441,7 +441,7 @@ class Renderer:
         self._node_lan = []
         self._needs_ca = False
         self._master_ip = ""
-        self._turn = {}         # the master's turn module as a hub elsewhere names it (ice, its login)
+        self._turn = {}         # the master's turn module as a hub elsewhere names it (ice, its shared secret)
         self._status_page = ""  # the network's status page (the control node's), where each machine's own name leads
         self._groups = {}
         # the groups of the local network (docs/design/lans.md): each node keeps them itself
@@ -695,8 +695,7 @@ class Renderer:
                         port = int(t.get("port") or 3478)
                         self._turn = {"ice": ["stun:%s:%d" % (name, port), "turn:%s:%d?transport=udp" % (name, port),
                                               "turn:%s:%d?transport=tcp" % (name, port)],
-                                      "ice_username": str(t.get("username") or "kiwi"),
-                                      "ice_credential": str(t.get("password") or "")}
+                                      "ice_secret": str(t.get("secret") or "")}
                 lan = static_lan(h)
                 if lan and role.node_type != "master":      # a master's stack lives on the mesh, not its LAN
                     # (where it reports from: a node on the LAN of a machine that moved there answers with its LAN address,
@@ -894,6 +893,23 @@ class Renderer:
                                         tls.get("name_constraints") or [], tls.get("ca_key"))
         return util.read_bytes(pem) if os.path.isfile(pem) else None
 
+    def control_release(self):
+        """The release the control node's own update takes: the newest of this release's major whose image the
+        registry has (selfupdate.newest) when that is a later one, else this one. Never the next major: a person
+        starts that. Asked once, and said in the job's log: which one it names, and when nobody could be asked (it
+        stays on this one then, which nobody saw before)."""
+        if getattr(self, "_control_release", None) is None:
+            to = selfupdatemod.newest(major=selfupdatemod.version(VERSION)[0])
+            self._control_release = to if selfupdatemod.takes(VERSION, to) else VERSION
+            if not to:
+                util.warn("the control node's own update: nobody answered which kiwi-server release is the newest (%s): "
+                          "it stays on %s" % (selfupdatemod.ASKED, VERSION))
+            elif self._control_release != VERSION:
+                util.say("the control node's own update: kiwi-server %s is out: its page moves to it" % to)
+            else:
+                util.say("the control node's own update: kiwi-server %s is the newest release" % VERSION)
+        return self._control_release
+
     def bundle(self, host, role):
         if not role.stack:
             return None
@@ -961,16 +977,19 @@ class Renderer:
             host.module_settings["hub"].update(self._turn)
         host.release_image = None
         if "control" in host.modules and host.module_settings["control"].get("image") == CONTROL_IMAGE_MAJOR:
-            # the control part of this very kiwi-server: its exact image, so that an apply brings the
-            # page of the release that applies it (an image already there is not pulled again).
-            # Not when the control node updates its own machine: pinned to itself it could never get
-            # a newer release (20 Nov 2026: it stayed three releases behind). Then the major tag
-            # stays, and the update pulls the newest release of it.
-            own_update = getattr(self, "updating", False) and host.name == os.environ.get("KIWI_CONTROL_HOST")
-            if not own_update:
-                host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + VERSION
-                # the same image as the settings name it: the data print names it so (roles.render_script)
-                host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
+            # The control part of this very kiwi-server: always one exact release, never the major tag. An apply
+            # brings the page of the release that applies it (an image already there is not pulled again). The
+            # control node updating its own machine names the newest release there is, exactly too: pinned to
+            # itself it never got a newer one (20 Nov 2026: it stayed three releases behind). Until 22 Dec 2026
+            # its own update named the major tag: its unit named its image otherwise at every other apply and
+            # the page restarted each time, and once the weekly build had moved the major tag those were two
+            # images, each apply bringing back the other one.
+            release = VERSION
+            if getattr(self, "updating", False) and host.name == os.environ.get("KIWI_CONTROL_HOST"):
+                release = self.control_release()
+            host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + release
+            # the same image as the settings name it: the data print names it so (roles.render_script)
+            host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
@@ -1751,6 +1770,7 @@ def cmd_add(args):
 def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
     in the fleet file. The machine itself is not touched: wipe it, or switch it off."""
+    from . import partmove
     fleet, roles, ms = load(args)
     name = args.host
     h = fleet.hosts.get(name)
@@ -1876,6 +1896,7 @@ def cmd_remove(args):
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases"):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
+        partmove.forget_moves(state, name)
     try:
         change_state(fleet, forget)
     except OSError:
@@ -2078,7 +2099,7 @@ def cmd_list(args):
                                              for x in fleet.module_sources],
                           # the networks linked to this one (federation.yaml): what the picture shows of them
                           "linked": linked_networks(fleet),
-                          # what the network has more of than a desktop's kill switch takes (Home says it)
+                          # what the network has more of than a desktop's kill switch takes (Overview says it)
                           "limits": [{k: x[k] for k in ("title", "line", "info")} for x in clientagentmod.killswitch_over(fleet)],
                           # a part kept ready goes to its standby by itself after this many minutes (0: by hand)
                           "master_ip": master_ip, "groups": groups, "exits": exits,
@@ -2120,7 +2141,7 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 
 def _has_started(h, addr):
     """A machine that was just given its LUKS password starts its system: wait until that answers, so that its set-up
-    follows in the same run. (A person had to press Set it up again, at a card that still showed the first step: the
+    follows in the same run. (A person had to press Set up again, at a card that still showed the first step: the
     first-use walk, 15 Dec 2026.)"""
     util.say("%s has its LUKS password and starts; its set-up follows by itself" % h.name)
     end = time.monotonic() + STARTS_IN
@@ -3882,7 +3903,7 @@ def cmd_notify(args):
     if args.test:
         ways = notify.channels(cfg)
         if not ways:
-            raise KiwiError("nowhere to send notifications yet: notify: in Defaults (mail, ntfy or a webhook)")
+            raise KiwiError("nowhere to send notifications yet: Notifications in Network settings (mail, ntfy or a webhook; defaults.notify)")
         failed = 0
         for name, ok, why in notify.send(cfg, "Kiwi %s: a test" % network, "This is a test notification from your network. "
                                          "Notifications like it come when something is wrong, and when it is fine again.", "info", network):
@@ -4184,7 +4205,7 @@ def secrets_keep(path, st, here=False):
     mine = [x for x in found if x[4] is not None]
     shared = sorted({"%s.%s" % (m, k) for _h, m, k, _v, w in found if w is None})
     if shared:
-        util.warn("written in Defaults: %s. Not moved: give each machine its own, or leave "
+        util.warn("written in Network settings (defaults): %s. Not moved: give each machine its own, or leave "
                   "it out to have one generated (that changes the password)" % ", ".join(shared))
     notes = literal_notify_secrets(fleet)
     if not mine and not notes:
@@ -4224,7 +4245,7 @@ def secrets_forget(path, st, host, setting):
     parts = str(setting or "").split(".")
     if host == "defaults":
         if len(parts) != 3 or parts[0] != "notify" or tuple(parts[1:]) not in NOTIFY_SECRETS:
-            raise KiwiError("Defaults: notify.mail.password or notify.ntfy.token")
+            raise KiwiError("Network settings (defaults): notify.mail.password or notify.ntfy.token")
         key, field = "notify/%s/%s" % (parts[1], parts[2]), setting
     else:
         h = fleet.hosts.get(host or "")
@@ -4645,14 +4666,20 @@ def secrets_store(args):
             return
         if not st.is_open():
             st.unlock(st.identity(args.identity))
+        controlsync.seals(st.dir, os.path.basename(args.fleet))
         if args.key_stdin:              # the one the app showed and saw typed back
             st.new_recovery(secret=sys.stdin.readline().strip())
-            util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
-                     "the old one opens only the network backups made before today")
-            return
-        st.new_recovery(keeper(getattr(args, "out", None)))
+        else:
+            st.new_recovery(keeper(getattr(args, "out", None)))
         util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
                  "the old one opens only the network backups made before today")
+        # the control node opens with the old one until it has the store: at once, not with the next change of a setting
+        controlsync.seal(st.dir, os.path.basename(args.fleet), st)
+        try:
+            share(args.fleet, "push")
+        except KiwiError as e:
+            raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one opens the secret store of this controller, "
+                                  "and the control node still opens with the old one, until a sync with it has gone through (%s)" % e)
     elif args.action == "password":
         # optional: this computer's key in the keyring only together with a password
         sid = st.store_id()
@@ -4757,31 +4784,153 @@ UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-s
 # ks_not_up). An update goes on then: a newer image may be what that container needs. Until 15 December 2026 one such
 # container kept every new image away from its machine, the control node's own among them, for as long as it stayed down
 NOT_UP = 76
-# the control node updating its own machine: the page it runs on is in this update. When the new control
-# image does not answer /healthz within five minutes, the one before is tagged back and started (podman's
-# units name the image by its tag). Nothing else is put back: the rest of the update stays.
-# The tag is the one its unit starts, read from the unit: a container keeps the name it was made with when an apply only
-# gave its unit another name of the same image (kiwi-stack restarts nothing then), and tagged back under that one the
-# restart started the new image again
-UPDATE_OWN_GUARDED = r"""c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
-old=''; name=''
-if [ -n "$c" ]; then
-    old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null)
-    name=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
-    [ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
-fi
-%(update)s
-if [ -n "$c" ] && [ -n "$old" ] && [ -n "$name" ]; then
-    ok=0
-    for _ in $(seq 1 "${KIWI_GUARD_TRIES:-30}"); do
-        sleep "${KIWI_GUARD_WAIT:-10}"
-        if podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then ok=1; break; fi
-    done
-    if [ "$ok" = 0 ] && [ "$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null)" != "$old" ]; then
-        podman tag "$old" "$name" && systemctl restart "$c.service" \
-            && logger -t kiwi-self-apply "the new control image did not answer in five minutes: the one before runs again"
+# The control node updating its own machine: the page it runs on is in this update. Its unit names an exact release
+# (Renderer.bundle), so the role itself brings a newer one and restarts the page onto it; the update after it brings
+# that release built anew (the weekly build). kiwi-own-guard looks after the page:
+#   - Before the role, and again before the update, what the page runs is noted on the disk (OWN_NOTE: its container,
+#     its image, the name its unit starts, the shape of the folder that image reads, the shape the folder has, the
+#     folder). In the shell of kiwi-self-apply alone a power cut between the role and the look left the new page with nothing that went back.
+#   - The page that runs another image after it and does not answer /healthz gets the one before back. Five minutes
+#     from its restart, not from the end of the update's backup; one that never stays up, five minutes from the look.
+#   - Going back: the units of the control page and the public page name the image they named before again (from a
+#     newer release: the unit says what runs, and the machine's own weekly update finds nothing newer under that
+#     name), that name points at the image before (the same release built anew took the name), and both start.
+#     The image before gone from the machine: from a newer release the units are put back all the same (their start
+#     pulls it); under the same name there is nothing to go back to. Nothing else is put back.
+#   - Never to a release that cannot read the folder: when the newer release has raised the folder's shape (shape.py)
+#     above what the image before reads, the page stays on the newer one, and the Audit log says why once it answers. An
+#     image before that could not be asked (its container starting, podman failing) ran on the folder as it was: it
+#     goes back while the folder still has that shape, not once the newer release has raised it.
+#   - kiwi-own-guard.timer runs it every few minutes while a note is there (after a power cut too: it is on the
+#     disk), but not while kiwi-self-apply runs, which looks itself. A note older than an hour, written since the
+#     machine started, is none of a job that still runs: dropped with a line in the log, never acted on. One from
+#     before the start is what the note is on the disk for, however long the machine was off or its disk waited for
+#     its password: looked at.
+# The name is read from the unit: a container keeps the name it was made with when an apply only gave its unit another
+# name of the same image (kiwi-stack restarts nothing then).
+OWN_NOTE = "/var/lib/kiwi-server/own-update"
+OWN_GUARD_PATH = "/usr/local/sbin/kiwi-own-guard"
+# the shape the folder carries, as shape.parse reads it (0: none, or no number)
+OWN_SHAPE = r"""folder_shape() { # FOLDER
+    local has=''
+    { read -r has _ < "$1/control/""" + shapemod.MARK + r""""; } 2>/dev/null || true
+    case $has in ''|*[!0-9]*|??????????*) has=0 ;; esac
+    echo "$has"
+}"""
+OWN_GUARD = r"""#!/bin/bash
+# kiwi-own-guard (kiwi-server): the control node updated its own machine; the page that does not answer on another image
+# gets the one before back. `now`: kiwi-self-apply looks itself. Else kiwi-own-guard.timer, while a note is there.
+note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
+[ -s "$note" ] || exit 0
+""" + OWN_SHAPE + r"""
+drop() { rm -f "$note"; systemctl stop kiwi-own-guard.timer 2>/dev/null; exit 0; }
+say() { # WHAT LINE     (WHAT: shape.GUARD)
+    logger -t kiwi-self-apply "$2"
+    [ -z "$folder" ] || printf '%s %s\n' "$1" "$2" > "$folder/control/""" + shapemod.SAID + r"""" 2>/dev/null
+}
+c='' old='' was='' reads='' had='' folder=''
+read -r c old was reads had folder < "$note" || true
+[ -n "$c" ] && [ -n "$old" ] || drop
+[ "$was" != - ] || was=''
+if [ "${1:-}" != now ]; then
+    if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; then exit 0; fi
+    age=$(( $(date +%s) - $(stat -c %Y "$note" 2>/dev/null || echo 0) ))
+    up=$(cut -d. -f1 "${KIWI_UPTIME:-/proc/uptime}" 2>/dev/null)
+    if [ "$age" -ge "${KIWI_GUARD_NOTE_AGE:-3600}" ] && [ "$age" -lt "${up:-0}" ]; then
+        logger -t kiwi-self-apply "a note of the control node's own update from $(date -r "$note" '+%F %R' 2>/dev/null) was left behind: dropped, nothing is put back for it"
+        drop
     fi
-fi""" % {"update": UPDATE_IMAGES}
+fi
+units=${KIWI_QUADLET_DIR:-/etc/containers/systemd}
+limit=${KIWI_GUARD_LIMIT:-300} step=${KIWI_GUARD_STEP:-10} began=$(date +%s)
+while :; do
+    now=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null || true)
+    # the image it had: nothing came, or it went back already (kiwi-stack's update does that for it too)
+    if [ "$now" = "$old" ]; then drop; fi
+    if [ -n "$now" ] && podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then drop; fi
+    started=$(podman inspect -f '{{.State.StartedAt.Unix}}' "$c" 2>/dev/null || true)
+    case $started in ''|*[!0-9]*) started=$began ;; esac
+    t=$(date +%s)
+    if [ $((t - started)) -ge "$limit" ] || [ $((t - began)) -ge "$limit" ]; then break; fi
+    sleep "$step"
+done
+name=$(sed -n 's/^Image=//p' "$units/$c.container" 2>/dev/null | head -n 1)
+[ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
+# a release that cannot read what the newer one wrote into the folder is never started on it
+has=$(folder_shape "$folder")
+if [ "$reads" = - ]; then       # it could not be asked before the update: it ran on the folder as it was then
+    if [ "$has" -gt "${had:-0}" ]; then
+        say unread "the control page does not answer on its new image ($name), and the one before is not started: the newer release changed the control node's folder (shape $has, it was ${had:-0}), and the one before could not be asked whether it reads that"
+        drop
+    fi
+elif [ "$has" -gt "${reads:-0}" ]; then
+    say unread "the control page does not answer on its new image ($name), and the one before is not started: it cannot read what the newer release wrote into the control node's folder (shape $has, it reads ${reads:-0})"
+    drop
+fi
+back=''
+if [ -n "$was" ] && [ -n "$name" ] && [ "$was" != "$name" ]; then back=1; fi
+if ! podman image exists "$old" 2>/dev/null && [ -z "$back" ]; then
+    say gone "the control page does not answer on its new image ($name), and the one before is gone from this machine: nothing to go back to"
+    drop
+fi
+if [ -n "$back" ]; then         # a newer release: the units name the release before again
+    for u in "$units/$c.container" "$units/$c-public.container"; do
+        [ -f "$u" ] && [ "$(sed -n 's/^Image=//p' "$u" | head -n 1)" = "$name" ] || continue
+        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new$$") && [ -s "$u.kiwi-new$$" ] && { sync "$u.kiwi-new$$" 2>/dev/null || sync; } && mv -f "$u.kiwi-new$$" "$u"
+        rm -f "$u.kiwi-new$$"       # (its own name: the timer's run and the update's may do this at the same moment)
+    done
+    systemctl daemon-reload
+    name=$was
+fi
+# (the image before gone, from a newer release: its start pulls the name)
+if podman image exists "$old" 2>/dev/null; then podman tag "$old" "$name"; fi
+if systemctl restart "$c.service"; then
+    if [ -f "$units/$c-public.container" ]; then systemctl try-restart "$c-public.service" 2>/dev/null; fi
+    say back "the new control image did not answer in five minutes: the one before runs again ($name)"
+fi
+drop
+"""
+OWN_GUARD_SERVICE = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at\n"
+                     "After=network-online.target kiwi-stack.service\n\n[Service]\nType=oneshot\nExecStart=%s\n" % OWN_GUARD_PATH)
+# (only while a note is there: started with it, stopped by the guard; at a start of the machine by its condition)
+OWN_GUARD_TIMER = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at while its note is there\n"
+                   "ConditionPathExists=%s\n\n[Timer]\nOnActiveSec=2min\nOnUnitActiveSec=3min\nAccuracySec=10s\n\n"
+                   "[Install]\nWantedBy=timers.target\n" % OWN_NOTE)
+# asked of the image the page runs: a release from before the mark has no shape.py, and says 0
+OWN_READS = """try:
+    from kiwiserver import shape
+    print(shape.SHAPE)
+except ImportError:
+    print(0)"""
+# before the role: the guard on the machine, and what the page runs noted (own_note: again before the update)
+OWN_NOTED = unitshmod.PRELUDE + r"""
+kiwi_put """ + OWN_GUARD_PATH + r""" <<'KIWI_EOF'
+""" + OWN_GUARD + r"""KIWI_EOF
+chmod 0755 """ + OWN_GUARD_PATH + r"""
+kiwi_unit kiwi-own-guard.service <<'KIWI_EOF'
+""" + OWN_GUARD_SERVICE + r"""KIWI_EOF
+kiwi_unit kiwi-own-guard.timer <<'KIWI_EOF'
+""" + OWN_GUARD_TIMER + r"""KIWI_EOF
+kiwi_reload
+kiwi_enable kiwi-own-guard.timer
+""" + OWN_SHAPE + r"""
+own_note() {
+    local c old was reads had folder note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
+    c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
+    [ -n "$c" ] || return 0
+    old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null) || return 0
+    [ -n "$old" ] || return 0
+    was=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
+    # the shape of the folder this image reads (shape.py; a release from before the mark: 0; no answer: -)
+    reads=$(podman exec "$c" python3 -c '""" + OWN_READS + r"""' 2>/dev/null | tr -dc 0-9)
+    folder=$(podman inspect -f '{{range .Mounts}}{{if eq .Destination "/fleet"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+    had=$(folder_shape "$folder")       # and the shape the folder has now
+    mkdir -p "$(dirname "$note")" && printf '%s %s %s %s %s %s\n' "$c" "$old" "${was:--}" "${reads:--}" "$had" "$folder" | kiwi_put "$note"
+    systemctl restart kiwi-own-guard.timer 2>/dev/null || true
+}
+own_note"""
+OWN_LOOK = "{ [ ! -x %s ] || %s now; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
+UPDATE_OWN_GUARDED = "own_note\n%s\n%s" % (UPDATE_IMAGES, OWN_LOOK)
 
 
 def fleet_identities(fleet):
@@ -5084,8 +5233,10 @@ def self_apply(update=False, role=None, address=None):
     ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
     showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
     body = "{ " + (role or run_role()) + "; }; role=$?; [ $role = 0 ] || role=${rc:-$role}"
-    if update:
-        body += "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED)
+    if update:      # (what the page runs, noted before the role, which brings a newer release itself; looked at after
+        # it however it ended, and once more after the update)
+        body = (OWN_NOTED + "\n" + body + "; " + OWN_LOOK
+                + "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED))
     body += "; [ $role != 0 ] || { [ ! -x %s ] || %s; role=$?; }" % (startermod.DONE, startermod.DONE)
     if address:             # its fixed address at home, last (address.settle does it for every other machine): a machine that
         ip, gateway, dns = address                  # came in a lost one's place had the one its router gave it (16 Dec 2026)
@@ -5110,6 +5261,26 @@ def cmd_apply_or_preview(args):
     if not args.hosts:
         raise KiwiError("which machine? kiwi-server apply <network> <machine...>")
     return cmd_plan(args)
+
+
+def refuse_older_page(h, tgt):
+    """An apply brings the control page of a release onto the control node's machine. Its folder may be one that a newer
+    kiwi-server changed (shape.py): a page that cannot read it is never started there. Asked of the machine first,
+    before the apply changes anything on it. An image whose tag is no release's (the part's setting) is a person's."""
+    if "control" not in (h.modules or []):
+        return
+    from . import controlsync
+    said = remote.run(tgt, "cat %s 2>/dev/null || true" % shlex.quote("%s/control/%s" % (controlsync.remote_dir(h), shapemod.MARK)))
+    has, wrote = shapemod.parse((said or b"").decode(errors="replace"))
+    release = str((h.module_settings.get("control") or {}).get("image") or "").rpartition(":")[2]
+    if has <= shapemod.SHAPE or not selfupdatemod.version(release) \
+            or (wrote and selfupdatemod.version(release) >= selfupdatemod.version(wrote)):
+        return
+    needs = "kiwi-server %s or later" % wrote if wrote else "a newer kiwi-server"
+    raise KiwiError("%s: the control node's folder was written by %s, in a form that kiwi-server %s does not read (shape %d, "
+                    "it reads %d). This apply needs %s: %s" % (
+                        h.name, "kiwi-server " + wrote if wrote else "a newer kiwi-server", release, has, shapemod.SHAPE, needs,
+                        "Update network brings it" if os.environ.get("KIWI_CONTROL_HOST") else "update kiwi-server here first"))
 
 
 def cmd_apply(args):
@@ -5178,6 +5349,7 @@ def cmd_apply(args):
         try:
             if not args.no_run and h.target == "ucore":
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
+            refuse_older_page(h, tgt)       # before anything changes there
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
@@ -5275,7 +5447,7 @@ def cmd_apply(args):
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                    util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                    util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
                 elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
@@ -5302,7 +5474,7 @@ def cmd_apply(args):
                 # the control node applies itself: the role may restart the container this runs in,
                 # so it runs as a unit of its own on the machine and outlives the connection
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
-                # asked a second time while it still applies itself (a second "Set it up"): that is no error,
+                # asked a second time while it still applies itself (a second "Set up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 at_home = addressmod.wanted(h)
                 out = remote.run(tgt, self_apply(update, address=at_home if at_home and at_home[1] else None)).decode(errors="replace")
@@ -5343,7 +5515,7 @@ def cmd_apply(args):
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
             elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
@@ -5371,7 +5543,7 @@ def cmd_apply(args):
                             try:
                                 unlock._initramfs_ssh(h, tgt, servers)
                             except KiwiError as e2:
-                                util.warn("%s: its initramfs SSH keys were not updated: %s" % (h.name, e2))
+                                util.warn("%s: its Boot SSH keys were not updated: %s" % (h.name, e2))
             elif h.target in ("coreos", "ucore"):      # the starter's TPM, on a machine with no rings: the console key instead
                 unlock.drop_standin(h, tgt)
             elif h.target == "debian" and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
@@ -5419,15 +5591,6 @@ def cmd_apply(args):
         # two masters in use: one after the other, the second only when the first is back, never both away (careful.py)
         in_use = fleet.masters() if len(fleet.masters()) > 1 else []
         state = {}                      # a master in use this apply took or found away: why it is not well, "" when it is
-
-        def look(m):                    # one it has not taken: is it there, and well, now?
-            try:
-                tgt = remote.reach(m)
-                remote.run(tgt, "true")
-            except KiwiError:
-                return "is unreachable"
-            bad = carefulmod.master_back(m, tgt, carefulmod.heard(m, tgt), wait=0)
-            return "is not well (%s)" % ", ".join(bad) if bad else ""
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -5449,7 +5612,8 @@ def cmd_apply(args):
             # is applied all the same (docs/design/two-masters.md): that is a person's word, never the control node's
             # own job for a master whose update waited (KIWI_CONTROL_OWN, control._run)
             alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
-            gone = carefulmod.other_masters_gone(h, in_use, state, look) if mine and not alone_asked else {}
+            gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
+                if mine and not alone_asked else {}
             if gone:
                 alone.append(h.name)
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
@@ -5458,7 +5622,7 @@ def cmd_apply(args):
                 continue
             before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
             asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
-            silent = []
+            own, silent = asked, []
             if master:
                 # the sites that do not answer through it before its apply (a machine that is off) do
                 # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
@@ -5505,14 +5669,10 @@ def cmd_apply(args):
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     ports = carefulmod.ring_ports(h)
-                    bad = carefulmod.answers(h, remote.reach(h), asked) + (
-                        carefulmod.answers(h, remote.reach(h), [], script="PORTS=%s\n%s" % (" ".join(ports), carefulmod.RINGS_SCRIPT))
-                        if ports else []) + (
-                        carefulmod.answers(h, remote.reach(h), [n for n in every if n not in silent], script=carefulmod.MESH_SCRIPT)
-                        if master else [])       # (a master: the network's sites, its own among them, through its Pi-hole)
+                    bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
                         raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
-                                        % (h.name, ", ".join(dict.fromkeys(bad)), left))
+                                        % (h.name, ", ".join(bad), left))
                     util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
                         h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
             if mine:
@@ -5551,7 +5711,7 @@ def cmd_apply(args):
     if others:          # what this change reaches beyond the machines just applied
         util.warn("%s ha%s changes not applied yet: %s"
                   % (", ".join(others), "s" if len(others) == 1 else "ve",
-                     util.do("Apply on Home", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
+                     util.do("Apply on Overview", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
     if failed:
         raise KiwiError("failed: %s" % ", ".join(failed))
     if away or alone:
@@ -6079,7 +6239,7 @@ def cmd_control(args):
         if not found:
             raise KiwiError("%s: none of its Tang servers answered: %s" % (h.name, "; ".join(missed)))
         if len(found) < t:
-            raise KiwiError("%s: %d of its Tang servers must answer together (threshold, unlock.control_threshold), %d did: %s"
+            raise KiwiError("%s: %d of its Tang servers must answer together (Required responses, unlock.control_threshold), %d did: %s"
                             % (h.name, t, len(found), "; ".join(missed)))
         for m in missed:
             util.warn("the Tang server %s did not answer: the control node unlocks by the others" % m)
@@ -6804,7 +6964,7 @@ def status_from_control(fleet, args):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
-            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
@@ -8216,6 +8376,21 @@ def restorable(h, ms):
     return out
 
 
+def _backup_sh(h):
+    return "%s/kiwi/backup.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
+
+
+def broke_off_from(h, parts, tgt):
+    """{app: the host name of the machine whose backups it came from} of the apps on `h` whose restore broke off while they
+    moved here (backup.sh, not-back/.APP.from; it says nothing without the mark not-back/APP)."""
+    known = [m for m in parts if re.fullmatch(r"[a-z0-9-]+", m)]
+    if not known:
+        return {}
+    said = remote.run(tgt, "cd %s/backup/not-back 2>/dev/null || exit 0; for m in %s; do [ -e \"$m\" ] && [ -s \".$m.from\" ] && echo \"$m $(head -n 1 \".$m.from\")\"; done; true" % (
+        shlex.quote(os.path.dirname(_backup_sh(h))), " ".join(known))).decode(errors="replace")
+    return {p[0]: p[1] for p in (x.split() for x in said.splitlines()) if len(p) == 2 and p[0] in known and p[1] != h.hostname}
+
+
 def cmd_backups(args):
     """A machine's own backups: what each backup server keeps of it, a backup now, or modules
     brought back. The fleet folder's backup is `backup`."""
@@ -8269,6 +8444,7 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
+        parts = list(args.modules)
         if getattr(args, "from_host", None) and not args.modules:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --restore --from-machine %s" % (h.name, args.from_host))
         if not args.modules:            # everything there is a snapshot of, of the parts it runs now
@@ -8283,8 +8459,8 @@ def cmd_backups(args):
             if kept - mine:
                 util.say("%s: not restored: %s (no longer among its apps, or not restored from a backup)"
                          % (h.name, ", ".join(sorted(kept - mine))))
-            mods = " ".join(shlex.quote(m) for m in sorted(kept & mine))
-            if not mods:
+            parts = sorted(kept & mine)
+            if not parts:
                 raise KiwiError("%s: the backup servers keep nothing of the apps it runs now" % h.name)
         at = " --at %s" % shlex.quote(args.at) if args.at else ""
         if getattr(args, "from_host", None):        # a part that moved here: the other machine's copies of it
@@ -8292,7 +8468,21 @@ def cmd_backups(args):
             sys.stdout.write(out)
             return
         wait_for_backup(h.name, tgt)
-        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods))
+        moved = {} if args.at else broke_off_from(h, parts, tgt)
+        for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
+            s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
+            if s is None:
+                raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
+                    ", ".join(m for m in parts if moved.get(m) == src), src))
+            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], tgt=tgt))
+        mods = " ".join(shlex.quote(m) for m in parts if m not in moved)
+        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods)) if mods else 0
+    elif getattr(args, "start_anyway", False):
+        if len(args.modules) != 1:
+            raise KiwiError("which app? kiwi-server backups <network> %s <app> --start-anyway" % h.name)
+        rc = remote.run_stream(tgt, "bash %s start-anyway %s" % (shlex.quote(_backup_sh(h)), mods))
+        if rc == 0:
+            util.say("%s: %s was started on what is there" % (h.name, args.modules[0]))
     else:
         servers = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json %s" % mods).decode(errors="replace"))
         if args.porcelain:
@@ -8305,7 +8495,8 @@ def cmd_backups(args):
         return
     if rc != 0:
         raise util.Worded("%s: kiwi-stack exited with %d" % (h.name, rc),
-                          "%s: the %s did not finish there (exit code %d)" % (h.name, "backup" if args.now or args.new else "restore", rc))
+                          "%s: %s (exit code %d)" % (h.name, "%s was not started" % args.modules[0] if getattr(args, "start_anyway", False) else
+                                                     "the %s did not finish there" % ("backup" if args.now or args.new else "restore"), rc))
 
 
 def cmd_sshca(args):
@@ -8396,7 +8587,7 @@ def _rotation_tell(fleet, title, text):
     from . import notify
     network = str(fleet.defaults.get("domain") or "")
     if not notify.channels(notify_config(fleet)):
-        util.note("nowhere to send notifications (notify: in Defaults): only the audit log says it")
+        util.note("nowhere to send notifications (Notifications in Network settings): only the audit log says it")
         return
     for name, ok, why in notify.send(notify_config(fleet), "Kiwi %s: %s" % (network, title), text.strip(" ."), "info", network):
         (util.say if ok else util.warn)("%s: %s" % (name, "told" if ok else "not told: " + why))
@@ -9946,6 +10137,8 @@ def _move_part(args, part, src_name, dst_name, held=None):
                           "%s. %s the network is as before%s" % (util.in_words(why), runs, "" if not back else
                                                                  ". %s still has the app's leftovers: its Apply takes them off"
                                                                  % dst_name))
+    if p["carry"]:              # its backups on src are its history from now on: they age with the new ones (cmd_prune)
+        change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # it runs on dst now: what it left on src, for the control node's record (it reads this line from the job's log)
     recorded = old is not None and bool(old["paths"] or old["volumes"] or old["outside"])
     if recorded:
@@ -9969,7 +10162,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             util.warn("%s: its backup was not started (the nightly one does it): %s" % (dst_name, e))
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed" % (part, dst_name, typed_path(fleet.path)),
-                          "%s runs on %s, but an apply after it failed: Apply on Home brings the rest" % (part, dst_name))
+                          "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
     if gone:
         util.say("%s runs on %s now%s, with the data of %s's newest backup. Should %s be reachable again, apply it "
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
@@ -10198,7 +10391,7 @@ def _switch(args, held):
         p["stops"].append("%s has no replica of %s's data yet" % (dst_name, part))
     print("Switch over %s from %s to its warm standby %s%s" % (part, src_name, dst_name, ": it stays %s" % p["name"] if p["name"] else ""))
     if p["stops"]:
-        print("\nIt cannot be done as things are:")
+        print("\nSwitchover blocked:")
         for x in p["stops"]:
             print("  - %s" % x)
         raise SystemExit(1)
@@ -10315,6 +10508,8 @@ def _switch(args, held):
                           "%s is on %s now, but %s could not be applied: its Apply tries again" % (part, dst_name, dst_name))
     if not runs:
         point()
+    if p["carry"]:              # (cmd_prune: its backups on src age with the new ones)
+        change_state(fleet, lambda state: partmove.note_move(state, part, src_name, dst_name, time.time()))
     # how long the part was away, said now: what follows only tells the other machines where it is
     util.say("%s runs on %s: it was away for %s. Now the machines the change reaches"
              % (part, dst_name, util.count(int(time.time() - began), "second")))
@@ -10326,7 +10521,7 @@ def _switch(args, held):
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed"
                           % (part, dst_name, typed_path(fleet.path)),
-                          "%s runs on %s, but an apply after it failed: Apply on Home brings the rest" % (part, dst_name))
+                          "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
     util.say("%s runs on %s now%s. %s no longer runs it" % (part, dst_name, ", as %s" % p["name"] if p["name"] else "", src_name))
 
 
@@ -10560,11 +10755,42 @@ def cmd_netboot(args):
     netbootmod.boot_next(host, mac, True, restart=args.restart)
 
 
+def reboot_several(args, fleet, roles, ms, hosts):
+    """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
+    from . import careful as carefulmod, power as powermod
+    if args.action != "restart":
+        raise KiwiError("power off takes one machine at a time")
+    if args.ssh:
+        raise KiwiError("--ssh goes with exactly one machine")
+    for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
+        util.warn(e)
+    names, me = [h.name for h in hosts], agentmod.control_host(fleet)
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person")],
+                             control=me is not None and me.name in names)
+    if args.porcelain:
+        print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
+        return
+    print(words)
+    sys.stdout.flush()
+    if args.dry_run:
+        return
+    if not args.yes:
+        raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
+    if forward_to_control(fleet, "reboot", names, ""):
+        return
+    r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
+    r.scan()
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"))
+
+
 def cmd_power(args):
-    """Switch a machine off or restart it, after saying what that means for it (power.py)."""
+    """Switch a machine off or restart it, or restart several, after saying what that means (power.py)."""
     from . import power as powermod
     fleet, roles, ms = load(args)
-    host = fleet.select([args.host])[0]
+    hosts = fleet.select(list(dict.fromkeys(args.host)))
+    if len(hosts) > 1:
+        return reboot_several(args, fleet, roles, ms, hosts)
+    host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
     words = powermod.what(host, roles, args.action)
@@ -10744,9 +10970,9 @@ def cmd_unlock(args):
     if getattr(args, "window", False):  # auto-unlock off: the watchdog opens it for a while (docs/design/unlock.md)
         h = hosts[0]
         if not unlock.waits_for_a_person(h):
-            raise KiwiError("%s unlocks automatically already (unlock.opens): an unlock window is for one with automated unlocking off" % h.name)
+            raise KiwiError("%s unlocks automatically already (unlock.opens): an unlock window is for one with At boot: Manual" % h.name)
         if not h.cfg["unlock"].get("ssh"):
-            raise KiwiError("%s has no SSH in the initramfs (unlock.ssh): nothing can type its LUKS password from here" % h.name)
+            raise KiwiError("%s has no Boot SSH (unlock.ssh): nothing can type its LUKS password from here" % h.name)
         minutes = max(1, min(int(h.cfg["unlock"].get("window") or 5), 120))
         until = time.time() + minutes * 60
         change_state(fleet, lambda s: s.setdefault("unlock_windows", {}).__setitem__(h.name, until))
@@ -10789,7 +11015,7 @@ def unlock_automated(fleet, h, state, servers):
     if not cfg.get("rings"):
         raise KiwiError("%s has no Tang servers: its LUKS password unlocks it" % h.name)
     if state == "off" and not unlock.wanted(h):
-        util.say("%s: automated unlocking is off already" % h.name)
+        util.say("%s: network unlock is off already" % h.name)
         return
     # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
     new = None
@@ -10827,7 +11053,7 @@ def unlock_automated(fleet, h, state, servers):
             openermod.after_apply(who[name], remote.reach(who[name]), servers)
         except KiwiError as e:
             util.warn("%s: its opener was not set up (%s): its next apply does it" % (name, str(e).splitlines()[-1][:160]))
-    util.say("automated unlocking %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
+    util.say("network unlock %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
                                                      "it waits at boot for you"))
 
 
@@ -10853,13 +11079,15 @@ def cmd_ring(args):
                     "s" if len(who) == 1 else "", "it" if len(who) == 1 else "them"))
         return
     ringsmod.switch(fleet.path, server, args.ring, args.state, tgt)
-    util.say("automated unlocking %s for %s: the Tang server %s on %s %s" % (args.state, ", ".join(who), args.ring, server.name,
+    util.say("network unlock %s for %s: the Tang server %s on %s %s" % (args.state, ", ".join(who), args.ring, server.name,
                                                             "is stopped" if args.state == "off" else "runs"))
 
 
 def cmd_prune(args):
     """Old snapshots off the backup nodes. A machine can only add to its backups, so this
-    is done from here, where the seed is."""
+    is done from here, where the seed is. An app that moved has its history in two repositories: the
+    rules count both, and its old backups go as they would had it stayed (backup.outlived)."""
+    from . import partmove
     if args.every and args.dry_run:
         util.say("the timer on this controller would be set to prune every %s. Nothing done" % args.every
                  if args.every != "off" else "the timer on this controller that prunes would be removed. Nothing done")
@@ -10885,30 +11113,67 @@ def cmd_prune(args):
     flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
              "yearly": getattr(args, "keep_yearly", None)}
     failed, failed_by = [], {}
+    stores = [h for h in fleet.hosts.values() if h.hostname in by_hostname and "backup-server" in h.modules]
+    state, asked = fleet_state(fleet), {}
+
+    def repo_of(server, client):
+        """(the backup server's container runtime, a machine's repository there, its image, its password)"""
+        data = server.module_settings["backup-server"].get("data_dir") or "%s/kn-backup-server/data" % (
+            server.role_settings.get("docker_dir") or "/home/user/docker")
+        b = client.module_settings["backup"]
+        return server.role_settings.get("runtime") or "podman", "%s/%s" % (data, client.hostname), b["image"], b["repo_password"]
+
+    def later_of(server, part, since):
+        """An app's snapshots since it left a machine: from the repositories of the machines it moved to, on the same backup server
+        or else on another of theirs. One that cannot be read: said, and the old ones stay."""
+        found = []
+        for name, begin, end in since:
+            m = fleet.hosts.get(name)
+            if m is None or m.hostname not in by_hostname or "backup" not in m.modules:
+                continue
+            places = [s for s in sorted(stores, key=lambda s: s.name != server.name)
+                      if m.hostname in (s.module_settings["backup-server"].get("clients") or [])]
+            why = "no backup server holds them"
+            for s in places:
+                if (s.name, name, part) not in asked:
+                    try:
+                        asked[s.name, name, part] = backupmod.snapshots_in(
+                            remote.reach(s, args.ssh if s is server else None), *repo_of(s, m), m.hostname, part)
+                    except KiwiError as e:
+                        asked[s.name, name, part] = str(e).splitlines()[-1][:160]
+                got = asked[s.name, name, part]
+                if isinstance(got, list):
+                    found += [x for x in got if begin < backupmod.taken(x).timestamp() <= end]
+                    break
+                why = got
+            else:
+                util.warn("%s: %s's backups on %s could not be read (%s): the old ones of it stay" % (server.name, part, name, why))
+        return found
     for h in servers:
         cfg = h.module_settings["backup-server"]
         keep = {k: v if v is not None else int(cfg.get("keep_" + k, backupmod.KEEP[k]) or 0) for k, v in flags.items()}
         if not any(keep.values()):
             raise KiwiError("%s: keeping 0 days, weeks, months and years would keep nothing" % h.name)
-        data = cfg.get("data_dir") or "%s/kn-backup-server/data" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         tgt = remote.reach(h, args.ssh)
+        offsite = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         for name in cfg.get("clients") or []:
             client = by_hostname.get(name)
             if client is None or "backup" not in client.modules:
                 util.warn("%s: %s is not a machine of this network with the backup app, so its repository password is not here" % (h.name, name))
                 continue
-            b = client.module_settings["backup"]
+            moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
-                r = backupmod.prune_repository(tgt, h.role_settings.get("runtime") or "podman", "%s/%s" % (data, name),
-                                               b["image"], b["repo_password"], keep, args.dry_run)
+                r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
+                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}))
             except KiwiError as e:
                 util.warn("%s: %s: %s" % (h.name, name, e))
                 failed.append(name)
                 failed_by.setdefault(h.name, []).append(name)
                 continue
             freed = ", freed %s" % r["freed"] if r["freed"] else ""
-            util.say("%s: %s: %d backups kept, %d %s%s" % (h.name, name, r["kept"], r["removed"],
-                                                             "would go" if args.dry_run else "removed", freed))
+            util.say("%s: %s: %d backups kept, %d %s%s%s" % (
+                h.name, name, r["kept"], r["removed"], "would go" if args.dry_run else "removed", freed,
+                ", %d of them of apps that moved away" % r["moved"] if r.get("moved") else ""))
     if not args.dry_run:
         backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
     if failed:
@@ -11453,7 +11718,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 the local AI: its API key, its models, loading one, a benchmark;
                                                 connect --apply sets up OpenCode on this computer
   kiwi-server ring <network> <name> off|on|window
-                                                automated unlocking of the machines whose own Tang server it is: off, on,
+                                                network unlock of the machines whose dedicated Tang server it is: off, on,
                                                 or on for an unlock window (docs/design/unlock.md)
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
   kiwi-server remove <network> <machine> [--yes]
@@ -11494,7 +11759,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server check <network>                   the name check, after an update: every name over HTTPS, DNS, the exit
   kiwi-server backups <network> <machine> [module...]
                                                 a machine's backups; --now (back up now), --restore [--time TIME]
-  kiwi-server recovery <network>                Recovery: could the network come back, and what to do
+  kiwi-server recovery <network>                Recovery plan: could the network come back, and what to do
   kiwi-server compliance <network> [--lang de|en] [--out DIR | --zip FILE]
                                                 documents for audits, as drafts: measures, record of processing activities, crypto, backups
   kiwi-server link <network> <other network>    link two networks (then share with: access) (old name: federate)
@@ -11508,7 +11773,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server disks <network> <machine>         the machine's disks, and the line that mounts a data disk
   kiwi-server sshca <network> [init|sign KEY|trust]
                                                 the network's SSH CA: host certificates, short-lived SSH certificates
-  kiwi-server nbde <network>                    NBDE: which Tang servers unlock which machine (its Clevis binding)
+  kiwi-server nbde <network>                    Disk unlock: which Tang servers unlock which machine (network unlock, NBDE)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
                                                 (--manual: type its LUKS password)
   kiwi-server rotate <network> [ssh|seed|ring NAME|ring all|ca|wireguard MASTER]
@@ -11566,7 +11831,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt preview "
+    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "build desktop netboot render",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
@@ -11670,7 +11935,7 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set it up); --yes alone erases an unreachable rented server")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up); --yes alone erases an unreachable rented server")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
@@ -11981,6 +12246,7 @@ def build_parser():
     s.add_argument("modules", nargs="*", metavar="app", help="only these apps (by module name)")
     s.add_argument("--now", action="store_true", help="back up now")
     s.add_argument("--new", action="store_true", help="a rebuilt machine that waits: back up without restoring")
+    s.add_argument("--start-anyway", action="store_true", help="an app that stays down because its restore broke off: start it on what is there")
     s.add_argument("--to", metavar="MACHINE", help="back up to this machine too, from now on: both get the app they need and an apply")
     s.add_argument("--restore", action="store_true", help="restore these apps from their backups (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",
@@ -12132,8 +12398,8 @@ def build_parser():
     s.add_argument("--lan", metavar="SUBNET", help="with --new: a LAN group, this subnet at a site (a guest Wi-Fi, a VLAN)")
     s.add_argument("--exit", metavar="MASTER", help="exit: with two masters in use, the master the group goes out to the Internet through "
                                                    "(without it: the network's first master)")
-    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
-    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot")
+    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine", nargs="+")
+    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot (several machines: one after the other)")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
     s.add_argument("--ssh", metavar="USER@ADDR")
@@ -12146,20 +12412,20 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("ring", cmd_ring); s.add_argument("fleet", metavar="network"); s.add_argument("ring", metavar="name", help="the Tang server")
     s.add_argument("state", choices=["off", "on", "window"],
-                   help="automated unlocking: off; on; window: on for an unlock window")
+                   help="network unlock: off; on; window: on for an unlock window")
     s.add_argument("--minutes", type=int, help="window: the unlock window in minutes (default: unlock.window of its machines, 5)")
     s = sub("nbde", cmd_unlock); s.add_argument("fleet", metavar="network"); s.set_defaults(host=None)
     s = sub("unlock", cmd_unlock); s.add_argument("fleet", metavar="network")
-    s.add_argument("host", nargs="?", metavar="machine", help="none: NBDE, which Tang servers unlock which machine (new name: nbde)")
+    s.add_argument("host", nargs="?", metavar="machine", help="none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
     s.add_argument("--window", action="store_true",
-                   help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
+                   help="At boot: Manual: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
     s.add_argument("--tang", action="store_true",
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
     s.add_argument("--automated", choices=("on", "off"),
-                   help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
+                   help="network unlock on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
-    s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
+    s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",
                    help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")
     s.add_argument("--accept-boot-key", metavar="SHA256:…",

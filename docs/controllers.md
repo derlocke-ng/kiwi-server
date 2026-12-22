@@ -35,7 +35,7 @@ A removed controller still knows what it read before. If you do not trust it any
 ## A controller is lost or stolen
 
 1. Open **Controllers**, the ⋮ of the lost one, and **Remove…**. Its row is gone then.
-2. Open *Rotate keys*: **Find** leads there, and so does **Recovery** with **Rotate…** at the lost or stolen cases.
+2. Open *Rotate keys*: **Find** leads there, and so does **Recovery plan** with **Rotate…** at the lost or stolen cases.
    Rotate each kind of key there. The rows say what each one does and when it was last done:
 
    | Row | What changes |

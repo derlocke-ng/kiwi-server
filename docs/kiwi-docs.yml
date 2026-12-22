@@ -56,6 +56,7 @@ pages:
   - design/rotate-ca-vpn.md: "Design: rotating the CA and the WireGuard keys"
   - design/rotate-seed.md: "Design: rotating the service secrets"
   - design/renumber.md: "Design: another VPN subnet or domain for a network (a proposal)"
+  - design/read-commands.md: "Design: read commands in one grammar (a proposal)"
   - design/names.md: "Design: names are asked, not copied"
   - design/control-plane.md: "Design: the control plane"
   - design/controllers.md: "Design: controllers"

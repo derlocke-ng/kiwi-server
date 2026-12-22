@@ -22826,7 +22826,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(hosts["mango"]["node"]["modules"][0], "vpn-client")
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "master added")
         status, where, _c = self.ask("/machines/add-master", {"address": "203.0.113.8", "csrf": csrf}, cookie=cookie)
-        self.assertIn("this network has a master already", self.ask(where, cookie=cookie)[1])
+        self.assertIn("This network has a master already", self.ask(where, cookie=cookie)[1])
 
 
     def test_add_a_machine_is_one_flow_on_the_toolset(self):

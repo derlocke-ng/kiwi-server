@@ -55,7 +55,7 @@ network backup is a plain tar of these files:
 | `secrets.recipients` | the public keys the secret store is encrypted for |
 | `fleet.yaml.age` | the fleet file |
 | `federation.yaml.age` | the linked networks, when there are any |
-| `<path>.age` | each file that `backup.extra` names |
+| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery**, and listed as `without` in the manifest |
 
 Every `.age` file is encrypted with `age` for the secret store's keys. So the
 recovery key opens a network backup, as it opens the secret store. No backup

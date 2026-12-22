@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Network backup:** what `backup.extra` names and is not there is said, when the backup is made and under Recovery; it was left out without a word. One larger than the control page takes (64 MB) says how it is restored.
+- **Restoring a network** that was cut off, by a full disk or a power cut, goes on with the same command. It refused, for its own half-written files.
 - **Install media that cannot encrypt the disk** say what helps: with too little memory they told people to switch the TPM on.
 - **The control node's own machine, an apply that fails:** it counted as applied from the moment its apply started, and stayed so when that failed later. Now it counts as changed again, and its next apply is a whole one (the outside review of 20 Dec 2026).
 

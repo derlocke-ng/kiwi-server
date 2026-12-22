@@ -1143,8 +1143,9 @@ class Fleet:
         return pins
 
     def old_keys(self, kind, name):
-        """The keys from before a new seed (rotate.seed_begin) that a machine ("machine", its host name: its report key) or
-        desktop ("desktop", its name: what its answers are signed with) may still have, until it reported with the one of now."""
+        """The keys from before a new seed (rotate.seed_begin) that a machine ("machine", its host name: its report key) may
+        still have, or the sums of the ones a desktop ("desktop", its name) may still check its answers with (answers.OLD), until
+        it reported with the one of now."""
         return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
 
     def seed_from(self):
@@ -1165,14 +1166,14 @@ class Fleet:
         return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
     def name_mark(self, kind, name):
-        """What the report key of a machine ("machine", its host name) or desktop ("desktop", its name) is derived with besides
-        its name: () for the first one of that name, (MARK,) for one added after another was removed. That key opens the
-        pieces made for the machine, its secrets among them: by the name alone, a removed one held its successor's."""
+        """What the report key of a machine ("machine", its host name) or the LUKS password of a desktop ("desktop", its name) is
+        derived with besides its name: () for the first one of that name, (MARK,) for one added after another was removed. A machine's key opens
+        the pieces made for it, its secrets among them: by the name alone, a removed one held its successor's."""
         mark = self.pins().get(".again/%s/%s" % (kind, name))
         return (mark,) if mark else ()
 
     def name_is_free(self, kind, name):
-        """One of that name leaves the network: the next one gets another report key (name_mark), and the keys it had before a
+        """One of that name leaves the network: the next one derives others (name_mark), and the keys it had before a
         new seed count no more, nor a desktop's signing key and the one-time key of its enrolment code. A desktop's LUKS
         passwords from before are set aside with the date, as a machine's are."""
         import secrets

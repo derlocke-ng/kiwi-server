@@ -510,6 +510,12 @@ class Control:
 
     # ---- the password and the store ----------------------------------------------------
     @property
+    def answers(self):
+        """The key pair that signs this node's answers to the desktops (answers.py)."""
+        from . import answers
+        return answers.Answers(self.store)
+
+    @property
     def salt_file(self):
         return os.path.join(self.dir, "salt")
 
@@ -1188,6 +1194,8 @@ class Control:
     def _open(self, identity):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there."""
         self.store.unlock(identity)
+        if os.path.isfile(self.disk_key_file) and not self.answers.held():
+            self.answers.opened(util.read_text(self.disk_key_file).strip())     # (a controller changed the password: the one before)
         ram = os.path.join(self.store.runtime(), "fleet")
         os.makedirs(ram, mode=0o700, exist_ok=True)
         for name in FLEET_FILES:
@@ -1456,6 +1464,7 @@ class Control:
             raise util.NamedError("store-locked", "the secret store is closed: log in")
         salt = pysecrets.token_hex(16)
         public = storemod.public_of(self._password_key(password, salt))
+        self.answers.write_for(public)
         if any(name == "control" for name, _key in self.store.ways()):
             self.store.remove("control")
         self.store.add("control", public)
@@ -1768,8 +1777,14 @@ class Control:
             self.save_fleet()
             also = {self._fleet_file(n) + ".age": util.read_bytes(self._fleet_file(n))
                     for n in self._saved if os.path.isfile(self._fleet_file(n))}
-            got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
-                                     writes={self.salt_file: (salt + "\n").encode()})
+            # (one file for one kind of key only: the pairs go into the store for the new ones, and back when it does not move)
+            self.answers.write_for(*[k if storemod.is_public(k) else storemod.public_of(k) for k in (key, recovery)], only=True)
+            try:
+                got = self.store.move_pq(dict(stay, control=key), recovery=recovery, copy_key=copy_key, also=also,
+                                         writes={self.salt_file: (salt + "\n").encode()})
+            except BaseException:
+                self.answers.write_for()
+                raise
             self._identity = key
             for n in self._saved:
                 if os.path.isfile(self._fleet_file(n) + ".age"):
@@ -1847,7 +1862,7 @@ class Control:
                 "rings": rings, "ca": ca, "wireguard": masters}
 
     def _seed_desktops(self):
-        """The desktops that still have a LUKS password or the key of their answers from before a new seed (rotate.seed_desktops); not one
+        """The desktops that still have a LUKS password or the key for their answers from before a new seed (rotate.seed_desktops); not one
         that reports no LUKS password of the network's: it has none to change."""
         from . import clientagent, config, rotate as rotatemod
         if self.locked():
@@ -2492,6 +2507,7 @@ class Control:
                 self.audit("control", "took the pushed network data")
                 return "reloaded"
             except KiwiError:
+                self.answers.keep_aside()
                 self._close()
                 self.audit("control", "closed: the pushed secret store does not open with the old password")
                 return "locked"
@@ -6336,20 +6352,22 @@ class Control:
 
     # ---- people's computers (docs/design/clients.md): their agents' reports -------------------
     def _client_keys(self):
-        """{client: {"public": its signing key's public half ("" before its first contact), "answers": [what its answers are
-        signed with, then the ones from before a new seed that it may still check them with]}} for the clients the fleet
-        file lists."""
+        """{client: {"public": its signing key's public half ("" before its first contact), "answers": [the pair its answers are
+        signed with (answers.ready), then the ones from before a new seed that it may still check them with]}} for the
+        clients the fleet file lists."""
         from . import clientagent, config
 
         def read():
             fleet = config.Fleet.load(self.fleet_path)
+            listed = clientagent.names(fleet)
+            answers = self.answers.ready(fleet) if listed else []
             pins = fleet.pins()
             return {n: {"public": pins.get(clientagent.SIGNING % n) or "",
-                        "answers": [clientagent.answers_key(fleet, n)] + fleet.old_keys("desktop", n)} for n in clientagent.names(fleet)}
+                        "answers": answers[:1] + [k for k in fleet.old_keys("desktop", n) if k in answers[1:]]} for n in listed}
         return self._read_once("client-keys", read)
 
     def _client_asks(self, what, name, when, held, sign, body=None):
-        """A request of a desktop, signed with its own key: (the key its answer is signed with, None), or (None, why not)."""
+        """A request of a desktop, signed with its own key: (the pair its answer is signed with, None), or (None, why not)."""
         from . import clientagent
         if self.locked():
             return None, "the control node is locked"
@@ -6364,10 +6382,9 @@ class Control:
         why = clientagent.check(keys["public"], what, name, when, held, sign, body, now=self.clock())
         if why:
             return None, why
-        key = next((k for k in keys["answers"] if clientagent.held_sum(k) == held), None)
-        if key is None:         # (a network backup from before was restored, say: it would refuse every answer)
+        if held not in keys["answers"]:     # (a network backup from before was restored, say: it would refuse every answer)
             return None, "it checks the answers with a key this control node does not have: enrol it again (the desktop's page, Enrolment code)"
-        return key, None
+        return held, None
 
     def _from_before(self):
         """What the secret store keeps from before a new seed until a machine or desktop has the new one (rotate.seed_begin):
@@ -6562,7 +6579,7 @@ class Control:
         except (KiwiError, OSError) as e:       # (it asks again in a minute)
             util.warn("control: the profile of %s waits: %s" % (name, e))
             return None, "its profile cannot be given out now"
-        return body, clientagent.profile_signature(key, name, body)
+        return self._signed_for(key, "profile", name, body)
 
     def client_agent(self, name, when, held, sign):
         """(the newest agent's installer, its signature) for a client that asks with its own key
@@ -6574,7 +6591,15 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         body = clientagent.install_script(fleet, name, machineagent.url(fleet, self._modules()),
                                           util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))).encode()
-        return body, clientagent.agent_signature(key, name, body)
+        return self._signed_for(key, "agent", name, body)
+
+    def _signed_for(self, key, what, name, body):
+        """(body, its signature with this pair), or (None, why not)."""
+        from . import clientagent
+        try:
+            return body, self.answers.sign(key, clientagent.answer_text(what, name, body))
+        except KiwiError as e:
+            return None, str(e)
 
     def client_answer(self, name, held, body):
         """What a client's agent is told after its report was taken: which profile is its own, and
@@ -6586,9 +6611,8 @@ class Control:
             util.warn("control: the profile of %s: %s" % (name, e))
             lines = []
         try:
-            keys = (self._client_keys().get(name) or {}).get("answers") or []
-            key = next((k for k in keys if clientagent.held_sum(k) == held), None)
-            return lines + (self._orders_out(name, body, client=True, key=key) if key else [])
+            known = held in ((self._client_keys().get(name) or {}).get("answers") or [])
+            return lines + (self._orders_out(name, body, client=True, key=held) if known else [])
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
             return lines
@@ -6779,6 +6803,7 @@ class Control:
             except OSError:
                 pass
         url, ca = machineagent.url(fleet, self._modules()), util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+        self.answers.ready(fleet)
         script = clientagent.join_script(fleet, name, url, ca, clientagent.enrol_begin(fleet, name, int(self.clock()) + self.INVITE_HOURS * 3600))
         self.store.sync()       # (a control node that starts again in between still knows it)
         return script
@@ -7144,10 +7169,11 @@ class Control:
                 host=name)
         if not lines:
             return []
-        key = key or self._agent_keys().get(name)
-        sign = clientagent.order_signature if client else agent.order_signature
-        return ["order %s %s %s %s %s" % (o["id"], o["what"], o["target"], o["at"],
-                                          sign(key, name, o["id"], o["what"], o["target"], o["at"]))
+        def sign(*order):
+            if client:
+                return self.answers.sign(key, clientagent.order_text(name, *order))
+            return agent.order_signature(self._agent_keys().get(name), name, *order)
+        return ["order %s %s %s %s %s" % (o["id"], o["what"], o["target"], o["at"], sign(o["id"], o["what"], o["target"], o["at"]))
                 for o in lines]
 
     # ---- install media's own key: taken once, for the first contact (machineagent.first_key) --------------------

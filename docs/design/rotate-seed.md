@@ -14,7 +14,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 | Service secrets with a command (`rotate: {in, run}`) | in the app's database too | changed there first, then in the files. One that does not work keeps its value |
 | Service secrets without either | in the app | keep their value; `kiwi-server rotate NETWORK` lists them |
 | A machine's report key | on the machine | new with its apply. Until then its reports are refused and say why. SSH does not depend on it, so the apply always gets there |
-| The key that signs the control node's answers to a desktop | on the desktop | its next profile brings the new one ([below](#a-desktop)); its answers are signed with the one it has until then |
+| The key pair that signs the control node's answers to the desktops ([it does not derive from the seed](clients.md#what-the-control-nodes-answers-are-signed-with), and is renewed with it) | the public half on each desktop | the control node makes a new pair; a desktop's next profile brings the new public half ([below](#a-desktop)), and its answers are signed with the pair it knows until then |
 | A desktop's LUKS password, when the network keeps it | in the disk's LUKS header | its agent gives the disk a new one with the one it has |
 | A desktop's LUKS password its person keeps | with the person | does not derive from the seed: unchanged |
 | The LUKS keys of a machine's data disks | in the disk's LUKS header and the machine's files | keep their value |
@@ -32,7 +32,7 @@ the machines' LUKS passwords and the unlock kit, the WireGuard configs of phones
 devices, API tokens, the SSH keys, the CA.
 
 What keeps its value is written to `secrets/pins.json` in the secret store before the seed
-changes. So is what desktops and machines still have from before. An enrolment code that a desktop
+changes. So is what machines still have from before, and which desktops still know the pair from before. An enrolment code that a desktop
 has used but not finished with starts anew: make another one.
 
 ## The order of steps, and a power cut between them
@@ -41,7 +41,7 @@ has used but not finished with starts anew: make another one.
 |---|---|
 | 1. The pins: what keeps its value, and what machines and desktops have now | nothing has changed; the next call starts again |
 | 2. The rotation is noted (`secrets/rotation.json`) with the old seed's id | the seed is still that one: the next call goes on with step 1 |
-| 3. The old seed is kept as `seed.old`, the new one takes its place in one step | the next call goes on with step 4. Desktops get what signs their answers already |
+| 3. The old seed is kept as `seed.old`, the new one takes its place in one step | the next call goes on with step 4. The control node makes the new pair for its answers when it next hears a desktop |
 | 4. Every desktop's next LUKS password, all in one step with the new seed's id | the next call goes on with step 5 |
 | 5. The secret store is written to the disk, then the other controllers get it | the machines are applied by the next call |
 | 6. Per machine: passwords changed where they live, the store written, the apply, the store written | the next call goes on with the machines that are left |
@@ -58,13 +58,16 @@ keys* names the machines that wait until then.
 
 Its agent reports every minute, signed with its own key, which has nothing to do with the seed.
 
-1. The report says, by its sum, which key it checks the answers with: the one from before. The
-   control node keeps that one and signs the answer with it.
-2. The answer names a new profile. The profile brings the new key for the answers and the new LUKS
+1. The report says, by its sum, which public key it checks the answers with: the one from before.
+   The control node sees that the seed is new and makes a new pair. It keeps the one from before,
+   notes every enrolled desktop with it, and signs the answer with it.
+2. The answer names a new profile, which the control node gives out once its store is written to the
+   disk. The profile brings the new public key and the new LUKS
    password. The agent adds the password to the disk with the one it has, checks that it opens the
    disk, and reports again at once.
-3. That report names the new key and the new password. The control node forgets the old key, sets
-   the old password aside, writes the store to the disk and answers.
+3. That report names the new key and the new password. The control node takes the desktop's note
+   away, sets the old password aside, writes the store to the disk and answers. The pair from before
+   goes with the last note.
 4. The agent takes the old password off the disk.
 
 | Power cut on the desktop after step | What happens at its next start |
@@ -90,5 +93,7 @@ from then on.
 desktop that is on, one that is off for a week and through two rotations, the rotation killed at
 each step, the control node's power cut at each step, the desktop's power cut at each step, a second
 new password before the desktop had said that it took the first, a report in the middle of the
-rotation, and an enrolment cut at each step. The disk is a stand-in that holds its passwords in a file. Nothing of this has run on a real desktop
+rotation, an enrolment cut at each step, the pair of the answers with another password, another
+recovery key and hybrid keys for the store, and the control node's power cut at each step of a new
+password for it. The disk is a stand-in that holds its passwords in a file. Nothing of this has run on a real desktop
 yet.

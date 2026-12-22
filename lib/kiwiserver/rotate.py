@@ -288,8 +288,8 @@ def seed_pending(fleet, state=None):
 
 
 def seed_desktops(pins, desktops):
-    """The desktops for which a LUKS password or the key of their answers from before a new seed is still kept
-    (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
+    """The desktops for which a LUKS password from before a new seed, or the pair whose public half they had before, is still
+    kept: each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
     had = {k.split("/")[2] for k in pins if k.startswith(".old-key/desktop/")} | {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
     return [n for n in desktops if n in had]
 
@@ -317,7 +317,6 @@ def _kept(fleet, ms):
         out.update(onion.kept(fleet, h))
     out["box/salt"] = fleet.derive_secret("box", "salt")
     for name, block in clientagent.names(fleet).items():
-        out[".old-key/desktop/%s/%s" % (name, was)] = clientagent.answers_key(fleet, name)
         if clientagent.disk_by_network(block):
             out.update(clientagent.disk_kept(fleet, name))
     return out

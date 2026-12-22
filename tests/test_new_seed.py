@@ -28,7 +28,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import desktop_keys  # noqa: E402
 from test_api_link import KIWI, PW, WITH_MASTER  # noqa: E402
 from test_kiwiserver import Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import auditchain, cli, clientagent, config, control as controlmod, machineagent, onion, roles as rolesmod, rotate, ui, util  # noqa: E402
+from kiwiserver import answers, auditchain, cli, clientagent, config, control as controlmod, machineagent, onion, roles as rolesmod, rotate, store as storemod, ui, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 NAME = "desk"
 
@@ -106,7 +107,7 @@ class Desktop:
     def installed(self, script, cut=0):
         """The install script an enrolment code gives, up to where it wrote its keys: what comes after are the agent's own files."""
         part = script[:script.index("cat > /etc/kiwi-client/conf")].replace("/etc/kiwi-client", self.t + "/agent")
-        self.test.assertRegex(part, r"\nkey='[0-9a-f]{64} [A-Za-z0-9]{32}'\n")
+        self.test.assertRegex(part, r"\nkey='[0-9a-f]{64} [A-Za-z0-9+/]{122}=='\n")
         part = part[part.index("key='"):]
         self.w("cut/at", str(cut) if cut else "")
         with contextlib.suppress(FileNotFoundError):
@@ -228,7 +229,9 @@ class TestDesktop(StoreBase):
         `code`: an enrolment code may still be open."""
         fleet = self.fleet_now()
         self.assertEqual(self.desk.answer(), "200", when)
-        self.assertEqual(self.desk.read("agent/key"), clientagent.answers_key(fleet, NAME), when)
+        self.assertEqual(self.desk.read("agent/answers.pub"), answers.public(fleet), when)
+        self.c._client_keys()
+        self.assertEqual(list(self.c.answers.held()), [clientagent.held_sum(answers.public(fleet))], when)
         self.assertEqual((self.desk.public(), self.desk.read("agent/first"), self.desk.read("agent/sign.next")), (self.public_kept(), "", ""), when)
         want = clientagent.disk_password(fleet, NAME)
         self.assertEqual((self.desk.keys(), self.desk.read("state/disk.key")), ([want], want), when)
@@ -241,7 +244,7 @@ class TestDesktop(StoreBase):
     def test_a_desktop_that_is_on_takes_its_new_password_within_one_report(self):
         self.minute()
         self.settled("before")
-        key, password, public = self.desk.read("agent/key"), self.desk.keys()[0], self.desk.public()
+        key, password, public = self.desk.read("agent/answers.pub"), self.desk.keys()[0], self.desk.public()
         self.rotate()
         self.assertIn("the desktops take their new LUKS passwords while they are on: desk", self.said)
         self.assertEqual(self.c.rotation()["seed_desktops"], [NAME])
@@ -253,18 +256,18 @@ class TestDesktop(StoreBase):
         self.minute()
         self.settled("after")
         self.assertNotIn("Keys from before", json.dumps(ui.rotate_keys({"side": "page"}, self.c.rotation())))
-        self.assertNotEqual(self.desk.read("agent/key"), key)
+        self.assertNotEqual(self.desk.read("agent/answers.pub"), key)
         self.assertNotIn(password, self.desk.keys())
         self.assertEqual(self.desk.public(), public)                          # its signing key has nothing to do with the seed
         logged = self.desk.read("logged")
         self.assertIn("its disk has its new LUKS password", logged)
-        self.assertNotIn(self.desk.read("agent/key"), logged)
+        self.assertNotIn(self.desk.read("agent/answers.pub"), logged)
         self.assertEqual([v for k, v in self.fleet_now().pins().items() if k.startswith("removed/")], [password])     # set aside, not gone
 
     def asks(self, pem, what="report", answers=None, body=b"os Test\n"):
         """(status, text) of a request signed with this private key (a path)."""
         body = body if what == "report" else None
-        head = desktop_keys.headers(pem, what, NAME, int(self.at), answers or self.desk.read("agent/key"), body)
+        head = desktop_keys.headers(pem, what, NAME, int(self.at), answers or self.desk.read("agent/answers.pub"), body)
         return self.sent(what, body, head)
 
     def sent(self, what, body, head):
@@ -280,18 +283,18 @@ class TestDesktop(StoreBase):
         """Neither what derives from the seed nor what the control node keeps signs a request; one that is refused changes
         nothing: the LUKS passwords from before are kept."""
         self.minute()
-        key, other = self.desk.read("agent/key"), os.path.join(self.tmp, "other.pem")
+        key, other = self.desk.read("agent/answers.pub"), os.path.join(self.tmp, "other.pem")
         self.desk.w(other, desktop_keys.pair("other")[0])
         self.rotate()
         fleet = self.fleet_now()
         pins, facts = fleet.pins(), self.c._desk_facts(NAME)
         body = ("os Other\ndisk %s\n" % clientagent.disk_sum(clientagent.disk_password(fleet, NAME))).encode()
-        for answers in (key, clientagent.answers_key(fleet, NAME)):
+        for held in (key, answers.public(fleet)):
             for what in ("report", "profile", "agent"):
-                code, text = self.asks(other, what, answers, body)
+                code, text = self.asks(other, what, held, body)
                 self.assertEqual((code, "the signature is not this client's" in text), (403, True), what)
-                head = dict(desktop_keys.headers(other, what, NAME, int(self.at), answers, body if what == "report" else None),
-                            **{"X-Kiwi-Sign": hashlib.sha256(answers.encode()).hexdigest()})
+                head = dict(desktop_keys.headers(other, what, NAME, int(self.at), held, body if what == "report" else None),
+                            **{"X-Kiwi-Sign": hashlib.sha256(held.encode()).hexdigest()})
                 self.assertEqual(self.sent(what, body if what == "report" else None, head)[0], 403, what)
         self.assertEqual((self.fleet_now().pins(), self.c._desk_facts(NAME)), (pins, facts))
         self.opens()
@@ -325,7 +328,7 @@ class TestDesktop(StoreBase):
                 self.rotate()
                 self.minute()
                 self.assertEqual(self.desk.answer(), "200")
-                self.assertEqual(self.desk.read("agent/key"), clientagent.answers_key(self.fleet_now(), NAME))
+                self.assertEqual(self.desk.read("agent/answers.pub"), answers.public(self.fleet_now()))
                 self.assertEqual(self.desk.read("state/profile.sum").strip(), self.c._client_profile(NAME)[1])
                 self.assertEqual(self.desk.keys(), theirs.split())
                 self.assertEqual(self.c.rotation()["seed_desktops"], [])
@@ -558,6 +561,154 @@ class TestDesktop(StoreBase):
             self.minute()
             self.settled(when)
         self.assertGreater(n, 12)
+
+    # ---- the pair that signs the answers to it (answers.py) ----------------------------------------------------------
+    def works(self, when=""):
+        """The desktop takes a profile and an order: what answers it signs with the pair it knows."""
+        with open(os.path.join(self.desk.t, "logged"), "w"):
+            pass
+        self.desk.w("state/profile.sum", "")
+        order = self.c.order(NAME, "profile", user="admin")
+        self.minute()
+        self.assertEqual(self.desk.answer(), "200", when)
+        logged = self.desk.read("logged")
+        self.assertIn("its profile is applied", logged, when)
+        self.assertIn("order %s from the control node: profile: exit 0" % order["id"], logged, when)
+        self.assertNotIn("not signed", logged, when)
+
+    def opens_answers(self, identity):
+        try:
+            return sorted(json.loads(storemod.decrypt_file(identity, self.c.answers.file)))
+        except KiwiError:
+            return None
+
+    def starts_again(self, *passwords):
+        """The control node's power goes and comes back: the passwords that open it then."""
+        shutil.rmtree(os.path.realpath(self.c.store.link))
+        os.remove(self.c.store.link)
+        self.start()
+        return [p for p in passwords if self.c.login(p)]
+
+    def test_a_controller_carries_the_private_half_and_cannot_use_it(self):
+        self.minute()
+        secret, public = storemod.keygen(self.c.store.pq())
+        self.c.store.add("laptop", public)
+        self.works()
+        self.c.store.sync()
+        self.assertIn(b"answers.age", storemod.decrypt_file(secret, self.c.store.file))         # it opens the store ...
+        self.assertIsNone(self.opens_answers(secret))                                           # ... and not this
+        now = [clientagent.held_sum(answers.public(self.fleet_now()))]
+        self.assertEqual(self.opens_answers(self.c._password_key(PW)), now)
+        self.assertNotIn(b"PRIVATE", util.read_bytes(self.c.answers.file) + util.read_bytes(self.fleet_now().resolve_path("secrets/pins.json")))
+
+    def test_the_pair_from_before_stays_until_the_last_desktop_has_the_new_one(self):
+        from kiwiserver import fleettext
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {NAME: {}, "late": {}}), 0o600)
+        self.c.save_fleet()
+        fleet = self.fleet_now()
+        fleet.change_pins(lambda pins: pins.update({clientagent.SIGNING % "late": desktop_keys.pair("late")[1]}))
+        self.minute()
+        before = answers.public(fleet)
+        self.rotate()
+        self.minute()
+        self.assertNotEqual(answers.public(fleet), before)
+        self.assertEqual(self.desk.read("agent/answers.pub"), answers.public(fleet))
+        self.assertEqual(self.c.rotation()["seed_desktops"], ["late"])
+        self.power_cut()
+        self.assertEqual(set(self.c.answers.held()), {clientagent.held_sum(x) for x in (before, answers.public(fleet))})
+        fleet.name_is_free("desktop", "late")               # (what Remove does)
+        self.works()
+        self.c._client_keys()
+        self.assertEqual(list(self.c.answers.held()), [clientagent.held_sum(answers.public(fleet))])
+
+    def test_the_power_cut_at_every_step_of_a_new_password_for_the_control_node(self):
+        """Whichever password the control node has then: it signs with the pair the desktops know."""
+        self.minute()
+        now, replace, public = PW, os.replace, answers.public(self.fleet_now())
+        recovery = self.c.store.new_recovery(keep=lambda _s: True)
+        self.c.store.sync()
+        for n in range(1, 40):
+            seen, new, me = [0], "another long password %d" % n, threading.current_thread()
+
+            def moved(a, b):
+                if threading.current_thread() is me:
+                    seen[0] += 1
+                    if seen[0] >= n:
+                        raise Cut()
+                return replace(a, b)
+            with mock.patch("os.replace", moved), mock.patch.object(self.c, "arm_auto"), contextlib.suppress(Cut):
+                self.c.change_password(now, new)
+            into = self.starts_again(now, new)
+            if not into:                        # (between the two writes of the store, as before: the recovery key sets one)
+                self.assertTrue(self.c.reset_password(recovery, new))
+                into = [new]
+            now = into[-1]
+            self.works(" (cut at step %d)" % n)
+            self.assertEqual(self.desk.read("agent/answers.pub"), public)
+            if seen[0] < n:
+                break
+        self.assertGreater(n, 5)
+        self.assertEqual(now, new)
+
+    def test_a_controller_gives_the_control_node_another_password(self):
+        """What it cannot open it cannot encrypt for the new password: the control node does, before it closes."""
+        self.minute()
+        public = answers.public(self.fleet_now())
+        for power in (False, True):
+            with self.subTest("the power goes before the login" if power else "the login comes at once"):
+                secret, other = storemod.keygen(self.c.store.pq())
+                self.c.store.add("laptop%d" % power, other)
+                self.c.store.sync()
+                away, new = os.path.join(self.tmp, "laptop%d" % power), "from the laptop %d" % power
+                os.makedirs(os.path.join(away, "control"))
+                for f in ("secrets.age", "secrets.recipients"):
+                    shutil.copy(os.path.join(self.dir, f), away)
+                with mock.patch.dict(os.environ, KIWI_STORE_RAM=os.path.join(self.tmp, "ram-laptop%d" % power)):
+                    there = controlmod.Control(os.path.join(away, "fleet.yaml"), run_dir=os.path.join(self.tmp, "run-laptop%d" % power))
+                    there.store.unlock(secret)
+                    self.assertEqual(there.answers.held(), {})
+                    there.set_password(new)
+                    there.store.lock()
+                for f in ("secrets.age", "secrets.recipients", "control/salt"):
+                    shutil.copy(os.path.join(away, f), os.path.join(self.dir, f))
+                self.assertEqual(self.c.reload_if_pushed(), "locked")
+                if power:
+                    self.start()
+                self.assertTrue(self.c.login(new))
+                self.works()
+                self.assertEqual(answers.public(self.fleet_now()), public)
+                self.assertFalse(os.path.exists(self.c.answers.aside))
+                self.assertEqual(self.starts_again(new), [new])
+                self.works(" (and after a restart)")
+
+    def test_the_recovery_key_opens_it_and_a_new_recovery_key_too(self):
+        self.minute()
+        new = self.c.store.new_recovery(keep=lambda _s: True)
+        self.assertEqual(self.opens_answers(new), sorted(self.c.answers.held()))
+        self.c.store.sync()
+        self.assertEqual(self.starts_again(), [])
+        self.assertTrue(self.c.reset_password(new, "a password after the reset"))
+        self.works()
+        self.assertEqual(self.opens_answers(new), sorted(self.c.answers.held()))
+
+    @unittest.skipUnless(storemod.pq_possible(), "age 1.3 or later is not here")
+    def test_the_store_moved_to_hybrid_keys(self):
+        self.minute()
+        if self.c.store.pq():
+            self.skipTest("this store has hybrid keys already")
+        public = answers.public(self.fleet_now())
+        with mock.patch.object(storemod.Store, "move_pq", side_effect=KiwiError("no")), self.assertRaises(KiwiError):
+            self.c.keys_move(PW, typed=self.c.keys_move_key()[-8:])
+        self.works(" (after a move that did not work)")
+        self.power_cut()
+        self.works(" (and after a restart)")
+        with mock.patch.object(self.c, "arm_auto"):
+            self.c.keys_move(PW, typed=self.c.keys_move_key()[-8:])
+        self.works(" (after the move)")
+        self.power_cut()
+        self.works(" (and after a restart)")
+        self.assertEqual(answers.public(self.fleet_now()), public)
 
 
 class TestMachinesAndTheRest(Base):

@@ -14,10 +14,11 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import clientagent, machineagent  # noqa: E402
+from kiwiserver import answers, clientagent, machineagent  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-KEY = "a-client-key-of-the-test"
+KEY = desktop_keys.pair("control")[1]       # what the control node signs its answers with: its public half
+
 CA_TEXT = "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"
 
 
@@ -30,7 +31,7 @@ class FakeFleet:
         return ()
 
     def pins(self):
-        return {}
+        return {answers.PIN: "seed %s ways" % KEY}
 
     def derive_secret(self, *parts, length=32):
         return ("".join(parts).replace("-", "") + "x" * length)[:length]
@@ -52,7 +53,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
             os.chmod(os.path.join(self.t, p), mode)
         self.w = w
         w("agent/conf", "URL=https://control.test\nNAME=desk\n")
-        w("agent/key", KEY, 0o600)
+        w("agent/answers.pub", KEY, 0o600)
         w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "s\n")
         w("agent/ca.pem", "")
@@ -62,7 +63,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.profile = ("profile 1\nnetwork home\nconnection kiwi-home\nca %s\nvpn %s\nvpn_mode split\nsearch ~home\n"
                         % (base64.b64encode(self.ca.encode()).decode(), base64.b64encode(self.conf.encode()).decode())).encode()
         w("profile", self.profile.decode())
-        w("profile.sign", clientagent.profile_signature(KEY, "desk", self.profile))
+        w("profile.sign", desktop_keys.answer("profile", "desk", self.profile))
         stubs = {
             # curl: the profile (GET .../profile, its signature in the headers) or the answer to a report
             "curl": 'o=; h=; b=; u=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; -D) h=$2; shift ;; --data-binary) b=${2#@}; shift ;;'
@@ -220,11 +221,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
         import hashlib
         newer = self.profile.decode().replace("network home", "network home\nagent_version %d" % (clientagent.VERSION + 1)).encode()
         self.w("profile", newer.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", newer))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", newer))
         self.answer("profile " + hashlib.sha256(newer).hexdigest())
         installer = "echo \"installed $(cat)\" > %s/run/installed\n" % self.t
         self.w("agent.new", installer)
-        self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
+        self.w("agent.sign", desktop_keys.answer("agent", "desk", installer.encode()))
         curl = self.read("bin/curl").replace("case $u in */api/client/profile)",
                                               'case $u in */api/client/agent) cp %(t)s/agent.new "$o"; printf "X-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/agent.sign)" > "$h"; printf 200 ;;\n  */api/client/profile)' % {"t": self.t})
         self.w("bin/curl", curl, 0o755)
@@ -238,14 +239,14 @@ class TestClientProfileAndOrders(unittest.TestCase):
         os.remove(os.path.join(self.t, "run", "installed"))
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
-        self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
+        self.w("agent.sign", desktop_keys.answer("agent", "desk", installer.encode()))
         self.run_agent()
         self.assertEqual(self.read("run/installed"), "installed \n")
         # one not signed by the control node is left
         os.remove(os.path.join(self.t, "run", "installed"))
         if os.path.exists(os.path.join(self.t, "state", "profile.sum")):
             os.remove(os.path.join(self.t, "state", "profile.sum"))
-        self.w("agent.sign", clientagent.agent_signature("other", "desk", installer.encode()))
+        self.w("agent.sign", desktop_keys.answer("agent", "desk", installer.encode(), "other"))
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
@@ -275,7 +276,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
         body = self.profile.decode().replace("vpn_mode split", "vpn_mode split\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
         nm = self.read("nm")
@@ -287,7 +288,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("its VPN connection kiwi-home-b is made", self.read("logged"))
         # gone from the profile: the connection it made goes
         self.w("profile", self.profile.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", self.profile))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile))
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
         self.assertIn("connection delete kiwi-home-b", self.read("nm"))
@@ -303,7 +304,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         body = self.profile.decode().replace(base64.b64encode(self.conf.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
             .replace("vpn_mode split", "vpn_mode full\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.w("bin/ip", 'case "$*" in *"dev kiwi-home-b"*) echo "10.10.0.0/16 proto static scope link metric 50" ;;'
                          ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static scope link metric 50"; echo "default proto static" ;; esac\n', 0o755)
@@ -341,7 +342,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
             .replace(base64.b64encode(conf_b.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
             .replace("A-CONF", base64.b64encode(conf_b.replace("10.10.0.0/16", "10.10.0.0/16, 0.0.0.0/0").encode()).decode()).encode()
         self.w("profile", flipped.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", flipped))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", flipped))
         self.answer("profile " + hashlib.sha256(flipped).hexdigest())
         self.w("nm", "")
         self.run_agent()
@@ -383,7 +384,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def test_a_profile_not_signed_by_the_control_node_is_left(self):
         import hashlib
-        self.w("profile.sign", clientagent.profile_signature("another key", "desk", self.profile))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile, "other"))
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
         self.assertEqual((self.read("anchors/kiwi-home.pem"), self.read("nm")), ("", ""))
@@ -406,7 +407,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         import hashlib
         body = self.profile.decode().replace("ca ", "unlock %s\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
 
     def test_a_disk_policy_waits_for_a_person_to_bind_it(self):
@@ -426,7 +427,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
         body = self.profile.decode().replace("ca ", "unlock %s\ndisk_password abcdefgh23456789\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", self.read("clevis"))
@@ -450,7 +451,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
 
     def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
@@ -526,7 +527,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
         body = self.profile.decode().replace("ca ", "unlock %s\ndisk_password the-networks-key\nca " % base64.b64encode(policy.encode()).decode(), 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
         self.assertEqual(self.read("state/bind.boot").strip(), "boot-1")
@@ -577,7 +578,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         # the policy taken away: the disk is unbound, its passphrase stays
         self.with_unlock("")
         self.w("profile", self.profile.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", self.profile))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile))
         import hashlib
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
@@ -624,7 +625,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
                                              "login_groups computers,staff\nadmin_groups admins\nlock_software yes\n"
                                              "apps " + apps, 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
@@ -818,7 +819,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         body = self.read("profile").replace("lock_software yes", "lock_software no")
         import hashlib
         self.w("profile", body)
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body.encode()))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body.encode()))
         self.answer("profile " + hashlib.sha256(body.encode()).hexdigest())
         self.run_agent()
         self.assertFalse(os.path.exists(os.path.join(self.t, "sys", "fapolicyd", "rules.d", "05-kiwi-roles.rules")))
@@ -886,7 +887,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         body = self.profile.decode().replace("network home", "network home\nkillswitch " +
                                               base64.b64encode(json.dumps(policy).encode()).decode(), 1).encode()
         self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         os.makedirs(os.path.join(self.t, "sys"), exist_ok=True)
         self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)               # installed: it owns the routing
@@ -923,10 +924,12 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def test_orders_update_and_profile_and_nothing_else(self):
         at = int(time.time())
 
-        def order(oid, what, key=KEY, when=at):
-            return "order %s %s - %d %s" % (oid, what, when, clientagent.order_signature(key, "desk", oid, what, "-", when))
+        def order(oid, what, key="control", when=at):
+            return "order %s %s - %d %s" % (oid, what, when, desktop_keys.by_control(clientagent.order_text("desk", oid, what, "-", when), key))
         self.answer(order("a1", "update"), order("a2", "reboot"), order("a3", "update", key="other"),
-                    order("a4", "update", when=at - 3600))
+                    order("a4", "update", when=at - 3600), "order a5 update - %d" % at,
+                    # a sum made with the public half, as a machine's orders are signed with its key: no signature here
+                    "order a6 update - %d %s" % (at, machineagent.order_signature(KEY, "desk", "a6", "update", "-", at)))
         self.run_agent()
         said = self.read("said")
         self.assertIn("--unit=kiwi-order-a1 rpm-ostree upgrade", said)
@@ -936,7 +939,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("kiwi-done a2 2 not an order this agent takes: reboot", told)
         self.assertIn("kiwi-done a4 2 too old", told)
         self.assertNotIn("a3", told)
-        self.assertIn("order a3 is not signed by the control node", self.read("logged"))
+        for oid in ("a3", "a5", "a6"):
+            self.assertIn("order %s is not signed by the control node" % oid, self.read("logged"))
         self.run_agent()                                                              # an order runs once
         self.assertEqual(self.read("said").count("systemd-run"), 1)
 
@@ -946,7 +950,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("bin/runuser", "#!/bin/bash\necho \"runuser $*\" >> %s/said\n" % self.t, 0o755)
 
         def order(oid):
-            return "order %s restart - %d %s" % (oid, at, clientagent.order_signature(KEY, "desk", oid, "restart", "-", at))
+            return "order %s restart - %d %s" % (oid, at, desktop_keys.by_control(clientagent.order_text("desk", oid, "restart", "-", at)))
 
         def logged_in(text):
             self.w("bin/loginctl", "#!/bin/bash\ncase $1 in list-sessions) printf '%s' ;; show-session) case \"$2 $4\" in"
@@ -966,11 +970,6 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("shutdown -r +5", self.read("said"))
         last = max((f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("sent.")), key=lambda f: int(f.split(".")[1]))
         self.assertIn("kiwi-done r3 0 restarts in 5 minutes: mira is logged in", self.read("run/" + last))
-
-    def test_a_machines_order_signature_is_no_clients(self):
-        at = int(time.time())
-        self.assertNotEqual(machineagent.order_signature(KEY, "desk", "a", "update", "-", at),
-                            clientagent.order_signature(KEY, "desk", "a", "update", "-", at))
 
     def test_the_disk_policy_from_the_rings_the_client_names(self):
         import json
@@ -1037,7 +1036,7 @@ class TestClientAgent(unittest.TestCase):
                 f.write(text)
             os.chmod(os.path.join(self.t, p), mode)
         w("agent/conf", "URL=https://control.test\nNAME=pentest-1\n")
-        w("agent/key", KEY, 0o600)
+        w("agent/answers.pub", KEY, 0o600)
         w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "the-salt\n")
         w("agent/ca.pem", "")
@@ -1171,7 +1170,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertIn('URL=https://control.papaya.home\nNAME=pentest-1\nAT=""\n', s)            # (no control node here)
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
-        self.assertNotIn(clientagent.answers_key(f, "pentest-1"), s)   # what an enrolment brings comes on stdin
+        self.assertNotIn(KEY, s)            # what an enrolment brings comes on stdin
         self.assertIn("key=$(cat)", s)
         for text in (s, clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": 1, "cil": clientagent.CIL}, clientagent.FACTS % {"version": 1}):
             r = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True)
@@ -1182,7 +1181,10 @@ class TestClientAgent(unittest.TestCase):
     def test_the_join_script_carries_the_key_and_the_command_the_ca(self):
         f = FakeFleet({"kali": {}})
         s = clientagent.join_script(f, "kali", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----", "0ne")
-        self.assertIn("key='0ne %s'\n" % clientagent.answers_key(f, "kali"), s)
+        self.assertIn("key='0ne %s'\n" % KEY, s)
+        f.pins = lambda: {}
+        with self.assertRaisesRegex(KiwiError, "no key for its answers"):
+            clientagent.join_script(f, "kali", "https://control.papaya.home", "ca", "0ne")
         self.assertNotIn("key=$(cat)", s)
         self.assertEqual(subprocess.run(["bash", "-n"], input=s, text=True, capture_output=True).returncode, 0)
         c = clientagent.join_command("https://control.papaya.home", "abc_DEF-123", "QUJD")

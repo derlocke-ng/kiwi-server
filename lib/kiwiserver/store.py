@@ -339,8 +339,9 @@ def encrypt_bytes(recipients_file, data, what=""):
 
 
 def encrypt_to(public, data):
-    """Data for one public key."""
-    r = _age(["age", "-e", "-r", public], is_pq(public), data)
+    """Data for one public key, or for each of a list."""
+    keys = [public] if isinstance(public, str) else list(public)
+    r = _age(["age", "-e"] + [x for k in keys for x in ("-r", k)], any(is_pq(k) for k in keys), data)
     if r.returncode != 0:
         raise KiwiError("age could not encrypt: %s" % r.stderr.decode(errors="replace").strip()[:200])
     return r.stdout
@@ -568,6 +569,7 @@ class Store:
         encrypted for it, the copies are signed with its copy key from now on. `keep(secret)` is
         asked first and must say it was kept (shown and typed back, or written to a file): nothing
         changes before. Returns its secret. Copies made before open with the old key, and only with it."""
+        from . import answers
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first (this controller's key opens it)",
                                   page=util.STORE_CLOSED)
@@ -591,6 +593,7 @@ class Store:
         self._write_copy_key(path, (copy_key_from(secret) + "\n").encode())
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
+            answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
             # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
@@ -1143,8 +1146,12 @@ class Store:
         return recovery[0], saved
 
     def unlock(self, identity):
+        from . import answers
         self.recover_move()
-        self._open(self._decrypt(identity))
+        data, pairs = self._decrypt(identity), answers.Answers(self)
+        had = pairs.held()
+        self._open(data)
+        pairs.opened(identity, had)
         self._remember_file()
         if os.path.islink(self.link):
             os.remove(self.link)

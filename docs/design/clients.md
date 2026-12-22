@@ -58,8 +58,31 @@ So the pair from before counts until the control node has the new one, and at no
 two. A one-time key that is used up, too old or from before a rotation of the service secrets is
 refused; the desktop then keeps the pair it has, or says that it needs an enrolment code.
 
-What the control node answers is signed with another key, made from the seed for this desktop. The
-install script brings it, and after a new seed [the profile brings the new one](rotate-seed.md#a-desktop).
+## What the control node's answers are signed with
+
+A key pair of the control node's (ECDSA, P-256), one for all desktops. It signs a desktop's profile,
+its jobs and a newer agent, each together with the desktop's name. The desktop keeps the public half
+(`/etc/kiwi-client/answers.pub`): the install script brings it, and a new one comes with the profile.
+Without it, or with a signature that does not match, the desktop takes nothing.
+
+The private half is a file of its own in the secret store (`secrets/answers.age`), encrypted for the
+control node's password and the recovery key. It is open in the control node's memory while the
+store is open. Every controller has the file with the store and none can open it; a network backup and
+the spare control node have it too.
+
+| What changes | Order | Cut in between |
+|---|---|---|
+| Nothing yet: the first desktop | the control node makes a pair; the store is written to the disk before a script or profile names it | the store is as before: a pair is made again |
+| A new seed | [Rotating the service secrets](rotate-seed.md#a-desktop) | there |
+| The control node's password, on its page | the file for the old and the new password; the store's keys; then the file for the new one only | one of the two passwords opens the store, and the file with it |
+| The control node's password, set on a controller | the controller sends the store; the control node writes the file for the new password beside it (`control/answers.age`), then closes | the next login opens that one and puts it back into the store |
+| The recovery key | the file for the old and the new one; the store's keys; then the file for the new one only | one of them opens both |
+| Hybrid keys for the store | the file for the new keys, in memory; then the store moves in one step | the store is either as before or moved, with the file that fits |
+
+When no key that opens the file is there (a controller set another password while the control node was
+off, and its disk is not encrypted), the control node makes a new pair, its log names the desktops, and
+each needs an enrolment code. The same after a network backup from before the last rotation is restored.
+A desktop keeps working meanwhile: it only takes no profile and no job.
 
 ## Pentest systems
 

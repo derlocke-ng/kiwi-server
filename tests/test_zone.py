@@ -9,6 +9,7 @@ import io
 import ipaddress
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -418,6 +419,35 @@ class TestZone(Base):
             for said in (None, "ab" * 32, None):        # one that takes no zone
                 c._names_seen("nobody", {"names": said})
             self.assertEqual(published.call_count, 4)
+
+    def test_who_asks_for_names_outlives_the_control_nodes_restart(self):
+        """The reports are in memory: an update right after the control node's own rendered every container without its
+        name servers, the next one with them, and each restarted all of them (kiwi2, 22 Dec 2026)."""
+        f = self.network()
+        c = self.control(f)
+        said = "facts\nkiwi-engine agent 5\n"
+        for name, names in (("m1", "ab" * 32), ("papaya", None)):
+            os.makedirs(c.reports_dir, exist_ok=True)
+            write(os.path.join(c.reports_dir, name + ".txt"), said + ("kiwi-engine names %s\n" % names if names else ""))
+            c._names_seen(name, {"names": names})
+        self.assertEqual([zone.holds(n, c.reports_dir) for n in ("m1", "papaya")], [True, False])
+        shutil.rmtree(c.run)                                                    # restarted: its memory is empty
+        c = self.control(f)
+        self.assertEqual([zone.holds(n, c.reports_dir) for n in ("m1", "papaya", "nobody")], [True, False, False])
+        zone.keep(f, self.roles, self.ms, c.pieces_dir)
+        with mock.patch.object(c, "publish") as published:
+            c._names_seen("m1", {"names": "cd" * 32})                          # as before: nothing is made again
+            self.assertEqual(published.call_count, 0)
+        write(os.path.join(c.reports_dir, "m1.txt"), said)                     # its report counts, once there is one
+        self.assertFalse(zone.holds("m1", c.reports_dir))
+        os.remove(os.path.join(c.reports_dir, "m1.txt"))
+        with mock.patch.object(c, "publish") as published:
+            c._names_seen("m1", {"names": None})                               # installed anew: said, and kept
+            self.assertEqual(published.call_count, 1)
+        self.assertFalse(zone.holds("m1", c.reports_dir))
+        c._names_seen("m1", {"names": "ab" * 32})
+        c._forget_reports(["m1"])                                              # taken out of the network
+        self.assertEqual((zone.holds("m1", c.reports_dir), zone.held(c.dir)), (False, []))
 
     def test_an_apply_puts_the_zone_where_the_agent_keeps_it(self):
         """zone.PUT, as an apply sends it before the role script: kept as the agent keeps it (zone_take), the one before

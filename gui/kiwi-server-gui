@@ -4217,7 +4217,7 @@ class LockDialog(Adw.Dialog):
                                    "last 8 characters below and press Rekey.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
-        typed = Gtk.Entry(placeholder_text="its last 8 characters")
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
         box.append(shown)
         box.append(typed)
         asked = []
@@ -4290,7 +4290,7 @@ class LockDialog(Adw.Dialog):
                                    "you have typed its last 8 characters below.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
-        typed = Gtk.Entry(placeholder_text="its last 8 characters")
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
         box.append(shown)
         box.append(typed)
         dlg.set_extra_child(box)
@@ -6018,9 +6018,7 @@ class SetupWizard(Adw.Dialog):
                              css_classes=["title-2"]))
         key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if ok else None
         if key:
-            box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is "
-                                       "shown only once. If this controller is lost, it is the only way back to the "
-                                       "secret store.", wrap=True, xalign=0, css_classes=["warning"]))
+            box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
             shown = Gtk.Label(label=key.group(0), selectable=True, wrap=True, wrap_mode=2, xalign=0,
                               css_classes=["monospace", "card"], margin_top=4, margin_bottom=4)
             shown.set_margin_start(2)
@@ -6041,11 +6039,8 @@ class SetupWizard(Adw.Dialog):
         b = Gtk.Button(label="First step" if ok else "Back", css_classes=["suggested-action", "pill"],
                        halign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: (self.close(), ok and self.win.open_path(self.path)))
-        if key:     # the key is shown this once: the way on asks whether it was kept, as the terminal and Protect do
-            kept = Gtk.CheckButton(label="Key written down", halign=Gtk.Align.CENTER)
-            kept.connect("toggled", lambda c: b.set_sensitive(c.get_active()))
-            b.set_sensitive(False)
-            box.append(kept)
+        if key:     # the key is shown this once: the way on asks for its end, as the terminal and Protect do
+            box.append(typed_back(key.group(0), b))
         box.append(b)
         self.nav.push(Adw.NavigationPage(title="Done" if ok else "Not made", child=box, can_pop=not ok))
         return False
@@ -6065,6 +6060,23 @@ def with_passphrase(cli, args, passphrase, timeout=600):
     return rc, split_names(out + err, getattr(err, "names", ()))
 
 
+# what stands over a recovery key that is shown this once (backlog 224: his password manager runs on one of the machines)
+KEEP_KEY = ("Write this recovery key down now, on paper or in a password manager that runs on none of the network's machines. "
+            "It is shown only once. If this controller is lost, it is the only way back to the secret store.")
+
+
+def typed_back(key, button):
+    """The field that asks for the end of a recovery key just shown: `button`, the way on, works once it is right. So
+    nobody finds out on the day it is needed that it was never kept."""
+    entry = Gtk.Entry(placeholder_text="Its last 8 characters", max_length=8, halign=Gtk.Align.CENTER, width_chars=22,
+                      css_classes=["monospace"], input_hints=Gtk.InputHints.NO_SPELLCHECK)
+    entry.update_property([Gtk.AccessibleProperty.LABEL], ["Its last 8 characters"])
+    button.set_sensitive(False)
+    entry.connect("changed", lambda e: button.set_sensitive(e.get_text().strip().upper() == key[-8:].upper()))
+    entry.connect("activate", lambda _e: button.get_sensitive() and button.emit("clicked"))
+    return entry
+
+
 class RecoveryKeyDialog(Adw.Dialog):
     """The recovery key of a store that was just made: shown once, to be written down."""
 
@@ -6074,17 +6086,16 @@ class RecoveryKeyDialog(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="Your recovery key", xalign=0, css_classes=["title-2"]))
-        box.append(Gtk.Label(label="The secret store is encrypted now. This controller opens it by itself when you "
+        box.append(Gtk.Label(label="The secret store is encrypted now. This controller opens it when you "
                                    "are logged in.", wrap=True, xalign=0))
-        box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is shown "
-                                   "only once. If this controller is lost, it is the only way back to the secret store.",
-                             wrap=True, xalign=0, css_classes=["warning"]))
+        box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
         box.append(Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=2, xalign=0, css_classes=["monospace", "card"]))
         copy = Gtk.Button(label="Copy the key", halign=Gtk.Align.START)
         copy.connect("clicked", lambda b: (Gdk.Display.get_default().get_clipboard().set(key), b.set_label("Copied")))
         box.append(copy)
-        done = Gtk.Button(label="Written down", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
+        done = Gtk.Button(label="Continue", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
         done.connect("clicked", lambda *_: (self.set_can_close(True), self.close()))
+        box.append(typed_back(key, done))
         box.append(done)
         self.set_child(box)
 
@@ -6333,7 +6344,7 @@ class ControlSetupDialog(Adw.Dialog):
         self.out = Gtk.Label(wrap=True, xalign=0, selectable=True, visible=False)
         box.append(self.out)
         self.close_b = Gtk.Button(label="Close", halign=Gtk.Align.CENTER, visible=False)
-        self.close_b.connect("clicked", lambda *_: self.close())
+        self.close_b.connect("clicked", lambda *_: (self.set_can_close(True), self.close()))
         box.append(self.close_b)
         self.nav.push(Adw.NavigationPage(title="Setting it up", child=box, can_pop=False))
         self.set_can_close(False)
@@ -6385,10 +6396,12 @@ class ControlSetupDialog(Adw.Dialog):
                 "After a reboot of %s its secret store opens by itself if you chose that; otherwise log in there once." % (name, host)) if ok else (
             "It stopped here: %s\nNothing is broken; fix that and start again: Controllers, Control node." % why)
         if recovery:
-            text += ("\n\nWrite this recovery key down now, on paper or in a password manager. It is shown only "
-                     "once, and it opens the secret store if this controller is lost:\n%s" % recovery)
+            text += "\n\n%s\n\n%s" % (KEEP_KEY, recovery)
         self.out.set_label(text)
         self.out.set_visible(True)
+        if recovery:
+            self.set_can_close(False)
+            self.close_b.get_parent().insert_child_after(typed_back(recovery, self.close_b), self.out)
         self.close_b.set_visible(True)
         self.win.poll()
         return False

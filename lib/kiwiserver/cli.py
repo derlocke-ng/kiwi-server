@@ -1547,10 +1547,10 @@ def cmd_init(args):
             util.say("the secret store is made (%s) and open while you work" % store.FILE)
             if not saved:
                 util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
-            print("\nYour recovery key. Write it down now, on paper or in a password manager.\n"
+            print("\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
                   "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n" % recovery)
             if asking:
-                input("Written down? Press Enter. ")
+                typed_back(recovery)
         print("\n".join(setupmod.next_steps(typed_path(dest))))
         return
     text = util.read_text(os.path.join(util.home_dir(), "examples", "fleet.yaml"))
@@ -4188,6 +4188,13 @@ def secrets_forget(path, st, host, setting):
     util.write_text(pins_path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
     util.say("%s %s: out of the secret store; with the next apply the machine gets the one written in the fleet "
              "file, or a generated one" % (host, setting))
+
+
+def typed_back(secret):
+    """The end of a recovery key just shown, asked until it is right: nobody finds out on the day it is needed that it was
+    never kept (backlog 224)."""
+    while input("Its last 8 characters: ").strip().upper() != secret[-8:].upper():
+        print("Those are not its last 8 characters. Compare what you wrote down.")
 
 
 def keeper(out):

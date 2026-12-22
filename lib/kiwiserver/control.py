@@ -1562,6 +1562,37 @@ class Control:
             return None
         return p["secret"] if p else None
 
+    def recovery_shown(self, secret, session):
+        """The recovery key of a network that was just made: shown on the page and kept here in RAM for a quarter of an
+        hour, until its last characters are typed back (recovery_kept). `session`: its login's csrf, for no other one."""
+        pending = {"secret": secret, "session": session, "expires": self.clock() + self.MOVE_KEY_MINUTES * 60}
+        self._recovery_shown = pending
+        t = threading.Timer(self.MOVE_KEY_MINUTES * 60 + 1, self._drop_recovery_shown, args=(pending,))
+        t.daemon = True
+        t.start()
+
+    def _drop_recovery_shown(self, pending=None):
+        if pending is None or getattr(self, "_recovery_shown", None) is pending:
+            self._recovery_shown = None
+
+    def recovery_again(self, session):
+        """The recovery key recovery_shown keeps for this login, or None: it was typed back, or its time is up."""
+        p = getattr(self, "_recovery_shown", None)
+        if p and p["expires"] < self.clock():
+            self._drop_recovery_shown(p)
+            return None
+        return p["secret"] if p and session and p["session"] == session else None
+
+    def recovery_kept(self, typed, session, user="admin", address="?"):
+        """Are these the last 8 characters of the recovery key just shown? Asked once, before the way on (backlog 224):
+        nobody finds out on the day it is needed that it was never kept."""
+        secret = self.recovery_again(session)
+        if not secret or "".join(str(typed).split()).upper() != secret[-8:].upper():
+            return False
+        self._drop_recovery_shown()
+        self.audit(user, "the recovery key is kept: its last characters were typed back", address=address)
+        return True
+
     def recovery_key(self):
         """A new recovery key, of the store's kind: shown on the page, kept here in RAM for a quarter of an hour, put in
         place only once it is typed back (recovery_set). The research of 13 Dec 2026 (D2): only Kiwi Server had this."""

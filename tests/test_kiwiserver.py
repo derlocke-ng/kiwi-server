@@ -22767,6 +22767,23 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("AGE-SECRET-KEY-", body)                  # the recovery key, once
         self.assertTrue(cookie.startswith("kiwi_session="))
         self.assertFalse(self.c.fresh())
+        # its last characters typed back once, before the way on (backlog 224); it is shown again until they are right
+        key = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", body).group(0)
+        self.assertIn("outside the machines it opens", body)
+        self.assertNotIn(">Continue</a>", body)
+        kept = {"csrf": re.search(r'name="csrf" value="([^"]+)"', body).group(1), "typed": "ABCDEFGH"}
+        self.assertEqual(self.ask("/recovery-kept", dict(kept, typed=key[-8:]))[:2], (303, "/login"))     # (not without its session)
+        status, body, _ = self.ask("/recovery-kept", kept, cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("Those are not its last 8 characters", body)
+        self.assertIn(key, body)
+        status, where, _ = self.ask("/recovery-kept", dict(kept, typed=" %s " % key[-8:].lower()), cookie)
+        self.assertEqual((status, where.partition("?")[0]), (303, "/"))
+        self.assertIn("the recovery key is kept", str(self.c.audit_tail(1)))
+        self.assertNotIn(key[-8:], str(self.c.audit_tail(5)))
+        status, body, _ = self.ask("/recovery-kept", dict(kept, typed=key[-8:]), cookie)                    # forgotten by now
+        self.assertIn("The recovery key is no longer shown", body)
+        self.assertNotIn(key, body)
         # at rest: the encrypted files only; the fleet file is a link into RAM
         on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])

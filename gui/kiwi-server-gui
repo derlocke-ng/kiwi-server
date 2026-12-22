@@ -6953,7 +6953,7 @@ class DeviceDialog(Area):
         system's update now, or its profile applied again. The agent takes it with its next report, within
         a minute; the command waits for what came of it, beside the window."""
         win, path = self.win, self.win.doc.path
-        win.toast("Telling the control node: %s for %s…" % ({"update": "an OS update", "restart": "a restart"}.get(what, "its profile again"), name))
+        win.toast("Telling the control node: %s for %s…" % ({"update": "an OS update", "restart": "a restart", "enforce": "enforce the kill switch"}.get(what, "its profile again"), name))
 
         def work():
             rc, out, err = run_cli(win.cli, ["control", "order", path, name, what], timeout=300)
@@ -9770,6 +9770,11 @@ class Window(Adw.ApplicationWindow):
                            sensitive=takes and not self.locked())
             b.connect("clicked", lambda _b, w=what: self.desk_order([name], w))
             acts.append(b)
+        enforce = uimod.desk_enforce(name, f, block.get("kind") == "managed") if takes and not self.locked() else None
+        if enforce:         # its kill switch was set aside there, as root (the shared look: a button in its Kill switch row)
+            b = Gtk.Button(label="Enforce again", tooltip_text=enforce["line"], css_classes=["suggested-action"])
+            b.connect("clicked", lambda _b: self.ui_ask(enforce["ask"], lambda: self.desk_order([name], "enforce")))
+            acts.append(b)
         page.append(acts)
         stack = Adw.ViewStack(vexpand=True)
         switcher = Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE, halign=Gtk.Align.CENTER)
@@ -9951,7 +9956,8 @@ class Window(Adw.ApplicationWindow):
                     for x in reversed(lines):          # newest first: "02 Dec 05:53  NAME  STATE WHAT TARGET SAID"
                         when, rest = x[:12].strip(), (x[12:].split(None, 4) + ["", "", "", "", ""])[:5]
                         _host, state, what, _target, said = rest
-                        title = {"update": "Its OS update", "profile": "Its profile applied again", "restart": "Its restart"}.get(what, what)
+                        title = {"update": "Its OS update", "profile": "Its profile applied again", "restart": "Its restart",
+                                 "enforce": "Its kill switch enforced again"}.get(what, what)
                         word = {"ok": "done", "failed": "failed", "gone": "not taken", "waiting": "waiting",
                                 "sent": "sent, not answered yet"}.get(state, state)
                         h.add(Adw.ActionRow(title=title, subtitle=" · ".join(z for z in (when, word, said.strip()) if z),

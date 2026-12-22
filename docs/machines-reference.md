@@ -911,9 +911,10 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall
   allows it. When the desktop is no longer managed, the agent takes the mask off and does not
   start the service. Machine agent 44 or later.
-- It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
-  is told and has five minutes) and *Apply profile*, buttons in the
-  Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
+- It takes four jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
+  is told and has five minutes), *Apply profile* and *Enforce again* (a managed desktop's, when its kill switch was
+  set aside: see [Auto-connect](#auto-connect)). They are buttons in the Devices area and on the desktop's page, or
+  `kiwi-server control order fleet.yaml NAME update` (`restart`, `profile`, `enforce`). Nothing else, never a
   shell command.
 
 **Its disk:** a desktop with `unlock:` (`rings`, `threshold`, `switch`, as a machine's) gets its
@@ -993,7 +994,10 @@ agent 44 this service did not run with Auto-connect off.
 - **A kill switch that is set aside.** `kiwi-killswitch panic`, as root, is the way out of a
   network file that locks a desktop out. It removes the protection until the network's file
   changes. The agent reports it and does not undo it: it leaves the file as it is until the
-  network sends changed kill switch settings. Machine agent 44 or later.
+  network sends changed kill switch settings. Machine agent 44 or later. On a managed desktop, *Enforce
+  again* in the desktop's *Kill switch* row on the control page and in Kiwi Server, or `kiwi-server control order
+  fleet.yaml NAME enforce`, applies the network's settings again (machine agent 46 or later). When those settings
+  are what locked the desktop out, change them first.
 - **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
   address while the kill switch trusts the network's gateway and the control node is on the
   desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are

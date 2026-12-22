@@ -324,6 +324,14 @@ kiwi-killswitch, so nothing enforced it.
 - **It arms itself** from the network's file, which is there before it.
 - **`leave` removes neither**: the kill switch may be in use with the person's own connection.
 
+### Enforce again (22 December 2026)
+
+Machine agent 46. A panic is ended from the control page: the order `enforce`, signed as every order is, for a managed
+desktop only (on a person's own, the kill switch is theirs). The agent picks the network's default mode
+(`kiwi-killswitch mode`), which ends the set-aside and leaves the network's file as it is. It reads the status again and
+reports a failure when the kill switch is still set aside. The desktop needs a way to the control node for it. After a
+panic it has one only where the control page is reachable without the masters' connections.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

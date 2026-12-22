@@ -6937,6 +6937,8 @@ class Control:
             raise KiwiError("%s takes %s, not %r" % ("Kiwi Agent" if client else "a machine agent", ", ".join(kinds), what))
         if client and what == "restart" and not self.desk_settings_now(host)["settings"]["managed"]:
             raise KiwiError("%s is no managed desktop: its person restarts it" % host)
+        if client and what == "enforce" and not self.desk_settings_now(host)["settings"]["managed"]:
+            raise KiwiError("%s is no managed desktop: its kill switch is its person's" % host)
         target = "-" if client or what in ("update", "held", "again") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")

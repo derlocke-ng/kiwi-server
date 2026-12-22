@@ -42,9 +42,11 @@ LIMIT = 64 * 1024
 # again on a managed computer; no move to the other master when neither answers; a managed computer runs no Tailscale; its
 # watch runs with Auto-connect off too, and Auto-connect only decides whether its VPN is moved
 # 45: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
-VERSION = 45        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
-ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
+# 46: a managed desktop takes "enforce": its kill switch, set aside by root's panic, applies the network's settings again
+VERSION = 46        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
+ENFORCES = 46                       # and the first that ends a kill switch's set-aside (`kiwi-killswitch panic`)
 WATCH_UNIT = "kiwi-client-watch"
 
 FACTS = r'''
@@ -1517,7 +1519,7 @@ notice() {      # a notification on each of their desktops
     done
 }
 orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE"
-    local kind id what target at sign said rc now
+    local kind id what target at sign said rc now mode
     while read -r kind id what target at sign; do
         [ "$kind" = order ] || continue
         case $id in ""|*[!A-Za-z0-9-]*) continue ;; esac
@@ -1550,6 +1552,21 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
                     fi
                 else        # in a minute: the report that says so goes out first
                     said=$(shutdown -r +1 2>&1); rc=$?; [ $rc = 0 ] && said="restarts in a minute: nobody is logged in"
+                fi ;;
+            enforce)        # a managed desktop's only: on a person's own the kill switch is theirs. Its kill switch was set aside by
+                # root's panic: the network's mode picked again ends that (kiwi-killswitch's docs/recovery.md), and no file
+                # changes. A service that was stopped with it is started first
+                if [ "$(cat "$st/kind" 2>/dev/null)" != managed ]; then said="only on a managed desktop"; rc=2
+                elif [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then said="no kiwi-killswitch here"; rc=2
+                else
+                    systemctl start kiwi-killswitchd.service 2>/dev/null
+                    mode=$(ks_status | ks_key network_default)
+                    if [ -z "$mode" ]; then said="kiwi-killswitch does not answer, or has no settings of the network"; rc=1
+                    else
+                        said=$(kiwi-killswitch mode "$mode" 2>&1 | tail -n 1); ks_seen "$(ks_status)"
+                        if [ -e "$st/ks.aside" ]; then rc=1; said="still set aside: $said"
+                        else rc=0; said="the kill switch applies the network's settings again ($mode)"; fi
+                    fi
                 fi ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
@@ -1865,8 +1882,15 @@ def killswitch_words(row):
                 "Its service was stopped on the computer. Its rules stay loaded. On a managed desktop the machine agent starts it again.")
     if said.startswith("aside"):          # (since when, by the agent's clock: the rest of the fact, for whoever shows a time)
         return ("Kill switch set aside", "bad",
-                "Root ran kiwi-killswitch panic there: nothing protects it until the network sends changed settings.")
+                "Root ran kiwi-killswitch panic there: nothing protects it. Enforce again ends that on a managed desktop.")
     return None
+
+
+def killswitch_aside(row):
+    """Since when (epoch seconds, by its own clock) a desktop's kill switch is set aside by root's panic; 0 when it is
+    and its report does not say since when; None when it is not."""
+    said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
+    return int(said.partition(" ")[2] or 0) if said.startswith("aside") else None
 
 
 def parse(text):

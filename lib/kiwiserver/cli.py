@@ -19,6 +19,7 @@ import contextlib
 import subprocess
 import sys
 import time
+import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
@@ -447,6 +448,7 @@ class Renderer:
         self._partners = {}
         self._leases = None     # lease.links: the parts that run by a permission
         self._admin = {}        # hostname -> the full names of its admin pages
+        self._words = {}        # hostname -> {name: word} of its sites that are not named after it (names.words)
         self.aliases = set()     # VPN names that send on to a public name (no service of their own)
         self._told = set()      # (machine, service): what was said once about a hidden service
 
@@ -614,7 +616,7 @@ class Renderer:
                             "updating", "also_moving"))
 
     # and what it found of the network's names: each machine's fingerprint holds what it reads of them (names_print)
-    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin"))
+    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin", "_words"))
 
     def scan_print(self, names=True):
         """A fingerprint of what the fleet-wide look found (records, masters, neighbours, relays…):
@@ -652,7 +654,7 @@ class Renderer:
         return {"view": view, "ask": ask, "records": sorted((ip, n) for ip, n in self._records if n in keep),
                 "lan": sorted((m, str(ip), site) for m, ip, site in self._node_lan if m in ips),
                 "mesh_only": sorted(n for n in self._mesh_only if n in keep),
-                "names": self._names.get(host.hostname), "admin": self._admin.get(host.hostname),
+                "names": self._names.get(host.hostname), "admin": self._admin.get(host.hostname), "words": self._words.get(host.hostname),
                 "aliases": sorted(a for a in self.aliases if a in keep), "addresses": sorted({ip for ip, _n in self._records})}
 
     def _scan(self):
@@ -748,6 +750,8 @@ class Renderer:
                                          "proxy_protocol": p["proxy_protocol"], "proto": proto})
         self._exposed = exposed
         self._mesh_only = mesh_only
+        words = namesmod.words(self.fleet, self.ms)
+        self._words = {h: {n: words[n] for n in names if n in words} for h, names in self._names.items()}
         # rings that machines at another site reach only through the master: it relays them over the
         # mesh and keeps no key; such a machine finds them at the master's public address
         self._relays = {}
@@ -995,14 +999,15 @@ class Renderer:
         if role.node_type != "master" and "reverse-proxy" in host.modules:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
-            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages)
+            words = self._words.get(host.hostname) or {}
+            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages, words)
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{
                     k: v for k, v in (host.module_settings["reverse-proxy"].get("access") or {}).items() if k == "admin"})
             if pages and self._partners:        # a linked network opens an admin page only when it is named for it
                 rp = host.module_settings["reverse-proxy"]
                 rp["federation"] = fedmod.admin_rules(rp.get("federation"), self._partners, host.name, pages,
-                                                     str(self.fleet.defaults.get("domain") or "home"))
+                                                     str(self.fleet.defaults.get("domain") or "home"), words)
         if host.cfg["network"].get("vlans"):
             # its tagged interfaces: kiwi-stack makes them (docs/design/lans.md, step 2)
             host.role_settings["vlans"] = accessmod.stack_vlans(host.cfg["network"])
@@ -1968,6 +1973,8 @@ def cmd_list(args):
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
                      "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up
                      "vpn_ip": mesh_ip,
+                     # the control page's address, on the machine that runs it
+                     "control_url": agentmod.url(fleet, ms) if "control" in h.modules else "",
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),
                      # its sites, the public names too (those are not in the network's own DNS, 2.202.0)
@@ -2210,8 +2217,8 @@ def cmd_next(args):
             tgt = adoptmod.run_coreos(h, "core@127.0.0.1", script, key=STARTER_KEY)
             os.environ["KIWI_CONTROL_HOST"] = h.name
             run("apply", path, h.name, "--ssh", tgt)
-            util.say("%s: this page moves. When the machine is set up, open https://control.%s from a device on your VPN "
-                     "and log in again" % (h.name, h.hostname))
+            util.say("%s: this page moves. When the machine is set up, open %s from a device on your VPN "
+                     "and log in again" % (h.name, agentmod.url(fleet, ms)))
         return
     # phase == "install": the media exist. Is the machine there already? A machine nobody has
     # met is not looked for by its name (that resolves on the VPN only): its fixed address at
@@ -5851,8 +5858,8 @@ def cmd_control(args):
     tgt = remote.reach(h, args.ssh)
     if args.action == "push":
         n = controlsync.push(fleet, h, tgt, args.force, identity=key, keep=getattr(args, "keep", None))
-        controlsync.remember(fleet_dir, h, key)
-        util.say("%s holds the network data now (%d files): https://control.%s" % (h.name, n, h.hostname))
+        controlsync.remember(fleet_dir, agentmod.url(fleet, ms), key)
+        util.say("%s holds the network data now (%d files): %s" % (h.name, n, agentmod.url(fleet, ms)))
     else:
         n = controlsync.pull(fleet, h, tgt, args.force, key, keep=getattr(args, "keep", None))
         util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the control node's now" % (n, h.name))
@@ -5993,7 +6000,7 @@ CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." +
                "control": ("Game page", lambda s, h: s.get("play_hostname") or "play." + h.hostname, "/back"),
                # the control page itself, for the admins by their own account and its second factor (docs/design/compliance.md,
                # proposal 2; the owner, 12 Dec 2026: "all what is necessary"): the audit log names the person
-               "control-page": ("Control page", lambda s, h: "control." + h.hostname, "/login/back")}
+               "control-page": ("Control page", lambda s, h: s.get("control_hostname") or "control." + h.hostname, "/login/back")}
 # the services that send a PKCE challenge themselves: Kanidm keeps checking it for them
 PKCE = {"immich", "control", "control-page"}
 # the services only one group of the accounts may use: the setting that names it, and its default
@@ -7345,12 +7352,11 @@ def cmd_client(args):
         if not m:
             raise KiwiError("the control node's enrolment command is not of a kind this kiwi-server reads")
         # at a place where nothing of the network stands: a one-time way onto the VPN, to the control node only
-        at, tunnel = agentmod.control_lan(fleet, m.group(2)), ""
+        page, ways = urllib.parse.urlsplit(m.group(2)).hostname, agentmod.addresses(fleet)
+        at, tunnel = " ".join("%s:443:%s" % (page, a) for a in ways), ""
         if inst.get("over_vpn") is True:
-            way = agentmod.control_vpn(fleet, m.group(2))
             master, wg_password, _mesh = _join_master(fleet, roles, ms)
-            tunnel = joinmod.make_desk(fleet, master, wg_password, name, way.rpartition(":")[2])
-            at = " ".join(x for x in (at, way) if x)
+            tunnel = joinmod.make_desk(fleet, master, wg_password, name, agentmod.vpn_address(agentmod.control_host(fleet)))
         ks = clientiso.kickstart(name, img, m.group(2), base64.b64decode(m.group(1)).decode(),
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
@@ -8229,7 +8235,7 @@ def _access_facts(args):
     master = next((m for m in fleet.masters() if m in masters), masters[0])
     mesh = fleet.mesh_of(master)            # the network's own range, where a new group gets its place
     groups = (master.module_settings.get("vpn-server") or {}).get("groups") or {}
-    found = accessmod.machines(fleet, roles, r.dns_records(), r._admin)
+    found = accessmod.machines(fleet, roles, r.dns_records(), r._admin, namesmod.words(fleet, ms))
     for m in found:                 # which of its sites can be hidden services: the ones their modules mark
         try:
             m["tor"] = sorted(site_names(ms, fleet.hosts[m["name"]], roles[fleet.hosts[m["name"]].role], with_usable=True)[1])

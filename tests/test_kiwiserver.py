@@ -5457,7 +5457,7 @@ class TestSetup(Base):
         self.assertEqual(data.decode(), agentmod.key(fleet, fleet.hosts["quince"]))
         self.assertNotIn(data.decode(), script)                                 # the key is not in the script
         self.assertIn("NAME=quince", script)
-        self.assertIn("URL=https://control.mango.home\n", script)
+        self.assertIn("URL=https://control.home\n", script)
         self.assertIn(facts.MARK, script)                                        # the same facts the look asks for
         self.assertIn("kiwi-agent.timer", script)
 
@@ -7335,17 +7335,17 @@ class TestFirstPushRemembersTheRightWay(unittest.TestCase):
         (_s1, desk), (lime_secret, lime) = store.keygen(), store.keygen()
         util.write_text(os.path.join(d, "secrets.recipients"), "# who can open secrets.age\n# store: 0123456789abcdef\n"
                         "# desktop (its secret key is in the keyring)\n%s\n# lime (that computer's)\n%s\n" % (desk, lime), 0o644)
-        host = mock.Mock(hostname="damson.home")
+        page = "https://control.home"
         with mock.patch.object(store, "keyring_key", lambda sid: lime_secret if sid == "0123456789abcdef" else None):
-            controlsync.remember(d, host)
-        self.assertEqual(controlsync.remote_of(d), {"url": "https://control.damson.home", "name": "lime", "store": "0123456789abcdef"})
+            controlsync.remember(d, page)
+        self.assertEqual(controlsync.remote_of(d), {"url": page, "name": "lime", "store": "0123456789abcdef"})
         # a computer that holds none of the ways' keys is remembered as nothing: it stays with SSH
         os.remove(os.path.join(d, controlsync.REMOTE))
         with mock.patch.object(store, "keyring_key", lambda sid: None):
-            controlsync.remember(d, host)
+            controlsync.remember(d, page)
         self.assertIsNone(controlsync.remote_of(d))
         # an --identity given to the push is the key that counts
-        controlsync.remember(d, host, lime_secret)
+        controlsync.remember(d, page, lime_secret)
         self.assertEqual(controlsync.remote_of(d)["name"], "lime")
 
 
@@ -13484,8 +13484,8 @@ class TestControlPageSignIn(Base):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(["accounts", f.path, "connect", "id1", "control-page"])
         self.assertEqual(rc in (0, None), True, err.getvalue())
-        self.assertIn("oauth control-page-id1 'Control page on id1' https://control.id1.kiwi "
-                      "https://control.id1.kiwi/login/back --pkce --group admins", sent[0])
+        self.assertIn("oauth control-page-id1 'Control page on id1' https://control.kiwi "
+                      "https://control.kiwi/login/back --pkce --group admins", sent[0])
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 
@@ -21232,12 +21232,14 @@ class TestControllers(StoreBase):
         os.makedirs(d)
         write(os.path.join(d, "fleet.yaml"), yaml.safe_dump({
             "defaults": {"domain": "home", "network": {"dhcp": True}},
-            "hosts": {"papaya": {"role": "node", "network": {"dhcp": False, "address": "192.168.2.30/24"}},
-                      "lychee": {"role": "node"}}}))
-        self.assertEqual(controlsync.home_address(d, "https://control.papaya.home"), "192.168.2.30")
-        self.assertIsNone(controlsync.home_address(d, "https://control.lychee.home"))       # the router gives it one: not known
-        self.assertIsNone(controlsync.home_address(d, "https://control.quince.home"))
-        self.assertIsNone(controlsync.home_address(os.path.join(self.tmp, "nowhere"), "https://control.papaya.home"))
+            "hosts": {"papaya": {"role": "node", "network": {"dhcp": False, "address": "192.168.2.30/24"}, "node": {"modules": ["control"]}},
+                      "lychee": {"role": "node", "network": {"dhcp": False, "address": "192.168.2.31/24"}}}}))
+        self.assertEqual(controlsync.home_address(d), "192.168.2.30")
+        data = yaml.safe_load(open(os.path.join(d, "fleet.yaml")))
+        data["hosts"]["papaya"]["network"] = {"dhcp": True}                                  # the router gives it one: not known
+        write(os.path.join(d, "fleet.yaml"), yaml.safe_dump(data))
+        self.assertIsNone(controlsync.home_address(d))
+        self.assertIsNone(controlsync.home_address(os.path.join(self.tmp, "nowhere")))
 
     def test_the_control_node_keeps_what_the_network_remembers(self):
         # 21 Nov 2026: the control node applied lime; the laptop remembered its own older apply and
@@ -23047,10 +23049,10 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "sorbet", "hostname": "sorbet.home", "role": "master", "phase": "applied", "modules": [], "sites": []},
             {"name": "mango", "hostname": "mango.home", "role": "node", "phase": "install", "here": True, "modules": ["control"],
-             "sites": []}]}))
+             "sites": [], "control_url": "https://control.home"}]}))
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("It is the machine this page runs on", body)
-        self.assertIn("https://control.mango.home", body)
+        self.assertIn("https://control.home", body)
         self.assertNotIn("Make its install media", body)
 
     def made(self):
@@ -24351,24 +24353,6 @@ class TestFirstRunPage(StoreBase):
         for raw in bodies:
             self.assertNotIn(plant, raw)
             self.assertNotIn("password", raw)
-
-    def test_an_agent_on_the_control_nodes_lan_has_a_second_way(self):
-        """kiwi2, 13 Dec 2026: crumble-b, the standby master, never reported: its route to the VPN led into its own idle
-        VPN server. An agent on the control node's LAN gets its LAN address too (LAN_AT), taken when the name gives no
-        connection; one elsewhere does not."""
-        from kiwiserver import machineagent as agent
-        H = lambda name, **net: type("H", (), {"name": name, "cfg": {"network": dict({"dhcp": False}, **net)}})()  # noqa: E731
-        control = H("damson", address="192.168.2.71/24")
-        with mock.patch.object(agent, "control_host", lambda fleet: control):
-            where = "https://control.damson.internal"
-            self.assertEqual(agent.lan_at(None, H("crumble-b", address="192.168.2.70/24"), where),
-                             "control.damson.internal:443:192.168.2.71")
-            self.assertEqual(agent.lan_at(None, H("far", address="10.20.0.5/24"), where), "")       # another LAN
-            self.assertEqual(agent.lan_at(None, H("dhcp", dhcp=True), where), "control.damson.internal:443:192.168.2.71")  # same site
-            self.assertEqual(agent.lan_at(None, H("away", dhcp=True, site="hoster"), where), "")
-            self.assertEqual(agent.lan_at(None, control, where), "")                               # itself
-        self.assertIn('lan_opt=(--resolve "$LAN_AT")', agent.SCRIPT)
-        self.assertIn("LAN_AT=%(lan)s", agent.INSTALL)
 
     def test_an_order_reaches_a_machines_agent_with_its_reports_answer(self):
         """Orders (docs/design/scale.md): a person asks, the machine's agent gets the order, signed

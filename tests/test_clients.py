@@ -1145,15 +1145,7 @@ class TestClientAgent(unittest.TestCase):
     def test_the_install_script_carries_everything_but_the_key(self):
         f = FakeFleet({"pentest-1": {}})
         s = clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")
-        self.assertIn("URL=https://control.papaya.home\nNAME=pentest-1\nLAN_AT=\n", s)         # (no control node with a static address here)
-        from types import SimpleNamespace as NS
-        for net, said in (({"address": "192.168.1.30/24", "dhcp": False}, "control.papaya.home:443:192.168.1.30"), ({"dhcp": True}, "")):
-            f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={}, cfg={"network": net})
-            self.assertIn("LAN_AT=%s\n" % said, clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
-        # installed over the VPN: the control node's VPN address instead, its LAN is not there
-        f.hosts["papaya"] = NS(name="papaya", modules=["control"], role_settings_raw={"vpn_ip": "10.9.0.5"}, cfg={"network": {"address": "192.168.1.30/24", "dhcp": False}})
-        f.raw["clients"]["pentest-1"] = {"install": {"over_vpn": True}}
-        self.assertIn("LAN_AT=control.papaya.home:443:10.9.0.5\n", clientagent.install_script(f, "pentest-1", "https://control.papaya.home", "BEGIN CERTIFICATE"))
+        self.assertIn('URL=https://control.papaya.home\nNAME=pentest-1\nAT=""\n', s)            # (no control node here)
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
         self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin

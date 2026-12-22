@@ -42,25 +42,39 @@ file, and (later) opens a rotation (below) for what that controller could read.
 The security scan of 20 December 2026: whoever gets a phone's code first joins as a controller, and
 nobody sees it before it reads the network data. Another app on the phone can register `kiwi://` and
 take *Open in Kiwi*; a QR code on a screen can be photographed. The owner's word: the phone makes its
-keys, and a device that is in says yes. As short as the owner wants joining to be (2.62.0):
+keys, and a device that is in says yes. As short as the owner wants joining to be (2.62.0). Agreed with
+the Kiwi session on 22 December 2026:
 
 1. Unchanged: the code, the CA in it, the phone's own controller key, the one-time VPN key in
-   `kiwi-join` that reaches the control page only.
-2. The join puts the new controller on hold, for the invite's fifteen minutes. It is no recipient of
-   the secret store yet and reads nothing. Its answer: `{"name", "waits": true, "fingerprint"}`.
-3. Both screens show the fingerprint of the new controller's key: the joining device, and the device
-   that showed the code (the page or Kiwi, where the QR code was, replaced by the request). Every
-   controller's page and Kiwi list it too (`GET /api/controllers/waiting`).
-4. One tap, **Allow** or **Refuse** (`POST /api/controllers/waiting/NAME`), by any controller that is
-   logged in. Allow adds the key to the store as today; the joining device, which asks every few
-   seconds, goes on by itself. Refuse, or fifteen minutes without an answer: it is gone, and its
-   one-time VPN key with it.
-5. In the audit log: who asked, from where, the fingerprint, who allowed or refused it. A request that
-   nobody allowed is "odd" for a closed Kiwi.
+   `kiwi-join` that reaches the control page only. The phone makes its own VPN peer only once allowed.
+2. `POST /api/join` {code, name, key, client} with a right code answers 200
+   `{"name", "waits": true, "fingerprint"}`: the new controller is on hold for the invite's fifteen
+   minutes, no recipient of the secret store, and reads nothing. (An older Kiwi takes that for joined
+   and fails at its login: acceptable.)
+3. The joining device asks every few seconds with `POST /api/controller/hello` {name}: 403
+   `{"error": "waits", "fingerprint"}` while it waits; 200 with the challenge, as today, once allowed;
+   403 `{"error": "refused"}`; 404 `{"error": "unknown"}` after fifteen minutes, as for a name that never
+   was. Kiwi recovers a lost join answer the same way already.
+4. The same code a second time, while the first waits: a second waiting request beside the first, both
+   marked "Tried a second time" and in the audit log; **Allow** on one refuses the other. That is the
+   one clear sign of a code somebody else has. Kiwi shows its own fingerprint before it sends, and keeps
+   it on screen when refused.
+5. The fingerprint: SHA-256 over the UTF-8 bytes of the recipient string as sent (`age1…` or the hybrid
+   one), its first 10 bytes in RFC 4648 base32, upper case, no padding, in groups of four with `-`. Test
+   vector: `age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p` gives `Z57F-NARR-GFIG-QW7R`.
+   Kiwi computes it itself and stops when the server's differs.
+6. `GET /api/controllers/waiting`: [{name, fingerprint, invite (the invite's id as `/api/invites`
+   shows it), since, from, again}]. The screen that showed a code replaces its QR code with the request
+   of that invite; every controller's page and Kiwi list all of them under Controllers.
+   `POST /api/controllers/waiting/NAME` {"allow": true|false}, by any controller that is logged in.
+7. A closed Kiwi: `joining` in `GET /api/watch`: [{name, fingerprint, since}], a notification that
+   opens the request; a watch token only reads it. A request nobody answered in its fifteen minutes is
+   "odd" afterwards.
+8. In the audit log: who asked, from where, the fingerprint, who allowed or refused it.
 
-The fingerprint: the first 80 bits of the SHA-256 of the public key, in base32 as four groups of four
-characters (`K7QD-2M4X-…`), the same on every screen. Kiwi Server's own **Join as controller** waits
-the same way. A network with no controller left uses its recovery key, as now.
+Kiwi Server's own **Join as controller** waits the same way. A network with no controller left uses its
+recovery key, as now. Order: the server answers `waits` only once a Kiwi that understands it is out;
+an older server never sends it, so a newer Kiwi changes nothing there.
 
 The controller keys are the secret store's recipients (`secrets.recipients`), so the list of
 controllers travels with the network data and every change of it is in the audit log. Scopes will

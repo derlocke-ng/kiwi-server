@@ -21129,7 +21129,7 @@ if args[0] == "enroll":
                                   saved.append((changes, new, new_as, user)) or list(changes) + ([new] if new else [])), \
                 mock.patch.object(self.c, "federation", lambda: fed), \
                 mock.patch.object(self.c, "partner_cas", lambda: {"kiwi2": {"offered": True, "pem": "PEM", "mark": "abcd1234",
-                                                                            "why": "it can sign names under .internal only"}}), \
+                                                                            "why": "it can sign names under .internal only", "other": False, "since": ""}}), \
                 mock.patch.object(self.c, "save_federation", lambda changes, user="admin": fsaved.append((changes, user))):
             self.assertEqual(api("GET", "/api/access", "tok"), (200, rules))
             code, out = api("POST", "/api/access", "tok", {"who": {"family": {"reach": ["apps", "papaya:22"]}}, "new": "Kids"})

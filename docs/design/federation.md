@@ -48,7 +48,7 @@ it. The status page and the registry (`linked` in `/api/registry`) list its serv
 
 ## What the masters tell each other
 
-Built in December 2026 (kiwi-modules' vpn-server 1.9.0, `lib/kiwiserver/linkinfo.py`), so that a
+Built in December 2026 (kiwi-modules' vpn-server 1.11.0, `lib/kiwiserver/linkinfo.py`), so that a
 rotated CA needs no new link file. The master's VPN server answers `GET /link` on port 51824
 (`fed-link`), on the link and nowhere else. Who asks is told by the address, which WireGuard ties to
 the linked network's link key; each linked network gets its own part and no other. All of it is

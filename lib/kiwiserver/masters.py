@@ -12,6 +12,7 @@ on it, the phones' configs that name it and the groups whose exit it is would ha
 """
 import copy
 import ipaddress
+import re
 import json
 import os
 
@@ -105,6 +106,31 @@ def check_subnet(fleet, subnet):
     return str(net)
 
 
+def free_address(fleet, first):
+    """An address in the network's VPN subnet for a second master's own VPN server: the first one after the first
+    master's that no machine and no device has (the configs the first master issued). "" when none is known."""
+    from . import cli
+    try:
+        base = ipaddress.ip_address(cli.master_address(fleet, first))
+        net = ipaddress.ip_network(fleet.mesh_default(), strict=False)
+    except ValueError:
+        return ""
+    taken = set()
+    for folder in (fleet.resolve_path("secrets"), fleet.resolve_path("secrets/devices")):
+        for f in os.listdir(folder) if os.path.isdir(folder) else []:
+            if f.endswith(".conf"):
+                try:
+                    m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(os.path.join(folder, f)), re.M)
+                except OSError:
+                    m = None
+                if m:
+                    taken.add(m.group(1))
+    for i in range(1, 250):
+        if base + i in net and str(base + i) not in taken:
+            return str(base + i)
+    return ""
+
+
 # ---- a standby master made a second master in use ---------------------------------------------------------------------
 def _block(fleet, h, first, prim, sb, subnet, endpoint):
     """The second master's own block, from what its standby master ran with: its first master's settings as written
@@ -127,6 +153,10 @@ def _block(fleet, h, first, prim, sb, subnet, endpoint):
         for k in NOT_TAKEN + ("groups", "server_ip"):
             if k not in mine_s:
                 s.pop(k, None)
+        if "server_ip" not in mine_s:       # written down: it must not move when a machine or device comes or goes
+            free = free_address(fleet, first)
+            if free:
+                s["server_ip"] = free
         rb["vpn-server"] = s
     rb["vpn-server"] = dict(rb.get("vpn-server") or {}, wg_host=endpoint)
     rb.pop("tang", None)                # a ring has one place: its first master's

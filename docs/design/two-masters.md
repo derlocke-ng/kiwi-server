@@ -13,12 +13,14 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 - **Two masters, one network.** A and B are two masters of the same network, each with its own
   VPN server, its own VPN subnet, its own Pi-hole, its own Tor and its own Mullvad exit.
   Neither is a standby master of the other.
-- **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and two
-  VPN addresses, one in each VPN subnet (10.8.0.5 and 10.9.0.5). Each master knows it under its own
-  address. A device added on the control page is added on both masters.
-- **Names answer by the master asked.** A's Pi-hole answers a name with the address in A's VPN
-  subnet, and B's Pi-hole with B's. A machine or device on the VPN has both as DNS servers. When A fails, its resolver
-  asks B, and the answers lead through B. No record is rewritten.
+- **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and, since
+  December 2026, one VPN address, the same on both masters ([one-address.md](one-address.md)). A device
+  added on the control page is added on both masters.
+- **A name has one address.** Both masters' Pi-holes answer it. A machine or device on the VPN has both
+  as DNS servers. When A fails, its resolver asks B, and a machine's route to the VPN subnet moves to B.
+  The second master keeps a range of its own (10.9.0.0/16) for phones with the plain WireGuard app, which
+  it translates. What this page says further down of an address in each master's VPN subnet is how it was
+  built first.
 - **Exits.** The exit of a machine or device (the master its Internet traffic leaves through) is one master: per
   group (`exit: A` for one group, `B` for another), or the nearest. When its master is gone, a node
   or a desktop moves its exit to the other one by itself. A phone follows when Kiwi, the Android

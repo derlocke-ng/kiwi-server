@@ -127,13 +127,14 @@ DNS is one chain for the whole network:
 - Every machine carries the network's names in its hosts file plus a route into
   the VPN through its VPN client.
 
-A node's Pi-hole and hosts file answer with the LAN address of the nodes on
-its own LAN: a machine with a static IP address in the node's subnet. Anything
-on that LAN reaches `cloud.papaya.home` across the switch and not through the
-master. A device on the VPN, which asks the master's Pi-hole, gets the VPN
-address wherever it is, so a device with its tunnel on at home still goes
-through the master. Names of masters, and of nodes on DHCP or another LAN,
-stay at their VPN addresses.
+Every name of the network has one address: the machine's VPN address. Each
+master and each site's gateway answer it, at home, at another site and on the
+VPN ([design](design/one-address.md)). No name server answers a LAN address.
+Machines with the `mesh` app at one site still talk across the switch: each is
+the other's WireGuard peer at the LAN address it has now, with a static IP
+address or with DHCP, and a machine's notes say whom it reaches directly. A
+device at home without the VPN reaches `cloud.papaya.home` through its site's
+gateway. A device with its tunnel on at home goes through a master.
 
 A public name (`status.example.org`, `cloud.example.org`) is never one of the
 network's own: the Pi-holes and hosts files do not know it, so it resolves to
@@ -269,9 +270,9 @@ says what the machine has and what the fleet file wants.
 
 A node need not stand at home: in an office or behind a third-party
 router. It connects to the VPN like any node, through the master, and the others reach it
-over the VPN. Machines with static IP addresses in one LAN reach each other there
-directly (their DNS answers with the LAN address); one at another site is never taken
-for a neighbour.
+over the VPN. Machines with the `mesh` app that report from the same site reach each
+other directly, through WireGuard at their LAN addresses; one at another site is never
+taken for a neighbour.
 
 A **site** is where machines stand. The control node works out a machine's site from where
 it reports from: the router it sees. A site is called what most machines reporting from
@@ -484,8 +485,10 @@ python3 tests/drills/access.py ~/kiwi/fleet.yaml sorbet
 
 A standby master is the same master on a second machine: the same name on the
 VPN, the same VPN server keys and the same VPN subnet. A second master in use is
-a master of its own beside the first, with its own name, its own VPN server keys
-and its own VPN subnet ([design](design/two-masters.md)). This lists the masters
+a master of its own beside the first, with its own name and its own VPN server
+keys, in the network's one VPN subnet: every machine and device has the same VPN
+address on both ([design](design/two-masters.md), [one address](design/one-address.md)).
+This lists the masters
 in use and the standby masters, and then makes the standby master `crumble-b` a
 second master in use:
 
@@ -496,13 +499,15 @@ kiwi-server masters ~/kiwi/fleet.yaml crumble-b --in-use
 
 The second command moves `crumble-b` out of the `standby:` block of its master
 into a machine of its own in the fleet file. It keeps the settings it ran with
-as a standby master. It gets a VPN subnet of its own (`master.mesh_subnet`): the
-next free /16 after the first master's, or the one you give with
-`--vpn-subnet 10.11.0.0/16`. Its VPN server listens at its standby address
-(`vpn-server.wg_host`). The VPN groups keep their places in each VPN subnet: a
-group at 10.10.5.0/24 on the first master is at 10.11.5.0/24 on the second. VPN
-groups in the first master's own block move to the defaults, so both masters
-have them.
+as a standby master. Its own VPN address is the next free one after the first
+master's (`vpn-server.server_ip`). It also gets a range of its own
+(`master.mesh_subnet`): the next free /16 after the VPN subnet, or the one you give
+with `--vpn-subnet 10.11.0.0/16`. Nothing has an address there. A phone with the
+plain WireGuard app can tell two masters apart by range only, so through the second
+master it reaches each machine at its place in that range, which the second master
+translates. Its VPN server listens at its standby address (`vpn-server.wg_host`).
+The VPN groups are the same on both masters; groups in the first master's own block
+move to the defaults, so both have them.
 
 It refuses a machine that is no standby master, a standby master without an
 address of its own, and a third master in use. The command then says what comes
@@ -510,7 +515,7 @@ next:
 
 1. Apply the second master. Its VPN server makes keys of its own at the first
    start; the first master's keys are taken off it.
-2. Give every machine, desktop and device a place on its VPN, with the key it has:
+2. Give every machine, desktop and device a place on its VPN, with the VPN address it has:
    `kiwi-server masters ~/kiwi/fleet.yaml crumble-b --places`. A machine gets a key of its
    own for the second master; a phone keeps its one key.
 3. Give the nodes the `mesh` app instead of `vpn-client`, and apply them.
@@ -522,8 +527,8 @@ run on real machines yet.
 
 ### Exit through one of two masters
 
-A network can have two masters in use, each with its own VPN subnet
-([design](design/two-masters.md), being built). Then each group also says
+A network can have two masters in use
+([design](design/two-masters.md)). Then each group also says
 which master is its devices' exit, the master they leave through to the Internet:
 
 ```bash

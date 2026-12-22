@@ -199,6 +199,7 @@ def join_configs(parts):
     one carries its range only. WireGuard gives a range to one peer: an app that follows the masters moves the first
     peer's ranges to the master in use, which takes the device at the same address."""
     key, addresses, dns, mtus, peers, own = None, [], [], [], [], None
+    nets = [ipaddress.ip_network(m, strict=False) for _t, m in parts]
     for i, (text, mesh) in enumerate(parts):
         secs = _sections(text)
         iface = next((p for n, p in secs if n == "Interface"), None)
@@ -217,7 +218,8 @@ def join_configs(parts):
                     ip = ipaddress.ip_interface(a).ip
                     if own is None:
                         own = ip
-                        addresses.append("%s/%d" % (ip, net.prefixlen) if ip in net else a)
+                        inside = next((n for n in nets if ip in n), None)       # the VPN subnet: the first master's range
+                        addresses.append("%s/%d" % (ip, inside.prefixlen) if inside is not None else a)
                     elif ip != own:
                         raise KiwiError("the masters gave the device different VPN addresses (%s, %s): it has one, on every master"
                                         % (own, ip))

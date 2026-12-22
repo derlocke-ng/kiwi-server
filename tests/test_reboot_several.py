@@ -280,6 +280,7 @@ class TestTheJob(unittest.TestCase):
         more = self.LOG + ["warning: sorbet: not rebooted: compote is unreachable, and sorbet carries the network alone", ":: lychee: rebooting",
                            ":: lychee: not waited for: its disk opens only when someone unlocks it", ":: papaya: rebooting"]
         self.assertEqual(self.steps(more), [("mango", "ok"), ("sorbet", "failed"), ("lychee", "ok"), ("papaya", "running")])
+        self.assertTrue(all(jobsummary.counts(x) for x in more))        # (kept when a long log is cut)
 
     def test_retry_goes_on_with_the_rest(self):
         summary = jobsummary.summarize(["mango", "sorbet"], [":: one after the other, each asked before the next: mango, sorbet"] + self.LOG[1:] + [
@@ -373,6 +374,28 @@ class TestTheControlNode(WebBase):
         self.assertEqual([s["name"] for s in job["summary"]["steps"]], [a, b])
         with self.assertRaisesRegex(KiwiError, "which machine"):
             self.c.start("poweroff", [a, b], user="x")
+
+    def test_after_the_control_nodes_own_restart_only_those_not_back_are_down(self):
+        """It restarts last, and what it kept of the job named every machine of it: each was down on purpose again for a minute."""
+        lines = [":: gate: rebooting", ":: gate: back from its reboot, its services and containers well", ":: lychee: rebooting",
+                 ":: lychee: not waited for: its disk opens only when someone unlocks it", ":: damson: rebooting"]
+        self.c.kiwi = [sys.executable, "-c", "import time\nfor x in %r: print(x, flush=True); time.sleep(0.3)" % (lines,)]
+        with mock.patch.object(self.c, "TOLD_TICK", 0.1), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "damson"}):
+            jid = self.c.start("reboot", ["gate", "lychee", "mango", "damson"], user="pixel-10a", wait=True)
+            job = json.loads(util.read_text(os.path.join(self.c.dir, "jobs", jid + ".json")))
+            self.assertEqual((sorted(job["went"]), job["came"]), (["damson", "gate", "lychee"], ["gate"]))
+            self.c._down.clear()
+            self.c._down_from_jobs()
+            self.assertEqual([(d["name"], d["by"]) for d in self.c.down()], [("lychee", "pixel-10a")])
+
+    def test_the_audit_log_says_how_each_went(self):
+        lines = [":: one after the other, each asked before the next: gate, mango", ":: gate: rebooting",
+                 ":: gate: back from its reboot, its services and containers well",
+                 "warning: mango: not rebooted: the Tang servers that open its disk do not answer now", "error: not rebooted: mango"]
+        self.c.kiwi = [sys.executable, "-c", "print(chr(10).join(%r)); raise SystemExit(1)" % (lines,)]
+        jid = self.c.start("reboot", ["gate", "mango"], user="pixel-10a", wait=True)
+        self.assertEqual({(e["result"], *e["hosts"]) for e in self.c.audit_tail(20) if e.get("job") == jid and e.get("result")},
+                         {("ok", "gate"), ("failed", "mango")})
 
     def test_the_other_master_waits_for_one_among_several(self):
         """Its turn comes in the middle of the job: the other one's own restart, begun meanwhile, took both away at once."""

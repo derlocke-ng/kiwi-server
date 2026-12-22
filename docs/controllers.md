@@ -21,8 +21,8 @@ scans one QR code, which puts the phone on the VPN and joins it as a controller.
 
 ## Say whose it is
 
-Under a controller's ⋮, **Person…** names the account of the person who uses it. The audit log then names this person and
-the controller for everything done from it. A computer can be *shared* (the log names whoever is logged in there), and a
+On a network that runs the Accounts app, a controller's ⋮ has **Person…**. It names the account of the person who uses
+the controller. The audit log then names this person and the controller for everything done from it. A computer can be *shared* (the log names whoever is logged in there), and a
 controller can have nobody.
 
 ## Remove a controller
@@ -34,9 +34,9 @@ A removed controller still knows what it read before. If you do not trust it any
 
 ## A controller is lost or stolen
 
-1. Open **Controllers**, the ⋮ of the lost one, and **Remove…**.
-2. In the same menu, **Lost or stolen…** opens *Rotate keys*. Rotate each kind of key there. The rows say what each one
-   does and when it was last done:
+1. Open **Controllers**, the ⋮ of the lost one, and **Remove…**. Its row is gone then.
+2. Open *Rotate keys*: **Find** leads there, and so does **Recovery** with **Rotate…** at the lost or stolen cases.
+   Rotate each kind of key there. The rows say what each one does and when it was last done:
 
    | Row | What changes |
    |---|---|

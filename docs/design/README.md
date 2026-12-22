@@ -46,3 +46,4 @@ today is in the [documentation](../README.md).
 | [AmneziaWG as an option](amneziawg.md) | WireGuard that a network cannot recognise and block: what it takes on the master, phones, desktops (proposal) |
 | [One look](look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 | [The security baseline of a Debian machine](debian-baseline.md) | a firewall, an SSH guard and kernel settings on Debian and Armbian machines, what each opens and why. Built, not yet tested on real hardware |
+| [IPv6 in the network](ipv6.md) | one ULA prefix per network, an IPv4 and an IPv6 address per machine, masters reached over both, IPv6 to the Internet through the master. Proposal, not built |

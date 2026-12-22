@@ -952,8 +952,10 @@ Nextcloud, documents in Paperless, photos in Immich and repositories in Forgejo
 stay. *Erase everywhere…* at an account takes those too. It is for a person who
 asks to be erased (GDPR Art. 17).
 
-1. The page asks each app on each machine what it keeps of the account's name,
-   and lists it:
+1. The page asks each app on each machine what it keeps of the account, and lists
+   it. Nextcloud, Paperless, Immich and Forgejo know people by the id of their
+   account, which never changes. What has only the name or the address is listed
+   too, but never ticked:
 
    | App | What it looks for | What erasing does |
    |---|---|---|
@@ -967,12 +969,19 @@ asks to be erased (GDPR Art. 17).
    | XMPP's sign-up page | a request of that name | deletes the request |
    | Vaultwarden | not asked | its admin page lists and deletes users |
 
-2. What the accounts app made is ticked. These kinds are not:
+2. What has the id of this account is ticked. For a name without an account it is
+   the deleted account that had it, if there was only one. These kinds are not ticked:
    - **kept: retention duty**: Paperless always, and Nextcloud when its company
      settings are on. A legal duty to keep documents, tax law for example, comes
      before erasing (GDPR Art. 17(3)(b)). Tick it to erase them anyway.
-   - **kept: its own user**: an XMPP address or request, or a Nextcloud, Forgejo
-     or Immich user that the accounts app did not make. It has the same name, but it
+   - **kept: earlier account**: a deleted account had the name. Tick only its rows to
+     erase what it left and keep the account of today.
+   - **kept: another account**: the user belongs to somebody else's account and has only
+     the name or the address, for example a colleague who was renamed.
+   - **kept: name used before**: a request at the sign-up page, when several accounts had
+     the name. A request has no id.
+   - **kept: its own user**: an XMPP address or request, or a user that an app made
+     itself. It has the same name, but it
      may be someone else. Tick it if it is them.
    - **kept: owns organisations**: a Forgejo user who is the only owner of
      organisations. Erasing the user deletes those organisations with all their
@@ -987,8 +996,6 @@ asks to be erased (GDPR Art. 17).
    goes. When an app fails or does not answer, the account stays and the job says
    where. Erase again when that app answers. An XMPP app that does not
    answer does not hold the account back, because its addresses are its own.
-   Two users that both fit the person (in Paperless or Immich) are not guessed
-   between: the list says so, and you settle it in that app first.
 
 The audit log keeps one line: who erased, the account's name, and which apps erased,
 kept or failed. Nothing more of the person.
@@ -1003,14 +1010,13 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 ```
 
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
-them; without it, the ticked ones. The account is erased too, unless you name only files of an
-earlier account (`cloud:1a2b3c4d@papaya`). The accounts keep the
-name and the id of a deleted account noted: Nextcloud's files are found by the id, and
-Forgejo and Immich may refuse whoever has the name next. The note goes when those three
-keep nothing of the person.
+them; without it, the ticked ones. `cloud@papaya` is what has the id of this account there. Every
+other row has a key of its own, for example `cloud:1a2b3c4d@papaya` for an earlier account. The
+account is erased too, unless you name only what belongs to other accounts. The accounts keep the
+name and the id of a deleted account noted, so that its data is found. The note goes when
+Nextcloud, Paperless, Immich and Forgejo keep nothing under the name.
 
-Status: to try out. The tests run it against stand-ins of the apps; it has not
-run on a real machine yet. Known gaps:
+Status: to try out. Known gaps:
 
 - Kanidm keeps a deleted account in its recycle bin for a while before it is
   deleted permanently.
@@ -1037,6 +1043,11 @@ whose data it is, which machine each folder came from, and what is not in the fi
 and why. A zip encrypts the content of its files, not their names. So the names
 contain neither the account's name nor a machine's name: anyone without the
 password sees only the app folders and the date.
+
+It takes only what has the id of their account. What has only the name or the address stays out, and
+the README says so. A request at the sign-up page and the lines of the audit log have no id: when an
+earlier account had the name, the request stays out and the audit log starts after that account. An
+XMPP address is taken only when you choose it, with `--only xmpp@papaya`.
 
 So far it takes their account and its groups, their request at the sign-up page,
 their data in Nextcloud and, when it runs on the control node, the lines of the

@@ -2119,7 +2119,7 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 
 def _has_started(h, addr):
     """A machine that was just given its LUKS password starts its system: wait until that answers, so that its set-up
-    follows in the same run. (A person had to press Set it up again, at a card that still showed the first step: the
+    follows in the same run. (A person had to press Set up again, at a card that still showed the first step: the
     first-use walk, 15 Dec 2026.)"""
     util.say("%s has its LUKS password and starts; its set-up follows by itself" % h.name)
     end = time.monotonic() + STARTS_IN
@@ -3881,7 +3881,7 @@ def cmd_notify(args):
     if args.test:
         ways = notify.channels(cfg)
         if not ways:
-            raise KiwiError("nowhere to send notifications yet: notify: in Defaults (mail, ntfy or a webhook)")
+            raise KiwiError("nowhere to send notifications yet: Notifications in Network settings (mail, ntfy or a webhook; defaults.notify)")
         failed = 0
         for name, ok, why in notify.send(cfg, "Kiwi %s: a test" % network, "This is a test notification from your network. "
                                          "Notifications like it come when something is wrong, and when it is fine again.", "info", network):
@@ -4183,7 +4183,7 @@ def secrets_keep(path, st, here=False):
     mine = [x for x in found if x[4] is not None]
     shared = sorted({"%s.%s" % (m, k) for _h, m, k, _v, w in found if w is None})
     if shared:
-        util.warn("written in Defaults: %s. Not moved: give each machine its own, or leave "
+        util.warn("written in Network settings (defaults): %s. Not moved: give each machine its own, or leave "
                   "it out to have one generated (that changes the password)" % ", ".join(shared))
     notes = literal_notify_secrets(fleet)
     if not mine and not notes:
@@ -4223,7 +4223,7 @@ def secrets_forget(path, st, host, setting):
     parts = str(setting or "").split(".")
     if host == "defaults":
         if len(parts) != 3 or parts[0] != "notify" or tuple(parts[1:]) not in NOTIFY_SECRETS:
-            raise KiwiError("Defaults: notify.mail.password or notify.ntfy.token")
+            raise KiwiError("Network settings (defaults): notify.mail.password or notify.ntfy.token")
         key, field = "notify/%s/%s" % (parts[1], parts[2]), setting
     else:
         h = fleet.hosts.get(host or "")
@@ -5287,7 +5287,7 @@ def cmd_apply(args):
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                    util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                    util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
                 elif unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
@@ -5314,7 +5314,7 @@ def cmd_apply(args):
                 # the control node applies itself: the role may restart the container this runs in,
                 # so it runs as a unit of its own on the machine and outlives the connection
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
-                # asked a second time while it still applies itself (a second "Set it up"): that is no error,
+                # asked a second time while it still applies itself (a second "Set up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 at_home = addressmod.wanted(h)
                 out = remote.run(tgt, self_apply(update, address=at_home if at_home and at_home[1] else None)).decode(errors="replace")
@@ -5355,7 +5355,7 @@ def cmd_apply(args):
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
             if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                util.say("%s: its automated unlocking is off: its Clevis binding stays as it is" % h.name)
+                util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
             elif unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
@@ -5383,7 +5383,7 @@ def cmd_apply(args):
                             try:
                                 unlock._initramfs_ssh(h, tgt, servers)
                             except KiwiError as e2:
-                                util.warn("%s: its initramfs SSH keys were not updated: %s" % (h.name, e2))
+                                util.warn("%s: its Boot SSH keys were not updated: %s" % (h.name, e2))
             elif h.target in ("coreos", "ucore"):      # the starter's TPM, on a machine with no rings: the console key instead
                 unlock.drop_standin(h, tgt)
             elif h.target == "debian" and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
@@ -5551,7 +5551,7 @@ def cmd_apply(args):
     if others:          # what this change reaches beyond the machines just applied
         util.warn("%s ha%s changes not applied yet: %s"
                   % (", ".join(others), "s" if len(others) == 1 else "ve",
-                     util.do("Apply on Home", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
+                     util.do("Apply on Overview", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
     if failed:
         raise KiwiError("failed: %s" % ", ".join(failed))
     if away or alone:
@@ -6087,7 +6087,7 @@ def cmd_control(args):
         if not found:
             raise KiwiError("%s: none of its Tang servers answered: %s" % (h.name, "; ".join(missed)))
         if len(found) < t:
-            raise KiwiError("%s: %d of its Tang servers must answer together (threshold, unlock.control_threshold), %d did: %s"
+            raise KiwiError("%s: %d of its Tang servers must answer together (Required responses, unlock.control_threshold), %d did: %s"
                             % (h.name, t, len(found), "; ".join(missed)))
         for m in missed:
             util.warn("the Tang server %s did not answer: the control node unlocks by the others" % m)
@@ -6812,7 +6812,7 @@ def status_from_control(fleet, args):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
-            "silent": seen.get("silent") or []}         # (the services that do not answer: Home's Services down)
+            "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
 # a machine's look ends: one that hangs (switched off under an open connection) is unreachable after
@@ -8388,7 +8388,7 @@ def _rotation_tell(fleet, title, text):
     from . import notify
     network = str(fleet.defaults.get("domain") or "")
     if not notify.channels(notify_config(fleet)):
-        util.note("nowhere to send notifications (notify: in Defaults): only the audit log says it")
+        util.note("nowhere to send notifications (Notifications in Network settings): only the audit log says it")
         return
     for name, ok, why in notify.send(notify_config(fleet), "Kiwi %s: %s" % (network, title), text.strip(" ."), "info", network):
         (util.say if ok else util.warn)("%s: %s" % (name, "told" if ok else "not told: " + why))
@@ -9958,7 +9958,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             util.warn("%s: its backup was not started (the nightly one does it): %s" % (dst_name, e))
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed" % (part, dst_name, typed_path(fleet.path)),
-                          "%s runs on %s, but an apply after it failed: Apply on Home brings the rest" % (part, dst_name))
+                          "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
     if gone:
         util.say("%s runs on %s now%s, with the data of %s's newest backup. Should %s be reachable again, apply it "
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
@@ -10187,7 +10187,7 @@ def _switch(args, held):
         p["stops"].append("%s has no replica of %s's data yet" % (dst_name, part))
     print("Switch over %s from %s to its warm standby %s%s" % (part, src_name, dst_name, ": it stays %s" % p["name"] if p["name"] else ""))
     if p["stops"]:
-        print("\nIt cannot be done as things are:")
+        print("\nSwitchover blocked:")
         for x in p["stops"]:
             print("  - %s" % x)
         raise SystemExit(1)
@@ -10317,7 +10317,7 @@ def _switch(args, held):
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed"
                           % (part, dst_name, typed_path(fleet.path)),
-                          "%s runs on %s, but an apply after it failed: Apply on Home brings the rest" % (part, dst_name))
+                          "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
     util.say("%s runs on %s now%s. %s no longer runs it" % (part, dst_name, ", as %s" % p["name"] if p["name"] else "", src_name))
 
 
@@ -10766,9 +10766,9 @@ def cmd_unlock(args):
     if getattr(args, "window", False):  # auto-unlock off: the watchdog opens it for a while (docs/design/unlock.md)
         h = hosts[0]
         if not unlock.waits_for_a_person(h):
-            raise KiwiError("%s unlocks automatically already (unlock.opens): an unlock window is for one with automated unlocking off" % h.name)
+            raise KiwiError("%s unlocks automatically already (unlock.opens): an unlock window is for one with At boot: Manual" % h.name)
         if not h.cfg["unlock"].get("ssh"):
-            raise KiwiError("%s has no SSH in the initramfs (unlock.ssh): nothing can type its LUKS password from here" % h.name)
+            raise KiwiError("%s has no Boot SSH (unlock.ssh): nothing can type its LUKS password from here" % h.name)
         minutes = max(1, min(int(h.cfg["unlock"].get("window") or 5), 120))
         until = time.time() + minutes * 60
         change_state(fleet, lambda s: s.setdefault("unlock_windows", {}).__setitem__(h.name, until))
@@ -10811,7 +10811,7 @@ def unlock_automated(fleet, h, state, servers):
     if not cfg.get("rings"):
         raise KiwiError("%s has no Tang servers: its LUKS password unlocks it" % h.name)
     if state == "off" and not unlock.wanted(h):
-        util.say("%s: automated unlocking is off already" % h.name)
+        util.say("%s: network unlock is off already" % h.name)
         return
     # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
     new = None
@@ -10849,7 +10849,7 @@ def unlock_automated(fleet, h, state, servers):
             openermod.after_apply(who[name], remote.reach(who[name]), servers)
         except KiwiError as e:
             util.warn("%s: its opener was not set up (%s): its next apply does it" % (name, str(e).splitlines()[-1][:160]))
-    util.say("automated unlocking %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
+    util.say("network unlock %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
                                                      "it waits at boot for you"))
 
 
@@ -10875,7 +10875,7 @@ def cmd_ring(args):
                     "s" if len(who) == 1 else "", "it" if len(who) == 1 else "them"))
         return
     ringsmod.switch(fleet.path, server, args.ring, args.state, tgt)
-    util.say("automated unlocking %s for %s: the Tang server %s on %s %s" % (args.state, ", ".join(who), args.ring, server.name,
+    util.say("network unlock %s for %s: the Tang server %s on %s %s" % (args.state, ", ".join(who), args.ring, server.name,
                                                             "is stopped" if args.state == "off" else "runs"))
 
 
@@ -11519,7 +11519,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 the local AI: its API key, its models, loading one, a benchmark;
                                                 connect --apply sets up OpenCode on this computer
   kiwi-server ring <network> <name> off|on|window
-                                                automated unlocking of the machines whose own Tang server it is: off, on,
+                                                network unlock of the machines whose dedicated Tang server it is: off, on,
                                                 or on for an unlock window (docs/design/unlock.md)
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
   kiwi-server remove <network> <machine> [--yes]
@@ -11560,7 +11560,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server check <network>                   the name check, after an update: every name over HTTPS, DNS, the exit
   kiwi-server backups <network> <machine> [module...]
                                                 a machine's backups; --now (back up now), --restore [--time TIME]
-  kiwi-server recovery <network>                Recovery: could the network come back, and what to do
+  kiwi-server recovery <network>                Recovery plan: could the network come back, and what to do
   kiwi-server compliance <network> [--lang de|en] [--out DIR | --zip FILE]
                                                 documents for audits, as drafts: measures, record of processing activities, crypto, backups
   kiwi-server link <network> <other network>    link two networks (then share with: access) (old name: federate)
@@ -11574,7 +11574,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server disks <network> <machine>         the machine's disks, and the line that mounts a data disk
   kiwi-server sshca <network> [init|sign KEY|trust]
                                                 the network's SSH CA: host certificates, short-lived SSH certificates
-  kiwi-server nbde <network>                    NBDE: which Tang servers unlock which machine (its Clevis binding)
+  kiwi-server nbde <network>                    Disk unlock: which Tang servers unlock which machine (network unlock, NBDE)
   kiwi-server unlock <network> <machine>        unlock its disk at boot: forward a Tang server into its initramfs
                                                 (--manual: type its LUKS password)
   kiwi-server rotate <network> [ssh|seed|ring NAME|ring all|ca|wireguard MASTER]
@@ -11736,7 +11736,7 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set it up); --yes alone erases an unreachable rented server")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up); --yes alone erases an unreachable rented server")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
@@ -12212,20 +12212,20 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("ring", cmd_ring); s.add_argument("fleet", metavar="network"); s.add_argument("ring", metavar="name", help="the Tang server")
     s.add_argument("state", choices=["off", "on", "window"],
-                   help="automated unlocking: off; on; window: on for an unlock window")
+                   help="network unlock: off; on; window: on for an unlock window")
     s.add_argument("--minutes", type=int, help="window: the unlock window in minutes (default: unlock.window of its machines, 5)")
     s = sub("nbde", cmd_unlock); s.add_argument("fleet", metavar="network"); s.set_defaults(host=None)
     s = sub("unlock", cmd_unlock); s.add_argument("fleet", metavar="network")
-    s.add_argument("host", nargs="?", metavar="machine", help="none: NBDE, which Tang servers unlock which machine (new name: nbde)")
+    s.add_argument("host", nargs="?", metavar="machine", help="none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
     s.add_argument("--window", action="store_true",
-                   help="automated unlocking off: it unlocks automatically for its unlock window, unlock.window minutes "
+                   help="At boot: Manual: it unlocks automatically for its unlock window, unlock.window minutes "
                         "(the runbook types its LUKS password)")
     s.add_argument("--tang", action="store_true",
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
     s.add_argument("--automated", choices=("on", "off"),
-                   help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
+                   help="network unlock on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
-    s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
+    s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",
                    help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")
     s.add_argument("--accept-boot-key", metavar="SHA256:…",

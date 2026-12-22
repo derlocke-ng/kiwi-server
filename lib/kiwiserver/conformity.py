@@ -52,7 +52,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
     # encryption at rest
     plain = [m["name"] for m in machines if m.get("disk") in ("plain", "accepted")]
     add("disks", "Disks encrypted", "open" if plain else "ok",
-        "Not encrypted: %s" % _names(plain) if plain else "LUKS, opened by NBDE (Tang)",
+        "Not encrypted: %s" % _names(plain) if plain else "LUKS, network unlock (NBDE)",
         [("DSGVO", "Art. 32"), ("NIS2", "§30 (8)"), ("BSI", "CON.1")],
         "A machine whose disk is not encrypted gets no secrets unless a person accepted it.", "/unlock", machines, every)
     copy = facts.get("netcopy") or {}
@@ -83,7 +83,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
     short = logs is not None and dns is not None and logs <= 14 and dns <= 14
     add("logs", "Logs kept briefly", "ok" if short else "partly" if logs or dns else "open",
         "Logs %s, DNS %s" % ("%d days" % logs if logs else "unlimited", "%d days" % dns if dns else "91 days"),
-        [("DSGVO", "Art. 5 (1e)")], "Set under Defaults, Privacy.", "/settings")
+        [("DSGVO", "Art. 5 (1e)")], "Set under Network settings, Privacy.", "/settings")
     # transport and cryptography
     proxies = [m["name"] for m in machines if m.get("public")]
     standard = [n for n in proxies if str(_set(hosts, n, "reverse-proxy").get("tls_profile") or "standard") != "bsi"]

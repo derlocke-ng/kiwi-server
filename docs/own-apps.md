@@ -12,7 +12,7 @@ and the backup.
 Modules from others come from a *module source*, a Git repository.
 
 1. Open **Module sources** on the control page, or in Kiwi Server under **More**.
-2. Enter the repository's link, for example `https://github.com/derlocke-ng/kiwi-modules-community`, and press **Add it**.
+2. Enter the repository's link, for example `https://github.com/derlocke-ng/kiwi-modules-community`, and press **Add source**.
 3. Choose the new app for a machine, like any other app, and apply.
 
 Your network keeps the version it has. A newer one comes only when you press **Update** there.

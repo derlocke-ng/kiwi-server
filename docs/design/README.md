@@ -45,6 +45,7 @@ today is in the [documentation](../README.md).
 | [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the control page's password |
 | [A runbook](runbook.md) | admins decide beforehand what happens in which case; each machine agent acts on its own cases. Built: the lines checked and shown, an app that is down acted on by the machine |
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
+| [Two accounts apps](two-accounts.md) | staff on the VPN only, strangers in a second app of their own. Decided, being built |
 | [A public website](website.md) | the front page from a pinned repository of pages |
 | [The master's VPN server without wg-easy](wireguard-plain.md) | plain WireGuard as an option per master. Built |
 | [AmneziaWG as an option](amneziawg.md) | WireGuard that a network cannot recognise and block: what it takes on the master, phones, desktops (proposal) |

@@ -91,6 +91,7 @@ pages:
   - design/basics-twice.md: "Design: the network's basics twice"
   - design/no-master.md: "Design: a network without a master"
   - design/public-services.md: "Design: services for the public"
+  - design/two-accounts.md: "Design: two accounts apps"
   - design/website.md: "Design: a public website"
   - design/disks.md: "Design: data disks, picked not typed"
   - design/debian-baseline.md: "Design: the security baseline of a Debian machine"

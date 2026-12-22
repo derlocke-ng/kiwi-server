@@ -892,7 +892,8 @@ onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type
 {% endfor %}</tbody></table></div></details>{% endfor %}
 <script>function pfit(){for(const c of document.querySelectorAll('.pc')){const k=[...c.children];if(!k.length)continue;const n=k.filter(x=>x.offsetTop>k[0].offsetTop).length;c.nextElementSibling.textContent=n?'+'+n:''}}pfit();addEventListener('resize',pfit)</script>
 <div class="mbar" id="mbar" hidden><span id="mn"></span><span id="mbm"><button name="action" value="status">Check now</button><button name="action" value="plan">Preview</button>
-<button name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Apps that changed restart for a moment.')">Apply</button></span>
+<button name="action" value="apply" onclick="return confirm('Apply to the ticked machines now? Apps that changed restart for a moment.')">Apply</button>
+<button name="action" value="reboot" onclick="return confirm('Reboot the ticked machines? One after the other, the next when the one before is back.')">Reboot</button></span>
 <span id="mbd"><button name="action" value="desk-update" title="OS update of the ticked desktops, now">Update OS</button><button name="action" value="desk-restart" title="The ticked managed desktops restart; whoever is logged in has 5 minutes">Restart</button><button name="action" value="desk-profile" title="The network's CA and VPN set up again on the ticked desktops">Apply profile</button></span>
 <span class="muted small">One after the other; one that fails does not stop the others.</span></div></form>
 <script>function mtn(){const m=document.querySelectorAll('#mt tbody input[name=host]:checked').length,d=document.querySelectorAll('#mt tbody input[name=desk]:checked').length,b=document.getElementById('mbar');
@@ -1419,7 +1420,7 @@ const say={{ say|tojson }};let off=0,since=0;const log=document.getElementById("
 function clock(){const s=Math.round((Date.now()-since)/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}
 // the control node restarts (its own apply, an update): a count while it is away, the page again when it is back
 async function away(){if(!since)since=Date.now();el.className="banner warn";
-el.textContent="The control node restarts{{ ' to update itself' if job.restarts_control else '' }} · "+clock()+". This page reloads when it is back.";
+el.textContent="The control node restarts{{ ' to update itself' if job.restarts_control and job.action != 'reboot' else '' }} · "+clock()+". This page reloads when it is back.";
 let up=false;try{up=(await fetch("/healthz",{cache:"no-store"})).ok}catch(e){}
 if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
 async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset="+off)}catch(e){r={ok:false,status:0}}
@@ -6241,7 +6242,7 @@ def make_app(control: Control):
 
     @app.post("/run-many")
     async def run_many(request: Request):
-        """One action on the ticked machines (after Foreman): check, preview or apply."""
+        """One action on the ticked machines (after Foreman): check, preview, apply, update or reboot."""
         form = await request.form()
         u = posted(request, str(form.get("csrf") or ""))
         if not u:
@@ -8475,7 +8476,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "provider", "ai", "offsite")}
+                                            "wol", "engine", "luks_kept", "opens", "provider", "ai", "offsite")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
@@ -9258,6 +9259,23 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409 if util.error_name(e) else 400)     # busy, or locked
         return {"dropped": got["dropped"]}
+
+    @app.post("/api/store/recovery")
+    async def api_store_recovery(request: Request):
+        """{password, recovery, copy_key} -> {changed: true}: a new recovery key in place of the old one, made and kept at the
+        controller that asks: the node gets its public half and its copy key, and the network password. 403: a wrong one."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None:
+            return JSONResponse({"error": "a JSON object: {password, recovery, copy_key}"}, status_code=400)
+        try:
+            await run_in_threadpool(control.recovery_take, str(body.get("password") or ""), str(body.get("recovery") or ""),
+                                    str(body.get("copy_key") or ""), who, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"changed": True}
 
     @app.get("/api/store/move/{move_id}")
     @app.get("/api/store/rekey/{move_id}")          # the word list of 8 Dec 2026; the old name stays

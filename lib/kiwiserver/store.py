@@ -55,7 +55,7 @@ def recovery_public(recipients_text):
     """The recovery key's public half, as a store's list of keys names it, or ""."""
     lines = [l.strip() for l in str(recipients_text).splitlines()]
     for i, line in enumerate(lines):
-        if line.lower().startswith("# recovery") and i + 1 < len(lines):
+        if re.match(r"# recovery\s*(\(|$)", line, re.I) and i + 1 < len(lines):
             return lines[i + 1]
     return ""
 
@@ -464,15 +464,44 @@ class Store:
 
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""
-        out, name = [], ""
         with open(self.recipients) as f:
-            for line in f.read().splitlines():
-                if line.startswith("# ") and "who can open" not in line and not line.startswith("# store: "):
-                    name = line[2:].split("(")[0].strip()
-                elif line.startswith("age1"):
-                    out.append((name or "unnamed", line.strip()))
-                    name = ""
+            return self.ways_in(f.read())
+
+    @staticmethod
+    def ways_in(text):
+        out, name = [], ""
+        for line in text.splitlines():
+            if line.startswith("# ") and "who can open" not in line and not line.startswith("# store: "):
+                name = line[2:].split("(")[0].strip()
+            elif line.startswith("age1"):
+                out.append((name or "unnamed", line.strip()))
+                name = ""
         return out
+
+    @classmethod
+    def ways_checked(cls, text):
+        """ways_in of a list from elsewhere, as a store writes it: KiwiError when a line is something else (age would take
+        an SSH key there as well, which no list here shows), or a name or a key stands there twice."""
+        ways = cls.ways_in(text)
+        lines = [x for x in text.splitlines() if x.strip() and not x.startswith("#")]
+        if not ways or lines != [k for _n, k in ways] or not all(is_public(k) for _n, k in ways):
+            raise KiwiError("the list of who opens the secret store (secrets.recipients) is not one a secret store writes")
+        for what, had in (("name", [n for n, _k in ways]), ("key", [k for _n, k in ways])):
+            if len(set(had)) != len(had):
+                raise KiwiError("the list of who opens the secret store (secrets.recipients) has a %s twice" % what)
+        return ways
+
+    def one_key_each(self, **keep):
+        """One key for each name, the rest out: the first one, or `keep`'s for its name where that is there. The names that
+        had another. A network backup can hold a list with a name twice; the store is open."""
+        ways, out = self.ways(), {}
+        for n, k in ways:
+            if n not in out or k == keep.get(n):
+                out[n] = k
+        if len(out) == len(ways):
+            return []
+        self._set_ways(list(out.items()), self.store_id())
+        return sorted({n for n, k in ways if out[n] != k})
 
     def pq(self):
         """Whether its keys are post-quantum. One kind per store: a key added is made of its kind."""
@@ -583,12 +612,28 @@ class Store:
             secret, public = keygen(self.pq())
         if keep is not None and not keep(secret):
             raise KiwiError("nothing changed: the old recovery key is still the one")
+        self.take_recovery(public, copy_key_from(secret))
+        data = snapshot(self._tree())
+        if self._decrypt(secret) != data:
+            raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
+        return secret
+
+    def take_recovery(self, public, copy_key):
+        """The recovery key's public half and the copy key made from it, in place of the old ones (its secret half stays where
+        it was made: a controller's new_recovery through the control node)."""
+        if not is_public(public) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
+            raise KiwiError("that is not a recovery key's public half and its copy key")
+        other = kind_error(public, self.pq())
+        if other:
+            raise KindError(other)
+        if public in {k for _n, k in self.ways()}:
+            raise KiwiError("that key opens the secret store already")
         path = os.path.join(self._tree(), COPY_KEY)
         try:
             before = util.read_bytes(path)
         except OSError:
             before = None
-        self._write_copy_key(path, (copy_key_from(secret) + "\n").encode())
+        self._write_copy_key(path, (copy_key + "\n").encode())
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
             self._set_ways(ways, self.store_id())
@@ -599,10 +644,6 @@ class Store:
             else:
                 self._write_copy_key(path, before)
             raise
-        data = snapshot(self._tree())
-        if self._decrypt(secret) != data:
-            raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
-        return secret
 
     @staticmethod
     def _write_copy_key(path, data):

@@ -83,7 +83,7 @@ JOBS = {
     "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
     "backup-to": "settings", "prune": "settings", "mtu-write": "settings", "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
-    "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
+    "start-anyway": "settings", "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
     "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
@@ -135,7 +135,7 @@ ROUTES.update(_routes(
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
-    # which of the control node and its spare is the control node: they ask each other
+    # which machine is the control node: its spare asks before anything acts there again (charge.py)
     "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
@@ -177,6 +177,7 @@ ROUTES.update(_routes(
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
     "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
+    # the spare control node: which machine it is and what it was sent (a controller asks here when the page is away)
     "GET:/api/spare",
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
@@ -228,14 +229,14 @@ ROUTES.update(_routes(
     "GET:/controllers GET:/controllers/admins GET:/controllers/lost GET:/controllers/move GET:/controllers/recovery",
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
-    # the spare control node: the machine that gets the network's data
-    "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
+    # the spare control node chosen, and "this is the control node" said again after another one took over
+    "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
     "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",
     # the secret store
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",
-    "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey",
+    "POST:/api/store/move GET:/api/store/move/{move_id} POST:/api/store/move/{move_id}/cancel POST:/api/store/rekey POST:/api/store/recovery",
     "GET:/api/store/rekey/{move_id} POST:/api/store/rekey/{move_id}/cancel"))
 ROUTES.update(_routes(
     "secrets",

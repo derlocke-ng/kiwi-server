@@ -434,6 +434,48 @@ class TestTheControlNodeSaysIt(StoreBase):
         said = next(r["sub"] for r in rows if r["title"] == "Unlocked by crumble")
         self.assertRegex(said, r"^Tang server · \d+ s ago$")
 
+    def test_a_restart_of_several_says_it_for_each_machine(self):
+        """While the job runs (damson, opened by crumble's Tang server), and after it has ended (quince, unlocked by a person)."""
+        import sys
+        import threading
+        lines = [":: one after the other, each asked before the next: damson, quince", ":: damson: rebooting"]
+        more = [":: damson: back from its reboot, its services and containers well", ":: quince: rebooting",
+                ":: quince: not waited for: its disk opens only when someone unlocks it"]
+        go = os.path.join(self.tmp, "go")
+        self.c.kiwi = [sys.executable, "-c", "import os, sys, time\n'restart' in sys.argv or sys.exit(print('{}'))\n"
+                                             "for x in %r: print(x, flush=True)\nwhile not os.path.exists(%r): time.sleep(0.05)\n"
+                                             "for x in %r: print(x, flush=True)\ntime.sleep(0.3)" % (lines, go, more)]
+        self.c.TOLD_TICK = 0.1
+        self.report("damson", "zero", "uptime=9000", "luks=0")
+        jid = self.c.job_id()
+        t = threading.Thread(target=lambda: self.c.start("reboot", ["damson", "quince"], user="admin", wait=True, job=jid))
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(util.write_text, go, "")
+        for _ in range(100):
+            if (self.c._several.get(jid) or {}).get("went"):
+                break
+            time.sleep(0.05)
+        self.c._several[jid]["went"]["damson"] -= 200                       # (it takes a machine some time)
+        self.report("crumble", "x", "uptime=9000", "luks=none", "tang_opened=infra %d" % (time.time() - 70))
+        self.damson("one")
+
+        def steps():
+            return {s["name"]: (s["state"], (s.get("unlocked") or {}).get("by"), (s.get("unlocked") or {}).get("how")) for s in self.c.job(jid)["summary"]["steps"]}
+        self.assertEqual(steps()["damson"], ("running", "crumble", "tang"))
+        util.write_text(go, "")
+        t.join()
+        at = int(time.time()) + 90
+        self.c._unlocked("quince", at, "pixel")
+        self.c._unlocked("quince", at + 5, "tablet")                        # (the first word stays)
+        self.assertEqual(steps(), {"damson": ("ok", "crumble", "tang"), "quince": ("ok", "pixel", None)})
+        self.assertRegex(self.c.log(jid)[0], r"\d  quince: unlocked by pixel\n$")
+        self.c._several.clear()                                             # after a restart of the control node: from the disk
+        os.remove(os.path.join(self.c.jobs_dir, jid + ".json"))
+        self.assertEqual(self.c._sent_down("quince", at), jid)
+        self.assertEqual(steps(), {"damson": ("ok", "crumble", "tang"), "quince": ("ok", "pixel", None)})
+        self.c._unlocked("mango", at, "pixel")                              # (no job sent that one down)
+
     def test_the_keys_it_knows_and_none_is_made(self):
         self.assertEqual(bootopen.keys(self.fl), {})
         self.assertFalse(os.path.exists(self.fl.resolve_path("secrets/unlock_ed25519")))

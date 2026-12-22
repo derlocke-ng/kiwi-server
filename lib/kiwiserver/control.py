@@ -441,6 +441,7 @@ class Control:
         self._opened = None                   # who opened each machine's disk at its last start (opened)
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
         self._opened_lock = threading.Lock()
+        self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
         self._unlock_told = {}                # machine -> (when, who): the last unlock run or told of here
         self._reported_at = {}                # machine -> when its last report was taken
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
@@ -3007,6 +3008,18 @@ class Control:
                     return [j]
         return []
 
+    def _sent_down(self, machine, at):
+        """The newest job of several machines that restarted this one before `at`, within two hours (`went`: _told_down): its id,
+        or None."""
+        d = os.path.join(self.dir, "jobs")
+        kept = sorted((f[:-5] for f in (os.listdir(d) if os.path.isdir(d) else []) if f.endswith(".json")), reverse=True)[:20]
+        for jid in sorted({*self._several, *kept}, reverse=True):
+            with contextlib.suppress(OSError, ValueError):
+                went = ((self._several.get(jid) or json.loads(util.read_text(os.path.join(d, jid + ".json")))).get("went") or {}).get(machine)
+                if went and 0 <= at - went < 7200:
+                    return jid
+        return None
+
     UNLOCKS = {"opened": "disk unlocked", "refused": "disk password refused", "other-key": "boot key differs"}
     UNLOCKS_MOST = 50
 
@@ -5528,6 +5541,8 @@ class Control:
         for j in self._kept_restarts(name, got["at"]) if by else []:
             if not j.get("back") or j["back"] >= boot["at"]:        # (not of a restart before this one)
                 self._job_note(j["id"], "unlocked", {"at": got["at"], "by": by, "how": got["how"]}, "%s: unlocked by %s" % (name, by), got["at"])
+        if by:
+            self._several_note(name, {"at": got["at"], "by": by, "how": got["how"]})
         if told and bootopen.here(boot, told[0]):
             return
         self.audit(got.get("controller") or "control", "disk unlocked", hosts=[name], when=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(got["at"])),
@@ -5556,6 +5571,8 @@ class Control:
                     self._goes_down(name, "reboot", by=by)      # (shown as starting until it reports)
         if job:
             self._job_note(job, "unlocked", {"at": at, "by": by}, "%s: unlocked by %s" % (name, by), at)
+        else:
+            self._several_note(name, {"at": at, "by": by})
 
     def _forget_in_status(self, names):
         """A removed machine out of the last look (status.json): the pages showed it until the next
@@ -5615,9 +5632,12 @@ class Control:
             meta = json.loads(util.read_text(path))
             if self._summed(meta) and not (meta.get("ended") and meta.get("summary")):      # (kept: its log was cut)
                 meta["summary"] = self.summary(meta)
-            return meta
-        kept = os.path.join(self.dir, "jobs", jid + ".json")
-        return json.loads(util.read_text(kept)) if os.path.isfile(kept) else None
+        else:
+            kept = os.path.join(self.dir, "jobs", jid + ".json")
+            meta = json.loads(util.read_text(kept)) if os.path.isfile(kept) else None
+        if meta and meta.get("unlocks") and meta.get("summary"):        # (one noted after its end)
+            self._unlocks_in(meta, meta["summary"])
+        return meta
 
     def _restarted_jobs(self):
         """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
@@ -5665,7 +5685,10 @@ class Control:
         Stop stops it, by the control node, and the next job goes on."""
         several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
         if several:
-            meta.update(went={}, came=[])
+            meta.update(went={}, came=[], unlocks={})
+            self._several[meta["id"]] = meta
+            for old in sorted(self._several)[:-20]:
+                del self._several[old]
         while True:
             try:
                 rc = proc.wait(timeout=self.TOLD_TICK if several else self.QUIET_TICK)
@@ -5778,8 +5801,17 @@ class Control:
                 lines = fh.read().splitlines()
         except OSError:
             lines = []
-        return jobsummary.summarize(meta.get("hosts") or [], lines,
-                                    "failed" if meta.get("state") == "stopped" else meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
+        got = jobsummary.summarize(meta.get("hosts") or [], lines,
+                                   "failed" if meta.get("state") == "stopped" else meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
+        return self._unlocks_in(meta, got)
+
+    @staticmethod
+    def _unlocks_in(meta, summary):
+        """A restart of several: who unlocked each machine (_several_note), in its step of the summary."""
+        for s in summary["steps"]:
+            if s["name"] in (meta.get("unlocks") or {}):
+                s["unlocked"] = meta["unlocks"][s["name"]]
+        return summary
 
     def _keep(self, meta):
         """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""
@@ -7499,10 +7531,31 @@ class Control:
                 elif name in meta["went"] and said.startswith("back from its reboot") and name not in meta["came"]:
                     meta["came"].append(name)
         if len(meta["went"]) + len(meta["came"]) != was:
-            self._write(meta)
-            if meta.get("restarts_control"):
-                with contextlib.suppress(OSError, ValueError):
-                    self._keep(meta)
+            self._several_keep(meta)
+
+    def _several_keep(self, meta):
+        """A running restart of several as it is now; on the disk too when it ends with this node's own restart."""
+        self._write(meta)
+        if meta.get("restarts_control"):
+            with contextlib.suppress(OSError, ValueError):
+                self._keep(meta)
+
+    def _several_note(self, machine, value):
+        """Who unlocked a machine that a job of several restarted, into the job (`unlocks`, by machine): the first word stays."""
+        jid = self._sent_down(machine, value["at"])
+        meta = self._several.get(jid)
+        if meta is not None and not meta.get("ended"):
+            meta["unlocks"].setdefault(machine, value)
+            return self._several_keep(meta)
+        new = False
+        for p in (os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.dir, "jobs", jid + ".json")) if jid else ():
+            with contextlib.suppress(OSError, ValueError):
+                kept = json.loads(util.read_text(p))
+                if machine not in kept["unlocks"]:
+                    kept["unlocks"][machine], new = value, True
+                    util.write_text(p, json.dumps(kept), 0o600)
+        if new:
+            self._log_line(jid, "%s: unlocked by %s" % (machine, value["by"]), value["at"])
 
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays
@@ -7542,7 +7595,11 @@ class Control:
                 if meta.get("ended") and not meta.get(key):
                     util.write_text(p, json.dumps(dict(meta, **{key: value})), 0o600)
                     new = True
-        for log in {os.path.join(d, jid + ".log") for d in (self.jobs_dir, self.logs_dir)} if new else ():
+        if new:
+            self._log_line(jid, line, at)
+
+    def _log_line(self, jid, line, at):
+        for log in {os.path.join(d, jid + ".log") for d in (self.jobs_dir, self.logs_dir)}:
             if os.path.isfile(log):
                 with contextlib.suppress(OSError), open(log, "a") as fh:
                     fh.write("%s  %s\n" % (self._clock(at), line))

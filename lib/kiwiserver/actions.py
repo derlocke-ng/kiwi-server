@@ -149,7 +149,7 @@ def _arguments(sub, cmd, action):
             opt = sub._option_string_actions.get(w.split("|")[0])
             skip = opt is not None and opt.nargs != 0
         else:
-            words.append(w.strip("<>[]"))
+            words.append("".join(c for c in w if c not in "<>[]"))
     if action in words:
         words.remove(action)
     takes = {dest: names.split() for dest, names in ARGUMENTS.get(cmd, {}).items()}

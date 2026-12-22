@@ -2687,103 +2687,6 @@ class Control:
         person = self.controller_persons().get(controller) or ""
         return SAID_PERSON.get() if person == self.SHARED else "" if person == self.NOBODY else person
 
-    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
-    _roles = None           # {account: its groups that give a role}, as last read from the accounts (roles.json)
-    _roles_read = 0         # ...and when; 0: never
-    _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
-    _at_work = 0            # when a controller with a person last asked
-    _roles_lock = threading.Lock()
-
-    def _roles_file(self):
-        return os.path.join(self.dir, "roles.json")
-
-    def role_groups(self):
-        """{account: its groups that give a role (may.GROUPS)}, as the accounts last said. Kept in roles.json (names
-        only), so it counts while the accounts do not answer and after a restart."""
-        if self._roles is None:
-            try:
-                got = json.loads(util.read_text(self._roles_file()))
-                self._roles = {str(n): sorted(str(g) for g in gs) for n, gs in got["groups"].items() if gs}
-                self._roles_read = float(got.get("at") or 0)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                self._roles, self._roles_read = {}, 0
-        return self._roles
-
-    def _roles_put(self, groups):
-        groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
-        with self._roles_lock:
-            self._roles, self._roles_read = groups, self.clock()
-            os.makedirs(self.dir, exist_ok=True)
-            util.write_text(self._roles_file(), json.dumps({"at": int(self._roles_read), "groups": groups}, sort_keys=True) + "\n", 0o600)
-
-    def roles_read(self):
-        """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
-        either (the accounts' script gives one when Kanidm says nothing): what was read last stays."""
-        from . import may, scim
-        self._accounts_kept.pop(("list",), None)
-        people = self.accounts_read("list") or []
-        if not people:
-            return
-        groups = {}
-        for p in people:        # (a disabled account stays in its groups: its dates say that it may not log in)
-            name = (p.get("name") or [""])[0]
-            mine = {str(g).split("@")[0] for g in p.get("memberof") or []} & set(may.GROUPS)
-            if name and mine and scim.active(p, self.clock()):
-                groups[name] = mine
-        self._roles_put(groups)
-
-    def role_note(self, name, group=None, on=False):
-        """What this node itself just learned of an account's groups, at once: in or out of `group`; no group: gone
-        (deleted, disabled). Its logins end when no role is left."""
-        from . import may
-        groups = {n: set(gs) for n, gs in self.role_groups().items()}
-        mine = groups.pop(name, set()) if group is not None else set()
-        groups.pop(name, None)
-        if group is not None:
-            mine = ((mine | {group}) if on else (mine - {group})) & set(may.GROUPS)
-            if mine:
-                groups[name] = mine
-        if {n: sorted(gs) for n, gs in groups.items()} != self.role_groups():
-            self._roles_put(groups)
-        if not mine:
-            self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
-
-    def account_role(self, name):
-        """An account's role, by its groups as last read: admin, operator, viewer or "" (none)."""
-        from . import may
-        return may.role_of_groups(self.role_groups().get(str(name or "")) or [])
-
-    def admin_accounts(self):
-        return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
-
-    def persons_in_use(self, persons=None):
-        """Does a controller of the network have a person (an account, or shared)? Then none is an admin without one."""
-        persons = self.controller_persons() if persons is None else persons
-        return any(p not in ("", self.NOBODY) for p in persons.values())
-
-    def role_of(self, who, controller=False, watch=False):
-        """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
-        account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
-        page whatever it is called. It has its person's role; a shared one the role of the account it names,
-        may.SHARED_MOST at most (what it names is its own word); one without a person is an admin while no controller
-        has a person, as before, and has no role once one has. `watch`: asked with its watch token, which names
-        nobody: a shared controller's reads (who made the token could)."""
-        from . import may
-        who = str(who or "")
-        if not controller:
-            return "admin" if who == "admin" else self.account_role(who[8:]) if who.startswith("account:") else ""
-        if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
-            return "admin"
-        persons = self.controller_persons()
-        person = persons.get(who) or ""
-        if person in ("", self.NOBODY):
-            return "" if self.persons_in_use(persons) else "admin"
-        self._at_work = self.clock()
-        if person == self.SHARED:
-            said = self.account_role(SAID_PERSON.get())
-            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
-        return self.account_role(person)
-
     def set_person(self, controller, person, user="admin", by_controller=False):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
         `user` is a controller (whatever it is called), not the page's login."""
@@ -3056,6 +2959,103 @@ class Control:
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()
         return new
+
+    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
+    _roles = None           # {account: its groups that give a role}, as last read from the accounts (roles.json)
+    _roles_read = 0         # ...and when; 0: never
+    _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
+    _at_work = 0            # when a controller with a person last asked
+    _roles_lock = threading.Lock()
+
+    def _roles_file(self):
+        return os.path.join(self.dir, "roles.json")
+
+    def role_groups(self):
+        """{account: its groups that give a role (may.GROUPS)}, as the accounts last said. Kept in roles.json (names
+        only), so it counts while the accounts do not answer and after a restart."""
+        if self._roles is None:
+            try:
+                got = json.loads(util.read_text(self._roles_file()))
+                self._roles = {str(n): sorted(str(g) for g in gs) for n, gs in got["groups"].items() if gs}
+                self._roles_read = float(got.get("at") or 0)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self._roles, self._roles_read = {}, 0
+        return self._roles
+
+    def _roles_put(self, groups):
+        groups = {n: sorted(set(gs)) for n, gs in groups.items() if gs}
+        with self._roles_lock:
+            self._roles, self._roles_read = groups, self.clock()
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(self._roles_file(), json.dumps({"at": int(self._roles_read), "groups": groups}, sort_keys=True) + "\n", 0o600)
+
+    def roles_read(self):
+        """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
+        either (the accounts' script gives one when Kanidm says nothing): what was read last stays."""
+        from . import may, scim
+        self._accounts_kept.pop(("list",), None)
+        people = self.accounts_read("list") or []
+        if not people:
+            return
+        groups = {}
+        for p in people:        # (a disabled account stays in its groups: its dates say that it may not log in)
+            name = (p.get("name") or [""])[0]
+            mine = {str(g).split("@")[0] for g in p.get("memberof") or []} & set(may.GROUPS)
+            if name and mine and scim.active(p, self.clock()):
+                groups[name] = mine
+        self._roles_put(groups)
+
+    def role_note(self, name, group=None, on=False):
+        """What this node itself just learned of an account's groups, at once: in or out of `group`; no group: gone
+        (deleted, disabled). Its logins end when no role is left."""
+        from . import may
+        groups = {n: set(gs) for n, gs in self.role_groups().items()}
+        mine = groups.pop(name, set()) if group is not None else set()
+        groups.pop(name, None)
+        if group is not None:
+            mine = ((mine | {group}) if on else (mine - {group})) & set(may.GROUPS)
+            if mine:
+                groups[name] = mine
+        if {n: sorted(gs) for n, gs in groups.items()} != self.role_groups():
+            self._roles_put(groups)
+        if not mine:
+            self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
+
+    def account_role(self, name):
+        """An account's role, by its groups as last read: admin, operator, viewer or "" (none)."""
+        from . import may
+        return may.role_of_groups(self.role_groups().get(str(name or "")) or [])
+
+    def admin_accounts(self):
+        return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
+
+    def persons_in_use(self, persons=None):
+        """Does a controller of the network have a person (an account, or shared)? Then none is an admin without one."""
+        persons = self.controller_persons() if persons is None else persons
+        return any(p not in ("", self.NOBODY) for p in persons.values())
+
+    def role_of(self, who, controller=False, watch=False):
+        """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
+        account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
+        page whatever it is called. It has its person's role; a shared one the role of the account it names,
+        may.SHARED_MOST at most (what it names is its own word); one without a person is an admin while no controller
+        has a person, as before, and has no role once one has. `watch`: asked with its watch token, which names
+        nobody: a shared controller's reads (who made the token could)."""
+        from . import may
+        who = str(who or "")
+        if not controller:
+            return "admin" if who == "admin" else self.account_role(who[8:]) if who.startswith("account:") else ""
+        if who in ("control", "recovery"):      # the control node's own key (the network password's), the recovery key
+            return "admin"
+        persons = self.controller_persons()
+        person = persons.get(who) or ""
+        if person in ("", self.NOBODY):
+            return "" if self.persons_in_use(persons) else "admin"
+        self._at_work = self.clock()
+        if person == self.SHARED:
+            said = self.account_role(SAID_PERSON.get())
+            return may.least_of([said, may.SHARED_MOST]) or ("viewer" if watch else "")
+        return self.account_role(person)
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days

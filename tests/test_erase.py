@@ -247,6 +247,8 @@ class TestErase(unittest.TestCase):
         immich = next(d for d in done if d[0] == "immich")
         self.assertEqual(immich[2], UUID)
         self.assertIn("status = 'deleted'", immich[3])
+        # an album is its album_user with the role owner (Immich 4 has no album.ownerId: the statement failed, unsaid)
+        self.assertIn("select \"albumId\" from album_user where \"userId\" = :'ref' and role = 'owner'", immich[3])
         self.assertFalse([d for d in done if d[0] in ("paperless", "xmpp")])      # kept
         self.assertEqual(self.text("deleted").split(), ["dora"])
         # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)

@@ -1011,8 +1011,9 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
 them; without it, the ticked ones. The account is always erased.
 
-Status: to try out. The tests run it against stand-ins of the apps; it has not
-run on a real machine yet. Known gaps:
+Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
+22 December 2026): the person's albums and logins went at once, their photos with Immich's
+nightly cleanup. The tests run the other parts against stand-ins. Known gaps:
 
 - Kanidm keeps a deleted account in its recycle bin for a while before it is
   deleted permanently.
@@ -1066,7 +1067,7 @@ notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,
 Immich, Paperless, Forgejo and XMPP parts ran once each against a real Nextcloud
-(AIO), Immich (v3), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
+(AIO), Immich (v3 and v4), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
 network.
 
 ## What the control node did

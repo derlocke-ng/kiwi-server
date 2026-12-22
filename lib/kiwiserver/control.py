@@ -1438,7 +1438,7 @@ class Control:
         for name in self._saved:
             self._saved[name] = ""
         self.save_fleet()
-        if os.path.exists(self._keys_note):
+        with contextlib.suppress(FileNotFoundError):
             os.remove(self._keys_note)
 
     @property
@@ -1632,9 +1632,13 @@ class Control:
         with self.lock:
             util.write_text(self._keys_note, "", 0o600)
             self.store.new_recovery(secret=secret)
-            self._for_the_keys_now()        # (without them the new recovery key opened the store and not the network's settings)
-        self._recovery_key = None
-        self.audit(user, "a new recovery key", address=address)
+            self._recovery_key = None
+            self.audit(user, "a new recovery key", address=address)
+            try:
+                self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
+            except (KiwiError, OSError) as e:       # (a full disk; the note stays)
+                raise KiwiError("keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
+                                "yet (%s). The next change of a setting does it" % e)
         return True
 
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
@@ -2980,21 +2984,23 @@ class Control:
                 self.save_fleet()
             if base != controlsync.node_digest(self.fleet_dir):
                 return None
-            notes = ()
-            if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
-                # other keys: a power cut before the last file, and the next opening encrypts what is here for the ones listed
-                notes = (self.store.changing, self._keys_note)
+            with self.store.alone():        # (no other command here saves the open store over it)
+                notes = []
+                if files["secrets.recipients"] != util.read_bytes(self.store.recipients):
+                    # other keys: a power cut before the last file, and the next opening encrypts what is here for the ones listed
+                    notes = [self.store.changing, self._keys_note]
+                    for note in notes:
+                        util.write_text(note, "", 0o600)
+                for n in controlsync.ON_NODE:
+                    path = os.path.join(self.fleet_dir, n)
+                    if n in files:
+                        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                        util.write_bytes(path, files[n], 0o644 if n == "secrets.recipients" else 0o600)
+                    elif os.path.isfile(path):
+                        os.remove(path)
                 for note in notes:
-                    util.write_text(note, "", 0o600)
-            for n in controlsync.ON_NODE:
-                path = os.path.join(self.fleet_dir, n)
-                if n in files:
-                    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-                    util.write_bytes(path, files[n], 0o644 if n == "secrets.recipients" else 0o600)
-                elif os.path.isfile(path):
-                    os.remove(path)
-            for note in notes:
-                os.remove(note)
+                    with contextlib.suppress(FileNotFoundError):        # (another command that ended here had finished it)
+                        os.remove(note)
             new = controlsync.node_digest(self.fleet_dir)
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()

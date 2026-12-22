@@ -307,15 +307,16 @@ def described(config_text, masters, vpn_subnet):
     except ValueError:
         subnet = None
     out = []
+    from . import machtable
+    # (which master a peer is: by its Endpoint, else by the range it carries, as after a master's new public address)
+    whose = iter(machtable.peer_masters(config_text, masters))
     for n, peer in secs:
         if n != "Peer":
             continue
         p = dict(peer)
         end = str(p.get("Endpoint") or "")
-        m = next((x for x in masters or [] if x.get("wg_host") and end.rsplit(":", 1)[0].strip("[]") == str(x["wg_host"])), None)
-        if m is None and len(masters or []) == 1:
-            m = masters[0]
-        m = m or {}
+        name = next(whose, "")
+        m = next((x for x in masters or [] if x.get("name") == name), None) or {}
         first = bool(masters) and m.get("name") == masters[0].get("name")
         rng, own, dns = str(m.get("mesh") or ""), str(m.get("address") or ""), str(m.get("address") or "")
         translated = False

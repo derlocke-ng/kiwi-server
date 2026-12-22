@@ -728,9 +728,9 @@ class Host:
             if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
                 errs.append("unlock.switch is the name of one Tang server")
             elif u["switch"] in (u.get("rings") or []):
-                errs.append("unlock.switch is a Tang server of its own, not one of unlock.rings")
+                errs.append("unlock.switch is a dedicated Tang server, not one of unlock.rings")
             elif not u.get("rings"):
-                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its own Tang server")
+                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its dedicated Tang server")
         elif u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
@@ -802,7 +802,7 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems()
+        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems() + self._address_problems()
         self.warnings += self._groups_on_one()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
@@ -894,6 +894,11 @@ class Fleet:
         """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
         return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
 
+    def _address_problems(self):
+        """Each master's VPN address is its own (masters.address_problems)."""
+        from . import masters
+        return masters.address_problems(self)
+
     def _boot_range_problems(self):
         """The last /20 of the VPN subnet is where machines that wait at boot answer (NAME-boot, docs/design/one-address.md):
         no VPN group and no range of devices has a place there. (The linked networks' addresses, its last /24, stay:
@@ -912,7 +917,7 @@ class Fleet:
                     net = ipaddress.ip_network(str(value), strict=False) if value else None
                 except ValueError:
                     continue
-                msg = "%s: %s lies in %s, where machines that wait at boot answer (NAME-boot): give it another range" % (what, net, boot)
+                msg = "%s: %s overlaps %s, where machines that wait at boot answer (NAME-boot): give it another range" % (what, net, boot)
                 if net is not None and net.overlaps(boot) and msg not in out:
                     out.append(msg)
         return out
@@ -920,11 +925,11 @@ class Fleet:
     def _masters_problems(self):
         """A second master in use needs a range of its own, which overlaps nothing: the one it translates for phones with
         the plain WireGuard app, which can tell two masters apart by range only (docs/design/one-address.md)."""
-        ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
+        ms = self.masters()         # (the network's first one first: the advice is for the other)
         if len(ms) < 2:
             return []
         out, seen = [], []
-        for h in sorted(ms, key=lambda x: x.name):
+        for h in ms:
             try:
                 net = ipaddress.ip_network(self.mesh_of(h), strict=False)
             except ValueError:
@@ -935,6 +940,9 @@ class Fleet:
                     out.append("%s and %s are both masters in use, and their ranges overlap (%s, %s): the second one needs "
                                "a range of its own for phones with the plain WireGuard app (hosts.%s.master.mesh_subnet, like "
                                "10.9.0.0/16)" % (other, h.name, onet, net, h.name))
+            if seen and net.prefixlen != seen[0][1].prefixlen:      # each address at the same place: as big as the VPN subnet
+                out.append("%s: its range for phones %s is not as big as the VPN subnet %s, which it stands for: give it a /%d "
+                           "(hosts.%s.master.mesh_subnet)" % (h.name, net, seen[0][1], seen[0][1].prefixlen, h.name))
             seen.append((h.name, net))
         return out
 

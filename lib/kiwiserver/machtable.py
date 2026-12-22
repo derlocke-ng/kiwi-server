@@ -621,7 +621,7 @@ def device_table(rows, q=""):
             return False
         if sites and slug(d.get("site") or "") not in sites:
             return False
-        mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (each master's)
+        mine = [d.get("address") or ""] + [x.get("address") or "" for x in d.get("places") or []]     # (a place it has not yet is empty)
         return all(w in d["name"].lower() or any(a.startswith(w) for a in mine if a) for w in words)
     shown = sorted((d for d in rows if ok(d)), key=lambda d: ((d.get("group") or "~"), d["name"]))
     names = sorted({d.get("group") or "" for d in rows})

@@ -38,7 +38,6 @@ NONE = "-"
 _NAME = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}))*$")
 _TEXT = re.compile(r'^[ !#-\[\]-~]{1,255}$')        # printable, without a quote or a backslash
 _MACHINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
-_SITE = re.compile(r"^[A-Za-z0-9.-]+$")             # a site as kiwi-stack's view and its stack.env both take it
 REPORTS = "KIWI_AGENT_REPORTS"                      # the control node's reports of its agents (Control._env)
 HELD = "zones-held.json"                             # beside them: who held a zone at its last report before this control node started
 ON_MACHINE = "/var/lib/kiwi-server/engine/names"    # where a machine's agent keeps the zone (machineagent.SCRIPT's zone_take)

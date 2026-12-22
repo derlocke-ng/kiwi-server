@@ -7,8 +7,8 @@ Its domain is `.example`, which resolves nowhere: the app and the page look at t
 services by name (is this computer on the VPN, does a page answer), and until 2 Dec 2026 this
 network's names were `sorbet.home`, `papaya.home` …, which are real machines where the previews run.
 
-KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own (docs/design/two-masters.md):
-every machine and device has an address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
+KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own for phones
+(docs/design/one-address.md): every machine and device has its one address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
 answer, and the desktop's agent says its Internet goes through gelato.
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night."""
 import os
@@ -57,7 +57,7 @@ MACHINES = [
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
      [{"level": "bad", "text": "Unreachable.", "key": "unreachable",       # (with its button, as the real look says it)
-       "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
+       "actions": [{"label": "Recovery plan", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",
@@ -109,9 +109,9 @@ def many(hosts, said):
             n += 1
 
 
-# a second master in use (KIWI_PREVIEW_TWO): its name, its range, its own address there
+# a second master in use (KIWI_PREVIEW_TWO): its name, its range for phones, its own VPN address, and where a phone asks it
 TWO = os.environ.get("KIWI_PREVIEW_TWO") or ""
-SECOND = ("gelato", "10.11.0.0/16", "10.11.0.1")
+SECOND = ("gelato", "10.11.0.0/16", "10.9.0.2", "10.11.0.2")
 
 
 # nothing is wrong (KIWI_PREVIEW_WELL)
@@ -135,11 +135,6 @@ def well(hosts, said):
             x["backup"] = dict(x["backup"], age=age, copies=[dict(c, age=age) for c in x["backup"]["copies"]])
 
 
-def in_second(addr):
-    """An address of sorbet's range at the same place in gelato's: 10.9.3.2 -> 10.11.3.2."""
-    return "10.11." + addr.split(".", 2)[2]
-
-
 # (admins sorts first and is not the group a new device should get: answers() names family for that)
 GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
 
@@ -148,10 +143,10 @@ def devices():
     """[(name, its file's text)]: three at home; with KIWI_PREVIEW_MANY 350 more, most of them staff.
     The keys are words, not keys."""
     def conf(addr, split=False):
-        if TWO:         # one config with both masters: an address in each range, the Internet through the first
-            return ("[Interface]\nPrivateKey = made-up\nAddress = %s/16, %s/16\nDNS = 10.9.0.1, %s\n\n[Peer]\nPublicKey = made-up\n"
+        if TWO:         # one config with both masters: its one address, the Internet through the first
+            return ("[Interface]\nPrivateKey = made-up\nAddress = %s/16\nDNS = 10.9.0.1, %s\n\n[Peer]\nPublicKey = made-up\n"
                     "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n\n[Peer]\nPublicKey = made-up-too\nAllowedIPs = %s\n"
-                    "Endpoint = %s.example:51820\n" % (addr, in_second(addr), SECOND[2], "10.9.0.0/16" if split else "0.0.0.0/0, ::/0",
+                    "Endpoint = %s.example:51820\n" % (addr, SECOND[3], "10.9.0.0/16" if split else "0.0.0.0/0, ::/0",
                                                        SECOND[1], SECOND[0]))
         return ("[Interface]\nPrivateKey = made-up\nAddress = %s/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
@@ -200,7 +195,7 @@ def page_clients(machine):
     box = "5f0c1e9a7b2d4c68"
     said = {
         "desk": "box 0d9e8f7a6b5c4d3e\nos Bluefin (Version: 43.20261126)\nhostname desk\nvpn wg0 10.9.0.40/32\ncrypt 1\nclevis 1\nupdates staged\nagent 3\nplace %s\n" % HOME
-                + ("vpn wg0-b 10.11.0.40/32\nexit %s\nexit_via %s\nagent 18\n" % (("b", SECOND[2]) if TWO == "failover" else ("a", "10.9.0.1"))
+                + ("vpn wg0-b 10.9.0.40/32\nexit %s\nexit_via %s\nagent 48\n" % (("b", SECOND[3]) if TWO == "failover" else ("a", "10.9.0.1"))
                    if TWO else ""),
         "pentest-1": "box %s\nos Kali GNU/Linux Rolling\nhostname kali\nvpn kiwi-pentest 10.9.8.2/32\ncrypt 1\nclevis 0\nupdates 37\nagent 1\nplace %s\n" % (box, FRIEND),
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
@@ -397,17 +392,17 @@ def answers():
         many(hosts, said)
     masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "sorbet.example"}]
     if TWO:             # a second master in use: every machine has a place on both
-        name, mesh, addr = SECOND
+        name, mesh, addr, asked = SECOND
         sorbet = next(h for h in hosts if h["name"] == "sorbet")
         sorbet["wg_host"] = "sorbet.example"
         for h in hosts:
             if h["role"] == "node" and h.get("vpn_ip"):
-                h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": in_second(h["vpn_ip"])}]
+                h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": h["vpn_ip"]}]
         hosts.insert(1, dict(sorbet, name=name, hostname=name + ".example", vpn_ip=addr, address="192.168.1.71", wg_host=name + ".example",
                              sites=["%s.%s.example" % (s, name) for s in ("wg", "pihole")],
                              site_labels={"%s.%s.example" % (s, name): label(s) for s in ("wg", "pihole")}))
         said.insert(1, dict(next(w for w in said if w["host"] == "sorbet"), host=name, target="core@%s.example" % name))
-        masters.append({"name": name, "mesh": mesh, "address": addr, "wg_host": name + ".example"})
+        masters.append({"name": name, "mesh": mesh, "address": addr, "dns": asked, "wg_host": name + ".example"})
         if TWO == "failover":           # the first master does not answer: gelato carries the network
             first = next(w for w in said if w["host"] == "sorbet")
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
@@ -561,7 +556,7 @@ def clients():
          "facts": dict({"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
                         "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"},
                        **({"vpn": [{"link": "kiwi-home"}, {"link": "kiwi-home-b"}], "exit": "b" if TWO == "failover" else "a",
-                           "exit_via": SECOND[2] if TWO == "failover" else "10.9.0.1", "agent": "18"}
+                           "exit_via": SECOND[3] if TWO == "failover" else "10.9.0.1", "agent": "48"}
                           if TWO else {}))},
         {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
          "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3", "place": FRIEND}},

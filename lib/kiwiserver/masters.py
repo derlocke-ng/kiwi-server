@@ -107,6 +107,75 @@ def check_subnet(fleet, subnet):
     return str(net)
 
 
+def addresses(fleet):
+    """{VPN address: [who has it]} of the machines, desktops and devices, from the network's data (vpn_ip, the WireGuard
+    configs the masters issued). The masters' own are not among them."""
+    from . import remote
+    out = {}
+
+    def add(who, address):
+        if address and who not in out.setdefault(str(address), []):
+            out[str(address)].append(who)
+    every = fleet.masters()
+    for h in fleet.hosts.values():
+        if h.role != "node" or h.standby_of or (h.role_settings_raw or {}).get("vpn") is False:
+            continue
+        add(h.name, remote._mesh_address(h))
+        for m in every[1:]:
+            add(h.name, _address_in(fleet.resolve_path("secrets/%s@%s.conf" % (h.hostname, m.name))))
+    d = fleet.resolve_path("secrets/devices")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if f.endswith(".conf"):
+            add(f[:-len(".conf")].split("@")[0], _address_in(os.path.join(d, f)))
+    return out
+
+
+def _address_in(path):
+    try:
+        m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(path), re.M)
+    except (OSError, ValueError):
+        return ""
+    return m.group(1) if m else ""
+
+
+def address_problems(fleet):
+    """Each master has a VPN address nobody else has (docs/design/one-address.md): what is wrong with that, in sentences. A
+    second master written into the fleet file by hand gets the address after the first one's, which a machine may have."""
+    from . import cli
+    out, had, taken = [], {}, None
+    for m in fleet.masters():
+        a = cli.master_address(fleet, m)
+        if not a:
+            continue
+        taken = addresses(fleet) if taken is None else taken
+        others = ([had[a]] if a in had else []) + taken.get(a, [])
+        if others:
+            free = free_address(fleet, fleet.masters()[0])
+            out.append("%s and %s have the same VPN address, %s: give %s another one (hosts.%s.master.vpn-server.server_ip%s)"
+                       % (m.name, " and ".join(others), a, m.name, m.name, ", for example %s" % free if free else ""))
+        had.setdefault(a, m.name)
+    return out
+
+
+def refuse_address(fleet, name, address):
+    """--address for a machine or device, before a master is asked: an address of the VPN subnet that no master, no boot
+    system and nobody else has."""
+    from . import bootrelay, cli
+    try:
+        ip, net = ipaddress.ip_address(str(address)), ipaddress.ip_network(fleet.mesh_default(), strict=False)
+    except ValueError:
+        raise KiwiError("--address %s: a VPN address like 10.8.0.20" % address)
+    if ip not in net or ip in (net.network_address, net.broadcast_address):
+        raise KiwiError("--address %s is not in the VPN subnet %s" % (ip, net))
+    boot = bootrelay.boot_range(fleet)
+    if boot is not None and ip in boot:
+        raise KiwiError("--address %s lies in %s, where machines that wait at boot answer: choose one outside it" % (ip, boot))
+    whose = [m.name for m in fleet.masters() if cli.master_address(fleet, m) == str(ip)] \
+        + [n for n in addresses(fleet).get(str(ip), []) if n != name]
+    if whose:
+        raise KiwiError("--address %s is %s's: each machine and device has a VPN address of its own" % (ip, whose[0]))
+
+
 def free_address(fleet, first):
     """An address in the network's VPN subnet for a second master's own VPN server: the first one after the first
     master's that no machine and no device has (the configs the first master issued). "" when none is known."""
@@ -116,16 +185,11 @@ def free_address(fleet, first):
         net = ipaddress.ip_network(fleet.mesh_default(), strict=False)
     except ValueError:
         return ""
-    taken = set()
-    for folder in (fleet.resolve_path("secrets"), fleet.resolve_path("secrets/devices")):
-        for f in os.listdir(folder) if os.path.isdir(folder) else []:
-            if f.endswith(".conf"):
-                try:
-                    m = re.search(r"^\s*Address\s*=\s*([0-9.]+)", util.read_text(os.path.join(folder, f)), re.M)
-                except OSError:
-                    m = None
-                if m:
-                    taken.add(m.group(1))
+    taken = set(addresses(fleet)) | {cli.master_address(fleet, first)}
+    folder = fleet.resolve_path("secrets")          # (a config of a machine no longer in the file: its peer may still be there)
+    for f in os.listdir(folder) if os.path.isdir(folder) else []:
+        if f.endswith(".conf"):
+            taken.add(_address_in(os.path.join(folder, f)))
     for i in range(1, 250):
         if base + i in net and str(base + i) not in taken:
             return str(base + i)
@@ -334,7 +398,7 @@ def give_places(fleet, args, master_name):
             one = copy.copy(args)
             for k, v in (("name", name), ("existing", True), ("master", None), ("remove", False), ("group", None),
                          ("address", None), ("split", False), ("mtu", None), ("qr", False), ("public_key", None),
-                         ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None), ("group_if_new", None)):
+                         ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None)):
                 setattr(one, k, v)
             try:
                 cli.cmd_enroll(one)

@@ -114,13 +114,14 @@ that it has it when the control node is not.
 - **`GET /api/unlock/kit`**, with a controller's token. The answer is one age file, encrypted to
   the asking controller's key (as the login challenge is, `store.encrypt_to`). Inside, as JSON:
   the time it was made, and for each machine that takes its LUKS password over SSH: its name, its
-  LAN addresses, the port, the boot system's SSH host key, the LUKS password, and whether this
-  controller's SSH key is in that boot system yet (`ready`). And `boot`: `{name, address, port}`,
+  LAN addresses, the port, the boot system's SSH host key, the LUKS password, whether this
+  controller's SSH key is in that boot system yet (`ready`), its dropbear version (`dropbear`), and
+  whether it offers a hybrid post-quantum key exchange (`pq`; null: not known). And `boot`: `{name, address, port}`,
   its boot name, where the same boot system answers through a master on the VPN, with the same
   host key, whichever master the VPN goes through; null means no master carries its tunnel.
 - **`GET /api/unlock`** also says the kit's `sum` (of what is inside, not of the encrypted file),
   so that Kiwi fetches a new kit only when something changed, and `away`: the machines with a
-  tunnel.
+  `boot`.
 - Every fetch is written to the audit log with the controller's name and the machines' names.
 
 A controller can read every secret of the network already: its key opens the secret store. The

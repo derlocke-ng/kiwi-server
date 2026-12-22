@@ -69,6 +69,75 @@ class TestAMasterThatIsAway(OneAddress):
             self.assertIn(public, util.read_text(wgplain.conf_path(f, m)), m)
 
 
+class TestNobodyElseHasIt(OneAddress):
+    """The review of 22 Dec 2026: four ways to one address for two, or to two for one machine."""
+    FAMILY = {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}, "far": {"subnet": "10.8.6.0/24", "reach": ["all"], "exit": "gate-b"}}
+
+    def enroll(self, f, *argv):
+        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn"):
+            cli.main(["enroll", f.path] + list(argv))
+
+    def address(self, f, stem):
+        return cli._conf_address(f, stem)
+
+    def test_a_masters_address_is_no_machines(self):
+        f = self.network()
+        self.assertEqual(f._address_problems(), [])
+        write(f.resolve_path("secrets/devices/tablet.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.0.2/24\n")
+        said = f._address_problems()
+        self.assertEqual(len(said), 1)
+        self.assertIn("gate-b and tablet have the same VPN address, 10.8.0.2: give gate-b another one "
+                      "(hosts.gate-b.master.vpn-server.server_ip, for example 10.8.0.3)", said[0])
+        self.assertIn(said[0], type(f).load(f.path).errors)              # so nothing is applied with it
+        f.hosts["gate-b"].overrides["master"]["vpn-server"]["server_ip"] = "10.8.0.1"
+        self.assertIn("gate-b and gate have the same VPN address, 10.8.0.1", f._address_problems()[0])
+
+    def test_an_address_given_by_hand(self):
+        f = self.network(groups=self.FAMILY, wg_easy=False)
+        self.enroll(f, "tablet", "--address", "10.8.5.9")
+        for address, why in (("10.8.0.1", "is gate's"), ("10.8.0.2", "is gate-b's"), ("10.8.0.5", "is fig's"), ("10.8.5.9", "is tablet's"),
+                             ("10.8.240.9", "machines that wait at boot"), ("10.9.0.7", "not in the VPN subnet"), ("10.8.0.0", "not in the VPN subnet"),
+                             ("nonsense", "a VPN address like")):
+            with self.assertRaisesRegex(KiwiError, why, msg=address):
+                self.enroll(f, "phone", "--address", address)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/devices/phone.conf")))
+        self.enroll(f, "phone", "--address", "10.8.5.20")
+        self.assertEqual([self.address(f, "devices/" + s) for s in ("phone", "phone@gate-b")], ["10.8.5.20"] * 2)
+
+    def test_on_one_master_with_the_address_it_has_on_the_other(self):
+        f = self.network(groups=self.FAMILY, wg_easy=False)
+        self.enroll(f, "laptop", "--group", "family", "--master", "gate")
+        self.enroll(f, "tablet", "--group", "family", "--master", "gate-b")     # gate-b knows nothing of the laptop
+        self.assertEqual([self.address(f, "devices/" + s) for s in ("laptop", "tablet@gate-b")], ["10.8.5.2", "10.8.5.3"])
+        with self.assertRaisesRegex(KiwiError, "laptop has the VPN address 10.8.5.2 on every master"):
+            self.enroll(f, "laptop", "--group", "far", "--master", "gate-b")
+        self.enroll(f, "laptop", "--master", "gate-b")
+        self.assertEqual(self.address(f, "devices/laptop@gate-b"), "10.8.5.2")
+        self.enroll(f, "phone", "--group", "family")                            # and nobody gets one of theirs
+        self.assertEqual([self.address(f, "devices/" + s) for s in ("phone", "phone@gate-b")], ["10.8.5.4"] * 2)
+
+    def test_one_that_a_master_still_has_is_not_given_again(self):
+        """wg-easy: a device taken off while the second master was away is still there, and its config is still here."""
+        f = self.network(groups=self.FAMILY, wg_easy=False)
+        write(f.resolve_path("secrets/devices/gone@gate-b.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.5.2/24\n")
+        self.enroll(f, "phone", "--group", "family")
+        self.assertEqual(self.address(f, "devices/phone"), "10.8.5.3")
+
+    def test_a_split_tunnel_sends_each_master_its_own_range(self):
+        f = self.network(groups=self.FAMILY, wg_easy=False)
+        for group, first in (("family", ["10.8.0.0/16", "10.9.0.0/16"]), ("far", ["10.9.0.0/16", "10.8.0.0/16"])):
+            self.enroll(f, "phone-" + group, "--group", group, "--split")
+            text = util.read_text(f.resolve_path("secrets/devices/phone-%s.conf" % group))
+            self.assertEqual([ln.split(" = ")[1] for ln in text.splitlines() if ln.startswith("AllowedIPs")], first, group)
+
+    def test_a_range_for_phones_is_as_big_as_the_vpn_subnet(self):
+        f = self.network()
+        f.hosts["gate-b"].role_settings_raw["mesh_subnet"] = "10.9.0.0/24"
+        self.assertIn("gate-b: its range for phones 10.9.0.0/24 is not as big as the VPN subnet 10.8.0.0/16", f._masters_problems()[0])
+        f.hosts["gate-b"].role_settings_raw["mesh_subnet"] = "10.8.128.0/17"
+        self.assertIn("(hosts.gate-b.master.mesh_subnet", f._masters_problems()[0])
+
+
 class TestTheBootRange(OneAddress):
     """The last /20 of the VPN subnet is where machines that wait at boot answer: nothing else has a place there."""
 
@@ -79,9 +148,9 @@ class TestTheBootRange(OneAddress):
         f = self.network(groups={"family": {"subnet": "10.8.5.0/24", "reach": []}, "late": {"subnet": "10.8.241.0/24", "reach": []}})
         said = [e for e in f.errors if "NAME-boot" in e]
         self.assertEqual(len(said), 1, f.errors)                        # (said once, though both masters have the group)
-        self.assertIn("vpn-server.groups.late: 10.8.241.0/24 lies in 10.8.240.0/20", said[0])
+        self.assertIn("vpn-server.groups.late: 10.8.241.0/24 overlaps 10.8.240.0/20", said[0])
         f = self.network(two=False, wg_subnet="10.8.250.0/24")
-        self.assertTrue([e for e in f.errors if "vpn-server.wg_subnet: 10.8.250.0/24 lies in" in e], f.errors)
+        self.assertTrue([e for e in f.errors if "vpn-server.wg_subnet: 10.8.250.0/24 overlaps" in e], f.errors)
 
     def test_a_small_vpn_subnet_has_none(self):
         f = self.network(two=False)
@@ -129,6 +198,12 @@ class TestWhatADeviceIsTold(OneAddress):
                          [("gate-b", "10.9.0.0/16", True), ("gate", "10.8.0.0/16", False)])
         self.assertEqual(got["address"], "10.8.5.4")
         self.assertIn("DNS = 10.9.0.2, 10.8.0.1", got["config"])
+
+    def test_a_master_whose_public_address_changed(self):
+        """The config still names the old one: its peer is known by the range it carries."""
+        got = self.info(self.network(), (self.CONFIG % "10.8.0.0/16").replace("vpn-b.example.org", "old.example.org"))
+        self.assertEqual([(m["name"], m["range"], m["dns"]) for m in got["masters"]],
+                         [("gate", "10.8.0.0/16", "10.8.0.1"), ("gate-b", "10.9.0.0/16", "10.9.0.2")])
 
     def test_with_one_master_the_same_shape(self):
         config = (self.CONFIG % "10.8.0.0/16").split("\n\n[Peer]\nPublicKey = " + B_KEY)[0] + "\n"

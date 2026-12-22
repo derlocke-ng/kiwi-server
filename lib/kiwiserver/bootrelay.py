@@ -224,8 +224,10 @@ def boot_address(host):
 
 
 def boot_name(host):
-    """The name of this machine's boot system: NAME-boot under its domain (lime.home: lime-boot.home)."""
+    """The name of this machine's boot system: NAME-boot under its domain (lime.home: lime-boot.home). A standby master has
+    its master's hostname, and a boot system and host key of its own: named after the machine."""
     first, dot, rest = str(host.hostname or "").partition(".")
+    first = host.name if host.standby_of and first else first
     return "%s-boot%s%s" % (first, dot, rest) if first else ""
 
 

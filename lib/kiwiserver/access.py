@@ -680,7 +680,7 @@ def device_address(text, mesh=""):
 def put(data, master, role, groups, everywhere=False):
     """The groups into the fleet file's data, where it has them: the master's own settings,
     or the defaults when they are set there and not on the master. `everywhere` (several
-    masters in use): always the defaults, so every master has them (each in its own range);
+    masters in use): always the defaults, so every master has them;
     the master's own block loses them."""
     host = (data.get("hosts") or {}).get(master)
     own = isinstance(host, dict) and isinstance(host.get(role), dict) and isinstance(host[role].get("vpn-server"), dict) \

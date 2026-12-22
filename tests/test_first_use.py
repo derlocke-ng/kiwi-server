@@ -257,7 +257,7 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(listed()["default_group"], "family")
 
     def test_the_page_moves_only_when_a_device_can_follow(self):
-        """"Set it up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
+        """"Set up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
         open it has connected, its card puts that first (a person locked themselves out of the new network for good)."""
         from unittest import mock
         from kiwiserver import control

@@ -594,6 +594,20 @@ class TestTheKit(Tunnel):
         # the name is in the network's zone, at that address
         self.assertIn(("10.8.240.9", "damson-boot.kiwi"), bootrelay.boot_records(f))
 
+    def test_a_standby_masters_boot_system_has_a_name_of_its_own(self):
+        """A standby master has its master's hostname, but a boot system and a host key of its own (review, 22 Dec 2026: both
+        were crumble-boot, and ssh knew the last one's key only)."""
+        f = self.network()
+        for m in ("crumble", "crumble-b"):
+            self.boot_ssh(f, m, [])
+        names = [bootrelay.boot_name(f.hosts[m]) for m in ("crumble", "crumble-b")]
+        self.assertEqual(names, ["crumble-boot.kiwi", "crumble-b-boot.kiwi"])
+        known = read(f.resolve_path("secrets/known_hosts.initramfs"))
+        for m, name in zip(("crumble", "crumble-b"), names):
+            self.assertIn("%s,%s %s\n" % (name, bootrelay.boot_address(f.hosts[m]), BOOT), known)
+            self.assertEqual(unlock._tunnel_alias(f.hosts[m]), ["-o", "HostKeyAlias=" + name])
+        self.assertEqual(len({a for a, _n in bootrelay.boot_records(f)}), len(bootrelay.boot_records(f)))
+
     def test_the_same_to_masters(self):
         f = self.network()
         self.boot_ssh(f, "crumble", [])

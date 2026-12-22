@@ -11,7 +11,7 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 ## What it is
 
 - **Two masters, one network.** A and B are two masters of the same network, each with its own
-  VPN server, its own VPN subnet, its own Pi-hole, its own Tor and its own Mullvad exit.
+  VPN server and keys, a range of its own for phones, its own Pi-hole, its own Tor and its own Mullvad exit.
   Neither is a standby master of the other.
 - **Everything on the VPN is on both.** A node, a desktop or a phone has one WireGuard key and, since
   December 2026, one VPN address, the same on both masters ([one-address.md](one-address.md)). A device
@@ -329,12 +329,12 @@ a standby master into the second master in use, in the fleet file:
 
 - Its block moves out of the first master's `standby:` to a machine of its own (role master), with the settings it
   ran with as a standby master (no ring of its own; no Tor at home), but its own name, its own public endpoint
-  (`vpn-server.wg_host`: its standby address) and its own VPN subnet (`master.mesh_subnet`: the next free /16 after
-  the first master's, or `--vpn-subnet`). A /16 is free when none of the network's ranges, its LANs and VLANs, its
+  (`vpn-server.wg_host`: its standby address) and a range of its own for phones (`master.mesh_subnet`: the next free
+  /16 after the first master's, or `--vpn-subnet`; [one-address.md](one-address.md)). A /16 is free when none of the network's ranges, its LANs and VLANs, its
   LAN groups, the linked networks and the other networks on this computer overlap it.
-- The first master's settings of its VPN subnet move to the same places in the second's: the VPN server's address,
-  the range of the devices in no group, the VPN groups, the legacy isolated subnet and Tor's allow list (Tor's was
-  missing for any second master until now). VPN groups in the first master's own block go to the defaults.
+- The first master's settings of the VPN subnet stay as they are, for both: the range of the devices in no group, the
+  VPN groups, the legacy isolated subnet and Tor's allow list. Its own VPN address is written into its block, the first
+  one nobody has (`vpn-server.server_ip`). VPN groups in the first master's own block go to the defaults.
 - Its first apply takes the first master's wg-easy state off it (a state that holds the public key of another master
   in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
   those as its copy. A state that is another master's is never kept as its own.

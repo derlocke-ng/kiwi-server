@@ -4,7 +4,9 @@ proposal 8).
 First the list (`where`): each part on each machine is asked whether it knows the account's
 name, and what it keeps of them. Then `erase`: the chosen parts delete what they keep, and
 the accounts part deletes the account. The account goes last, and only when no part failed:
-an erase that stopped half way is run again for the same name.
+an erase that stopped half way is run again for the same name. The accounts note the name of a
+deleted account (Nextcloud opens its files for whoever has the name next); the note goes when
+Nextcloud keeps nothing of the person.
 
 Not chosen by themselves:
 - a part with documents under a legal duty to keep them (Art. 17(3)(b)): Paperless always,
@@ -342,13 +344,17 @@ def read_answer(part, out, name, m):
     raise KiwiError("%s is not asked" % part)
 
 
+def _accounts_sh(m, name, op):
+    return "set -e\n" + _head(m, name) + (
+        'S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)\nsh "$S" %s "$name"\n' % op)
+
+
 def erase_script(part, m, name, ref):
     h = "set -e\n" + _head(m, name)         # a step that fails stops it, and says so
     if part == "accounts":
         if not ref.get("account"):
             return h
-        return h + ('S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)\n'
-                    'sh "$S" delete "$name"\n')
+        return _accounts_sh(m, name, "delete")
     if part in SIGNUP_OF:
         # stopped: its file is not to be touched behind it, and the request is not gone
         return h + ('c="%s"\nup "$c" || { echo "the sign-up page does not run: the request is not forgotten" >&2; exit 1; }\n'
@@ -584,6 +590,7 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             continue
         done.append(r["key"])
         say("%s: erased (%s)" % (where_, r["what"]))
+    free = not failed and not any(k.startswith("cloud@") for k in kept)
     if account is None:
         pass                    # no accounts part asked: nothing to delete there
     elif not account.get("found"):
@@ -598,7 +605,14 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             say("%s on %s: erased (%s)" % (label("accounts"), account["machine"], account["what"]))
         except KiwiError as e:
             failed.append(account["key"])
+            free = False
             say("%s on %s: not erased: %s" % (label("accounts"), account["machine"], e))
+    if account is not None and free:
+        try:
+            run(reach(accounts["host"], ssh), _accounts_sh(accounts, name, "forget"), timeout=300)
+        except KiwiError as e:
+            failed.append(account["key"])
+            say("%s on %s: the name %s stays noted: %s" % (label("accounts"), account["machine"], name, e))
     if not done and not failed and not kept and not by_hand:
         say("no app knows %s: nothing to erase" % name)
     return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand}

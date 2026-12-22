@@ -3570,6 +3570,8 @@ class AccountsDialog(Area):
             except (ValueError, IndexError):
                 answer = {}
             title, key, note = show
+            if answer.get("used"):
+                note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
         self.win.toast(done_text)
         self.load()

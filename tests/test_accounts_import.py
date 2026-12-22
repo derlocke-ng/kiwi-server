@@ -79,6 +79,12 @@ class ImportPlacesTest(unittest.TestCase):
         links = got["parts"][0]
         self.assertTrue(links["once"])
         self.assertEqual([r["buttons"][0]["do"] for r in links["rows"]], ["copy:https://id/reset?t=J", "copy:https://id/reset?t=L"])
+        # a deleted account had the name: Nextcloud opens the earlier person's files for it
+        got = ui.account_imported_place([{"name": "jonas", "groups": [], "link": "https://id/reset?t=J", "used": "2026-12-22"},
+                                         {"name": "lena", "groups": [], "link": "https://id/reset?t=L", "used": ""}])
+        self.assertEqual([(g["title"], [r["title"] for r in g["rows"]]) for g in got["parts"]],
+                         [("Reset links", ["jonas", "lena"]), ("Names in use before", ["jonas"])])
+        self.assertLessEqual(len(ui.used_text("2026-12-22")), 140)
 
 
 if __name__ == "__main__":

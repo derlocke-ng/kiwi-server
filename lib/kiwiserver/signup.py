@@ -135,9 +135,19 @@ class Signup:
             self.jabber(where, "check_account", {"user": name, "host": where["host"]}, exists_is_error=True)
             self.jabber(where, "register", {"user": name, "host": where["host"], "password": password})
             return {"address": "%s@%s" % (name, where["host"]), "password": password if given else ""}
+        if self.was_used(name):         # (Nextcloud opens the earlier person's files for it: an admin may, a sign-up may not)
+            raise KiwiError("that name is taken")
         self.kanidm("POST", "/v1/person", {"attrs": {"name": [name], "displayname": [display or name],
                                                      "mail": ["%s@%s" % (name, self.id_host)]}})
         return {"link": self.link(name, onion=bool(self.id_onion) and page == self.id_onion)}
+
+    def was_used(self, name):
+        """Whether a deleted account had this name (accounts.sh notes it beside our state, "NAME DAY" a line)."""
+        try:
+            with open(os.path.join(os.path.dirname(self.path), "used-names")) as fh:
+                return any(line.split()[:1] == [name] for line in fh)
+        except FileNotFoundError:
+            return False
 
     def jabber(self, where, command, body, exists_is_error=False):
         """One command of ejabberd's HTTP API (only register and check_account are allowed)."""

@@ -7131,7 +7131,8 @@ def make_app(control: Control):
             answer = control.accounts(what, name.strip().lower(), user=u)
             return {"title": "The account %s" % answer["name"] if what == "create" else "A reset link for %s" % answer["name"],
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",
-                    "note": "It works for a day, once. Nobody else should see it."}
+                    "note": "It works for a day, once. Nobody else should see it.%s" % (
+                        " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
         if what == "delete":
             control.accounts("delete", name.strip().lower(), user=u)
             return {}

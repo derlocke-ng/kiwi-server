@@ -79,8 +79,9 @@ Press **Reset link** at their account and send them the link. It sets a new pass
 
 ## Make someone an admin
 
-Turn on **Admin** at their account. From their next login they are an admin in Nextcloud, Forgejo and Immich. Paperless and Vaultwarden keep
-admins of their own. When you turn it off, Immich keeps the right until you remove it there.
+Turn on **Admin** at their account. From their next login they are an admin in Nextcloud, Forgejo and Immich. When you turn it off, they
+lose the right at their next login there; a session that is already open keeps it until then. Paperless and Vaultwarden keep admins of
+their own.
 
 ## When someone leaves
 
@@ -88,6 +89,16 @@ admins of their own. When you turn it off, Immich keeps the right until you remo
 - **Erase everywhere…** removes those too. The page first asks every service what it keeps of the person, and shows you the list before
   anything is deleted. Some entries are not ticked, for example documents that the law may make you keep. Backups keep the data until
   old backups are pruned.
+
+Nextcloud knows people by their account name. After **Delete…**, whoever gets that name next opens the earlier person's files. So the
+network notes the name of a deleted account:
+
+- The sign-up page gives it to nobody.
+- When you create or import an account with it, or a directory does over SCIM, Kiwi Server says until when the name was in use. Unless it
+  is the same person who comes back, erase the account and create it again.
+- **Erase everywhere…** takes the note out once Nextcloud keeps nothing of the person.
+
+People cannot change their account name themselves, unless `self_rename` is on in the accounts app's settings.
 
 Erasing everywhere is new: it has been tested against stand-ins of the services, not on a real network.
 [What it looks for in each service](control-reference.md#erase-a-person-everywhere).

@@ -116,6 +116,7 @@ ACCOUNTS_SH = r'''#!/bin/sh
 case $1 in
     list) cat "$FAKE_STATE/people.json" ;;
     delete) echo "$2" >> "$FAKE_STATE/deleted"; printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+    forget) echo "$2" >> "$FAKE_STATE/forgotten"; printf '{"name": "%s", "forgotten": true}\n' "$2" ;;
 esac
 '''
 
@@ -249,6 +250,7 @@ class TestErase(unittest.TestCase):
         self.assertIn("status = 'deleted'", immich[3])
         self.assertFalse([d for d in done if d[0] in ("paperless", "xmpp")])      # kept
         self.assertEqual(self.text("deleted").split(), ["dora"])
+        self.assertEqual(self.text("forgotten").split(), ["dora"])         # her Nextcloud files are gone: the name is free again
         # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)
         self.assertEqual(self.requests("kn-signup"), ["emil"])
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
@@ -266,6 +268,8 @@ class TestErase(unittest.TestCase):
         self.assertIn(["paperless", "kn-paperless", "7"], done)
         self.assertIn(["xmpp", "kn-xmpp", "dora@jabber.lychee.kiwi"], done)
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])                # its own tick, not given
+        self.assertEqual(self.text("deleted").split(), ["dora"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))    # Nextcloud kept hers: nobody else gets the name unsaid
 
     def test_each_jabber_service_is_its_own_row(self):
         """The VPN's Jabber and the public one may hold the same name for two people: one tick erases one."""
@@ -395,6 +399,7 @@ class TestErase(unittest.TestCase):
         self.assertNotIn("accounts@lychee", got["erased"])
         self.assertIn("Accounts (Kanidm) on lychee: no account dora (deleted before)", said)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))     # no account to delete
+        self.assertEqual(self.text("forgotten").split(), ["dora"])
         self.parts.update(cloud={}, paperless={}, immich={}, git={}, xmpp={})
         self.signup = {"kn-signup": [], "kn-xmpp-join": []}
         self.save()

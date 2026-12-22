@@ -32,6 +32,21 @@ class TestSignup(unittest.TestCase):
         self.t = [1_800_000_000.0]
         self.s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
 
+    def test_the_name_of_a_deleted_account_is_taken(self):
+        """accounts.sh notes it beside the sign-up page's state: Nextcloud opens the earlier person's files for it."""
+        with open(os.path.join(os.path.dirname(self.s.path), "used-names"), "w") as f:
+            f.write("anna-b 2026-12-01\nanna 2026-12-22\n")
+        code = self.s.invite(uses=5)
+        with self.assertRaisesRegex(KiwiError, "taken"):
+            self.s.join(code, "anna")
+        ask = self.s.ask("anna-b", "a friend of the house")
+        with self.assertRaisesRegex(KiwiError, "taken"):
+            self.s.answer(ask[-4:], True)
+        self.assertEqual(self.k.people, {})
+        self.assertEqual([i["used"] for i in self.s.invites()], [0])        # the code still counts
+        self.s.join(code, "ann")
+        self.assertEqual(list(self.k.people), ["ann"])
+
     def test_an_invite_makes_an_account_once(self):
         code = self.s.invite(uses=1, days=7, note="for anna")
         made = self.s.join(code, "anna", "Anna")

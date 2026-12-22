@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import types
 import unittest
@@ -623,6 +624,37 @@ class TestMoveThroughTheNode(Moves, StoreBase):
                                         "--password-stdin")
         return rc, out, said + err.getvalue()
 
+    def test_a_new_recovery_key_made_on_a_controller_is_the_control_nodes_at_once(self):
+        """Kiwi Server and the command line: the old one opened the control node until the next change was sent there."""
+        key = store.keygen(False)[0]
+        rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 0, out + err)
+        self.c.reload_if_pushed()
+        self.assertFalse(self.c.locked())
+        for name in ("secrets.age", "fleet.yaml.age"):
+            store.decrypt_file(key, os.path.join(self.tmp, name))
+            with self.assertRaises(KiwiError):
+                store.decrypt_file(self.recovery, os.path.join(self.tmp, name))
+        self.c.lock_store()
+        self.assertIsNone(self.c.reset_password(self.recovery, "a password after the reset"))
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_a_new_recovery_key_made_while_the_control_node_does_not_answer(self):
+        with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):
+            rc, out, err = self.cli_in(store.keygen(False)[0] + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("still opens with the old recovery key, until the next sync (no answer)", out + err)
+
+    def test_a_new_recovery_key_made_on_the_control_node_itself(self):
+        key = store.keygen(False)[0]
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "node"}):
+            rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.c.fleet_path, "--key-stdin")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        store.decrypt_file(key, os.path.join(self.tmp, "fleet.yaml.age"))
+        self.c.lock_store()
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
     def hold_node(self, fail=None):
         """The node's move, held once begun (the computer's id noted, the node's lock taken) until the test
         sets node_go; then it moves, or fails on the way (`fail`). node_out: the node has said how it ended.
@@ -989,6 +1021,8 @@ class TestStoreMovePage(Moves, WebBase):
         backups only."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         st = self.c.store
+        before = self.c.recovery_key()                      # (the one it has now: its secret is known here)
+        self.assertTrue(self.c.recovery_set(self.PW, typed=before[-8:]))
         old = dict(st.ways())["recovery"]
         body = self.ask("/controllers?look=shared")[1]
         self.assertIn('href="/controllers/recovery"', body)
@@ -1012,9 +1046,31 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st._tree()))
         self.assertIn("a new recovery key", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         self.assertIsNone(self.c.recovery_pending())
-        # the password is forgotten: it opens the network's settings too, not the store alone
-        self.c.lock_store()
-        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+        self.only_the_new_one_opens(key, before, self.c)
+
+    def only_the_new_one_opens(self, key, old, c):
+        """Every encrypted file on the control node's disk, what goes to its spare, and a network backup made now; then the
+        control node starts again and the password is forgotten."""
+        from kiwiserver import backup, spare
+        folder, work = c.fleet_dir, os.path.join(self.tmp, "to-the-spare")
+        spare.stage(folder, work)
+        copy = os.path.join(self.tmp, "copy.tar")
+        data = backup.create_copy(config.Fleet.load(c.fleet_path))
+        util.write_bytes(copy, data, 0o600)
+        with tarfile.open(copy) as tar:
+            tar.extractall(os.path.join(self.tmp, "copy"), filter="data")
+            manifest = json.loads(tar.extractfile(backup.MANIFEST).read())
+        self.assertIsNone(backup.check_signature(manifest, key))
+        found = [os.path.join(folder, n) for n in ("secrets.age", "fleet.yaml.age")] + [
+            os.path.join(base, f) for d in (work, os.path.join(self.tmp, "copy")) for base, _d, fs in os.walk(d) for f in fs if f.endswith(".age")]
+        self.assertGreaterEqual(len(found), 6)
+        for path in found:
+            store.decrypt_file(key, path)
+            with self.assertRaises(KiwiError, msg=path):
+                store.decrypt_file(old, path)
+        c.lock_store()
+        self.assertIsNone(c.reset_password(old, "a password after the reset"))
+        self.assertTrue(c.reset_password(key, "a password after the reset"))
 
     def test_a_new_recovery_key_and_the_power_goes_before_the_settings_are_encrypted_for_it(self):
         self.assertTrue(self.c.login(self.PW))

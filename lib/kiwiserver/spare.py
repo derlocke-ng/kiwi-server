@@ -209,6 +209,7 @@ tar -xz --no-same-owner -C spare/.in; mv spare/.in/about.json spare/about.new
 find spare/.in -type f -exec sync {} +; sync spare/about.new
 was=$(cat spare/now 2>/dev/null || true); rm -rf spare/%(digest)s; mv spare/.in spare/%(digest)s; sync -f spare
 echo %(digest)s > spare/now.new; sync spare/now.new; mv -f spare/now.new spare/now; mv -f spare/about.new spare/about.json; sync -f spare
+r=$(sha256sum < spare/%(digest)s/secrets.recipients); { [ "$(sha256sum < "spare/$was/secrets.recipients")" = "$r" ]; } 2>/dev/null || was=          # (a key that opens it no more opened the one before)
 for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm -rf "$d" ;; esac; done
 echo kept'''
 

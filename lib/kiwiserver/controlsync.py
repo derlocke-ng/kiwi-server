@@ -889,6 +889,14 @@ def _blobs(fleet_dir, fleet_name, st):
     return blobs
 
 
+def seal(fleet_dir, fleet_name, st):
+    """The network's files that lie encrypted beside the store (on the control node), encrypted again for the store's keys of now."""
+    for name in PLAIN:
+        path = _local(fleet_dir, fleet_name, name)
+        if os.path.isfile(path) and os.path.isfile(path + ".age"):
+            util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
+
+
 def _take(fleet_dir, fleet_name, st, got, key):
     """What came from the node, opened with this computer's key and put in place."""
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".pull.age"))

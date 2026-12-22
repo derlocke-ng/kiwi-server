@@ -2229,8 +2229,8 @@ def desktop_overview(v, said, now):
 
 
 # (the classic drawing of Kiwi Server says the same)
-AUTO_CONNECT_INFO = ("Within seconds after a Wi-Fi, cable, resume or a new kill switch mode; the network's gateway only on a LAN "
-                     "it checked. Off: once a minute.")
+AUTO_CONNECT_INFO = ("Moves its VPN to the master that answers, and to the network's gateway on a LAN it checked. Off: its first "
+                     "master, everywhere.")
 
 
 def desk_apps(block):

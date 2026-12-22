@@ -7,7 +7,7 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 (a setting of a part) is read from the machines it resolved. Each check: {key, title, line, state, rules, info, go}.
 `state`: ok, partly, open, or unknown where there is nothing to judge yet (never met); `rules`: [(family, where)] with the families of FAMILIES.
 """
-from . import baseline, privacy, util
+from . import baseline, privacy, timeline, util
 
 # the rule families, as their own names (German law under its German names: they are the terms)
 CRC = "DIN SPEC 27076"           # (the CyberRisikoCheck, 27 points: cyberrisiko.py)
@@ -54,6 +54,11 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     said = proof.get("said") or {}
     seen = {n: o.get("facts") or {} for n, o in said.items() if o.get("ok")}
 
+    def unseen(xs, else_):
+        """Of machines nobody can say: the ones the last look did not reach by that name, else `else_`."""
+        off = [n for n in xs if n in said and not said[n].get("ok")]
+        return "Not known, unreachable: %s" % _names(off) if off else else_ % _names(xs)
+
     def add(key, title, state, line, rules, info="", go="", of=None, all_of=(), none=""):
         """`of`: what the state was judged by, of `all_of`. Nothing to judge by: unknown, never well; `none` says so."""
         if of is not None and not of:
@@ -75,7 +80,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     ram = [n for n, m in by.items() if m.get("disk") == "ram"]
     add("disks", "Disks encrypted", "open" if plain else "unknown" if asfound or dark else "ok",
         "Not encrypted: %s" % _names(plain) if plain else "Data disk not known: %s" % _names(asfound) if asfound else
-        "No report yet: %s" % _names(dark) if dark else "LUKS" + ("; in RAM only: %s" % _names(ram) if ram else ", as each machine reports"),
+        unseen(dark, "No report yet: %s") if dark else "LUKS" + ("; in RAM only: %s" % _names(ram) if ram else ", as each machine reports"),
         [("DSGVO", "Art. 32"), ("NIS2", NIS2 % "8"), ("BSI", "CON.1")],
         "A machine whose disk is not encrypted gets no secrets unless a person accepted it.", "/unlock", machines, every)
     copy = facts.get("netcopy") or {}
@@ -90,16 +95,19 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     fresh = {b["machine"]: (proof.get("data") or {}).get(b["machine"]) for b in data}
     unbacked = [b["machine"] for b in data if not (b.get("backed") and b.get("servers"))]
     late, dark = _gone_and_unseen({n: ok for n, ok in fresh.items() if n not in unbacked})
+    whys = {}
+    for n in late:
+        whys.setdefault((proof.get("why") or {}).get(n) or "None in the last 36 h", []).append(n)
     add("backups", "Full backups", "open" if unbacked or late else "unknown" if dark else "ok",
-        "No backup: %s" % _names(unbacked) if unbacked else "None in the last 36 h: %s" % _names(late) if late else
-        "Set up, none seen yet: %s" % _names(dark) if dark else "%d machines with data, each in the last 36 h" % len(data),
+        "No backup: %s" % _names(unbacked) if unbacked else "; ".join("%s: %s" % (w, _names(ns)) for w, ns in whys.items()) if late else
+        unseen(dark, "Set up, none seen yet: %s") if dark else "%d machines with data, each in the last 36 h" % len(data),
         [("DSGVO", "Art. 32 (1c)"), ("NIS2", NIS2 % "3"), ("BSI", "CON.3"), (CRC, "Nr. 11, 12")], go="/backups", of=data, all_of=keep, none=nodata)
     together = [b["machine"] for b in data if b.get("backed") and b.get("together")]
     backed = [b["machine"] for b in data if b["machine"] not in unbacked]
     gone, dark = _gone_and_unseen({n: (proof.get("copies") or {}).get(n) for n in backed if n not in together})
     add("offsite", "Offsite copy", "open" if unbacked or gone else "partly" if together else "unknown" if dark else "ok",
         "No backup: %s" % _names(unbacked) if unbacked else "None in the last 36 h: %s" % _names(gone) if gone else
-        "Same site only: %s" % _names(together) if together else "Set up, none seen yet: %s" % _names(dark) if dark else
+        "Same site only: %s" % _names(together) if together else unseen(dark, "Set up, none seen yet: %s") if dark else
         "At another site or offsite, in the last 36 h",
         [("BSI", "CON.3"), ("NIS2", NIS2 % "3"), (CRC, "Nr. 14")],
         "A fire or a theft takes the backup with the machine when both are at one site.", "/backups", data, keep, nodata)
@@ -108,7 +116,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     add("restore", "Restore tested", "open" if unbacked or failed or off and len(off) == len(backed) else "partly" if off else
         "unknown" if dark else "ok",
         "No backup: %s" % _names(unbacked) if unbacked else "Failed or too old: %s" % _names(failed) if failed else
-        "Not tested: %s" % _names(off) if off else "Weekly, no result yet: %s" % _names(dark) if dark else "Passed on each machine in the last 14 days",
+        "Not tested: %s" % _names(off) if off else unseen(dark, "Weekly, no result yet: %s") if dark else "Passed on each machine in the last 14 days",
         [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", NIS2 % "3, 6"), (CRC, "Nr. 14")],
         "One app a week per machine, to a scratch folder, not started.", "/recovery", data, keep, nodata)
     # what is kept and for how long: as each machine has it, its own setting before the network's
@@ -186,7 +194,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     elif audit["broken"]:
         state, line = "open", "Changed: %d lines do not match" % len(audit["broken"])
     elif audit["chained"]:
-        state, line = "ok", "Chained and signed since %s" % audit["since"][:10]
+        state, line = "ok", "Chained and signed since %s" % timeline.said_at(audit["since"], "%Y-%m-%d")
     else:
         state, line = "partly", "Kept %s; chained from its next entry" % kept
     add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", NIS2 % "2")],

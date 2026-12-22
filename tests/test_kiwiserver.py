@@ -18742,12 +18742,12 @@ class TestWeb(WebBase):
                            "ask": {"module": "vault", "at": "2026-12-19T03:15:00Z"}})
             there = self.ask("/jobs/" + jid)[1]
             self.assertIn('action="/jobs/%s/again"' % jid, there)
-            self.assertIn("Restore vault on papaya to 2026-12-19 03:15?", there)
+            self.assertIn("Restore vault on papaya to 2026-12-19 04:15?", there)
             self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf)])[:2], (303, "/jobs/20261220-080000-new"))
             self.assertEqual(started, [("restore", ["papaya"], "vault", "2026-12-19T03:15:00Z")])
             self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf), ("skip", "1")])[0], 400)
             got = json.loads(self.ask("/api/jobs/" + jid)[1])
-            self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
+            self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 04:15? What it has now is replaced."})
             self.assertNotIn("ask", got)
             self.assertIn("restarts_control", got)
         # Use this network: the code Kiwi scans, with the mark of the CA as /api/ca gives it
@@ -21894,6 +21894,21 @@ class TestRotate(Base):
         rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
         return h.module_settings["cloud"]
 
+    def test_the_plans_days_are_the_networks(self):
+        """Stored in UTC, late in the evening there: the next day in the network's zone. The page said that one, this list the other."""
+        f = self.seed_fleet()
+        write(os.path.join(self.tmp, "secrets", "rotation.json"), json.dumps(
+            {"last": {"ssh": "2026-12-20T23:30:00+0000", "seed": "2026-12-20T23:30:00+0000"}}))
+        self.addCleanup(util.network_zone, util._network["path"])
+        with open(f.path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        raw["defaults"]["timezone"] = "Europe/Berlin"
+        write(f.path, yaml.safe_dump(raw))
+        util.network_zone(f.path)
+        with mock.patch.object(self.rotate, "fleet_keys", lambda _f: ["secrets/id_ed25519"]):
+            said = [state for _what, state, _how in self.rotate.plan(f, (), self.ms) if state.startswith("rotated ")]
+        self.assertEqual(said, ["rotated 2026-12-21"] * 2)
+
     def test_a_new_seed_changes_what_a_restart_can_change_and_pins_the_rest(self):
         f = self.seed_fleet()
         before = self.secrets_of(f, "sh3")
@@ -23615,7 +23630,10 @@ class TestFirstRunPage(StoreBase):
             self.assertIn("<h2>cloud</h2>", self.ask("/backups/papaya", cookie=cookie)[1])
         with mock.patch.object(self.c, "schema", return_value=catalogue):
             body = self.ask("/backups/papaya", cookie=cookie)[1]
-        self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (the time here, as Kiwi Server has it: the page said UTC)
+        self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (as Kiwi Server has it: the page said UTC)
+        with mock.patch.object(util, "zone", return_value=util.zone_named("Pacific/Auckland")), \
+                mock.patch.object(self.c, "schema", return_value=catalogue):                    # (13 h ahead there in November)
+            self.assertIn("Fri 13 Nov 15:10", self.ask("/backups/papaya", cookie=cookie)[1])
         self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)
@@ -27515,7 +27533,7 @@ class TestRecovery(Base):
         # install media, data from its backups" of every machine: installed anew for nothing)
         lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
         self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
-            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, data from its backups",
+            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
             "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it

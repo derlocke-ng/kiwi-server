@@ -1088,12 +1088,12 @@ def assess(f, quiet=(), now=None):
     if back and now < back["at"] + back["by"] + CLOCK_MARGIN:
         # WireGuard refuses handshakes dated before the last one it took: until the time has caught up
         problems.append(warn("its clock was set back %s at %s: until %s the VPN's other ends may refuse it"
-                             % (lasts_s(back["by"]), time.strftime("%H:%M", time.localtime(back["at"])),
-                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back",
-                             "The VPN may refuse it until %s" % time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))))
+                             % (lasts_s(back["by"]), util.at(back["at"]),
+                                util.at(back["at"] + back["by"])), "clock-back",
+                             "The VPN may refuse it until %s" % util.at(back["at"] + back["by"])))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
-        last = time.strftime("%H:%M", time.localtime(frag["at"]))
+        last = util.at(frag["at"])
         notes.append(Note("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                           "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], last), "Fragmented packets",
                           "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
@@ -1107,8 +1107,8 @@ def assess(f, quiet=(), now=None):
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
-                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held",
-                             "Rolled back. No OS updates until %s" % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400))))
+                             % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
+                             "Rolled back. No OS updates until %s" % util.at(f["os_held"] + 7 * 86400, "%d %b")))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits",
@@ -1133,7 +1133,7 @@ def assess(f, quiet=(), now=None):
             notes.append(Note("through a master to %s at its site: no answer on the LAN" % ", ".join(through),
                               "Through a master", "To %s: no answer on the LAN" % listed(through)))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
-        at, what = time.strftime("%H:%M", time.localtime(a["at"])), str(a["what"])
+        at, what = util.at(a["at"]), str(a["what"])
         notes.append(Note("the runbook, %s: %s" % (at, what), "Runbook, %s" % at, *((what,) if len(what) <= 50 else ("An act ran", what))))
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:

@@ -1784,7 +1784,7 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret st
 <div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
 <div class="card list">
 <details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
-{%- elif rot.last %}Last rotated {{ rot.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.last %}Last rotated {{ said_at(rot.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.pending %}Power them on, then press again. {% endif %}Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
@@ -1795,7 +1795,7 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 <p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
 reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
-{%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
 admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
@@ -1810,7 +1810,7 @@ onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its 
 machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
 Nothing restarts.</p>
 {% for r in rot.rings %}<div style="margin:6px 0"><strong>{{ r.name }}</strong> <span class="muted small">·
-{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</span>
+{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ said_at(r.last, "%Y-%m-%d") }}{% else %}never rotated{% endif %}</span>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button class="small">Rotate</button></form>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
@@ -1818,8 +1818,8 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
 {% set n0 = 3 if rot.rings else 2 %}
-{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ (rot.ca.begun or "")[:10] }}: the old and the new CA are trusted
-{%- elif rot.ca.last %}Last rotated {{ rot.ca.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
+{%- elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
@@ -1844,7 +1844,7 @@ and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA
 Switch, in the master's maintenance window once they all have it: its VPN server takes the new key and starts again; machines and
 desktops follow by themselves within a few minutes. Finish, a day after they all answer through the new key: the announcement goes.</p>
 {% for w in rot.wireguard %}<div style="margin:6px 0"><strong>{{ w.name }}</strong> <span class="muted small">·
-{% if w.switched %}switched {{ w.switched[:16]|replace("T", " ") }}{% elif w.begun %}announced {{ w.begun[:16]|replace("T", " ") }}, not switched{% elif w.last %}last rotated {{ w.last[:10] }}{% else %}never rotated{% endif %}</span>
+{% if w.switched %}switched {{ said_at(w.switched) }}{% elif w.begun %}announced {{ said_at(w.begun) }}, not switched{% elif w.last %}last rotated {{ said_at(w.last, "%Y-%m-%d") }}{% else %}never rotated{% endif %}</span>
 {% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until it switches.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><button class="small">Announce new key</button></form>
 {% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
@@ -2525,7 +2525,7 @@ def ago(t):
 
 
 def hhmm(t):
-    return time.strftime("%H:%M", time.localtime(int(t or 0)))
+    return util.at(int(t or 0))
 
 
 def checked_line(t, looking=False):
@@ -2592,11 +2592,8 @@ def machine_chips(m, mine):
         out.append({"text": "not installed", "level": "warn"})
     last = next((e for e in mine if e.get("result") and e.get("what") in ("apply", "update", "setup", "restore")), None)
     if last:
-        when = ""
-        try:
-            when = " %s ago" % age(time.time() - time.mktime(time.strptime(last["time"][:19], "%Y-%m-%dT%H:%M:%S")))
-        except (ValueError, KeyError):
-            pass
+        at = timeline._ts(last.get("time"))
+        when = " %s ago" % age(time.time() - at) if at else ""
         out.append({"text": "last %s: %s%s" % ({"update": "apply"}.get(last["what"], last["what"]),
                                                 JOBWORD.get(last["result"], last["result"]), when),
                     "level": "ok" if last["result"] == "ok" else "bad"})
@@ -2932,7 +2929,7 @@ def make_app(control: Control):
     env.globals.update(version=VERSION, ago=ago, age=age, hint=hint, words=lambda s: WORDS.get(s, s),
                        kind=lambda r, standby_of="": ("Standby master of %s" % standby_of) if standby_of else KIND.get(r, r), verb=lambda a: VERB.get(a, a), jobword=lambda s: JOBWORD.get(s, s),
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
-    env.globals.update(hhmm=hhmm, checked_line=checked_line, place_name=place_name)
+    env.globals.update(hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
 
     # ---- roles (may.py; docs/design/controllers.md, Roles): one gate before every route. It only ever refuses: who is
     # not logged in gets each route's own answer, as before. -------------------------------------------------------------
@@ -3307,8 +3304,8 @@ def make_app(control: Control):
             x = by.get(h.get("host"))
             if x and not h.get("locked") and (h.get("state") == "down" or not h.get("ok")):
                 h = dict(h, state="off" if x["why"] == "poweroff" else "restarting", problems=[], notes=["Planned%s, %s" % (
-                    ", by %s" % x["by"] if x["by"] else "", time.strftime("%H:%M", time.localtime(x["at"])))], details=[
-                        {"title": "Planned", "line": " · ".join(y for y in (time.strftime("%H:%M", time.localtime(x["at"])),
+                    ", by %s" % x["by"] if x["by"] else "", util.at(x["at"]))], details=[
+                        {"title": "Planned", "line": " · ".join(y for y in (util.at(x["at"]),
                                                                               "by %s" % x["by"] if x["by"] else "") if y), "info": ""}])
             rows.append(h)
         return dict(st, hosts=rows) if by else st
@@ -3818,7 +3815,7 @@ def make_app(control: Control):
     def code_waits(until, wrong=None):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
-        why = "Five wrong setup codes: the next try is taken at %s." % time.strftime("%H:%M", time.localtime(at))
+        why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
         body = {"error": why, "locked_until": at}
         if wrong:
             body["wrong"] = {"code": why}
@@ -5376,7 +5373,7 @@ def make_app(control: Control):
                     exit_master=machtable.desk_exit(f, machtable.masters_in_use(_info)),
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
                     luks_password=control.desk_password(name) if tab == "overview" and allowed(request, "secrets") else None,
-                    when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
+                    when=lambda at: util.at(int(at or 0), "%d %b %H:%M"),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
@@ -8446,8 +8443,7 @@ def make_app(control: Control):
             return shared_controllers(request, **kw)
         return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
-                    old_store=bool(control.store.old_files()), invites=control.invites_out(),
-                    hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
+                    old_store=bool(control.store.old_files()), invites=control.invites_out(), **kw)
 
     # ---- the places said once in kiwiserver.ui (Kiwi Server is the reference, the owner, 8 Dec 2026): every place and
     # Kiwi Server's frame around every page, drawn from the same definition as Kiwi Server's. The page's own templates
@@ -8857,7 +8853,7 @@ def make_app(control: Control):
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
-                      show=request.query_params.get("show", ""), hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))))
+                      show=request.query_params.get("show", ""))
         slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
         say = ("The password is changed." if kw.get("changed") else

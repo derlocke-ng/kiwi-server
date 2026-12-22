@@ -529,8 +529,8 @@ class TestEvidence(Base):
         self.assertEqual({k: got[k][0] for k in ("backups", "offsite", "restore")}, {"backups": "unknown", "offsite": "unknown", "restore": "unknown"})
         self.assertEqual(got["backups"][1], "Set up, none seen yet: lychee, papaya")
         got, _score = self.checks(self.fleet(), looked(papaya=None))            # one that does not answer: the same, by its name
-        self.assertEqual(got["backups"], ("unknown", "Set up, none seen yet: papaya"))
-        self.assertEqual(got["restore"], ("unknown", "Weekly, no result yet: papaya"))
+        self.assertEqual(got["backups"], ("unknown", "Not known, unreachable: papaya"))
+        self.assertEqual(got["restore"], ("unknown", "Not known, unreachable: papaya"))
 
     def test_a_healthy_network(self):
         got, _score = self.checks(self.fleet(lambda h: h["lychee"].pop("encryption")), looked(lychee={"encryption": "clevis"}))
@@ -572,6 +572,59 @@ class TestEvidence(Base):
                 hosts["lychee"]["node"]["backup-server"].pop(k)
         got, _score = self.checks(self.fleet(near), looked())
         self.assertEqual(got["offsite"], ("partly", "Same site only: lychee, papaya"))
+
+    def alone(self, hosts):
+        """One machine that keeps its backups only on itself, beside the master."""
+        hosts.pop("papaya")
+        hosts["lychee"]["network"].pop("site")
+        hosts["lychee"]["node"]["backup-server"]["clients"] = ["lychee.home"]
+        for k in ("offsite_url", "offsite_user", "offsite_password"):
+            hosts["lychee"]["node"]["backup-server"].pop(k)
+
+    def test_a_machine_that_keeps_its_backups_on_itself(self):
+        """Review of 22 Dec 2026: "None in the last 36 h" of a machine that backed up 6 hours ago, and its passed test unseen."""
+        got, _score = self.checks(self.fleet(self.alone), looked(("sorbet", "lychee")))
+        self.assertEqual(got["backups"], ("open", "Only on itself: lychee"))
+        self.assertEqual(got["restore"], ("ok", "Passed on each machine in the last 14 days"))
+        got, _score = self.checks(self.fleet(self.alone))
+        self.assertEqual(got["backups"], ("open", "Only on itself: lychee"))
+        self.assertEqual(got["restore"], ("unknown", "Weekly, no result yet: lychee"))
+
+    def test_backups_on_hold_and_a_machine_that_was_off(self):
+        held = {"last": 1, "age": 5 * HOUR, "held": "it was rebuilt", "copies": [{"server": "backup.lychee.home", "last": 1, "age": 5 * HOUR}]}
+        got, _score = self.checks(self.fleet(), looked(papaya={"backup": held}))
+        self.assertEqual(got["backups"], ("open", "On hold: papaya"))
+        got, _score = self.checks(self.fleet(lambda h: h["lychee"].pop("encryption")), looked(papaya=None, lychee={"encryption": "clevis"}))
+        for key in ("backups", "offsite", "restore", "disks"):
+            self.assertEqual(got[key], ("unknown", "Not known, unreachable: papaya"), key)
+
+    def steps(self, change, case):
+        from kiwiserver import recovery
+        fleet, roles, ms = self.load(self.fleet(change))
+        cli.record_applied(fleet, *fleet.hosts)
+        got = next(c for c in recovery.report(fleet, roles, ms, looked())["cases"] if c["id"] == case)
+        return {h["app"]: (h["line"], h["info"]) for h in got["how"] if h["app"]}
+
+    def test_a_lost_site_never_reinstalls_the_other_one(self):
+        """Review of 22 Dec 2026: the backup server at the other site was to be installed anew, which erases the backups."""
+        got = self.steps(None, "home")
+        self.assertEqual(got["rebuild:sorbet"][0], "Only if it is lost too: it stands elsewhere")
+        self.assertEqual(got["rebuild:lychee"], ("Only if it was at the lost site", "It is at friend. Installed anew: data from its backups."))
+        self.assertEqual(got["rebuild:papaya"], ("Only if it was at the lost site", "It is at home. Installed anew: data from its backups."))
+
+    def test_no_data_is_promised_from_backups_that_are_lost_too(self):
+        def near(hosts):            # one backup server on site, no offsite copy
+            hosts["lychee"]["network"].pop("site")
+            for k in ("offsite_url", "offsite_user", "offsite_password"):
+                hosts["lychee"]["node"]["backup-server"].pop(k)
+        gone, back = "New install media, starts empty: its backups were there too", "New install media, data from its backups"
+        self.assertEqual({k: v[0] for k, v in self.steps(near, "home").items() if k in ("rebuild:lychee", "rebuild:papaya")},
+                         {"rebuild:lychee": gone, "rebuild:papaya": gone})
+        got = self.steps(near, "machine")
+        self.assertEqual((got["rebuild:papaya"][0], got["rebuild:lychee"][0]), (back, "New install media, starts empty: its backups were on it"))
+        self.assertIn("move:papaya", got)
+        self.assertNotIn("move:lychee", got)
+        self.assertEqual(self.steps(None, "machine")["rebuild:lychee"][0], back)           # (its offsite copy)
 
     def test_an_old_backup_and_an_overdue_test(self):
         old = {"last": 1, "age": 80 * HOUR, "copies": [{"server": "backup.lychee.home", "last": 1, "age": 80 * HOUR}], "test_on": True,

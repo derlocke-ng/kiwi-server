@@ -20,12 +20,12 @@ It reads what is on this computer (the fleet file, its state file, the store) an
 it opens no connection (no machine, no provider, no Riseup: riseup.offline; module sources only as
 they are cached here: load) and makes no seed (Fleet.make_seed).
 """
-import datetime
 import io
 import ipaddress
 import json
 import os
 import re
+import time
 import urllib.parse
 import zipfile
 
@@ -253,7 +253,7 @@ def _seen(proof):
     """What the last look proves of the backups (recovery.proof), as the documents say it: its date, the machines whose copy
     elsewhere it saw, missed or did not hear of, and the last restore test of each app."""
     p = proof or {}
-    day = lambda at: datetime.datetime.fromtimestamp(at).strftime("%Y-%m-%d") if at else ""     # noqa: E731
+    day = lambda at: util.at(at, "%Y-%m-%d") if at else ""     # noqa: E731
     away = {n: ok for n, ok in (p.get("copies") or {}).items() if ok is not False or n in (p.get("away") or ())}
     results = []
     for n, o in sorted((p.get("said") or {}).items()):
@@ -270,7 +270,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     the machines with their parts and settings resolved (recovery._resolved), when made already."""
     from . import backup as backupmod, cli, clientagent, control as controlmod, federation, partstandby, sshca, \
         store as storemod
-    now = now if now is not None else datetime.datetime.now()
+    now = now if now is not None else util.local(time.time())
     hosts = hosts if hosts is not None else _resolve(fleet, roles, ms)
     titles = {}
     for h in hosts.values():
@@ -357,7 +357,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     store_exists = st.exists()
     computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
     copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
-            "last": datetime.datetime.fromtimestamp(max(times)).strftime("%Y-%m-%d") if times else "",
+            "last": util.at(max(times), "%Y-%m-%d") if times else "",
             "store": store_exists, "computers": len(computers), "control": "control" in computers,
             # a store made before 2.170.0 signs its copies only once it has its copy key (backup.create_copy)
             "signed": store_exists and os.path.isfile(fleet.resolve_path("secrets/" + storemod.COPY_KEY))}
@@ -371,7 +371,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     every = sorted({backupmod.prune_every(h) for h in servers} - {"off"})
     prune = {"timer": backupmod.timer_on(fleet.path),
              "control": bool(os.environ.get("KIWI_CONTROL_HOST")) and bool(every), "every": " / ".join(every),
-             "last": datetime.datetime.fromtimestamp(int(last)).strftime("%Y-%m-%d") if isinstance(last, (int, float)) else ""}
+             "last": util.at(int(last), "%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access
     masters = [h for h in fleet.masters()]
@@ -705,7 +705,7 @@ def zipped(docs, folder):
 
 
 def archive_name(lang, now=None):
-    now = now or datetime.datetime.now()
+    now = now or util.local(time.time())
     return "%s-%s-%s.zip" % (FOLDER[lang], now.strftime("%Y-%m-%d"), lang)
 
 

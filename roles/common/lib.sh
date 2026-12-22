@@ -1790,7 +1790,7 @@ ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what c
 # With two masters in use the other one carries everyone, once they know (the owner, 19 Dec 2026: "works seamlessly in the
 # background without the user getting wind of it"). Before the VPN server or the DNS of a master stops (a restart of the
 # machine, an update, an apply), its Pi-hole answers every name with the address in the other master's range, and
-# KS_LEAVING_NAME.DOMAIN for whoever asks: a desktop's agent moves its Internet as well. An answer is kept for 30 s
+# KS_LEAVING_NAME.DOMAIN for whoever asks, which is who gets no answer to a ping: a desktop's agent moves its Internet as well. An answer is kept for 30 s
 # (local-ttl), so it stops after 35. Everybody who asks for names is served by that, a phone with any WireGuard app too.
 # Nothing of it with one master, or while nobody is connected. A mark older than half an hour counts no more (what set
 # it was cut off): the next report of the agent writes the usual view again.
@@ -1810,6 +1810,14 @@ ks_leave_heard() { # RUNTIME CONTAINER: somebody shook hands with its VPN server
     "$1" exec "$2" wg show all latest-handshakes 2>/dev/null \
         | awk -v now="$(date +%s)" '$NF > now - 180 {f = 1} END {exit !f}'
 }
+ks_leave_ping() { # RUNTIME CONTAINER off|on: whether the master's VPN address answers a ping. Every machine sends one every
+    # few seconds anyway, and asks the DNS server only when none comes back: a question each time would fill Pi-hole's log,
+    # which keeps 91 days (48 MB for each machine, on a master in RAM too; 22 Dec 2026)
+    local pid v=0
+    [[ $3 == on ]] || v=1
+    pid=$("$1" inspect -f '{{.State.Pid}}' "$2" 2>/dev/null) && [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+    nsenter -t "$pid" -n sh -c "echo $v > /proc/sys/net/ipv4/icmp_echo_ignore_all" 2>/dev/null || true
+}
 ks_leave() { # RUNTIME PREFIX DIR VIEW: says it and waits. Never keeps what it goes before from happening
     local to dir=$3/$2-pihole/names
     if ks_leaving; then return 0; fi                    # (said already: the stop of a restart, the stack's after it)
@@ -1817,14 +1825,16 @@ ks_leave() { # RUNTIME PREFIX DIR VIEW: says it and waits. Never keeps what it g
     if [[ -z $to || ! -d $dir ]] || ! ks_leave_heard "$1" "$2-vpn-server"; then return 0; fi
     mkdir -p "${KS_LEAVING%/*}" && printf '%s\n' "$to" > "$KS_LEAVING" || return 0
     if ! ks_names_write "$4" "$dir" >/dev/null 2>&1; then rm -f "$KS_LEAVING"; return 0; fi
+    ks_leave_ping "$1" "$2-vpn-server" off
     echo "this master stops in ${KS_LEAVE_WAIT:-35} s: its names lead to $to until it is back"
     sleep "${KS_LEAVE_WAIT:-35}"
 }
-ks_stay() { # PREFIX DIR VIEW: it is back, or about to start: the usual view (a restart of the machine leaves the other one on its disk)
+ks_stay() { # PREFIX DIR VIEW RUNTIME: it is back, or about to start: the usual view (a restart of the machine leaves the other one on its disk)
     local dir=$2/$1-pihole/names
     if [[ ! -e $KS_LEAVING ]] && ! grep -qs "^$KS_LEAVING_ADDRESS " "$dir/zone.hosts"; then return 0; fi
     rm -f "$KS_LEAVING"
     ks_names_write "$3" "$dir" >/dev/null 2>&1 || true
+    ks_leave_ping "$4" "$1-vpn-server" on       # (a container started since answers already)
 }
 ks_stack_leave() { # SERVICE...: during an apply, when one of these is what the network leans on
     local s
@@ -1835,7 +1845,7 @@ ks_stack_leave() { # SERVICE...: during an apply, when one of these is what the 
         esac
     done
 }
-ks_stack_stay() { ks_stay "$KS_STACK_PREFIX" "$KS_STACK_DIR" "$(ks_stack_names_view 2>/dev/null)"; }
+ks_stack_stay() { ks_stay "$KS_STACK_PREFIX" "$KS_STACK_DIR" "$(ks_stack_names_view 2>/dev/null)" "$KS_STACK_RUNTIME"; }
 
 # During an apply (ks_stack_unpack): before its files when this machine answers from the zone, so that its Pi-hole has
 # the view before its names file goes without the records (for a moment both, with the same addresses: never none);
@@ -2670,11 +2680,23 @@ ks_stack_parts() {
     return 0
 }
 
+# A bundle from a newer kiwi-modules can set something this kiwi-stack has never heard of. It was left out without a word (a
+# container without its health check, a data folder made too late). Refused before anything is touched; a bundle from an
+# older one leaves things out, and those have their defaults. In kiwi-server's role script both come from one release.
+ks_bundle_known() { # STACK.SH
+    local v own=${BASH_SOURCE[0]} unknown=()
+    while read -r v; do
+        grep -qw -- "$v" "$own" || unknown+=("$v")
+    done < <(grep -oE '^KS_STACK_[A-Z0-9_]+' "$1" | sort -u)
+    (( ! ${#unknown[@]} )) || ks_die "this bundle needs a newer kiwi-stack than the one installed here: it sets ${unknown[*]}, which this one does not know. Nothing was changed"
+}
+
 ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a role script
     local dir=$1
     [[ $EUID -eq 0 ]] || ks_die "this must run as root"
     [[ -f $dir/stack.sh ]] || ks_die "$dir is not a stack bundle (no stack.sh) — kiwi-modules render writes one"
     KS_BUNDLE_DIR=$(readlink -f "$dir")
+    ks_bundle_known "$KS_BUNDLE_DIR/stack.sh"
     # shellcheck disable=SC1091
     . "$KS_BUNDLE_DIR/stack.sh"
     KS_OS=$(ks_detect_os)

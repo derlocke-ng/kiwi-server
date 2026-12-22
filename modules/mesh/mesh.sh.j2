@@ -39,23 +39,30 @@ if [ "${1:-}" = watch ]; then
             2>/dev/null | od -An -tu1 | awk 'NF >= 10 {print $9 * 256 + $10}' || true
     }
 {% endraw %}
+    # A question by DNS stays in Pi-hole's log for 91 days (48 MB for each machine at one every 10 s): a master is asked only
+    # when it did not answer the ping (it does not while it is about to stop, kiwi-stack 0.9.86) or its DNS port is closed
+    well() {        # ADDRESS
+        # shellcheck disable=SC2016
+        case $pinged in *" $1 "*) timeout 2 bash -c 'exec 6<>"/dev/tcp/$1/$2"' _ "$1" "${KIWI_MESH_DNS_PORT:-53}" 2>/dev/null ;; *) return 1 ;; esac
+    }
     names_back() { nft delete table ip kiwi_mesh_dns 2>/dev/null || true; out=''; }
     names_aside() { # MASTER...: the one that is about to stop, or did not answer twice, while another one answers
         local dom m o n why quiet=''
         dom=$(awk -F '=~' '$1 == "Domains" {print $2; exit}' "$names" 2>/dev/null || true)
         if [ -n "$out" ]; then
-            case " $* " in *" $out "*) [ -z "$dom" ] || [ "$(asks "$out" "_kiwi-leaving.$dom")" = 0 ] || return 0 ;; esac
+            case " $* " in *" $out "*) [ -z "$dom" ] || well "$out" || return 0 ;; esac
             echo "mesh: the DNS server $out answers again"; names_back; return 0
         fi
         [ -n "$dom" ] && command -v nft >/dev/null || return 0
         for m in "$@"; do
+            well "$m" && continue
             n=$(asks "$m" "_kiwi-leaving.$dom"); why="stops in a moment"
             if [ -z "$n" ]; then
                 quiet="$quiet $m "; why="does not answer"
                 case $silent in *" $m "*) ;; *) continue ;; esac
             elif [ "$n" = 0 ]; then continue; fi
             for o in "$@"; do
-                [ "$o" != "$m" ] && [ "$(asks "$o" "_kiwi-leaving.$dom")" = 0 ] || continue
+                [ "$o" != "$m" ] && well "$o" || continue
                 nft -f - <<N || return 0
 table ip kiwi_mesh_dns {
     chain out { type nat hook output priority -110; ip daddr $m udp dport 53 dnat to $o; }
@@ -73,7 +80,7 @@ N
     trap 'names_back; rm -f "$q"' EXIT; trap 'exit 0' TERM INT
     declare -A away=([a]=0 [b]=0)
     while :; do
-        masters=()
+        masters=(); pinged=' '
         for x in a b; do
             ifc=kiwi-mesh-$x
             [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
@@ -91,8 +98,8 @@ N
             [ -n "$r" ] || continue
             n=${r%/*}; to=${n%.*}.$(( ${n##*.} + 1 ))       # the master: the range's first address
             masters+=("$to")
-            if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 || true
-            else (echo > "/dev/udp/$to/9") 2>/dev/null || true; fi
+            if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 && pinged+="$to " || true
+            else (echo > "/dev/udp/$to/9") 2>/dev/null || true; pinged+="$to "; fi
         done
         [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
         sleep 10

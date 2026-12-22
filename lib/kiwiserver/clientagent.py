@@ -27,7 +27,7 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-VERSION = 36        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 37        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -253,7 +253,8 @@ else
     exec 9>/run/kiwi-client-agent.lock; flock -n 9 || exit 0
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
-hmac() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
+keyfile=$d/key     # (key.next: a new report key, until a report signed with it was taken)
+hmac() { openssl dgst -sha256 -hmac "$(cat "$keyfile")" -r 2>/dev/null | cut -d' ' -f1; }
 say() { logger -t kiwi-client-agent "$*"; }
 # NAME FILE: its VPN connection anew from FILE, beside the one it has, which carries the computer until the new one is in;
 # then the old one goes, by its UUID, and NetworkManager takes the new one at once. The old one went first, and an import
@@ -974,8 +975,11 @@ disksay() {     # WORDS: said once, not with every report while it is tried agai
     [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
     printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
 }
-newkey() {      # DEVICE NEW: its disk's LUKS password made NEW with the one it has ($st/disk.key), which opens it no longer
+newkey() {      # DEVICE NEW: its disk takes the LUKS password NEW beside the one it has ($st/disk.key). That one goes to
+    # $st/disk.old and opens the disk until the control node took a report with the new one's sum (oldkey_gone): the
+    # password it shows opens the disk at any moment, also when the power goes out in between
     local dev=$1 new                # (the Clevis binding has a key of its own: it stays)
+    [ ! -s "$st/disk.old" ] || return 1         # (one from before still has to go)
     new=$(mktemp /run/kiwi-disk.XXXXXX) || return 1
     printf '%%s' "$2" > "$new"
     if cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then :     # it has it (cut off after adding it)
@@ -985,25 +989,41 @@ newkey() {      # DEVICE NEW: its disk's LUKS password made NEW with the one it 
             || ! cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then
         rm -f "$new"; disksay "its disk did not take its new LUKS password: $(tail -n 1 "$err" | cut -c1-120)"; return 1
     fi
-    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 \
-            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.key" >/dev/null 2>"$err"; then
-        say "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"
+    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then
+        ( umask 077; cat "$st/disk.key" > "$st/disk.old.new" ) && put "$st/disk.old" || { rm -f "$new"; return 1; }
     fi
+    rm -f "$st/disk.sum"            # (cut off here: the next run works it out from the password it finds)
+    ( umask 077; cat "$new" > "$st/disk.key.new" ) && put "$st/disk.key" || { rm -f "$new"; return 1; }
     disksum "$new" > "$st/disk.sum"; rm -f "$new" "$st/disk.said"
     say "its disk has its new LUKS password"
+    AGAIN=1                         # (its next report says so at once)
+}
+put() { sync "$1.new" 2>/dev/null; mv -f "$1.new" "$1" && { sync -f "$1" 2>/dev/null || true; }; }     # FILE.new becomes FILE in one step, for good
+oldkey_gone() { # the report just taken named the LUKS password in $st/disk.key: the one from before opens the disk no longer
+    local dev; dev=$(luks); [ -n "$dev" ] && [ -s "$st/disk.key" ] || return 0
+    grep -qx "disk $(disksum "$st/disk.key")" "$body" || return 0
+    cmp -s "$st/disk.old" "$st/disk.key" && { rm -f "$st/disk.old"; return 0; }
+    cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 || return 0
+    if cryptsetup open --test-passphrase --key-file "$st/disk.old" "$dev" >/dev/null 2>&1 \
+            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.old" >/dev/null 2>"$err"; then
+        disksay "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"; return 0
+    fi
+    rm -f "$st/disk.old" "$st/disk.said"
 }
 disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
     local key dev pw="$st/disk.key" boot
     dev=$(luks)
     if [ -n "${1:-}" ]; then        # (kept inside the encrypted disk itself, for a bind after the next start)
         key=$(sed -n 's/^disk_password //p' "$1" | head -n 1)
-        if [ -z "$key" ]; then rm -f "$pw" "$st/disk.sum"; return 0; fi
+        if [ -z "$key" ]; then rm -f "$pw" "$st/disk.sum" "$st/disk.old"; return 0; fi
         # a new one (New LUKS password, or a desktop of its name was removed before): its disk takes it first, with the
         # one it has; until it did, that one stays here, and the profile counts as not applied: tried with every report
         if [ -s "$pw" ] && [ "$(cat "$pw")" != "$key" ]; then
-            if [ -z "$dev" ] || ! newkey "$dev" "$key"; then DISK_WAITS=1; return 0; fi
-        fi
-        ( umask 077; printf '%%s' "$key" > "$pw" )
+            if [ -n "$dev" ] && newkey "$dev" "$key"; then :
+            # (no encrypted disk, or one the network's password never opened: nothing waits for it)
+            elif [ -z "$dev" ] || [ "$(cat "$st/disk.sum" 2>/dev/null)" = unknown ]; then return 0
+            else DISK_WAITS=1; return 0; fi
+        elif [ ! -s "$pw" ]; then ( umask 077; printf '%%s' "$key" > "$pw.new" ) && put "$pw"; fi
     fi
     [ -s "$pw" ] || return 0
     [ -n "$dev" ] || return 0
@@ -1325,25 +1345,49 @@ d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 [ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
 now=$(date +%%s)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
-sign=$(printf 'client\n%%s\n%%s\n%%s' "$NAME" "$now" "$sum" | hmac)
 send() {
+    now=$(date +%%s); sign=$(printf 'client\n%%s\n%%s\n%%s' "$NAME" "$now" "$sum" | hmac)
+    [ -n "$sign" ] || { echo "no signature (is openssl there?)"; return 0; }
     curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST \
         -H "Content-Type: text/plain" -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Sign: $sign" \
         -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
 }
-if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
+new_key() {     # the control node's answer "kiwi-key AT SIGN SEALED" to a report signed with a key from before the service
+    # secrets were rotated: the key of now, sealed and signed with the one that signed the report. It goes beside the old
+    # one (key.next), on the disk before it is used: the control node forgets the old one with the first report it signs
+    local at s sealed rest
+    read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
+    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%%s\n%%s\n%%s' "$NAME" "$at" "$sealed" | hmac)" != "$s" ]; then
+        say "its new report key is not signed by the control node: left"; return 1
+    fi
+    (umask 077; printf '%%s' "$sealed" | base64 -d 2>/dev/null \
+        | openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$keyfile" -out "$d/key.next.new" 2>/dev/null)
+    case $(cat "$d/key.next.new" 2>/dev/null) in ""|*[!A-Za-z0-9]*) rm -f "$d/key.next.new"; return 1 ;; esac
+    if [ "$keyfile" = "$d/key.next" ]; then      # (the control node knows that one: kept)
+        (umask 077; cat "$d/key.next" > "$d/key.new") && put "$d/key" || return 1
+    fi
+    put "$d/key.next" && keyfile=$d/key.next
+}
+[ -s "$d/key.next" ] && keyfile=$d/key.next         # (cut off after its key came: the report signed with it may have been taken)
 out=$(send)
 case $out in
     [1-5][0-9][0-9]) ;;             # an answer: the way it took works
+    no*) ;;
     *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
             if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
             out=$(send)
         fi ;;
 esac
+if [ "$out" = 403 ] && [ "$keyfile" != "$d/key" ]; then keyfile=$d/key; out=$(send); fi     # not that one: the one it had
+if [ "$out" = 409 ] && new_key; then out=$(send); fi
+if [ "$out" = 200 ]; then
+    if [ "$keyfile" != "$d/key" ]; then mv -f "$d/key.next" "$d/key" && sync -f "$d/key" 2>/dev/null; keyfile=$d/key; say "it has its new report key"
+    else rm -f "$d/key.next"; fi
+fi
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
-case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
-fi
+case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; no*) ;; 409) out="409 its new report key did not come" ;;
+    *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
 [ "$out" = "$(cat /run/kiwi-client-agent.last 2>/dev/null)" ] || { say "report to $URL: $out"; echo "$out" > /run/kiwi-client-agent.last; }
 exit_to() {      # a or b: the connection that carries the Internet (two masters, everything through the VPN)
     local con conb; con=$(cat "$st/vpn.name" 2>/dev/null); conb=$con-b
@@ -1439,6 +1483,7 @@ if [ -s "$st/masters" ]; then systemctl is-active -q kiwi-client-watch.service 2
 joined_over_vpn
 if [ "$out" = 200 ]; then
     : > "$st/told"
+    [ -s "$st/disk.old" ] && oldkey_gone
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
     # (every five minutes: what comes after it, a new agent too, has its turn in between)
@@ -1457,8 +1502,8 @@ if [ "$out" = 200 ]; then
     fi
     orders "$resp"
     roles_again
-    # an order ran: what came of it goes at once, not with the next minute's report (once)
-    if [ -s "$st/told" ] && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
+    # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
+    if { [ -s "$st/told" ] || [ -n "${AGAIN:-}" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
@@ -1479,6 +1524,7 @@ install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
 printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
+rm -f %(dir)s/key.next
 cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
@@ -1535,6 +1581,17 @@ def key(fleet, name):
     """The client's own key for its reports and its profile: from the seed, by its name, and another one for each desktop
     that gets the name of a removed one (config.Fleet.name_mark)."""
     return fleet.derive_secret("client", name, "key", *fleet.name_mark("desktop", name))
+
+
+def new_key_line(fleet, name, when, sign, body, now):
+    """What a desktop that signs with a report key from before a new seed is answered (rotate.seed_begin): its key of now,
+    sealed and signed with the one it has, as a machine's first contact is (machineagent.key_line); None when it is not one of
+    its keys. Nothing else is given or taken on the old key: whoever had the seed before can sign with it."""
+    from . import machineagent
+    for old in fleet.old_keys("desktop", name):
+        if check(old, name, when, sign, body, now=now) is None:
+            return machineagent.key_line(old, name, int(now), key(fleet, name))
+    return None
 
 
 def salt(fleet):
@@ -1986,12 +2043,26 @@ def disk_password(fleet, name, step=None, first=False):
     Made from the seed, its name, what tells it from an earlier desktop of that name (config.Fleet.name_mark)
     and how often it got a new one (disk_step): by its name alone, a desktop added under the name of a removed
     one had that one's password (17 Dec 2026). `first`: by its name alone, as agents before 27 have it."""
-    parts = ()
-    if not first:
-        n = disk_step(fleet, name) if step is None else step
-        parts = tuple(fleet.name_mark("desktop", name)) + (("n%d" % n,) if n else ())
-    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks", *parts).encode()).digest()
+    parts = (name, "client-disk", "luks") if first else _disk_parts(fleet, name, disk_step(fleet, name) if step is None else step)
+    raw = hashlib.sha256(fleet.derive_secret(*parts).encode()).digest()
     return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
+
+
+def disk_kept(fleet, name):
+    """{pin: value}: the password the network wants on its disk now, kept (secrets/pins.json) before it wants another one or
+    gets a new seed, until its agent said that its disk has the newest one (Control._has_new). So the oldest one kept is the
+    one its disk had when it last said so."""
+    parts = _disk_parts(fleet, name, disk_step(fleet, name))
+    return {"/".join(parts): fleet.derive_secret(*parts)}
+
+
+def disk_pins(pins, name):
+    """The pins of its LUKS passwords from before (disk_kept)."""
+    return [k for k in pins if k.startswith("%s/client-disk/luks" % name)]
+
+
+def _disk_parts(fleet, name, step):
+    return (name, "client-disk", "luks") + tuple(fleet.name_mark("desktop", name)) + (("n%d" % step,) if step else ())
 
 
 def disk_sum(password):
@@ -2008,15 +2079,20 @@ def disk_password_for(fleet, name, agent=None):
 def disk_password_now(fleet, name, facts=None):
     """(the LUKS password that opens its disk as far as the network knows, whether that is the one the network wants on
     it). By its last report: the sum of the one its disk takes (agent 27), else an older agent's by its name alone; no
-    report yet: the one its install media set. A sum the network does not know (an earlier desktop of that name had the
-    disk): (the network's one, False), which its agent gives the disk at its next report."""
+    report here (the control node started since): the oldest one from before that is still kept (disk_kept), else the one
+    its install media set. A sum the network does not know (an earlier desktop of that name had the disk): (the network's
+    one, False), which its agent gives the disk at its next report."""
     want, facts = disk_password(fleet, name), facts or {}
+    before = range(disk_step(fleet, name))
     if facts.get("disk"):
-        n = disk_step(fleet, name)
-        for pw in [want] + ([disk_password(fleet, name, n - 1)] if n else []) + [disk_password(fleet, name, first=True)]:
+        for pw in [want] + [disk_password(fleet, name, n) for n in before] + [disk_password(fleet, name, first=True)]:
             if disk_sum(pw) == facts["disk"]:
                 return pw, pw == want
         return want, False
+    kept = fleet.pins() if not facts else {}
+    for n in before:
+        if "/".join(_disk_parts(fleet, name, n)) in kept:
+            return disk_password(fleet, name, n), False
     agent = str(facts.get("agent") or "")
     if agent.isdigit() and int(agent) < DISK_AGENT:
         first = disk_password(fleet, name, first=True)
@@ -2026,11 +2102,8 @@ def disk_password_now(fleet, name, facts=None):
 
 def disk_renew(fleet, name):
     """New LUKS password: the next one (disk_step + 1); its agent gives its disk that one, with the one it has."""
-    import json
-    path, pins = fleet.resolve_path("secrets/pins.json"), fleet.pins()
-    pins[".luks/desktop/%s" % name] = str(disk_step(fleet, name) + 1)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    kept, step = disk_kept(fleet, name), str(disk_step(fleet, name) + 1)
+    fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
 
 
 def disk_by_network(block):

@@ -445,6 +445,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def with_disk_password(self, key):
         import hashlib
+        self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
@@ -452,7 +453,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
         """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
-        its disk has, checks it, and takes the old one off; its Clevis key stays. Its report says which one it has."""
+        its disk has, checks it, and takes the old one off once a report that names the new one was taken; its Clevis key
+        stays."""
         self.clevis_stub()
         self.cryptsetup_stub("old-password-23", "clevis-key")
         self.w("state/disk.key", "old-password-23")

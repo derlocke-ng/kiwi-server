@@ -894,7 +894,7 @@ class Renderer:
             # its hidden services: their keys and addresses from the seed, and the proxy's site for each
             keys, sites = {}, {}
             mine, usable, owner = site_names(self.ms, host, role, with_usable=True)
-            for k in onionmod.for_host(self.fleet.seed(), host):
+            for k in onionmod.for_host(self.fleet, host):
                 if k["service"] not in mine:
                     raise KiwiError("%s: onion.services: it has no service called %s (it has: %s)"
                                     % (host.name, k["service"], ", ".join(sorted(mine)) or "none"))
@@ -8173,7 +8173,12 @@ def cmd_rotate(args):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
     if args.action == "seed":
+        st = store.Store.for_fleet(fleet.path)
+
+        def keep():             # on the disk at every step: a power cut never brings a value back that is no more in use
+            return st.exists() and st.sync()
         rotate.seed_begin(fleet, ms, args.why or "")
+        keep()                  # before the control node, a machine or a desktop hears of it
         if share(args.fleet, "push"):       # the others first, as with the keys
             util.say("the other controllers and the control node know the new seed")
 
@@ -8182,10 +8187,10 @@ def cmd_rotate(args):
         def before(name):
             h = fleet.hosts[name]
             try:
-                rotate.in_place(fleet, h, remote.reach(h), roles, ms)
+                rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:
                 pass                    # not reachable: the apply says so
-        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before)
+        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
@@ -8526,7 +8531,7 @@ def _hidden(fleet, roles, ms):
         except KiwiError:
             full = {}
         for name, clients in onionmod.services(h).items():
-            out.append((h, name, onionmod.address(onionmod.service_key(fleet.seed(), h.name, name,
+            out.append((h, name, onionmod.address(onionmod.service_key(fleet, h.name, name,
                                                                       onionmod.rounds(h).get(name, 1))[1]), clients,
                         full.get(name) or "%s.%s" % (name, h.hostname)))
     return out
@@ -8559,7 +8564,7 @@ def onion_on_node(fleet, args, host, service):
         util.say(line + " (saved on the control node; Apply there brings it to %s)" % host.name)
         if args.client and not args.remove:
             util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
-                     % (", ".join(clients), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+                     % (", ".join(clients), args.client, onionmod.browser_line(fleet, host.name, service, args.client)))
         elif not args.remove and not clients:
             util.say("anyone with the onion address gets in, and meets the service's own login")
     controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.onion_api(fleet.dir, body), said)
@@ -8622,15 +8627,15 @@ def cmd_onion(args):
             raise KiwiError("--new-address changes the address only: without --remove or --client")
         if service not in have:
             raise KiwiError("%s.%s is no onion service: it has no onion address to change" % (service, host.name))
-        old_address = onionmod.address(onionmod.service_key(fleet.seed(), host.name, service, rounds.get(service, 1))[1])
+        old_address = onionmod.address(onionmod.service_key(fleet, host.name, service, rounds.get(service, 1))[1])
         rounds[service] = rounds.get(service, 1) + 1
-    address = onionmod.address(onionmod.service_key(fleet.seed(), host.name, service, rounds.get(service, 1))[1])
+    address = onionmod.address(onionmod.service_key(fleet, host.name, service, rounds.get(service, 1))[1])
     base = os.path.basename(fleet.path)
     if args.show:
         if args.show not in have.get(service, []):
             raise KiwiError("%s is not an authorized client of %s.%s (authorized clients: %s)" % (args.show, service, host.name, ", ".join(have.get(service, [])) or "none"))
         print("%s opens http://%s in Tor Browser. When it asks for the client authorization key:\n  %s"
-              % (args.show, address, onionmod.browser_line(fleet.seed(), host.name, service, args.show)))
+              % (args.show, address, onionmod.browser_line(fleet, host.name, service, args.show)))
         return
     if args.remove:
         if service not in have:
@@ -8678,7 +8683,7 @@ def cmd_onion(args):
     util.say(said)
     if args.client and not args.remove:
         util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
-                 % (", ".join(have[service]), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+                 % (", ".join(have[service]), args.client, onionmod.browser_line(fleet, host.name, service, args.client)))
     elif not args.remove and not have[service]:
         util.say("anyone with the onion address gets in, and meets the service's own login")
     util.say("bring it to the machine: kiwi-server apply %s %s" % (typed_path(fleet.path), host.name))

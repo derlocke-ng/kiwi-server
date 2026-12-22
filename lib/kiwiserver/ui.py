@@ -3308,7 +3308,9 @@ def rotate_keys(net, rot):
         "Inter-app passwords; some apps restart",
         ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
                                         "updated. Some apps restart for a moment.", "Rotate"],
-        "It takes the new secrets at its next update.")],
+        "It takes the new secrets at its next update.")]
+        + ([row("Desktops", fit("Keys from before: %s" % ", ".join(rot["seed_desktops"]), TEXT_LIMITS["sub"])[0],
+                info="Each takes its new report key and LUKS password while it is on.")] if rot.get("seed_desktops") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
     rings = rot.get("rings") or []
     if rings:

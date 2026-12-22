@@ -9,7 +9,8 @@ network's names were `sorbet.home`, `papaya.home` …, which are real machines w
 
 KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own (docs/design/two-masters.md):
 every machine and device has an address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
-answer, and the desktop's agent says its Internet goes through gelato."""
+answer, and the desktop's agent says its Internet goes through gelato.
+KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off."""
 import os
 import time
 import json
@@ -327,6 +328,11 @@ def answers():
                                  for x in f["services"]]
             w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p.get("target") == name]
             w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
+        # papaya's Paperless stays down: its restore broke off (KIWI_PREVIEW_BROKE)
+        if w["host"] == "papaya" and os.environ.get("KIWI_PREVIEW_BROKE"):
+            f = w["facts"] = dict(w["facts"], backup=dict(w["facts"]["backup"], not_back=["paperless"]))
+            w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p["key"] == "restore-broke"]
+            w["state"] = "bad"
     # the backup servers: whose backups each keeps, and papaya's offsite copy (lychee has none yet)
     stores = {"papaya": ("/var/mnt/data", 590, [("lychee", 2.1, 34), ("kumquat", 0.4, 28)], "dav.offsite.example"),
               "lychee": ("/var", 85, [("papaya", 182, 96), ("quince", 11, 40), ("sorbet", 0.2, 34)], "")}

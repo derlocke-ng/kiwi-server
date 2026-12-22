@@ -253,7 +253,7 @@ READS = {
     "next": lambda g, d: "yes" not in d,            # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
-    "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
+    "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d and "every" not in d,                    # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
     "power": lambda g, d: "yes" not in d,           # without --yes it only says what it means

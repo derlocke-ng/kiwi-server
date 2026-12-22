@@ -287,6 +287,9 @@ def places():
         yield ui.controllers(dict(net, side=side)), (side,)
         yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
+        # the spare control node: the other one is not heard, and (Kiwi Server) the control node is silent
+        yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], holds="quince, the other control node, does not answer"))), (side,)
+        yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], silent=True, ready=True))), (side,)
     for side in ("app", "page"):
         for busy in (False, True):
             yield ui.rotate_keys(dict(net, side=side), made_up_rotation(busy)), (side,)
@@ -444,6 +447,22 @@ class PlacesTest(unittest.TestCase):
         # a standby master is its master's, not a machine of its own: counted nowhere, named under Network
         net = next(p for p in place["parts"] if p.get("title") == "Network")
         self.assertIn(("Standby master", "sorbet-b, 192.168.1.70"), [(r["title"], r.get("value")) for r in net["rows"]])
+
+    def test_the_spare_control_nodes_buttons(self):
+        spare = {"machine": "quince", "choices": ["quince"], "words": "last heard 5 min ago", "url": "https://control-spare.example"}
+
+        def drawn(**more):
+            return [(p["title"], [b["do"] for r in p.get("rows") or [] for b in r["buttons"]] + ([p["submit"]["do"]] if p["kind"] == "form" else []))
+                    for p in ui.spare_parts(dict(spare, **more))]
+        page, save = "https://control-spare.example", ("", ["spare-set"])
+        self.assertEqual(drawn(), [("Spare control node", [page]), save])
+        self.assertEqual(drawn(holds="quince may still run"), [("Automatic jobs", ["spare-gone"]), ("Spare control node", [page]), save])
+        # Take over only where the control node is silent and the spare has data it can use
+        self.assertEqual(drawn(silent=True, ready=True), [("Spare control node", [page]), ("Take over", ["spare-take"])])
+        self.assertEqual(drawn(silent=True, ready=False), [("Spare control node", [page])])
+        self.assertEqual(ui.spare_parts({"machine": "", "choices": []}), [])
+        ask = ui.spare_parts(dict(spare, holds="x"))[0]["rows"][0]["buttons"][0]["ask"]
+        self.assertIn("off or gone", ask[1])        # (it is a person's word that nothing checks: asked)
 
     def test_each_side_draws_its_own(self):
         place = ui.home(made_up_net())

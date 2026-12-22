@@ -380,6 +380,8 @@ class Api:
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
         if code == 429:
             raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
+        if code == 421:
+            raise util.NamedError("not-in-charge", "the machine at %s is not the control node now" % self.u.netloc)
         if code != 200 or "challenge" not in out:
             raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
                                   "or removed)" % name)
@@ -471,34 +473,54 @@ def api_for(fleet_dir, key=None, timeout=None):
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
     except KiwiError as e:
         # a computer at home that is not on the VPN: the name does not open, the machine's address at
-        # home does. Its certificate is still checked against the fleet's CA, for the same name
-        home = None if r.get("address") or not util.named(e, "control-node-silent", "does not answer") \
-            else home_address(fleet_dir)
-        if not home:
+        # home does. Its certificate is still checked against the fleet's CA, for the same name. Then the spare control
+        # node's: it may have taken over, and the name leads there only once the masters are applied (control-twice.md)
+        if not (util.named(e, "control-node-silent", "does not answer") or util.named(e, "not-in-charge", "is not the control node now")):
             raise
-        api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
-        api.timeout = timeout or api.timeout
-        api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-        util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % home)
+        home, spare = (None if r.get("address") else home_address(fleet_dir)), spare_places(fleet_dir)
+        for address in ([home] if home else []) + spare:
+            api = Api(r["url"], ca if os.path.isfile(ca) else None, address)
+            api.timeout = timeout or api.timeout
+            try:
+                api.login(r["name"], key, os.path.join(fleet_dir, "control"))
+            except KiwiError:
+                continue
+            util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % home if address == home
+                      else "the spare control node took over: it answers at %s" % address)
+            return api, key
+        raise
     return api, key
 
 
-def home_address(fleet_dir):
-    """The control node's fixed address at home, from the fleet file here. None when it has none."""
+def _module_host(fleet_dir, module):
+    """(network, module block) of the machine with `module`, read from the fleet file here; ({}, {}) without one."""
     import yaml
     try:
         fleet = next(os.path.join(fleet_dir, f) for f in ("fleet.yaml", "fleet.yml") if os.path.isfile(os.path.join(fleet_dir, f)))
         data = yaml.safe_load(util.read_text(fleet)) or {}
     except (StopIteration, OSError, yaml.YAMLError):
-        return None
+        return {}, {}
     defaults = data.get("defaults") or {}
     for cfg in (data.get("hosts") or {}).values():
         block = cfg.get(str(cfg.get("role") or defaults.get("role") or "")) if isinstance(cfg, dict) else None
-        if isinstance(block, dict) and "control" in (block.get("modules") or []):
-            net = dict(defaults.get("network") or {}, **(cfg.get("network") or {}))
-            if net.get("address") and not net.get("dhcp", False):
-                return str(net["address"]).split("/")[0]
-    return None
+        if isinstance(block, dict) and module in (block.get("modules") or []):
+            return dict(defaults.get("network") or {}, **(cfg.get("network") or {})), block
+    return {}, {}
+
+
+def _fixed(net):
+    return str(net["address"]).split("/")[0] if net.get("address") and not net.get("dhcp", False) else None
+
+
+def home_address(fleet_dir):
+    """The control node's fixed address at home, from the fleet file here. None when it has none."""
+    return _fixed(_module_host(fleet_dir, "control")[0])
+
+
+def spare_places(fleet_dir):
+    """Where the spare control node may answer: its address on the VPN, then the one at home."""
+    net, block = _module_host(fleet_dir, "control-spare")
+    return [str(a) for a in (block.get("vpn_ip"), _fixed(net)) if a]
 
 
 def invite_api(fleet_dir, key=None):

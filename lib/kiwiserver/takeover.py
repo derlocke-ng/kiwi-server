@@ -221,7 +221,7 @@ class Taker:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _run(self, tmp, net, password, got, anyway):
-        handed = committed = False
+        handed, said, number = False, {}, None
         try:
             self.step = "Asking %s" % (got["control"] or "the control node")
             said = self._cli(net, "hand", "--dir", os.path.join(tmp, "out"), *(["--force"] if anyway else []))
@@ -244,27 +244,27 @@ class Taker:
             if old and old != self.me:
                 files[chargemod.HOLDERS] = (json.dumps({old: {"urls": said.get("urls") or [got["url"]], "at": said.get("at") or [],
                                                               "dropped": False}}, sort_keys=True) + "\n").encode()
-            number = 1 + max([chargemod.read(self.dir)["number"], int(got.get("number") or 0)] + [int(n) for n in said.get("numbers") or []])
+            number = chargemod.above(max(chargemod.read(self.dir)["number"], int(got.get("number") or 0)), [int(n) for n in said.get("numbers") or []])
             self.step = "Becoming the control node"
             lay_out(self.dir, files)
             chargemod.write(self.dir, chargemod.ACTING, number, self.me, before=old, free=False, since=int(self.clock()))
-            committed = True
             settle(self.dir)
             if handed:
-                with contextlib.suppress(KiwiError, OSError, ValueError):       # (else it learns the number when it starts again)
+                with contextlib.suppress(KiwiError, OSError, ValueError, subprocess.SubprocessError):   # (else it learns the number when it starts again)
                     if self._cli(net, "finish", "--number", str(number), "--name", self.me).get("state") == "spare":
                         chargemod.write(self.dir, **dict(chargemod.read(self.dir), free=True))
             self.done = True
             self._open(password)
-        except (KiwiError, OSError, ValueError, KeyError) as e:
-            if committed:           # it is the control node: the start finishes what is left
+        except Exception as e:      # noqa: BLE001 -- whatever it is: said, and one of the two goes on
+            now = chargemod.read(self.dir)
+            if now["role"] == chargemod.ACTING and now["number"] == number:     # it is the control node: the start finishes the rest
                 util.warn("control: after taking over: %s" % e)
                 self.done = True
             else:
                 self.error, self.step = (str(e).splitlines() or ["?"])[-1][:300], ""
                 shutil.rmtree(os.path.join(self.dir, TAKING), ignore_errors=True)
-                if handed:
-                    with contextlib.suppress(KiwiError, OSError, ValueError):   # (else its own timer starts it)
+                if said.get("state") not in ("busy", "none", "silent"):     # (it may have stopped, also when no answer came back)
+                    with contextlib.suppress(KiwiError, OSError, ValueError, subprocess.SubprocessError):   # (else its own timer starts it)
                         self._cli(net, "undo")
         finally:
             self._clean(tmp)

@@ -5615,6 +5615,17 @@ def control_take_over(args, fleet_dir, key):
             was = got["step"]
             util.say(was)
         time.sleep(1)
+    # its page starts anew: it is the control node when it says so itself, and no silence counts as that
+    from . import charge as chargemod
+    until = time.monotonic() + 180
+    while True:
+        said = chargemod.ask([u for u in (agentmod.url(fleet, ms), sparemod.url(fleet, ms)) if u], [None] + agentmod.places(h),
+                             os.path.join(fleet_dir, controlsync.CA))
+        if said and said["role"] == chargemod.ACTING and said["name"] == h.name:
+            break
+        if time.monotonic() > until:
+            raise KiwiError("%s does not say that it is the control node: look at its page, %s" % (h.name, sparemod.url(fleet, ms)))
+        time.sleep(2)
     util.say("%s is the control node now. Its page: %s" % (h.name, agentmod.url(fleet, ms)))
 
 

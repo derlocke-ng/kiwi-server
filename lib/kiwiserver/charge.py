@@ -69,11 +69,20 @@ def _settled(path, data):
 
 
 def write(fleet_dir, role, number, name, **more):
-    """The one step that decides: the file is whole or as before, also after a power cut (util.settle)."""
+    """The one step that decides: the file is whole or as before, also after a power cut (util.settle). ValueError: read()
+    would not take it."""
     got = dict({"role": role, "number": int(number), "name": name}, **more)
+    if role not in (ACTING, SPARE) or not NUMBER.fullmatch("%d %s" % (got["number"], name)):
+        raise ValueError("not a number of a control node: %d %s" % (got["number"], name))
     got.pop("damaged", None)
     _settled(os.path.join(fleet_dir, FILE), got)
     return got
+
+
+def above(mine, numbers):
+    """One more than every number known. A master's own that is far above `mine` (this machine's and the control node's) is
+    not believed: they are rented machines, and a number out of reach would leave nobody one to take."""
+    return 1 + max([mine] + [n for n in numbers if n - mine < FAR])
 
 
 def rank(charge):

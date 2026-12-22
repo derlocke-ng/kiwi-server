@@ -292,6 +292,35 @@ class TestTakingOver(Two):
         self.assertEqual(self.who()["quince"]["number"], 8)
 
 
+    def test_a_master_with_a_number_out_of_reach_is_not_believed(self):
+        """A rented machine that says 999999999: the number after it cannot be kept, and both would be spares."""
+        self.sent()
+        self.close_old()
+        write(self.at("gate", "register", "charge"), "999999999 nobody\n")
+        self.assertEqual(self.take().error, "")
+        got = self.who()
+        self.assertEqual((got["quince"]["role"], got["quince"]["number"], got["papaya"]["role"]), (charge.ACTING, 1, charge.SPARE))
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "fleet.yaml.age")))
+
+    def test_a_number_that_cannot_be_kept_is_never_written(self):
+        with self.assertRaises(ValueError):
+            charge.write(self.new, charge.ACTING, 10 ** 9, "quince")
+        self.assertFalse(os.path.exists(os.path.join(self.new, charge.FILE)))
+
+    def test_a_command_that_hangs_ends_it_with_a_word(self):
+        import subprocess
+        self.sent()
+        t = self.taker()
+        real = t._cli
+        t._cli = lambda net, what, *more: real(net, what, *more) if what != "hand" else (
+            real(net, what, *more), (_ for _ in ()).throw(subprocess.TimeoutExpired("kiwi-server", 900)))
+        t.start(PASSWORD, "10.8.6.2").join(120)
+        self.assertIn("timed out", t.error)
+        self.assertEqual((self.who()["quince"]["role"], self.starts), (charge.SPARE, []))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it had stopped for the handover: it runs again
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+
+
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""
 
@@ -387,6 +416,20 @@ class TestCutOff(Two):
         self.assertFalse(os.path.exists(self.at("papaya", "back")))
         self.assertEqual(self.start_quince(), charge.SPARE)
 
+    def test_an_error_right_after_the_step_that_decides_is_no_way_back(self):
+        """The file is in its place and the disk then says an error: this machine is the control node, whatever was said."""
+        self.sent()
+        self.close_old()
+        real = charge.write
+
+        def write_(*a, **k):
+            real(*a, **k)
+            raise OSError("input/output error")
+        with mock.patch.object(charge, "write", write_):
+            self.taker().start(PASSWORD, "10.8.6.2").join(120)
+        self.assertEqual(self.starts, [1])
+        self.assertEqual(self.one_can(), charge.ACTING)
+
     def test_the_control_nodes_own_restart_in_the_middle_of_standing_down(self):
         """Its charge says spare, and the open store is still in RAM: the start closes it."""
         self.sent()
@@ -403,6 +446,90 @@ class TestCutOff(Two):
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_SPARE": "1"}):
             self.assertFalse(takeover.settle(self.new))
         self.assertEqual([n for n in os.listdir(self.new) if n != "control"], [])
+
+
+class TestAController(Net):
+    """A desktop app or a command line whose network data still names papaya, after quince took over."""
+
+    def setUp(self):
+        super().setUp()
+        self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
+                         "node": self.node("10.8.0.40", "control-spare")})
+        write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "desk", "store": "s1"}))
+        self.enterContext(mock.patch.object(storemod, "keyring_key", return_value="KEY"))
+        self.asked = []
+
+    def logins(self, answers):
+        def login(api, name, key, scratch):
+            self.asked.append(api.address)
+            said = answers.get(api.address, "silent")
+            if said != "acts":
+                raise util.NamedError(*{"silent": ("control-node-silent", "it does not answer"), "spare": ("not-in-charge", "it is not the control node now"),
+                                        "unknown": ("unknown-controller", "it does not know desk")}[said])
+        return mock.patch.object(controlsync.Api, "login", login)
+
+    def test_it_finds_the_one_that_took_over(self):
+        for before in ("silent", "spare"):          # papaya is off, or it is the spare now and its name still leads there
+            self.asked.clear()
+            with self.logins({None: before, "192.168.1.30": before, "10.8.0.40": "acts"}):
+                api, _key = controlsync.api_for(self.tmp)
+            self.assertEqual((api.address, api.u.hostname), ("10.8.0.40", "control.kiwi"))
+        self.assertEqual(self.asked[0], None)       # the name first
+
+    def test_a_spare_that_did_not_take_over_is_no_control_node(self):
+        with self.logins({"10.8.0.40": "spare", "192.168.1.40": "spare"}), self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            controlsync.api_for(self.tmp)
+
+    def test_an_unknown_controller_asks_nobody_else(self):
+        with self.logins({None: "unknown"}), self.assertRaisesRegex(util.KiwiError, "does not know"):
+            controlsync.api_for(self.tmp)
+        self.assertEqual(self.asked, [None])
+
+    def test_a_machine_that_is_not_in_charge_says_so(self):
+        api = controlsync.Api("https://control.example.net")
+        with mock.patch.object(api, "call", return_value=(421, {})), self.assertRaisesRegex(util.KiwiError, "is not the control node now"):
+            api.login("desk", "KEY", self.tmp)
+
+    def test_the_spare_speaks_for_a_silent_control_node(self):
+        """What Kiwi Server's Controllers draws while the control node is off: Take over."""
+        import contextlib
+        import io
+        from kiwiserver import cli
+        args = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), link=None, gone=False, porcelain=True)
+        silent = util.NamedError("control-node-silent", "the control node does not answer")
+        env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
+
+        def asked(says):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(cli, "to_control_node", return_value=True), \
+                    mock.patch.object(controlsync, "spare_api", side_effect=silent), mock.patch.object(controlsync, "spare_way"), \
+                    mock.patch.object(controlsync, "spare_says", return_value=says), contextlib.redirect_stdout(out):
+                cli.control_spare(args, self.tmp, None)
+            return json.loads(out.getvalue())
+        got = asked({"spare": True, "ready": True, "heard": "5 min ago"})
+        self.assertEqual((got["machine"], got["silent"], got["ready"], got["url"]), ("quince", True, True, "https://control-spare.kiwi"))
+        self.assertIn("last heard from it 5 min ago", got["words"])
+        self.assertFalse(asked({"spare": True, "ready": True, "taking": True})["ready"])
+        self.assertFalse(asked({"spare": True, "ready": False})["ready"])
+        args.link = "off"                           # a change is the control node's to make
+        with self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            asked({"spare": True, "ready": True})
+
+    def test_take_over_believes_only_the_spares_own_word(self):
+        """The connection that breaks while it takes over is no success."""
+        from kiwiserver import cli
+        args = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), force=False)
+        said = {"role": charge.SPARE, "number": 0, "name": "quince", "unsent": []}
+        clock = iter(range(0, 100000, 50))
+        env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False, readline=lambda: "x\n")), \
+                mock.patch.object(controlsync, "spare_way"), mock.patch.object(controlsync, "take_over"), \
+                mock.patch.object(controlsync, "spare_says", return_value={}), mock.patch.object(cli.time, "sleep"), \
+                mock.patch.object(cli.time, "monotonic", lambda: next(clock)), mock.patch.object(charge, "ask", lambda *a, **k: said):
+            with self.assertRaisesRegex(util.KiwiError, "quince does not say that it is the control node"):
+                cli.control_take_over(args, self.tmp, None)
+            said = {"role": charge.ACTING, "number": 1, "name": "quince", "unsent": []}
+            cli.control_take_over(args, self.tmp, None)
 
 
 class TestUnpack(unittest.TestCase):

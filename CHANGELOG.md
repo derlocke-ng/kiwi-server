@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.414.0 — Release images, backups that say what they lack
 
 - **kiwi-stack 0.9.84, weekly image update emptied means never:** a machine that had its timer went on updating every week.
 - **Desktops get this release's and 2.413.0's fixes of their agent** (agent 34): 2.413.0 changed it without a new number, so no desktop fetched it.

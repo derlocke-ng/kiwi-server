@@ -475,6 +475,11 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.assertEqual(self.c._sent_down("quince", at), jid)
         self.assertEqual(steps(), {"damson": ("ok", "crumble", "tang"), "quince": ("ok", "pixel", None)})
         self.c._unlocked("mango", at, "pixel")                              # (no job sent that one down)
+        self.assertIsNone(self.c._sent_down("damson", at))                  # back from it since: another start (a power cut)
+        kept = os.path.join(self.c.dir, "jobs", "%s.json")                  # restarted once more, by a job of its own
+        util.write_text(kept % self.c.job_id(), json.dumps({"action": "reboot", "hosts": ["quince"], "state": "ok", "ended": at + 60}), 0o600)
+        self.assertEqual(self.c._sent_down("quince", at), jid)
+        self.assertIsNone(self.c._sent_down("quince", at + 120))
 
     def test_the_keys_it_knows_and_none_is_made(self):
         self.assertEqual(bootopen.keys(self.fl), {})

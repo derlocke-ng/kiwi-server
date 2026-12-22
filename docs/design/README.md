@@ -19,6 +19,7 @@ today is in the [documentation](../README.md).
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
+| [Read commands in one grammar](read-commands.md) | `kiwi-server get <kind>` and `describe`, as kubectl has them, drawn from the commands that exist (a proposal, not built) |
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |

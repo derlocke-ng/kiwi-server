@@ -116,11 +116,13 @@ ACCOUNTS_SH = r'''#!/bin/sh
 case $1 in
     list) cat "$FAKE_STATE/people.json" ;;
     delete) echo "$2" >> "$FAKE_STATE/deleted"; printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+    earlier) printf '{"name": "%s", "earlier": %s}\n' "$2" "$(cat "$FAKE_STATE/earlier.json" 2>/dev/null || echo "[]")" ;;
     forget) echo "$2" >> "$FAKE_STATE/forgotten"; printf '{"name": "%s", "forgotten": true}\n' "$2" ;;
 esac
 '''
 
 UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+DORA, BEFORE = "7c9e6679-7425-40de-944b-e07fc1f90ae7", "9b2c1f04-52aa-4c53-8f0e-3d1f0a7b6c55"     # her account's id, and an earlier dora's
 
 
 def org(name):
@@ -146,14 +148,15 @@ class TestErase(unittest.TestCase):
             os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         self.parts = {
             "running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-paperless", "kn-immich-db", "kn-git", "kn-xmpp", "kn-xmpp-join"],
-            "cloud": {"dora": {"user_id": "dora", "backend": "user_oidc", "storage": {"used": 3 * 1024 ** 3}}},
+            "cloud": {DORA: {"user_id": DORA, "backend": "user_oidc", "storage": {"used": 3 * 1024 ** 3}}},
             "paperless": {"dora": {"id": 7, "theirs": True, "documents": 3}},
             "immich": {"dora@id.lychee.kiwi": {"id": UUID, "theirs": True, "assets": 120, "gone": False},
                        "dora@example.org": {"id": "1" * 36, "theirs": False, "assets": 1, "gone": False}},
             "git": {"dora": "dora@id.lychee.kiwi", "emil": "emil@example.org"},
             "git_api": {"users/dora/orgs?limit=50&page=1": []},
             "xmpp": {"kn-xmpp": {"vhosts": ["jabber.lychee.kiwi"], "at": ["dora@jabber.lychee.kiwi"]}}}
-        self.people = [{"name": ["dora"], "displayname": ["Dora"]}, {"name": ["emil"]}]
+        self.people = [{"name": ["dora"], "displayname": ["Dora"], "uuid": [DORA]}, {"name": ["emil"]}]
+        self.earlier = []
         self.signup = {"kn-signup": [{"name": "dora", "why": "made-up words of a made-up person", "state": "accepted"},
                                      {"name": "emil", "why": "someone else", "state": "waiting"}],
                        "kn-xmpp-join": [{"name": "dora", "why": "a Jabber address please", "state": "waiting"}]}
@@ -161,7 +164,7 @@ class TestErase(unittest.TestCase):
         self.save()
 
     def save(self):
-        for name, data in (("parts.json", self.parts), ("people.json", self.people)):
+        for name, data in (("parts.json", self.parts), ("people.json", self.people), ("earlier.json", self.earlier)):
             with open(os.path.join(self.tmp, name), "w") as fh:
                 json.dump(data, fh)
         for c, reqs in self.signup.items():
@@ -232,7 +235,8 @@ class TestErase(unittest.TestCase):
         self.assertEqual((rows["xmpp-join@lychee"]["tick"], rows["xmpp-join@lychee"]["why"]), (False, "own"))
         self.assertEqual((rows["vault@lychee"]["found"], rows["vault@lychee"]["why"]), (None, "by hand"))
         self.assertEqual(got["backups"], {"days": 186, "text": "up to 6 months"})
-        self.assertEqual(self.reached, ["core@lychee"])        # one look per machine; the backup machine keeps no part
+        # her id first (Nextcloud goes by it), then one look per machine; the backup machine keeps no part
+        self.assertEqual(self.reached, ["core@lychee"] * 2)
         self.assertEqual(self.done(), [])                      # asking erases nothing
         self.assertTrue(all(erasemod.KEY.match(k) for k in rows), list(rows))
 
@@ -243,14 +247,14 @@ class TestErase(unittest.TestCase):
                                "kept": ["paperless@lychee", "xmpp-join@lychee", "xmpp:jabber.lychee.kiwi@lychee"], "failed": [],
                                "by_hand": ["vault@lychee"]})
         done = self.done()
-        self.assertIn(["cloud", "nextcloud-aio-nextcloud", "dora"], done)
+        self.assertIn(["cloud", "nextcloud-aio-nextcloud", DORA], done)
         self.assertIn(["git", "kn-git", "dora"], done)
         immich = next(d for d in done if d[0] == "immich")
         self.assertEqual(immich[2], UUID)
         self.assertIn("status = 'deleted'", immich[3])
         self.assertFalse([d for d in done if d[0] in ("paperless", "xmpp")])      # kept
         self.assertEqual(self.text("deleted").split(), ["dora"])
-        self.assertEqual(self.text("forgotten").split(), ["dora"])         # her Nextcloud files are gone: the name is free again
+        self.assertEqual(self.text("forgotten").split(), ["dora"])         # nothing of hers is kept that has the name: it is free again
         # the sign-up page forgets the request with the person's words; the others' stay, and Jabber's too (kept)
         self.assertEqual(self.requests("kn-signup"), ["emil"])
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])
@@ -269,7 +273,7 @@ class TestErase(unittest.TestCase):
         self.assertIn(["xmpp", "kn-xmpp", "dora@jabber.lychee.kiwi"], done)
         self.assertEqual(self.requests("kn-xmpp-join"), ["dora"])                # its own tick, not given
         self.assertEqual(self.text("deleted").split(), ["dora"])
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))    # Nextcloud kept hers: nobody else gets the name unsaid
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))    # Nextcloud and Immich kept hers: nobody else gets the name unsaid
 
     def test_each_jabber_service_is_its_own_row(self):
         """The VPN's Jabber and the public one may hold the same name for two people: one tick erases one."""
@@ -363,7 +367,7 @@ class TestErase(unittest.TestCase):
         self.assertEqual(self.rows()["cloud@lychee"]["found"], False)
 
     def test_users_the_accounts_did_not_make_are_not_ticked(self):
-        self.parts["cloud"]["dora"]["backend"] = "Database"                  # Nextcloud's own user of that name
+        self.parts["cloud"] = {"dora": {"user_id": "dora", "backend": "Database"}}      # Nextcloud's own user of that name
         self.parts["git"]["dora"] = "dora@example.org"                       # Forgejo's own, another address
         self.parts["immich"]["dora@id.lychee.kiwi"]["theirs"] = False        # the address, but not from a sign-in
         self.save()
@@ -379,6 +383,41 @@ class TestErase(unittest.TestCase):
         self.assertIn("2 Paperless users fit dora", rows["paperless@lychee"]["error"])
         self.assertIn("2 Immich users have the address dora@id.lychee.kiwi", rows["immich@lychee"]["error"])
         self.assertTrue(rows["immich@lychee"]["blocks"])
+
+    def test_nextcloud_is_asked_by_the_accounts_id(self):
+        """An earlier dora's files are hers alone: shown apart, not ticked while somebody has the name now, and found by the id
+        after her account was deleted too."""
+        self.parts["cloud"][BEFORE] = {"user_id": BEFORE, "backend": "user_oidc"}
+        self.parts["cloud"]["dora"] = {"user_id": "dora", "backend": "Database"}
+        self.earlier = [{"until": "2026-11-02", "id": BEFORE}]
+        self.save()
+        rows = {k: (r["ref"], r["tick"], r["why"], r["label"]) for k, r in self.rows().items() if k.startswith("cloud")}
+        before = "Files (Nextcloud), account until 2026-11-02"
+        self.assertEqual(rows, {"cloud@lychee": (DORA, True, "", "Files (Nextcloud)"),
+                                "cloud:9b2c1f04@lychee": (BEFORE, False, "earlier", before),
+                                "cloud:own@lychee": ("dora", False, "own", "Files (Nextcloud)")})
+        got = self.erase()
+        self.assertIn("cloud:9b2c1f04@lychee", got["kept"])
+        self.assertEqual([d[2] for d in self.done() if d[0] == "cloud"], [DORA])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))        # the earlier one's id is needed still
+        # the earlier one's files alone: whoever is called dora now keeps their account
+        for name in ("deleted", "done.log"):
+            os.remove(os.path.join(self.tmp, name))
+        got = self.erase(only=["cloud:9b2c1f04@lychee"])
+        self.assertEqual((got["erased"], [d[2] for d in self.done()]), (["cloud:9b2c1f04@lychee"], [BEFORE]))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
+        # her account was deleted before: both are found, and nobody has the name now
+        self.people = [{"name": ["emil"]}]
+        self.earlier.append({"until": "2026-12-20", "id": DORA})
+        del self.parts["cloud"]["dora"]
+        self.save()
+        self.assertEqual({r["ref"]: r["tick"] for k, r in self.rows().items() if k.startswith("cloud")}, {DORA: True, BEFORE: True})
+        # an id that is not known is no "not found": the account stays
+        self.earlier.append({"until": "2026-12-21", "id": "x; rm -rf /"})
+        self.save()
+        row = self.rows()["cloud@lychee"]
+        self.assertEqual((row["found"], row["blocks"], row["error"]), (None, True, "the accounts gave an id that is none"))
+        self.assertIn("cloud@lychee", self.erase()["failed"])
 
     def test_an_empty_list_of_accounts_is_no_answer(self):
         """accounts.sh lists [] when Kanidm's list fails: not taken for "no account"."""

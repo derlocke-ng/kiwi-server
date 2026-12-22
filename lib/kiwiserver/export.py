@@ -187,15 +187,20 @@ def vcf(cards):
 def cloud_part(m, name, run, reach, ssh, room):
     """What Nextcloud keeps of the person: {found, files, what}; its files as one tar written later, straight into the zip
     (a file that is a function: write() calls it with the entry to write into). `room`: bytes free where the file goes."""
+    if m.get("ids_error"):
+        raise KiwiError(m["ids_error"])
     tgt = reach(m["host"], ssh)
     first = run(tgt, export_script("cloud", m, name), timeout=240).decode(errors="replace")
     if "KIWI-DOWN" in first.splitlines():
         raise KiwiError("Nextcloud does not run there")
-    info = erasemod._payload(first)
-    if info is None:
-        raise KiwiError("Nextcloud did not answer")
-    if not info:
+    users = erasemod.cloud_users(first, m, name)
+    # the person whose account it is now; else the one deleted account of that name; else a user of Nextcloud's own
+    mine = [u for u in users if u["until"] == ""] or [u for u in users if u["until"]] or users
+    if len(mine) > 1:
+        raise KiwiError("%d deleted accounts had the name %s: whose files are meant is not known" % (len(mine), name))
+    if not mine:
         return {"found": False, "files": [], "what": ""}
+    info = mine[0]["info"]
     uid = str(info.get("user_id") or name)
     out = run(tgt, cloud_script(m, uid), timeout=600).decode(errors="replace")
     lines = out.splitlines()
@@ -640,6 +645,8 @@ def collect(machines, accounts, name, only=None, audit=None, run=None, reach=Non
     if not erasemod.NAME.match(name or ""):
         raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
     run, reach = run or remote.run, reach or remote.reach
+    if only is None or any(k.startswith("cloud@") for k in only):
+        machines = erasemod.with_ids(machines, accounts, name, run, reach, ssh)
     todo = [(p, accounts) for p in ASKED] if accounts is not None else []
     todo += [(p, m) for m in machines for p in APPS if p in (m["host"].modules or [])]
     if audit is not None:

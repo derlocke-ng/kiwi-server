@@ -38,13 +38,13 @@ class TestSignup(unittest.TestCase):
         self.s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
 
     def test_the_name_of_a_deleted_account_is_taken(self):
-        """accounts.sh notes it in a folder the sign-up page only reads: Nextcloud opens the earlier person's files for it."""
+        """accounts.sh notes it in a folder the sign-up page only reads: Forgejo and Immich keep it for that person."""
         noted = os.path.join(tempfile.mkdtemp(), "used-names")
         env = mock.patch.dict(os.environ, {"KIWI_USED_NAMES": noted})
         env.start(); self.addCleanup(env.stop)
         self.assertFalse(self.s.was_used("anna"))           # nobody was deleted yet: no file
         with open(noted, "w") as f:
-            f.write("anna-b 2026-12-01\nanna 2026-12-22\n")
+            f.write("anna-b 2026-12-01 0f8fad5b-d9cb-469f-a165-70867728950e\nanna 2026-12-22 7c9e6679-7425-40de-944b-e07fc1f90ae7\n")
         code = self.s.invite(uses=5)
         with self.assertRaisesRegex(KiwiError, "taken"):
             self.s.join(code, "anna")

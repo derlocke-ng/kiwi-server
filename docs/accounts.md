@@ -90,13 +90,17 @@ their own.
   anything is deleted. Some entries are not ticked, for example documents that the law may make you keep. Backups keep the data until
   old backups are pruned.
 
-Nextcloud knows people by their account name. After **Delete…**, whoever gets that name next opens the earlier person's files. So the
-network notes the name of a deleted account:
+The apps know people by the id of their account, which never changes. A new person with the name of a deleted account therefore starts
+empty in Nextcloud and Paperless. Forgejo and Immich keep the user name and the email address for the earlier person, and may refuse
+the new one. So the network notes the name of a deleted account:
 
 - The sign-up page gives it to nobody.
 - When you create or import an account with it, or a directory does over SCIM, Kiwi Server says until when the name was in use. Unless it
   is the same person who comes back, erase the account and create it again.
-- **Erase everywhere…** takes the note out once Nextcloud keeps nothing of the person.
+- **Erase everywhere…** takes the note out once Nextcloud, Forgejo and Immich keep nothing of the person. It finds the files of a deleted
+  account in Nextcloud too.
+
+An XMPP address is an account of its own: a new person can register an address that a deleted one had.
 
 People cannot change their account name themselves, unless `self_rename` is on in the accounts app's settings.
 

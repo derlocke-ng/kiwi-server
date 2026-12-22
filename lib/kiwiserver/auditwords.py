@@ -155,7 +155,7 @@ WORDS = (
     (r"accounts: (?:XMPP )?update", "Account changed", "{name}"), (r"accounts: (?:XMPP )?disable", "Account disabled", "{name}"),
     (r"accounts: (?:XMPP )?enable", "Account enabled", "{name}"), (r"accounts: (?:XMPP )?(?:member|group)", "Account groups changed", "{name}"),
     (r"accounts: (?:XMPP )?jabber", "XMPP account changed", "{name}"), (r"accounts: (?:XMPP )?desktop", "Desktop login changed", "{name}"),
-    (r"accounts: (?:XMPP )?connect", "Single sign-on set", "{name}"),
+    (r"accounts: (?:XMPP )?connect", "Single sign-on set", "{name}"), (r"accounts: a name in use before", "Account name reused", "{name}"),
     (r"(.+): (.+)'s", "Controller {0}", "Belongs to {1}"),          # (last: whose a controller is, two names)
 )
 _WORDS = tuple((re.compile(w[0], re.S), w[1], w[2], w[3] if len(w) > 3 else "") for w in WORDS)

@@ -2924,8 +2924,8 @@ def account_import_place(text=""):
 
 
 def used_text(day):
-    """A new account whose name a deleted one had until `day`: Nextcloud's user is the name."""
-    return "In use before, until %s. Nextcloud opens the earlier person's files for it: erase the account and create it again." % day
+    """A new account whose name a deleted one had until `day`: Forgejo and Immich keep its name and address for that person."""
+    return "In use before, until %s. Forgejo and Immich may refuse the new person: erase the account and create it again." % day
 
 
 def account_imported_place(people):

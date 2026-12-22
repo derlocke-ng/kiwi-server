@@ -6449,8 +6449,8 @@ def cmd_accounts(args):
 
 
 def used_before(fleet, made):
-    """Until which day a deleted account had this name, "": nobody, or no Nextcloud here, which knows people by it."""
-    return str(made.get("used") or "") if any("cloud" in (x.modules or []) for x in fleet.hosts.values()) else ""
+    """Until which day a deleted account had this name, "": nobody, or neither Forgejo nor Immich here, which keep it for them."""
+    return str(made.get("used") or "") if any({"git", "immich"} & set(x.modules or []) for x in fleet.hosts.values()) else ""
 
 
 IMPORT_MOST = 150             # (one run of about 5 s each: within the control node's 15 minutes)

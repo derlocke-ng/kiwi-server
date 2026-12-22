@@ -1571,13 +1571,15 @@ fi
 [ -s "$st/disk.key" ] && [ ! -s "$st/disk.sum" ] && disk_known
 # its kill switch's service stopped (systemd starts no service again that was stopped on purpose; its rules stay loaded, and
 # nothing said so: the full test of 22 Dec 2026, F11): in this report, and on a managed computer started again with the next
-# one. Not at once: `kiwi-killswitch panic` stops it first and takes its rules away after that, and one that could not be
-# saved (a full or read-only disk) leaves it stopped as root's way out; there the note of it cannot be kept either
+# one, while its firewall table is still loaded. Without the table it is left stopped: `kiwi-killswitch panic` takes the table
+# away, and one that could not be saved (a full or read-only disk) leaves the service stopped as root's way out. Not at once
+# either: panic stops the service first and takes the table away after that
 case $([ -x /usr/local/sbin/kiwi-killswitchd ] && systemctl is-active kiwi-killswitchd.service 2>/dev/null) in
     inactive|failed)
         if [ ! -e "$st/ks.stopped" ]; then
             : > "$st/ks.stopped"; say "kiwi-killswitch does not run on this computer (kiwi-killswitchd.service)"
-        elif [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && systemctl start kiwi-killswitchd.service 2>/dev/null; then
+        elif [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && nft list table inet kiwi_ks >/dev/null 2>&1 \
+                && systemctl start kiwi-killswitchd.service 2>/dev/null; then
             rm -f "$st/ks.stopped"; say "kiwi-killswitch is started again: on a managed computer it runs"
         fi ;;
     *) rm -f "$st/ks.stopped" ;;
@@ -1862,7 +1864,7 @@ def killswitch_words(row):
         return "Kill switch too old", "warn", info
     if said == "stopped":
         return ("Kill switch not running", "bad",
-                "Its service was stopped on the computer. Its rules stay loaded. On a managed desktop the machine agent starts it again.")
+                "Its service was stopped there. A managed desktop's machine agent starts it again while its firewall rules are loaded.")
     if said.startswith("aside"):          # (since when, by the agent's clock: the rest of the fact, for whoever shows a time)
         return ("Kill switch set aside", "bad",
                 "Root ran kiwi-killswitch panic there: nothing protects it until the network sends changed settings.")

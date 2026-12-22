@@ -300,9 +300,10 @@ masters. What the sections above say about Auto-connect off no longer holds:
   the file byte for byte until the network's part of it changes, and reports `killswitch aside
   SINCE`. A file that somebody else changed is still put back.
 - **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
-  started with the report after that. Not at once: `panic` stops the service before it removes the
-  rules. A panic that cannot be saved on a full or read-only disk leaves the service stopped, and
-  there the agent's own note, without which it starts nothing, cannot be kept either.
+  started with the report after that, while its table `inet kiwi_ks` is loaded. A plain stop leaves
+  the table, `panic` removes it: a panic that cannot be saved on a full or read-only disk leaves
+  the service stopped, and it stays so. Not at once, because `panic` stops the service before it
+  removes the table.
 - **Neither master answers:** the count of missed echoes starts again. It ran on while the network
   card was off, and the first master was left 1.4 s after the link was back.
 - **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic

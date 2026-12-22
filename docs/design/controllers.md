@@ -184,6 +184,11 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - A job's log is what the machine printed. An app that prints a password into its log shows it to who reads logs.
 - A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
   hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most.
+- Open question: an account taken out of `admins` while the accounts do not answer stays an admin here until they
+  answer. An age for that role too would leave a network whose accounts are down for longer with the network password
+  and the recovery key only.
+- Kiwi up to v0.1.405 takes a refusal by role for an ended login and locks itself. Turn the controllers' roles on once
+  the phones have a newer Kiwi that knows them.
 
 Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
 their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts

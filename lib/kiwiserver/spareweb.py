@@ -108,6 +108,10 @@ def make_app(fleet_path, clock=time.time, taker=None):
     def healthz():
         return {"ok": True, "version": VERSION, "spare": True}
 
+    def program(request):
+        """Shows a token or asks for JSON (web.py, in_charge_only): no browser."""
+        return "authorization" in request.headers or web.wants_json(request)
+
     def refused(request):
         return JSONResponse(chargemod.refusal(in_charge(fleet_dir), pages(fleet_dir), request.headers.get("host")), status_code=409)
 
@@ -117,7 +121,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
 
     @app.get("/")
     def screen(request: Request):
-        return refused(request) if web.wants_json(request) else screen_of()     # (Kiwi reads its first page here)
+        return refused(request) if program(request) else screen_of()     # (Kiwi reads its first page here)
 
     @app.get("/api/spare")
     @app.get("/api/v1/spare")
@@ -184,7 +188,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
     def not_here(path: str, request: Request):
         if chargemod.AGENTS.fullmatch(plain(request)):
             return JSONResponse({"error": "this is the spare control node: not in charge"}, status_code=421)
-        if request.method == "GET" and not path.startswith(("api/", "scim/")) and not web.wants_json(request):
+        if request.method == "GET" and not path.startswith(("api/", "scim/")) and not program(request):
             return RedirectResponse("/", status_code=303)
         return refused(request)
     return app

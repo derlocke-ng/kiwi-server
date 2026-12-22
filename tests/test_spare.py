@@ -507,10 +507,10 @@ class TestPage(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         _server, self.port = serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), clock=lambda: 5000.0), log_level="error")
 
-    def ask(self, method, path, body=None):
+    def ask(self, method, path, body=None, **head):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        c.request(method, path, body)
+        c.request(method, path, body, head)
         self.addCleanup(c.close)
         r = c.getresponse()
         return r.status, r.read().decode()
@@ -574,6 +574,8 @@ class TestPage(unittest.TestCase):
             self.assertEqual(self.ask(method, path)[0], 409, path)
         self.assertEqual(json.loads(self.ask("GET", "/healthz")[1])["spare"], True)
         self.assertEqual(self.ask("GET", "/machines")[0], 303)
+        for path in ("/", "/machines"):                         # a program that only shows its token is no browser
+            self.assertEqual(self.ask("GET", path, Authorization="Bearer x")[0], 409, path)
 
 
 if __name__ == "__main__":

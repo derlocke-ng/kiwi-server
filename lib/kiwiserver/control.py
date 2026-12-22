@@ -451,6 +451,8 @@ class Control:
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
         self._netboot_lock = threading.Lock()     # the installers that wait: a report's word or the sweep, one at a time
+        self._media_lock = threading.Lock()       # install media's keys: a first contact or a report's word, one at a time
+        self._media_open = {v.get("host") for v in self._media_now().values() if not v.get("done")}
         self._netboot_since = clock()             # an installer queued before this lost its RAM with a restart
         self._join_tries = {}                 # address -> {n: wrong codes, until: refused until}: the invites' back-off
         self._setup_code = None               # the first run's code, while there is no network here yet
@@ -6497,6 +6499,73 @@ class Control:
                                           sign(key, name, o["id"], o["what"], o["target"], o["at"]))
                 for o in lines]
 
+    # ---- install media's own key: taken once, for the first contact (machineagent.first_key) --------------------
+    MEDIA_KEPT = 400 * 86400        # seconds a used media id is remembered (install media of a year ago are refused too)
+
+    @property
+    def _media_path(self):
+        """On disk: {media id: {host, boot, at, address, done}} of the install media whose key was taken. No secret."""
+        return os.path.join(self.dir, "media-keys.json")
+
+    def _media_now(self):
+        try:
+            data = json.loads(util.read_text(self._media_path))
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+    def _media_keep(self, data):
+        old = self.clock() - self.MEDIA_KEPT
+        data = {k: v for k, v in data.items() if float(v.get("at") or 0) >= old}
+        util.write_text(self._media_path, json.dumps(data, sort_keys=True) + "\n", 0o600)
+        self._media_open = {v.get("host") for v in data.values() if not v.get("done")}
+
+    def _media_settled(self, name):
+        """A report signed with the machine's own key: it has its key, its media's first contact is over."""
+        with self._media_lock:
+            data = self._media_now()
+            for v in data.values():
+                if v.get("host") == name:
+                    v["done"] = True
+            self._media_keep(data)
+
+    def first_key(self, name, when, boot, media, sign, address=""):
+        """A machine from bare install media asks for its own key with the media's (machineagent.first_key): (the
+        line that answers it, None) or (None, why not). Each media's key is taken once: again for the same start of
+        the same machine while it has not reported with its own key yet (its answer went missing), never after that
+        or for another start: then somebody else has these media, and it is said (odd)."""
+        from . import config, machineagent as agent
+        if self.locked():
+            return None, "the control node is locked"
+        if not HOST.match(name or "") or not agent.MEDIA_ID.match(media or "") or not re.match(r"^[0-9a-f-]{8,64}$", boot or ""):
+            return None, "no such machine"
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+        except (KiwiError, OSError, ValueError) as e:
+            return None, "the fleet file could not be read: %s" % e
+        host = fleet.hosts.get(name)
+        if host is None:
+            return None, "no such machine"
+        mkey = agent.media_key(fleet, host, media)
+        why = agent.check_first_key(mkey, name, when, boot, media, sign, now=self.clock())
+        if why:
+            return None, why
+        with self._media_lock:
+            data = self._media_now()
+            had = data.get(media)
+            if had is not None and (had.get("host") != name or had.get("boot") != boot or had.get("done")):
+                self.audit("control", "install media used again", host=name, hosts=[name], address=address or "", media=media)
+                util.warn("control: %s's install media (%s) were used again%s" % (name, media, " from " + address if address else ""))
+                return None, "these install media were used already: make new ones"
+            if had is None:
+                data[media] = {"host": name, "boot": boot, "at": int(self.clock()), "address": address or ""}
+                self._media_keep(data)
+                self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
+        own = self._agent_keys().get(name)
+        if not own:
+            return None, "no such machine"
+        return agent.key_line(mkey, name, int(self.clock()), own), None
+
     def report(self, name, when, boot, sign, body):
         """A machine's agent says how the machine is. None when taken; else why not (the page
         answers 403 with it). A report that is taken is the machine's state for the next look,
@@ -6515,6 +6584,8 @@ class Control:
         why = agent.check(key, name, when, boot, sign, body, now=self.clock())
         if why:
             return why
+        if name in self._media_open:
+            self._media_settled(name)
         if body.startswith(b"kiwi-last "):
             # its last report: it goes down, and says why (a reboot, switched off, an update). Kept
             # beside its reports; the look at machines that are gone reads it (watchdog.step)
@@ -7017,7 +7088,8 @@ class Control:
            "the recovery key set a new control password": "The control page's password was changed with the recovery key",
            "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
            "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
-           "install file refused to another device": "Another device asked for %s's install file and was refused"}
+           "install file refused to another device": "Another device asked for %s's install file and was refused",
+           "install media used again": "Somebody used %s's install media again after it was set up"}
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 

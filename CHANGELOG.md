@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Install media no longer carry the machine's own key** (the security scan of 20 Dec 2026). Bare media (an ISO, a stick, a netboot install file) bring a key of their own; the machine trades it once for its own key at its first contact. A second use of the same media is refused and said: in the audit log, and a closed Kiwi tells it. A stick in a drawer no longer opens the machine's secrets on the control node.
+- **Netboot: somebody else may have a machine's install file.** When it is asked for again after it went, or by another device, the control node says so once (audit log, Kiwi). Needs the netboot node of kiwi-modules 0.217.0.
 - **A machine nobody opens is not restarted:** the control node sends LUKS passwords on its own LAN only. A machine behind another router counted as one it opens, so its maintenance window and *Update network* could restart it, and it waited for a person. It is asked now whether the control node can reach it at boot.
 - **Times in a job's log** are the network's, not UTC.
 - **NBDE, who unlocks:** one group for all that unlocks machines by itself, each with one switch for all of them: the control node, which sends waiting machines of its LAN their LUKS password, and the Tang servers. The page called machines that the control node unlocks "Manual". Off, all of them wait for a person from their next restart on; at once, without an apply. A Tang server that several machines use could not be switched at all until now; off, it stays off over a restart of its machine, and the control node does not step in for it.

@@ -1236,7 +1236,8 @@ class Renderer:
         # the machine agent on the install media: it reports from its first start and keeps the machine current,
         # no first push over SSH (docs/design/engine.md, "A new machine")
         host.agent_install = agentmod.install_text(self.fleet, host, self.ms)
-        host.agent_key = agentmod.key(self.fleet, host) if host.agent_install else None
+        # (not the machine's own key: one of these media's own, good for their first contact; machineagent.first_key)
+        host.agent_key = agentmod.media_install_key(self.fleet, host) if host.agent_install else None
         host.join_conf = None
         if joinmod.wanted(host):
             jp = joinmod.path(self.fleet, host)

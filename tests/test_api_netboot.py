@@ -303,6 +303,33 @@ class TestNetbootApi(StoreBase):
             with e:
                 return e.code, e.headers.get("location") or "", (e.headers.get("set-cookie") or "").split(";")[0]
 
+    def test_a_machine_from_install_media_asks_for_its_key_once(self):
+        """POST /api/agent/first-key, as its agent asks: no login, signed with the media's own key; once per media
+        (the security scan of 20 Dec 2026)."""
+        from kiwiserver import config, machineagent as agent
+        fleet = config.Fleet.load(self.f.path)
+        media, boot = "0123456789abcdef", "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+
+        def ask(boot):
+            now = str(int(time.time()))
+            sign = agent.first_key_signature(agent.media_key(fleet, fleet.hosts["fig"], media), "fig", now, boot, media)
+            req = urllib.request.Request(self.url + "/api/agent/first-key", data=b"", method="POST", headers={
+                "X-Kiwi-Host": "fig", "X-Kiwi-Time": now, "X-Kiwi-Boot": boot, "X-Kiwi-Media": media, "X-Kiwi-Sign": sign})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read().decode()
+        st, text = ask(boot)
+        self.assertEqual(st, 200, text)
+        self.assertRegex(text, r"^kiwi-key \d+ [0-9a-f]{64} \S+\n$")
+        self.assertNotIn(agent.key(fleet, fleet.hosts["fig"]), text)          # sealed
+        st, text = ask("ffffffff-4e5f-6071-8293-a4b5c6d7e8f9")
+        self.assertEqual(st, 403)
+        self.assertIn("used already", text)
+        self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media used again")
+
     def test_the_pages_forms(self):
         """The ⋮ entry's question (restart=1 when its switch is on) and the banner's Cancel: the API's functions."""
         _st, _to, cookie = self.form("/login", {"password": PW})

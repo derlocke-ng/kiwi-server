@@ -7,9 +7,12 @@ looks at it without a login.
 
 This is its first step: it reports. Taking orders and watching its neighbours come on top of it.
 """
+import base64
 import hashlib
 import hmac
 import os
+import re
+import secrets as pysecrets
 import time
 
 from . import facts, names as namesmod, remote, unitsh, util
@@ -41,6 +44,29 @@ lan_opt=()
 [ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
 body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
+# from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
+# with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
+# media is refused there and said (docs/design/engine.md, "A new machine"; the security scan of 20 Dec 2026)
+first_key() {
+    [ -s "$d/media-key" ] && [ -s "$d/media-id" ] || return 1
+    local now boot id sign out at s sealed rest
+    now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); id=$(cat "$d/media-id")
+    sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)
+    [ -n "$sign" ] || return 1
+    out=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%{http_code}' -X POST \
+        -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" -H "X-Kiwi-Media: $id" \
+        -H "X-Kiwi-Sign: $sign" "$URL/api/agent/first-key" 2>&1 | tail -1)
+    if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
+    read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
+    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)" != "$s" ]; then
+        logger -t kiwi-agent "its own key: the answer is not signed by the control node"; return 1
+    fi
+    (umask 077; printf '%s' "$sealed" | base64 -d 2>/dev/null \
+        | openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/media-key" -out "$d/key.new" 2>/dev/null) \
+        && [ -s "$d/key.new" ] && sync "$d/key.new" 2>/dev/null; [ -s "$d/key.new" ] || { rm -f "$d/key.new"; return 1; }
+    mv -f "$d/key.new" "$d/key" && rm -f "$d/media-key" "$d/media-id" && logger -t kiwi-agent "its own key came: the install media's is gone"
+}
+[ -s "$d/key" ] || first_key || exit 0
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
     local kind id what target at sign want now services said rc
     while read -r kind id what target at sign; do
@@ -606,7 +632,13 @@ INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
-printf '%%s' "$key" | kiwi_put %(dir)s/key
+case $key in
+    "kiwi-media "*)     # from install media: the media's key, for its first contact (first_key in the agent)
+        set -- $key
+        [ -s %(dir)s/key ] || { printf '%%s' "$2" | kiwi_put %(dir)s/media-id; printf '%%s' "$3" | kiwi_put %(dir)s/media-key; } ;;
+    *)  printf '%%s' "$key" | kiwi_put %(dir)s/key
+        rm -f %(dir)s/media-key %(dir)s/media-id ;;
+esac
 kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
@@ -714,6 +746,47 @@ def key(fleet, host):
     """The machine's own key for its reports and its pieces: from the seed, by its name, and another one for each machine
     that gets the name of a removed one (config.Fleet.name_mark)."""
     return fleet.derive_secret(host.hostname, "agent", "key", *fleet.name_mark("machine", host.hostname))
+
+
+MEDIA_ID = re.compile(r"^[0-9a-f]{16}$")
+
+
+def media_key(fleet, host, media):
+    """The key bare install media carry instead of the machine's own: one of their own (`media`: their id), which the
+    control node takes once, for the first contact of the machine they install (Control.first_key)."""
+    return fleet.derive_secret(host.hostname, "agent", "media", media, *fleet.name_mark("machine", host.hostname))
+
+
+def media_install_key(fleet, host):
+    """What install media give the agent's install on its input: "kiwi-media ID KEY", new media each time."""
+    media = pysecrets.token_hex(8)
+    return "kiwi-media %s %s" % (media, media_key(fleet, host, media))
+
+
+def first_key_signature(key_text, name, when, boot, media):
+    text = "first-key\n%s\n%s\n%s\n%s" % (name, when, boot, media)
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def check_first_key(key_text, name, when, boot, media, sign, now=None):
+    """None when the first contact is signed with these media's key and of now; else why not."""
+    try:
+        t = int(when)
+    except (TypeError, ValueError):
+        return "no time"
+    if abs((time.time() if now is None else now) - t) > SKEW:
+        return "its clock is off by more than %d seconds" % SKEW
+    if not hmac.compare_digest(first_key_signature(key_text, name, when, boot, media), str(sign or "").strip().lower()):
+        return "not signed with its install media's key"
+    return None
+
+
+def key_line(media_key_text, name, at, own_key):
+    """The answer to a first contact: the machine's own key, sealed with the media's key and signed with it."""
+    from . import pieces
+    sealed = base64.b64encode(pieces.seal(media_key_text, own_key.encode())).decode()
+    sign = hmac.new(media_key_text.encode(), ("kiwi-key\n%s\n%d\n%s" % (name, at, sealed)).encode(), hashlib.sha256).hexdigest()
+    return "kiwi-key %d %s %s" % (at, sign, sealed)
 
 
 def signature(key_text, name, when, boot, body):

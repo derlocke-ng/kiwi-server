@@ -8291,12 +8291,15 @@ class TestJoinOverVpn(Base):
         # the renderer tells it only where a control node is to report to (a Debian machine: its media need no tools)
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=self.site_fleet().path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        with mock.patch.object(cli.agentmod, "install_text", lambda fl, host, m: "#!/bin/sh\n"), \
-                mock.patch.object(cli.agentmod, "key", lambda fl, host: "k"), mock.patch.object(util, "warn"):
+        with mock.patch.object(cli.agentmod, "install_text", lambda fl, host, m: "#!/bin/sh\n"), mock.patch.object(util, "warn"):
             o, _produced = r.render(fleet.hosts["nashi"])
-        self.assertEqual((fleet.hosts["nashi"].agent_install, fleet.hosts["nashi"].agent_key), ("#!/bin/sh\n", "k"))
+        # the media's own key, not the machine's (the scan of 20 Dec 2026: media kept the key to its secrets for good)
+        own, got = cli.agentmod.key(fleet, fleet.hosts["nashi"]), fleet.hosts["nashi"].agent_key
+        self.assertEqual(fleet.hosts["nashi"].agent_install, "#!/bin/sh\n")
+        self.assertRegex(got, r"^kiwi-media [0-9a-f]{16} \S+$")
+        self.assertNotIn(own, got)
         media = os.path.join(o.dir, "nashi.kiwi-server")
-        self.assertEqual(util.read_text(os.path.join(media, "agent-install.key")), "k")
+        self.assertEqual(util.read_text(os.path.join(media, "agent-install.key")), got)
         with mock.patch.object(cli.agentmod, "install_text", lambda fl, host, m: None), mock.patch.object(util, "warn"):
             r.render(fleet.hosts["nashi"])
         self.assertEqual((fleet.hosts["nashi"].agent_install, fleet.hosts["nashi"].agent_key), (None, None))

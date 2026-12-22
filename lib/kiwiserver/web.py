@@ -2957,7 +2957,7 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key")
     # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
     LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
 
@@ -6338,6 +6338,18 @@ def make_app(control: Control):
                     lines.append(opens)
             return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
+
+    @app.post("/api/agent/first-key")
+    async def agent_first_key(request: Request):
+        """A machine from bare install media asks for its own key (machineagent.first_key). No login: signed with the
+        media's own key, which only the seed gives; taken once (Control.first_key)."""
+        h = request.headers
+        line, why = await run_in_threadpool(control.first_key, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
+                                            h.get("x-kiwi-boot") or "", h.get("x-kiwi-media") or "", h.get("x-kiwi-sign") or "",
+                                            request.client.host if request.client else "")
+        if line is None:
+            return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        return PlainTextResponse(line + "\n")
 
     @app.get("/api/pieces/{kind}")
     @app.get("/api/bundle/{kind}")          # the word list of 8 Dec 2026; the old name stays

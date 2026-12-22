@@ -104,6 +104,19 @@ first start the machine reports, the control node knows it by its name and its m
 key, and the machine fetches its bundles and sets itself up. No address on the Internet is
 involved in this.
 
+Bare install media do not carry the machine's own key (the security scan of 20 Dec 2026: a
+stick in a drawer, or an install file somebody else took from the netboot node, held the key
+that opens the machine's secrets on the control node, for good). They carry a key of their own,
+made from the seed with the media's random id. At its first start the agent sends the id and
+signs with that key (`POST /api/agent/first-key`); the control node answers with the machine's
+own key, sealed and signed with the media's. Each media id counts once: the same start may ask
+again until the machine reports with its own key (its answer went missing), never another start
+and never after that. Such a second use is refused and said ("install media used again", in the
+audit log and to a closed Kiwi). The control node remembers used ids for 400 days
+(`media-keys.json`, no secret). An apply over SSH puts the own key in place and removes the
+media's. Media with everything in them (`--offline`) carry the role's secrets anyway and stay as
+they are.
+
 A person still does: put the install media in or start the hosting provider's install; type the
 one-time LUKS password when no Tang server can be reached; move an app that holds data;
 anything that cannot be undone.

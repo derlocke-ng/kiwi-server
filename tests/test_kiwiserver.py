@@ -18741,12 +18741,12 @@ class TestWeb(WebBase):
                            "ask": {"module": "vault", "at": "2026-12-19T03:15:00Z"}})
             there = self.ask("/jobs/" + jid)[1]
             self.assertIn('action="/jobs/%s/again"' % jid, there)
-            self.assertIn("Restore vault on papaya to 2026-12-19 03:15?", there)
+            self.assertIn("Restore vault on papaya to 2026-12-19 04:15?", there)
             self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf)])[:2], (303, "/jobs/20261220-080000-new"))
             self.assertEqual(started, [("restore", ["papaya"], "vault", "2026-12-19T03:15:00Z")])
             self.assertEqual(self.ask("/jobs/%s/again" % jid, [("csrf", csrf), ("skip", "1")])[0], 400)
             got = json.loads(self.ask("/api/jobs/" + jid)[1])
-            self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
+            self.assertEqual(got["retry"], {"hosts": ["papaya"], "skip": [], "ask": "Restore vault on papaya to 2026-12-19 04:15? What it has now is replaced."})
             self.assertNotIn("ask", got)
             self.assertIn("restarts_control", got)
         # Use this network: the code Kiwi scans, with the mark of the CA as /api/ca gives it

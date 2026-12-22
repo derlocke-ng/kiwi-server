@@ -82,6 +82,7 @@ ACTIONS = {
         "add": ("<name>", "a device on the VPN: its WireGuard config goes to secrets/devices/",
                 "--group --address --split --reuse-peer --mtu --public-key --master --ssh --qr --this-computer"),
         "remove": ("<name>", "a device off the VPN: its WireGuard key stops working", "--master --ssh --this-computer"),
+        "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain"),
         "seen": ("<name>", "when it last shook hands with each master's VPN server", "--porcelain"),
         "qr": ("<file>", "a WireGuard config as a QR code, for the Kiwi app or the WireGuard app", "--png --svg"),
     },

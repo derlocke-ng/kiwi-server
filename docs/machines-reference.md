@@ -399,8 +399,8 @@ With two masters in use, a careful apply never takes both away at once. The seco
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
 that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
 one that has left by then is not waited for), and it has reported to the control node. If it is
-not back, the apply stops there. A master whose other master is unreachable or not well is
-skipped: it carries the network alone. The control node updates it once both answer again. A
+not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back: it carries the network alone. The control node updates it once both answer again. A
 master named alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the

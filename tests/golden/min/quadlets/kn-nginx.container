@@ -8,6 +8,7 @@ Image=docker.io/library/nginx:1-alpine
 ContainerName=kn-nginx
 Network=knet-node.network
 IP=172.128.0.5
+PodmanArgs=--mac-address=02:42:ac:80:00:05
 AutoUpdate=registry
 Label=kiwi.update.go-back=true
 PodmanArgs=--oom-score-adj=-500

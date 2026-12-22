@@ -8,6 +8,7 @@ Image=docker.io/weejewel/wg-easy:7
 ContainerName=km-vpn-server
 Network=knet-master.network
 IP=172.64.0.3
+PodmanArgs=--mac-address=02:42:ac:40:00:03
 AutoUpdate=registry
 AddCapability=NET_ADMIN
 AddCapability=SYS_MODULE

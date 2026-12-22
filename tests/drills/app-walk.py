@@ -222,9 +222,13 @@ def script(win):
                 # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
                 # The first device of a new network is its maker's: there the group that opens them (access.suggested_group)
                 want = win.fleet_info.get("default_group")
+                area.show_form("phone")
+                yield from settled(300)
                 if not want or (area.groups[0] == want) != FRESH or area.groups[area.group.get_selected()] != want:
                     raise RuntimeError("Add a phone or laptop offers the group %r of %s; the network's default is %r"
                                        % (area.groups[area.group.get_selected()], area.groups, want))
+                area.nav.pop_to_tag("devices")
+                yield 300
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
                 chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
@@ -341,7 +345,7 @@ def script(win):
                     area.show_form("managed")
                     yield from settled(400)
                     form = area.nav.get_visible_page()
-                    if form.get_title() != "Managed desktop" or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
+                    if form.get_title() != "Managed desktop" or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "VPN traffic" for x in walk(form)):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
                     yield 300

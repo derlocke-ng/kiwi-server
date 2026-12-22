@@ -601,7 +601,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | Route | What it gives |
 |---|---|
 | `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log) |
-| `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, unknown), `by` (a list of names), with an SSH login `key` and `from`, and `stranger: true` for a key not on record |
+| `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full |
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while the secret store is closed. Beside the `site` in its settings, each machine has `where`, the site the Machines area shows it at, and `moved`, which is `true` when it reports from another site than its settings say. `reported` (`site`, `since`) is the site the control node has kept for it since that time, `null` when it stands where its settings say. `media` holds `state` and `size` of its install media; `netboot` (`state`, `until`, `node`, `why`, `job`) is there while a reinstall over the network is under way or ended a short while ago, as `GET /api/machines/{name}/netboot` says it. A master's `where` is the site in its settings; the page lists the masters in a group of their own |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
 | `POST /api/check` | the header bar's *Check now*: every machine checked in the background, as the page's; `{checking}` (`false` while the secret store is closed). Then read `/api/status` or `/api/home` again |
@@ -1255,10 +1255,20 @@ when one of the machines that run them is back.
 Under *Details*, a machine's page says who unlocked its disk at the last start: the machine whose Tang server
 answered, its TPM, the person who sent the LUKS password over SSH, or its console. The audit log has a line for
 each start, with the address and the SSH key of a login. A login with a key that the network does not have on
-record is marked as such. Debian's and Armbian's boot system keeps its logins in memory until the system has
-started, from the machine's next apply on; CoreOS and uCore have them in their journal. Debian's boot system does not tell
-a Tang server from a password typed at the console: when no Tang server reports that it answered, the page says
-*Unlocked at boot*.
+record is marked as such. Debian's and Armbian's boot system keeps its logins, and that Clevis opened the disk, in
+memory until the system has started, from the machine's next apply on; CoreOS and uCore have both in their journal.
+
+What this record can prove:
+
+- **It is the machine's own word.** The boot system and the system after it write it, so whoever is root on the
+  machine can report anything. It answers who unlocked a machine that you trust; it is no evidence against one that
+  someone has taken over.
+- **That a Tang server opened the disk** is what Clevis said on the machine. Which one it was comes from the Tang
+  servers' logs: the ones the disk is bound to that answered in the seconds before. Such a log does not say whose disk it
+  was, so a request from elsewhere in the same seconds can add a name.
+- **A full SSH log is said.** Refused connections fill the SSH log of Debian's and Armbian's boot system too
+  (256 KiB in memory), and a login after that is not kept. The page and the audit log then say *SSH log was full*. On
+  CoreOS and uCore they say it when the journal left messages out.
 
 An app with a warm standby on a second machine (`keep_ready`, see
 [backups.md](backups-reference.md#warm-standby-for-an-app)) stays where it is while its machine is

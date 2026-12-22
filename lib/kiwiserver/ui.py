@@ -751,7 +751,7 @@ def opened_row(m, now=None):
         return None
     title, how = bootopen.words(o)
     return row(fit(title, TEXT_LIMITS["title"])[0], " · ".join(x for x in (how, "%s ago" % short((now or time.time()) - o["at"])) if x), lines=0,
-               dot="warn" if o.get("stranger") else None,
+               dot="warn" if o.get("stranger") or o.get("full") else None,
                info=info_of(title if len(title) > TEXT_LIMITS["title"] else "", "From %s" % o["from"] if o.get("from") else "",
                             "SSH key %s" % o["key"] if o.get("key") else ""))
 

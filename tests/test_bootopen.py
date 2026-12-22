@@ -1,10 +1,12 @@
 """Who opened a machine's disk at its start (bootopen.py, backlog 255): the boot system keeps its SSH logins, a Tang server says
 when it opened a disk, and the control node puts the two together. The owner, 20 Dec 2026, about a machine that came back on
 its own: was that a TPM, or a Tang server he does not know?"""
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -27,8 +29,25 @@ def bye(at, pid=413):
     return "[%d] %s Exit (root) from <192.0.2.7:39552>: Disconnect received" % (pid, time.strftime("%b %d %H:%M:%S", time.gmtime(at)))
 
 
-def boot(lines=(), log="dropbear 900 start 4.02 %d" % START, took=60, uptime=100, local=5000):
-    return bootopen.boot_of(str(took), log, list(lines), uptime, local)
+def entry(at, message, by="sshd-session", pid=612, unit="sshd.service", **more):
+    """One entry of a boot system's journal, as journalctl -o json writes it."""
+    return json.dumps(dict({"_PID": str(pid), "__CURSOR": "s=1;i=2", "MESSAGE": message, "SYSLOG_IDENTIFIER": by,
+                            "__MONOTONIC_TIMESTAMP": str(int(at * 1e6)), "_SYSTEMD_UNIT": unit}, **more), separators=(",", ":"))
+
+
+def accepted(at, pid=612, address="192.0.2.7", key=PRINT):
+    return entry(at, "Accepted publickey for root from %s port 40022 ssh2: ED25519 %s" % (address, key), pid=pid)
+
+
+def clevis(at, message="Unlocked /dev/disk/by-uuid/0-1 (UUID=0-1) successfully"):
+    return entry(at, message, by="clevis-luks-askpass", pid=700, unit="clevis-luks-askpass.service")
+
+
+FORGED = "Accepted publickey for root from 192.0.2.66 port 1 ssh2: ED25519 " + PRINT      # what a stranger may choose as his user name
+
+
+def boot(lines=(), log="dropbear 900 start 4.02 %d" % START, took=60, uptime=100, local=5000, said="kept"):
+    return bootopen.boot_of(str(took), log, list(lines), said, uptime, local)
 
 
 class TestTheBootSystemsLog(unittest.TestCase):
@@ -55,9 +74,23 @@ class TestTheBootSystemsLog(unittest.TestCase):
     def test_what_was_not_kept_is_not_guessed(self):
         self.assertFalse(boot(log="")["kept"])                  # a boot system from before this
         self.assertFalse(boot(log="dropbear 12 start")["kept"])
-        self.assertFalse(boot(log="dropbear %d start 4.02 %d" % (bootopen.FULL, START))["kept"])       # filled by someone
-        self.assertIsNone(bootopen.boot_of("", "", [], 100, 5000))
-        self.assertIsNone(bootopen.boot_of("60", "", [], None, 5000))
+        self.assertIsNone(bootopen.boot_of("", "", [], "", 100, 5000))
+        self.assertIsNone(bootopen.boot_of("60", "", [], "", None, 5000))
+
+    def test_a_log_that_someone_filled_is_said(self):
+        """Without a key: each refused connection writes two lines. A login after that is not in it."""
+        filled = "dropbear %d start 4.02 %d" % (bootopen.FULL, START)
+        self.assertEqual([boot(log=x)["full"] for x in ("dropbear 900 start 4.02 %d" % START, filled, "journal", "journal full")],
+                         [False, True, False, True])
+        o = bootopen.resolve(boot(log=filled), KNOWN)
+        self.assertEqual((o["how"], o["full"], bootopen.words(o)), ("full", True, ("Unlocked at boot", "SSH log was full")))
+        self.assertEqual(ui.opened_row({"opened": o})["dot"], "warn")
+        o = bootopen.resolve(boot([login(START + 40)], log=filled), KNOWN)          # one before that; another may have followed
+        self.assertEqual((o["by"], o["full"], bootopen.words(o)[1]), (["pixel"], True, "LUKS password · SSH log was full"))
+        self.assertEqual(ui.opened_row({"opened": o})["dot"], "warn")
+        # what Clevis said is not in that log: known all the same
+        o = bootopen.resolve(boot(log=filled, said="kept 20.51"), KNOWN, bound=("infra",), answers=[("crumble", "infra", 4919)])
+        self.assertEqual((o["how"], o["by"], "full" in o), ("tang", ["crumble"], False))
 
     def test_an_address_of_its_own_tunnel_is_none(self):
         self.assertEqual(boot([login(START + 40, address="127.0.0.1")])["from"], "")
@@ -65,20 +98,152 @@ class TestTheBootSystemsLog(unittest.TestCase):
         self.assertEqual(boot([login(START + 40, address="2001:db8::7")])["from"], "2001:db8::7")
 
     def test_a_journal(self):
-        lines = ["[   21.123456] damson sshd-session[612]: Accepted publickey for root from 192.0.2.7 port 40022 ssh2: ED25519 " + PRINT,
-                 "[   24.000001] damson sshd-session[612]: Disconnected from user root 192.0.2.7 port 40022"]
-        b = boot(lines, log="journal")
-        self.assertEqual((b["opened"], b["key"], b["from"], b["clevis"]), (4921, PRINT, "192.0.2.7", False))
-        b = boot(["[   12.500000] damson clevis-luks-askpass[700]: Unlocked /dev/vda4 (UUID=0-1) successfully"], log="journal")
+        lines = [accepted(21.123456), entry(24, "Disconnected from user root 192.0.2.7 port 40022")]
+        b = boot(lines, log="journal", said="")
+        self.assertEqual((b["opened"], b["key"], b["from"], b["clevis"], b["sure"]), (4921, PRINT, "192.0.2.7", False, True))
+        b = boot([clevis(12.5)], log="journal", said="")
         self.assertEqual((b["opened"], b["key"], b["clevis"]), (4912, "", True))
+        # another login's end is not this one's, whatever port it had
+        b = boot([accepted(21), entry(22, "Disconnected from user root 192.0.2.7 port 40022", pid=613)], log="journal", took=3600, uptime=3700, said="")
+        self.assertEqual(b["key"], PRINT)
+
+    def test_a_refused_logins_name_is_no_login(self):
+        """sshd writes the name a stranger gave into its messages (up to 100 characters), so his text is in the journal."""
+        for by in ("sshd", "sshd-session"):
+            for message in ("Invalid user %s from 192.0.2.66 port 4711" % FORGED, "Failed password for invalid user %s from 192.0.2.66 port 1" % FORGED,
+                            "Connection closed by invalid user %s 192.0.2.66 port 1 [preauth]" % FORGED, "Invalid user \n%s from 192.0.2.66" % FORGED,
+                            "Invalid user Unlocked /dev/vda4 (UUID=0-1) successfully from 192.0.2.66 port 4711",
+                            "Unlocked /dev/vda4 (UUID=0-1) successfully"):
+                b = boot([entry(20, message, by=by)], log="journal", said="")
+                self.assertEqual((b["key"], b["clevis"], b["opened"]), ("", False, None), message)
+        b = boot([entry(20, "bad: " + FORGED, by="kiwi-relay", unit="kiwi-relay.service"), clevis(21, "x Unlocked /dev/vda4 y successfully"), "no json", "[1]"],
+                 log="journal", said="")
+        self.assertEqual((b["key"], b["clevis"]), ("", False))
+        b = boot(["[414] %s Exit before auth from <192.0.2.66:1>: Incompatible remote version '%s'" % (
+            time.strftime("%b %d %H:%M:%S", time.gmtime(START + 30)), login(START + 20)[:200])])
+        self.assertEqual(b["key"], "")
+
+    def test_the_word_of_clevis_on_debian(self):
+        self.assertEqual([(b["sure"], b["clevis"], b["opened"]) for b in (boot(said=x) for x in ("", "kept", "kept 20.51", "kept 20.51 31.00", "20.51", "kept x"))],
+                         [(False, False, None), (True, False, None), (True, True, 4920), (True, True, 4931), (False, False, None), (True, False, None)])
 
     def test_it_is_read_from_the_machines_report(self):
         said = facts.parse("\n".join(["now=2000", "uptime=100", "luks=1", "luks_tang=http://192.0.2.61:7500 ", "boot_took=60",
-                                      "boot_log=dropbear 900 start 4.02 %d" % START, "boot_line=" + login(START + 40),
+                                      "boot_log=dropbear 900 start 4.02 %d" % START, "boot_line=" + login(START + 40), "boot_clevis=kept ",
                                       "tang_opened=infra 1990", "tang_opened=infra x"]), local_now=5000)
-        self.assertEqual((said["boot"]["key"], said["boot"]["opened"]), (PRINT, 4944))
+        self.assertEqual((said["boot"]["key"], said["boot"]["opened"], said["boot"]["sure"]), (PRINT, 4944, True))
         self.assertEqual(said["tang_opened"], [{"ring": "infra", "at": 4990}])                # by this computer's clock
         self.assertNotIn("boot", facts.parse("now=2000\nuptime=100\nluks=none", local_now=5000))
+
+
+class TestTheProbe(unittest.TestCase):
+    """What the machine reads out of its boot system's log and journal: run as it is, with a journalctl that answers `lines`."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def report(self, journal=None, dropbear=None, opened=None):
+        root = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(root, "bin"))
+        for path, lines in (("journal", journal), ("kiwi-boot/ssh", dropbear), ("kiwi-opened", opened)):
+            if lines is not None:
+                os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+                util.write_text(os.path.join(root, path), "".join(ln + "\n" for ln in lines))
+        for tool, text in (("systemctl", "echo 60000000"), ("journalctl", 'echo "$@" >> %s/asked; cat %s/journal 2>/dev/null' % (root, root))):
+            util.write_text(os.path.join(root, "bin", tool), "#!/bin/sh\n%s\n" % text)
+            os.chmod(os.path.join(root, "bin", tool), 0o755)
+        probe = "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\nkiwi_disk=1\n" + bootopen.PROBE.replace("/run/", root + "/")
+        r = subprocess.run(["bash", "-c", "set -u\n" + probe], capture_output=True, text=True, env=dict(os.environ, PATH=root + "/bin:" + os.environ["PATH"]))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.root = root
+        raw = [ln.partition("=")[::2] for ln in r.stdout.splitlines()]
+        one = dict(raw)
+        return bootopen.boot_of(one.get("boot_took"), one.get("boot_log"), [v for k, v in raw if k == "boot_line"], one.get("boot_clevis"), 100, 5000), raw
+
+    def test_a_journal_and_strangers_in_it(self):
+        noise = [entry(5 + n / 100, "Invalid user %s from 192.0.2.66 port 1" % FORGED) for n in range(300)]
+        noise += [entry(9, 'Invalid user ","MESSAGE":"%s from 192.0.2.66 port 1' % FORGED), entry(9, "Connection closed by 192.0.2.66 port 40022 [preauth]", pid=9)]
+        b, raw = self.report([accepted(8)] + noise + [entry(40, "Connection closed by 192.0.2.7 port 40022"), clevis(41)] + noise)
+        self.assertEqual((b["key"], b["from"], b["clevis"], b["opened"], b["full"]), (PRINT, "192.0.2.7", True, 4941, False))
+        self.assertEqual(len([1 for k, _v in raw if k == "boot_line"]), 3)
+        self.assertLess(sum(len(v) for _k, v in raw), 1200)             # (each report has it, once a minute)
+        with open(os.path.join(self.root, "asked")) as fh:
+            asked = fh.read()
+        self.assertIn("_UID=0 SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session + ", asked)
+        b, raw = self.report([ln.replace('":"', '" : "').replace('","', '", "') for ln in [accepted(8), clevis(41)]])     # an older journalctl
+        self.assertEqual((b["key"], b["clevis"]), (PRINT, True))
+
+    def test_a_journal_that_left_messages_out(self):
+        gone = entry(30, "Suppressed 4711 messages from sshd.service", by="systemd-journald", pid=99, unit="systemd-journald.service")
+        b, raw = self.report([gone] * 50 + [accepted(8)] + [gone] * 50)
+        self.assertEqual((b["key"], b["full"], b["kept"]), (PRINT, True, True))
+        self.assertFalse(self.report([entry(9, "Suppressed 1 messages from sshd.service")])[0]["full"])
+        self.assertEqual(self.report()[1], [("boot_took", "60")])       # no boot system's journal: nothing is claimed
+
+    def test_dropbears_log_and_strangers_in_it(self):
+        noise = ["[%d] Dec 22 08:21:00 Exit before auth from <192.0.2.66:1>: Incompatible remote version 'SSH-1-Pubkey auth succeeded for'" % n for n in range(500, 560)]
+        b, _raw = self.report(dropbear=["start 4.02 %d" % START, login(START + 40)] + noise, opened=["kept"])
+        self.assertEqual((b["key"], b["kept"], b["sure"], b["clevis"]), (PRINT, True, True, False))
+        b, _raw = self.report(dropbear=["start 4.02 %d" % START], opened=["kept", "20.51"])
+        self.assertEqual((b["key"], b["clevis"], b["opened"]), ("", True, 4920))
+
+
+@unittest.skipUnless(have("bash"), "bash not installed")
+class TestClevisWord(unittest.TestCase):
+    """The hook that keeps what Clevis says in Debian's boot system, on its script as Debian 13 has it (clevis 20)."""
+    SCRIPT = """#!/bin/bash
+clevisloop() {
+            if luks2_decrypt "${CRYPTTAB_SOURCE}" "${PASSFIFO}"; then
+                echo "Unlocked ${CRYPTTAB_SOURCE} with clevis"
+            else
+                OLD_CRYPTTAB_SOURCE=""
+            fi
+}
+luks2_decrypt() { [ -n "$OPENS" ]; }
+CRYPTTAB_SOURCE=/dev/vda3 PASSFIFO=x
+
+clevisloop &
+echo $! >/run/clevis.pid
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.path = os.path.join(self.tmp, "image/scripts/local-top/clevis")
+        os.makedirs(os.path.dirname(self.path))
+
+    def hook(self, script):
+        util.write_text(self.path, script)
+        r = subprocess.run(["sh", "-c", bootopen.CLEVIS_HOOK], capture_output=True, text=True, env=dict(os.environ, DESTDIR=os.path.join(self.tmp, "image")))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        return util.read_text(self.path)
+
+    def run_script(self, text, opens, kept="kept"):
+        text = text.replace("/run/", os.path.join(self.tmp, kept) + "/")
+        r = subprocess.run(["bash", "-c", text + "wait\n"], capture_output=True, text=True, env=dict(os.environ, OPENS=opens))
+        self.assertEqual(r.stdout, "Unlocked /dev/vda3 with clevis\n" if opens else "")
+
+    def test_what_it_says_is_kept(self):
+        text = self.hook(self.SCRIPT)
+        os.makedirs(os.path.join(self.tmp, "kept"))
+        self.run_script(text, "")
+        path = os.path.join(self.tmp, "kept", "kiwi-opened")
+        self.assertEqual(util.read_text(path), "kept\n")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.run_script(text, "1")
+        self.assertRegex(util.read_text(path), r"^kept\n\d+\.\d+\n$")
+        self.run_script(text, "1", kept="nowhere")                      # nowhere to keep it: the disk opens all the same
+
+    def test_another_script_stays_as_it_is(self):
+        for script in (self.SCRIPT.replace("with clevis", "by clevis"), self.SCRIPT.replace("clevisloop &", "run clevisloop &")):
+            self.assertEqual(self.hook(script), script)
+        os.remove(self.path)
+        r = subprocess.run(["sh", "-c", bootopen.CLEVIS_HOOK], capture_output=True, text=True, env=dict(os.environ, DESTDIR=os.path.join(self.tmp, "image")))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_the_machine_gets_the_hook(self):
+        self.assertIn(bootopen.CLEVIS_HOOK, unlock.PREPARE_DEBIAN)
+        self.assertNotIn("KIWI_EOF", bootopen.CLEVIS_HOOK)
 
 
 class TestDropbearStartsAnyway(Base):
@@ -106,51 +271,57 @@ KNOWN = {PRINT: ("controller", "pixel"), "SHA256:n": ("network", ""), "SHA256:t"
 
 
 class TestWhoItWas(unittest.TestCase):
-    def who(self, answers=(), bound=("infra",), clevis=False, key="", kept=True, opened=None, **kw):
-        b = {"at": 1000, "took": 60, "kept": kept, "clevis": clevis, "opened": opened, "key": key, "from": "192.0.2.7" if key else ""}
+    def who(self, answers=(), bound=("infra",), clevis=False, key="", kept=True, opened=None, sure=True, **kw):
+        b = {"at": 1000, "took": 60, "kept": kept, "full": False, "sure": sure, "clevis": clevis, "opened": opened, "key": key,
+             "from": "192.0.2.7" if key else ""}
         got = bootopen.resolve(b, KNOWN, bound=bound, answers=answers, **kw)
         return got and (got["how"], got["by"], got["at"])
 
-    def test_the_tang_server_that_answered_while_it_started(self):
-        self.assertEqual(self.who([("crumble", "infra", 1030), ("crumble", "infra", 300)]), ("tang", ["crumble"], 1030))
-        self.assertIsNone(self.who([("crumble", "infra", 300)]))                # another machine's start: wait for its report
-        self.assertIsNone(self.who([("crumble", "other", 1030)]))                # not one it is bound to
-        self.assertEqual(self.who([("crumble", "infra", 300)], waited=True), ("unknown", [], 1060))
-        self.assertIsNone(self.who([("crumble", "infra", 1030)], bound=("infra", "house"), threshold=2))
-        self.assertEqual(self.who([("crumble", "infra", 1030), ("lychee", "house", 1031)], bound=("infra", "house"), threshold=2),
-                         ("tang", ["crumble", "lychee"], 1031))
+    def test_the_tang_server_that_answered_when_clevis_opened_it(self):
+        def who(*answers, **kw):
+            return self.who(answers, clevis=True, opened=1030, **kw)
+        self.assertEqual(who(("crumble", "infra", 1029), ("crumble", "infra", 300)), ("tang", ["crumble"], 1030))
+        self.assertIsNone(who(("crumble", "infra", 300)))                       # another machine's start: wait for its report
+        self.assertIsNone(who(("crumble", "other", 1029)))                      # not one it is bound to
+        self.assertIsNone(who(("crumble", "infra", 990), ("crumble", "infra", 1050)))       # not when its disk opened
+        self.assertEqual(who(("crumble", "infra", 300), waited=True), ("tang", [], 1030))
+        both = {"bound": ("infra", "house"), "threshold": 2}
+        self.assertIsNone(who(("crumble", "infra", 1029), **both))
+        self.assertEqual(who(("crumble", "infra", 1029), ("lychee", "house", 1031), **both), ("tang", ["crumble", "lychee"], 1030))
+        self.assertEqual(who(("crumble", "infra", 1029), waited=True, **both), ("tang", ["crumble"], 1030))
+        self.assertEqual(who(bound=(), tpm=True), ("tpm", [], 1030))
+        self.assertEqual(who(key="SHA256:t"), ("tang", ["lychee"], 1030))       # it logged in to bring its Tang server along
 
-    def test_clevis_says_so_itself(self):
-        self.assertIsNone(self.who(clevis=True, opened=1020))
-        self.assertEqual(self.who(clevis=True, opened=1020, waited=True), ("tang", [], 1020))
-        self.assertEqual(self.who([("crumble", "infra", 1019)], clevis=True, opened=1020), ("tang", ["crumble"], 1020))
-        self.assertEqual(self.who(clevis=True, opened=1020, bound=(), tpm=True), ("tpm", [], 1020))
+    def test_a_tang_servers_log_alone_says_nothing(self):
+        """Anyone who reaches a Tang server can ask it, while any machine starts: the machine itself says that Clevis opened it."""
+        asked = [("crumble", "infra", 1030), ("crumble", "infra", 1059)]
+        self.assertEqual(self.who(asked), ("console", [], 1060))
+        self.assertEqual(self.who(asked, sure=False), ("unknown", [], 1060))
+        self.assertEqual(self.who(asked, kept=False, sure=False), ("", [], 1060))
+        self.assertEqual(self.who(asked, key=PRINT, opened=1050), ("password", ["pixel"], 1050))
+        self.assertEqual(self.who(asked, key="SHA256:n", opened=1050, told=(1055, "alex")), ("password", ["alex"], 1055))
 
     def test_a_login(self):
         self.assertEqual(self.who(key=PRINT, opened=1050), ("password", ["pixel"], 1050))
-        # a Tang server answered and the disk stayed shut (another one was missing): the person who came later opened it
-        self.assertEqual(self.who([("crumble", "infra", 1005)], key=PRINT, opened=1050), ("password", ["pixel"], 1050))
-        self.assertEqual(self.who([("crumble", "infra", 1048)], key=PRINT, opened=1050), ("tang", ["crumble"], 1050))
-        self.assertEqual(self.who(key="SHA256:t", opened=1050), ("tang", ["lychee"], 1050))        # it brought its Tang server
         self.assertEqual(self.who(key="SHA256:n", opened=1050, machines={"192.0.2.7": "damson"}), ("password", ["damson"], 1050))
-        self.assertEqual(self.who(key="SHA256:n", opened=1050, bound=(), told=(1055, "alex")), ("password", ["alex"], 1055))
-        # Unlock disk on the page may have forwarded a Tang server, whose report says so in a moment
-        self.assertIsNone(self.who(key="SHA256:n", opened=1050, told=(1055, "alex")))
-        self.assertEqual(self.who([("crumble", "infra", 1048)], key="SHA256:n", opened=1040, told=(1055, "alex")), ("tang", ["crumble"], 1040))
-        self.assertEqual(self.who(key="SHA256:n", opened=1050, told=(1055, "alex"), waited=True), ("password", ["alex"], 1055))
+        self.assertEqual(self.who(key="SHA256:n", opened=1050, told=(1055, "alex")), ("password", ["alex"], 1055))
         self.assertEqual(self.who(key="SHA256:n", opened=1050, told=(5, "alex")), ("password", [], 1050))
+        # Unlock disk on the page brought it a Tang server: Clevis says so
+        self.assertEqual(self.who([("crumble", "infra", 1048)], clevis=True, key="SHA256:n", opened=1049, told=(1055, "alex")), ("tang", ["crumble"], 1049))
 
     def test_a_key_nobody_knows_and_a_console(self):
-        b = {"at": 1000, "took": 60, "kept": True, "clevis": False, "opened": 1050, "key": OTHER, "from": "192.0.2.9"}
+        b = {"at": 1000, "took": 60, "kept": True, "full": False, "sure": True, "clevis": False, "opened": 1050, "key": OTHER, "from": "192.0.2.9"}
         self.assertEqual(bootopen.resolve(b, KNOWN), {"at": 1050, "how": "password", "by": [], "key": OTHER, "from": "192.0.2.9", "stranger": True})
         self.assertEqual(self.who(bound=()), ("console", [], 1060))
-        self.assertIsNone(self.who(bound=(), kept=False))
-        self.assertEqual(self.who(bound=(), kept=False, waited=True), ("", [], 1060))        # a boot system from before this: nothing is said
+        self.assertEqual(self.who(), ("console", [], 1060))                     # bound, and Clevis said nothing
+        self.assertEqual(self.who(bound=(), sure=False), ("console", [], 1060))
+        self.assertEqual(self.who(bound=(), kept=False), ("", [], 1060))        # no SSH in its boot system: nothing is said
 
     def test_words(self):
         self.assertEqual(bootopen.words({"how": "tang", "by": ["crumble"]}), ("Unlocked by crumble", "Tang server"))
         self.assertEqual(bootopen.words({"how": "tang", "by": ["crumble", "lychee"]}), ("Unlocked by crumble and lychee", "Tang servers"))
         self.assertEqual(bootopen.words({"how": "password", "by": ["alex"]}), ("Unlocked by alex", "LUKS password"))
+        self.assertEqual([bootopen.words({"how": x})[1] for x in ("unknown", "")], ["By a Tang server or at its console", ""])
         for o in ({"how": "tpm"}, {"how": "console"}, {"how": "unknown"}, {"how": "tang", "by": []}, {"how": "password", "stranger": True}):
             r = ui.opened_row({"opened": dict(o, at=time.time() - 7200, key=OTHER)})
             self.assertTrue(r["title"].startswith("Unlocked") and r["sub"].endswith("2 h ago"), r)
@@ -174,10 +345,10 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.c._reported_at.pop(name, None)
         self.assertIsNone(self.c.report(name, now, boot_id, agent.signature(agent.key(self.fl, self.fl.hosts[name]), name, now, boot_id, body), body))
 
-    def damson(self, boot_id="one", *lines, bound=1):
-        began = int(time.time()) - 100
+    def damson(self, boot_id="one", *lines, bound=1, said=None):
+        began, said = int(time.time()) - 100, ("kept 28.20" if bound else "kept") if said is None else said
         self.report("damson", boot_id, "uptime=100", "luks=%d" % bound, *(["luks_tang=http://192.0.2.61:7500"] if bound else []),
-                    "boot_took=60", "boot_log=dropbear 900 start 4.00 %d" % (began + 4), *lines)
+                    "boot_took=60", "boot_log=dropbear 900 start 4.00 %d" % (began + 4), *(["boot_clevis=" + said] if said else []), *lines)
         return began
 
     def log(self):
@@ -202,11 +373,25 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.damson()
         self.c._opened_ask["damson"] = 0
         self.damson()
-        self.assertEqual(self.c.opened()["damson"]["how"], "unknown")
-        self.assertEqual((self.log(), self.c._opened_ask), ([], {}))
+        self.assertEqual((self.c.opened()["damson"]["how"], self.c.opened()["damson"]["by"], self.c._opened_ask), ("tang", [], {}))
+        self.assertEqual(len(self.log()), 1)
+        self.damson("two", said="")                             # its boot system does not keep what Clevis says
+        self.assertEqual((self.c.opened()["damson"]["how"], len(self.log())), ("unknown", 1))
         self.c._unlocked("damson", int(time.time()) - 50, "pixel")             # (told of only now)
-        self.damson()
+        self.damson("two", said="")
         self.assertEqual((self.c.opened()["damson"]["how"], self.c.opened()["damson"]["by"]), ("password", ["pixel"]))
+
+    def test_strangers_leave_a_mark_and_no_name(self):
+        """What somebody without a key can do: ask a bound Tang server while the machine starts, and fill its SSH log."""
+        self.report("crumble", "x", "uptime=9000", "luks=none", "tang_opened=infra %d" % (time.time() - 70))
+        self.damson(said="kept")
+        self.assertEqual((self.c.opened()["damson"]["how"], self.c.opened()["damson"]["by"]), ("console", []))
+        self.damson("two", "boot_log=dropbear %d start 4.00 %d" % (bootopen.FULL, time.time() - 96), said="kept")
+        self.assertTrue(self.c.opened()["damson"]["full"])
+        e = self.log()[0]
+        self.assertEqual((e["user"], e["how"], e["full"]), ("control", "full", True))
+        item = timeline.merge(log=self.log()[:1])[0]
+        self.assertEqual((item["what"], item["who"]), ("Unlocked the disk · its SSH log was full", ""))
 
     def test_the_control_node_itself(self):
         self.c._unlocked("damson", int(time.time()) - 50, "control")

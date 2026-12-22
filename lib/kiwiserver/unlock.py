@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import luks, remote, unitsh, util
+from . import bootopen, luks, remote, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -61,11 +61,17 @@ if [ "$(cat "$h" 2>/dev/null)" != "$(printf '%%s' "$hook")" ]; then
     chmod 0755 "$h"
     changed=1
 fi
+# what Clevis says at boot, kept (bootopen.CLEVIS_HOOK)
+w=/etc/initramfs-tools/hooks/kiwi-clevis-word
+cat > "$w.new" <<'KIWI_EOF'
+CLEVIS_HOOK_HEREKIWI_EOF
+if cmp -s "$w.new" "$w"; then rm -f "$w.new"; else chmod 0755 "$w.new"; mv -f "$w.new" "$w"; changed=1; fi
 if [ -n "$changed" ]; then
     update-initramfs -u >/dev/null 2>&1
     echo updated
 fi
 ''' % DEBIAN_PACKAGES
+PREPARE_DEBIAN = PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 
 # stdin: the disk's key, what it opened the last time (luks.known_opens, may be empty). stdout:
 # `device DEV`, `header SUM` and what is bound to it, or none.
@@ -1123,7 +1129,6 @@ def kit(fleet, controller):
 
 def dropbear_conf(host):
     # no forwarded ring: nothing here needs forwarding at all
-    from . import bootopen
     return 'DROPBEAR_OPTIONS="-p %d -s -j%s -T 3 -I 600"\n%s' % (ssh_port(host), "" if _forwarded_rings(host) else " -k", bootopen.DROPBEAR)
 
 

@@ -701,7 +701,7 @@ def parse(data, local_now=None):
     if raw.get("luks"):
         out["encryption"] = (raw["luks"] if raw["luks"] in ("none", "ram")
                              else ("bound" if _int(raw["luks"]) else "key"))
-    booted = bootopen.boot_of(raw.get("boot_took"), raw.get("boot_log"), boot_lines, _int(raw.get("uptime")),
+    booted = bootopen.boot_of(raw.get("boot_took"), raw.get("boot_log"), boot_lines, raw.get("boot_clevis"), _int(raw.get("uptime")),
                               local_now if local_now is not None else time.time())
     if booted:                          # who opened its disk at this start, as far as it knows (Control.opened)
         out["boot"] = booted

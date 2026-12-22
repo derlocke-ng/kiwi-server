@@ -5256,14 +5256,15 @@ class Control:
             return
         self.audit(got.get("controller") or "control", "disk unlocked", hosts=[name], when=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(got["at"])),
                    how="stranger" if got.get("stranger") else got["how"], **({"by": by} if by and not got.get("controller") else {}),
-                   **({"address": got["from"]} if got.get("from") else {}), **({"key": got["key"]} if got.get("key") else {}))
+                   **({"address": got["from"]} if got.get("from") else {}), **({"key": got["key"]} if got.get("key") else {}),
+                   **({"full": True} if got.get("full") else {}))
 
     def _unlocked(self, name, at, by):
         """A machine's disk was opened at its boot: it starts now, and waits for nobody. Every page went on asking for its
         unlock until it reported or the next look (the owner, 20 Dec 2026: "it's unlocked, but it still wants to get
         unlocked"). When the next look finds its boot system again, it waits again."""
         self._unlock_told[name] = (at, by)
-        if (self.opened().get(name) or {}).get("how") in ("", "unknown"):      # (this may be who: asked again at the next report)
+        if (self.opened().get(name) or {}).get("how") in ("", "unknown", "full"):      # (this may be who: asked again at the next report)
             with self._opened_lock:
                 del self._opened[name]
                 self._opened_ask[name] = self.clock()

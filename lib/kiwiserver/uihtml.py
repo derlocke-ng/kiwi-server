@@ -450,8 +450,9 @@ def form(p, ctx):
     if a is None or not ("post" in a or "get" in a):
         return ""
     suffix = help_mark(p["info"], p.get("link") or "") if p.get("info") else ""
-    head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div>%s</div>' % (
-        esc(p.get("title") or ""), ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
+    said = '<p class="adw-desc dim">%s</p>' % esc(p["desc"]) if p.get("desc") else ""
+    head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div>%s</div>' % (
+        esc(p.get("title") or ""), said, ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
     rows = []
     # a tick that goes with another one (`with`): on whenever that one is, in the browser; the server does the same
     needs = {f["with"]: f["name"] for f in p["fields"] if f.get("with")}
@@ -875,7 +876,7 @@ label.adw-row.adw-entry{display:flex;flex-direction:column;align-items:stretch;j
 .adw-entry input::placeholder{color:inherit;opacity:.45}
 .adw-elabel{font-size:smaller;opacity:.55;margin-top:6px}.adw-entry input{background:none;padding:0;min-height:26px;margin-bottom:4px;border-radius:0}
 .adw-entry input:focus{outline:none}.adw-entry:focus-within{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--adw-accent) 50%,transparent)}
-.boxed-list>label.adw-row+label.adw-row{border-top:1px solid var(--adw-shade)}
+.boxed-list>label.adw-row{margin:0}.boxed-list>label.adw-row+label.adw-row{border-top:1px solid var(--adw-shade)}
 .adw-linked{display:inline-flex}.adw-linked>.adw-btn{border-radius:0}.adw-linked>.adw-btn:first-child{border-radius:9px 0 0 9px}
 .adw-linked>.adw-btn:last-child{border-radius:0 9px 9px 0}.adw-linked>.adw-btn+.adw-btn{margin-left:1px}
 .adw-linked>.adw-btn.on{background:color-mix(in srgb,currentColor 25%,transparent)}

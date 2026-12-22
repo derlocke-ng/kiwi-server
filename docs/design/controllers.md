@@ -216,7 +216,7 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 Backlog 184, step 3. Every controller holds the network's SSH key, so sshd on a machine logged one key for
 everybody, and the logins and sudo runs stayed in each machine's journal.
 
-- **The machine tells.** Its agent (agent 6, `machineagent.py`, `logins`) reads the journal from a cursor it moves
+- **The machine tells.** Its agent (agent 8, `machineagent.py`, `logins`) reads the journal from a cursor it moves
   only when the control node took the report: `kiwi-login in TIME USER ADDRESS METHOD FINGERPRINT|- [ID]` and
   `kiwi-login sudo TIME PROGRAM USER ADDRESS METHOD FINGERPRINT|- [ID]`. sshd's and logind's lines count only with
   `_UID` 0 (any user writes entries that call themselves sshd). sudo writes with the user id of who called it (on a

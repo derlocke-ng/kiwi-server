@@ -211,16 +211,17 @@ same as on the control page:
   under them the containers with *Restart*, *Stop* and their log.
 - **Settings** has two lists. *This machine*: Machine, Role (what kind of
   machine it is, and that role's own settings), LAN, OS updates, NBDE and
-  Advanced. *Its apps*: first *Add or remove…*, then one entry for each app
+  Advanced. *Apps*: first *Add or remove…*, then one entry for each app
   that is on, by its short name. *Add or remove…* lists every app the machine's
   role can run, by category (Productivity, Storage, Network, Security, Gaming,
   Core), each with its whole description, its requirements and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
   takes from *Defaults* ("from Defaults: UTC");
   *Only what papaya sets itself*, at the foot of the list, hides those. A field's "?" says what it is for.
-- **Backups**: its last backup, *Back up now*, *Restore…* with its snapshots
-  (one for each backup that is kept), and its *Warm standby*: its apps kept
-  ready on other machines (*Move…*, *Switch over*).
+- **Backups**: its last backup, *Back up now* and *Restore…* (every backup that
+  is kept); on a backup server *Stored on …*, the machines whose backups it keeps
+  (*Prune now*) and its *Offsite copy* (*Set up…* opens its settings); *Move app*;
+  and its *Warm standby*: its apps kept ready on other machines (*Switch over*).
 - **Audit log**: what was done to it and what it did itself, newest first:
   applies, backups, updates, starts.
 
@@ -233,7 +234,7 @@ same as on the control page:
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
-| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…* |
+| Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
 | Recovery | what would be lost if something broke today, and what to do about each gap |
 | NBDE | the Clevis policy (which machine's Tang servers unlock whose disk), and what happens after a power cut |
 | Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*; *Rotate keys* only while a rotation is under way (a controller's ⋮ *Lost or stolen…* opens it); *SSH CA* (short-lived SSH certificates) |

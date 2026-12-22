@@ -146,7 +146,7 @@ class TestFirstRunApi(StoreBase):
             st, out, _h = self.call("POST", "/api/setup", {"code": self.c.setup_code(), "answers": answers, "password": PW,
                                                           "controller": {"name": "phone", "key": public}})
         self.assertEqual(st, 200, out)
-        self.assertEqual(out["network"]["control_url"], "https://control.papaya.home")
+        self.assertEqual(out["network"]["control_url"], "https://control.home")
         self.assertEqual(out["network"]["domain"], "home")
 
     def test_a_classic_network_with_the_phone_as_its_controller(self):

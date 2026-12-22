@@ -194,9 +194,9 @@ class TestAgentFirstKey(unittest.TestCase):
         self.assertEqual(len([x for x in self.sent() if "first-key" in x]), 1)
 
     def test_it_takes_the_lan_way_when_the_name_gives_no_connection(self):
-        """As a report does (lan_at): a control node whose name gives no connection yet is asked at its LAN address."""
+        """As a report does (machineagent.addresses): a control node whose name gives no connection yet is asked at its LAN address."""
         with open(os.path.join(self.t, "agent", "conf"), "a") as f:
-            f.write("LAN_AT=control.test:443:192.168.2.71\n")
+            f.write("AT=192.168.2.71\n")
         self.w("first", agent.key_line("the-media-key", "quince", int(time.time()), "the-machines-own-key") + "\n")
         with open(os.path.join(self.t, "bin", "curl")) as f:
             curl = f.read()
@@ -204,7 +204,8 @@ class TestAgentFirstKey(unittest.TestCase):
         self.run_agent()
         with open(os.path.join(self.t, "agent", "key")) as f:
             self.assertEqual(f.read(), "the-machines-own-key")
-        self.assertTrue(os.path.exists(os.path.join(self.t, "state", "via-lan")))
+        with open(os.path.join(self.t, "state", "at")) as f:
+            self.assertEqual(f.read(), "192.168.2.71\n")
 
     def test_an_answer_not_signed_with_the_media_key_is_not_taken(self):
         self.w("first", agent.key_line("another-key", "quince", int(time.time()), "somebody-elses-key") + "\n")
@@ -249,7 +250,7 @@ class TestInstalledFromMedia(StoreBase):
         with open(self.crt) as f:
             ca = f.read()
         script = agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test:%d" % self.port, "name": "a", "ca": ca,
-                                  "lan": "control.test:%d:127.0.0.1" % self.port, "admin": "core", "salt": "s", "facts": "echo kernel=test",
+                                  "at": "127.0.0.1", "admin": "core", "salt": "s", "facts": "echo kernel=test",
                                   "path": t + "/bin/kiwi-agent", "script": agent.SCRIPT, "unit": agent.UNIT, "service": agent.SERVICE,
                                   "timer": agent.TIMER, "last": agent.LAST_SERVICE}
         env = dict(os.environ, PATH=t + "/bin:" + os.environ["PATH"], KIWI_AGENT_DIR=t + "/agent", KIWI_AGENT_STATE=t + "/state",

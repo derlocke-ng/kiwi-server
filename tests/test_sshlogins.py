@@ -34,7 +34,7 @@ def line(x):
 
 class WordsTest(unittest.TestCase):
     def test_a_reports_lines(self):
-        body = "\n".join(["kiwi-engine agent 6",
+        body = "\n".join(["kiwi-engine agent 8",
                           "kiwi-login in 1797950000 core 10.8.0.5 publickey %s kiwi:carlas-pc/carla" % FP,
                           "kiwi-login sudo 1797950060 systemctl core 10.8.0.5 publickey %s kiwi:carlas-pc/carla" % FP,
                           "kiwi-login in 1797950100 core 192.168.2.9 password -",
@@ -47,7 +47,7 @@ class WordsTest(unittest.TestCase):
                           ("sudo", 1797950060, "systemctl", "core", "10.8.0.5", "publickey", FP, "kiwi:carlas-pc/carla"),
                           ("in", 1797950100, "", "core", "192.168.2.9", "password", "", ""),
                           ("in", 1797950200, "", "core", "10.8.0.5", "publickey", FP, "core (id_ed25519.pub)")])
-        self.assertEqual(sshlogins.parse(b"kiwi-engine agent 6\n"), [])
+        self.assertEqual(sshlogins.parse(b"kiwi-engine agent 8\n"), [])
         # no line is dropped for what its method or its program is called (the review, 4b)
         got = sshlogins.parse("kiwi-login in 1 core 10.8.0.5 keyboard-interactive/pam -\nkiwi-login sudo 2 bash~ core 10.8.0.5 publickey -\n"
                               "kiwi-login sudo 3 $(id) core 10.8.0.5 publickey -")
@@ -624,7 +624,7 @@ class ControlTest(WebBase):
         return out[::-1]
 
     def tell(self, *logins, machine="fig"):
-        return self.c.ssh_logins(machine, "\n".join(["kiwi-engine agent 6"] + [line(x) for x in logins]).encode())
+        return self.c.ssh_logins(machine, "\n".join(["kiwi-engine agent 8"] + [line(x) for x in logins]).encode())
 
     def test_logins_reach_the_audit_log_with_the_person(self):
         at = int(time.time()) - 90
@@ -696,7 +696,7 @@ class ControlTest(WebBase):
         self.assertEqual(self.said()[0]["user"], "network SSH key")
 
     def reports(self, machine, *logins):
-        body = ("kiwi-engine agent 6\n" + "".join(line(x) + "\n" for x in logins)).encode()
+        body = ("kiwi-engine agent 8\n" + "".join(line(x) + "\n" for x in logins)).encode()
         with mock.patch.object(machineagent, "check", lambda *a, **k: None), \
                 mock.patch.object(type(self.c), "_agent_keys", lambda s: {machine: "key"}):
             return self.c.report(machine, str(int(time.time())), "boot-1", "sign", body)
@@ -711,7 +711,7 @@ class ControlTest(WebBase):
         self.assertIsNone(self.reports("a", dict(x, address="192.168.2.77")))      # seconds later (the agent, after an order ran)
         self.assertEqual([(e["user"], e["what"], e["hosts"], e["address"]) for e in self.said()], [("carlas-pc", "ssh login", ["a"], "192.168.2.77")])
         with open(os.path.join(self.c.reports_dir, "a.txt")) as fh:
-            self.assertEqual(fh.read(), "kiwi-engine agent 6\n")                   # (the report itself is not kept, as before)
+            self.assertEqual(fh.read(), "kiwi-engine agent 8\n")                   # (the report itself is not kept, as before)
         for n in range(1, 100):
             self.assertIsNone(self.reports("a", dict(x, address="10.8.1.%d" % n)))
         said = self.said()
@@ -753,7 +753,7 @@ class ControlTest(WebBase):
                          [("SSH key", None, k) for k in list(keys)[:5]] + [("anna@laptop", None, "SHA256:" + "g" * 43)])
 
     def test_7_an_agent_that_lost_its_place_is_said_once(self):
-        body = "kiwi-engine agent 6\nkiwi-login lost %d\n" % int(time.time())
+        body = "kiwi-engine agent 8\nkiwi-login lost %d\n" % int(time.time())
         self.assertEqual((self.c.ssh_logins("fig", body.encode()), self.c.ssh_logins("fig", body.encode())), (0, 0))
         self.assertEqual([(e["user"], e["what"], e["hosts"], e["part"]) for e in self.said()],
                          [("control", "ssh logins left out", ["fig"], "it lost its place in its journal: some may be missing")])

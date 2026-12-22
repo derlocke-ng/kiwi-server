@@ -60,7 +60,7 @@ The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
 gave it, and nothing is installed again. When the master runs, "Set it up" on
 the page gives it its apps. The page then moves, like every service, onto the
-VPN: `https://control.<name>.<domain>`. Put the phone on the VPN first (with
+VPN: `https://control.<domain>`. Put the phone on the VPN first (with
 Kiwi, the Android app, or under Devices on the page).
 
 Tried on 15 November 2026 in a virtual machine with a rented server as the
@@ -149,6 +149,8 @@ What goes into the file: [The fleet file](fleet.md).
 ```bash
 kiwi-server                     # the everyday commands, one line each
 kiwi-server help all            # every command
+kiwi-server secrets --help      # the actions of a command, one line each
+kiwi-server secrets open --help # one action: its arguments and its options
 ```
 
 Most commands act on a network, and the network is its fleet file. You can
@@ -196,6 +198,38 @@ machines that are set up, one after the other. Without a control node,
 `kiwi-server apply <fleet> --update --careful --reboot` with those machines,
 the control node's own machine last. `kiwi-server update papaya` takes only the
 machines you name.
+
+## Look before a change
+
+`--dry-run` makes a command say what it would do. Nothing is changed on a machine,
+in the fleet file or at a hosting provider, also when `--yes` stands beside it.
+`--yes` does a step without asking first. Both stand on the same commands:
+
+| Command | With `--dry-run` it says |
+|---|---|
+| `apply`, `update` | what would change on each machine, as `preview` does |
+| `next` | the next step |
+| `remove` | that the machine would leave the network |
+| `move`, `switchover` | the plan for the app |
+| `power` | what a power-off or a reboot means for the machine |
+| `firmware` | which firmware updates fwupd offers |
+| `netboot` | which machine would install it again |
+| `prune` | which old backups would go |
+| `runbook` | what the runbooks of unreachable machines allow |
+| `vps` | what would be done to the server at netcup |
+| `accounts` | what would be done to the account; lists run as they are |
+
+```bash
+kiwi-server apply ~/kiwi/fleet.yaml papaya --dry-run
+kiwi-server remove ~/kiwi/fleet.yaml fig --dry-run
+```
+
+`apply --dry-run` and `update --dry-run` render what each machine would get, as
+`preview` does. For that, a certificate that is missing is made on this
+controller, and on a network that has none yet its CA.
+
+With the fleet file left out, a command with `--dry-run` runs straight away,
+as the commands that read do.
 
 ## Install a machine
 

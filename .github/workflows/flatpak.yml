@@ -32,7 +32,9 @@ jobs:
         with:
           manifest-path: packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
           bundle: kiwi-server.flatpak
-          cache-key: flatpak-builder-${{ github.sha }}
+          # (no build cache: its key was the commit, so every run saved 29 MB that no run ever found again, 13 of the
+          # step's 19 seconds; 78 such caches held 2.3 GB of the repository's 10 GB on 22 Dec 2026)
+          cache: false
       # the command in the finished Flatpak: a made-up network made, checked and its secrets sealed and opened again
       - name: Try it
         run: |

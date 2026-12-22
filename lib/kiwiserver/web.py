@@ -6329,6 +6329,13 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
+                # a machine whose mesh app listens for the machines at its site: its neighbours (near.py)
+                try:
+                    near = await run_in_threadpool(control.near_line, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    near = None
+                if near:
+                    lines.append(near)
                 # a machine whose disk this node opens at boot: it may restart for its updates while this comes
                 try:
                     opens = await run_in_threadpool(control.opens_line, h.get("x-kiwi-host") or "")

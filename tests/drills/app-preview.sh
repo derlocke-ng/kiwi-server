@@ -13,6 +13,7 @@
 #                                         the name of a machine that exists somewhere must reach nothing.
 #                                         Only with a walk: its page cannot be reached from a browser.
 # KIWI_BROADWAY: the display's number (7; Broadway's page is at port 8080 + it).
+# KIWI_SCREEN: the size of that screen for a walk (1280x860).
 # KIWI_DISPLAY=broadway|wayland: which display; a walk takes a Wayland compositor without a screen
 # (mutter --headless) when there is one, a person always gets Broadway.
 set -eu
@@ -127,7 +128,7 @@ walk=${1:-}
 display=${KIWI_DISPLAY:-}
 [ -n "$display" ] || { [ -n "$walk" ] && command -v mutter >/dev/null 2>&1 && display=wayland || display=broadway; }
 if [ "$display" = wayland ]; then
-    XDG_RUNTIME_DIR="$r/rt" mutter --headless --wayland --no-x11 --virtual-monitor 1280x860 \
+    XDG_RUNTIME_DIR="$r/rt" mutter --headless --wayland --no-x11 --virtual-monitor "${KIWI_SCREEN:-1280x860}" \
         --wayland-display "kiwi-preview-$d" >"$r/mutter.log" 2>&1 &
     bw=$!
     n=0; while [ ! -S "$r/rt/kiwi-preview-$d" ] && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done

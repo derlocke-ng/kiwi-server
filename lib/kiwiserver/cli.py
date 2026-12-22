@@ -356,7 +356,7 @@ def settings_errors(roles, ms, host):
     try:
         rolesmod.resolve_settings(role, host, ms)
     except KiwiError as e:
-        if re.search(r"vpn-client\.wireguard_config: file not found", str(e)):
+        if getattr(e, "name", None) == util.NOT_INSTALLED:
             return [to_enroll(host)]
         return [str(e)]
     if waits_for_master(role, host):
@@ -729,7 +729,7 @@ class Renderer:
                     if "*" not in n and (n == h.hostname or n.endswith(inside)) and (spec.vpn_ip, n) not in recs:
                         recs.append((spec.vpn_ip, n))
             except KiwiError as e:
-                if not re.search(r"vpn-client\.wireguard_config: file not found", str(e)):   # not enrolled yet: no mesh name yet
+                if getattr(e, "name", None) != util.NOT_INSTALLED:      # not enrolled yet: no mesh name yet
                     util.warn("dns records: skipping %s: %s" % (h.name, e))
                     self.skipped[h.name] = str(e)
         # a node open to the internet: the master hands its public names and ports on. They are
@@ -1995,7 +1995,8 @@ def cmd_list(args):
         for row in rows:
             mine = table.get(row["name"]) or []
             row["stops"] = policymod.summary(row["name"], mine) if mine else ""
-            row["parts_table"] = [dict(pr, sentence=policymod.sentence(pr)) for pr in mine]
+            row["stops_line"] = policymod.summary_line(mine) if mine else ""
+            row["parts_table"] = [dict(pr, sentence=policymod.sentence(pr), line=policymod.line(pr)) for pr in mine]
     except KiwiError as e:
         util.warn("the table per app: %s" % e)
     # what happens in which case, as the runbook says (runbook.py): only the cases a line covers
@@ -2003,8 +2004,8 @@ def cmd_list(args):
     for row in rows:
         try:
             got = runbookmod.for_machine(fleet.hosts[row["name"]])
-            row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "sentence": runbookmod.sentence(c, l)}
-                              for c, l in got.items() if l]
+            row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "sentence": runbookmod.sentence(c, l),
+                               "title": runbookmod.words(c, l)[0], "line": runbookmod.words(c, l)[1]} for c, l in got.items() if l]
         except (KiwiError, KeyError):
             row["runbook"] = []
     if args.porcelain:
@@ -6407,14 +6408,14 @@ def name_under_parts(host, roles, ms, problems):
         if p.get("container"):          # what its update found: said by the part's short name already (facts.part_word)
             module = owner.get(p["container"])
             if module and module in ms.modules:
-                p["part"] = module
+                p["part"], p["title"] = module, facts.WORDS[p["key"]][0].format(who=module)
                 if module != p.get("who"):      # (a part of several containers: immich: immich-ml went back …)
                     p["text"] = "%s: %s" % (module, p["text"])
             continue
         module = owner.get(str(p.get("text") or "").split(" ", 1)[0])
         mod = ms.modules.get(module) if module else None
         if mod is not None:
-            p["part"] = module
+            p["part"], p["title"] = module, facts.WORDS[p["key"]][0].format(who=module)
             p["text"] = "%s: %s" % (getattr(mod, "title", "") or module, p["text"])
 
 
@@ -6498,11 +6499,12 @@ def cmd_status(args):
             if asleepmod.now_asleep(h):         # sleeping, as it should by its window: no problem, no message
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
-                                                  % asleepmod.window(h)[1]], "facts": {}}
+                                                  % asleepmod.window(h)[1]], "facts": {},
+                        "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
             if h.cfg.get("on_demand"):          # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
-                        "problems": [], "notes": ["off: on demand"],
-                        "facts": {}}
+                        "problems": [], "notes": ["off: on demand"], "facts": {},
+                        "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
             place = unlock.waiting_place(h)
             at = unlock.place_text(place) if place else None
             stranger = None if at else unlock.boot_key_unknown(h)
@@ -6513,15 +6515,14 @@ def cmd_status(args):
             elif stranger:
                 e = shown = "waiting for unlock at %s, with a boot key not on record" % stranger
             key = "locked" if at else "boot-key" if stranger else "unreachable"
-            problems = [{"level": "bad", "text": ("%s" if at or stranger else "unreachable: %s") % shown, "key": key,
-                         "hint": facts.HINTS[key], "actions": facts.actions(key)}]
+            problems = [facts.problem("bad", ("%s" if at or stranger else "unreachable: %s") % shown, key)]
             # its story: install media newer than its last apply mean it is being installed anew, or
             # waits at its first start for its disk's key (which no host key on record can tell yet)
             st = lifecyclemod.story(h.name, applied.get(h.name), lifecyclemod.media_time(media, h.name), False,
                                     waits_at=at or _first_boot_waits(h), encrypted=unlock._way(h) != "not encrypted")
-            if st:
-                problems.insert(0, {"level": "warn", "text": st["text"], "key": "rebuilt", "hint": facts.HINTS["rebuilt"],
-                                    "actions": facts.actions("rebuilt")})
+            if st:                      # (its story says why it does not answer: not "check power" beside it)
+                problems = [facts.problem("warn", st["text"], "rebuilt", st["line"], title=st["title"])] + \
+                    [p for p in problems if p["key"] != "unreachable"]
             return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "down", "locked": bool(at),
                     # waits where only a person unlocks it: through that master's tunnel (backlog 209)
                     "through": place[2] if place and place[2] else "",
@@ -6540,12 +6541,12 @@ def cmd_status(args):
         if "backup-server" in (h.modules or []):
             level, text = backupmod.prune_note(fleet, h.name)
             if level:
-                problems.append({"level": level, "text": text, "key": "backup-store-full", "hint": facts.HINTS["backup-store-full"]})
+                problems.append(facts.problem(level, text, "backup-store-full", *backupmod.prune_words(fleet, h.name), title="Prune overdue"))
                 state = "bad" if "bad" in (state, level) else "warn"
             else:
-                notes.append(text)
+                notes.append(facts.Note(text, "Prune", *backupmod.prune_words(fleet, h.name)))
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
-                "problems": problems, "notes": notes, "facts": measured}
+                "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
     if getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
@@ -10101,12 +10102,12 @@ def cmd_netboot(args):
             print(json.dumps(controlsync.netboot_api(fleet_dir, host.name)))
             return
         row = {"state": "none", "until": None, "node": None, "mac": None, "why": None, "at": None, "job": None,
-               "can": True, "cant_why": None}
+               "can": True, "cant_why": None, "cant_line": None}
         try:
             node, mac = netbootmod.check(fleet, host, modules_of, args.mac, args.via)
             row.update(node=node.name, mac=mac)
         except KiwiError as e:
-            row.update(can=False, cant_why=str(e))
+            row.update(can=False, cant_why=getattr(e, "cli", None) or str(e), cant_line=getattr(e, "page", None))
         print(json.dumps(row))
         return
     if host.target not in netbootmod.KINDS:

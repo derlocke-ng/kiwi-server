@@ -2000,7 +2000,7 @@ def picture(fleet, roles, ms):
     for r in rows:
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
-        r["line"] = line(r)
+        r["line"], r["more"] = line(r), more(r)
         if r["name"] in stuck:
             r["first"] = first          # a person unlocks those after a power cut, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
@@ -2031,19 +2031,42 @@ def line(r):
         return "Manual: " + ("Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
     if r.get("switch") and not r.get("switch_on", True):
         return "Manual: Unlock disk or LUKS password"
-    who = []
-    for x in r["rings"]:
-        w = "this controller" if x["server"] == "operator" else (x["server"] or "nobody")
-        if w not in who:
-            who.append(w)
+    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     n = int(r.get("threshold") or 1)
-    s = ("Unlocked by %s" % _either(who) if n <= 1 or len(who) == 1
-         else "Unlocked by %d of %s together" % (n, _either(who, "and")))
-    if any(x["path"] != "the LAN" for x in r["rings"]):
-        s += ", through a tunnel"
-    if r.get("switch"):
-        s += " (auto)"
-    return s
+    if sum(1 for x in r["rings"] if x["server"]) < n:       # (not enough of its Tang servers have a machine, or none has)
+        return "Manual: no machine runs its Tang server" if not who else "Manual: too few of its Tang servers run"
+    return ("Unlocked by %s" % _either(who) if n <= 1 or len(who) == 1
+            else "Unlocked by %d of %s together" % (n, _either(who, "and")))
+
+
+def more(r):
+    """What the line of a machine's disk leaves out, for its row's ⓘ: "" when the LAN is the way."""
+    far = [x["server"] for x in r.get("rings") or [] if x["server"] and x["path"] != "the LAN"]
+    return "Through a tunnel to %s." % _either(list(dict.fromkeys(far)), "and") if far and r.get("auto", True) else ""
+
+
+def restart_words(rows):
+    """What a restart of every machine at once does, as a row's (line, info); summary() is the sentence of it."""
+    first = next((r["first"] for r in rows if r.get("first")), [])
+    wait = [r["name"] for r in rows if r.get("power_cut") in ("waits", "you") or r["name"] in first]
+    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first] if first else []
+    wait = [n for n in wait if n not in follow]
+    empty = [r["name"] for r in rows if r.get("power_cut") == "empty"]
+    s = lambda xs: "s" if len(xs) == 1 else ""          # noqa: E731
+    more = ["Then %s auto-unlock%s." % (_either(follow, "and"), s(follow))] if follow else []
+    if wait:
+        if empty:
+            more.append("%s start%s empty, in memory." % (_either(empty, "and"), s(empty)))
+        return ("%s wait%s for a person" % (_either(wait, "and") if len(wait) < 4 else "%d machines" % len(wait), s(wait)), " ".join(more))
+    if empty:
+        who = sorted({r.get("refill") or "" for r in rows if r.get("power_cut") == "empty"})
+        return ("%s start%s empty, in memory" % (_either(empty, "and"), s(empty)),
+                "The control node %s applies %s again." % (who[0], "it" if len(empty) == 1 else "them") if who and who[0] and len(who) == 1
+                else "Nothing applies it until a controller does.")
+    needs = sorted({m for r in rows for m in r.get("needs") or []})
+    if needs:
+        return "Every disk unlocks if %s start%s" % (_either(needs, "and"), s(needs)), "The others unlock each other from there."
+    return "Every disk unlocks automatically", ""
 
 
 def summary(rows):
@@ -2091,7 +2114,7 @@ def say_picture(rows, out=print):
     """The rows in words: one line per machine, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
-        out("%-*s  %s" % (width, r["name"], r["line"]))
+        out("%-*s  %s" % (width, r["name"], " · ".join(x for x in (r["line"], r.get("more")) if x)))
     out("")
     out(summary(rows)[1])
 

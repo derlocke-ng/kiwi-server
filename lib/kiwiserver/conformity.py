@@ -69,20 +69,20 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     add("restore", "Restore tested", "open" if untested and len(untested) == len(backed) else "partly" if untested else "ok",
         "Not tested: %s" % _names(untested) if untested else "Weekly, by each machine",
         [("DSGVO", "Art. 32 (1d)"), ("BSI", "CON.3"), ("NIS2", "§30 (3)"), (CRC, "Nr. 14")],
-        "backup.restore_test: weekly restores a backup into a scratch folder and checks it.", "/recovery")
+        "Restore test, weekly: a backup is restored into a scratch folder and checked.", "/recovery")
     # what is kept and for how long
     logs, dns = privacy.days(fleet.defaults, "logs_days"), privacy.days(fleet.defaults, "dns_days")
     short = logs is not None and dns is not None and logs <= 14 and dns <= 14
     add("logs", "Logs kept briefly", "ok" if short else "partly" if logs or dns else "open",
         "Logs %s, DNS %s" % ("%d days" % logs if logs else "unlimited", "%d days" % dns if dns else "91 days"),
-        [("DSGVO", "Art. 5 (1e)")], "privacy: logs_days and dns_days in Defaults.", "/settings")
+        [("DSGVO", "Art. 5 (1e)")], "Set under Defaults, Privacy.", "/settings")
     # transport and cryptography
     proxies = [m["name"] for m in machines if m.get("public")]
     standard = [n for n in proxies if str(_set(hosts, n, "reverse-proxy").get("tls_profile") or "standard") != "bsi"]
     add("tls", "TLS after TR-02102", "partly" if standard else "ok",
         "Standard profile: %s" % _names(standard) if standard else "BSI profile" if proxies else "No public services",
         [("TR-02102", "-2"), ("NIS2", "§30 (8)")],
-        "reverse-proxy.tls_profile: bsi takes AES-GCM and the curves the BSI lists, with ML-KEM hybrids.")
+        "TLS profile bsi of the reverse proxy: AES-GCM and the curves the BSI lists, with ML-KEM hybrids.")
     add("pq", "Post-quantum key exchange", "ok" if pq else "partly",
         "SSH, TLS%s hybrid" % (", secret store" if pq else ""),
         [("TR-02102", ""), ("BSI", "CON.1")],
@@ -117,7 +117,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
     acc = facts.get("accounts")
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
         "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
-        [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "accounts.second_factor: a passkey or TOTP for every login.", "/accounts")
+        [("NIS2", "§30 (10)"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in the settings of Accounts: a passkey or TOTP for every login.", "/accounts")
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
         [("NIS2", "§30 (10)"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],
@@ -143,22 +143,21 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False):
         [("DSGVO", "Art. 30"), ("GoBD", "Rz. 151"), ("BSI", ""), (CRC, "Nr. 13")],
         "Drafts written from the network: Settings, Documents. A person checks and signs them.", "/settings")
     processors = facts.get("processors") or []
-    add("processors", "Processors listed", "ok", "%d: hoster, exit, offsite …" % len(processors) if processors else "None",
-        [("DSGVO", "Art. 28, 30")], "In the documents, with what each of them gets.")
+    add("processors", "Processors listed", "ok", "%d listed" % len(processors) if processors else "None",
+        [("DSGVO", "Art. 28, 30")], "The hoster, the exit and the offsite host, in the documents, with what each of them gets.")
     # GoBD
     tax = facts.get("tax") or []
     company = [a["machine"] for a in tax if a.get("part") == "cloud" and not _set(hosts, a["machine"], "cloud").get("company")]
     if tax:
         add("company", "GoBD retention", "partly" if company else "ok",
             "Nextcloud not in company mode" if company else "Versions and deletions kept",
-            [("GoBD", "Rz. 110")], "cloud.company: audit log on, versions and trash kept ten years.")
+            [("GoBD", "Rz. 110")], "For a company (GoBD), in the settings of Nextcloud: audit log on, versions and trash kept ten years.")
     stores = facts.get("stores") or []
     years = min((s["kept"].get("yearly") or 0 for s in stores), default=0)
     add("archive", "Records kept 10 years", "partly" if years >= 10 else "open",
         "Yearly backups: %d years" % years if years else "No yearly backups",
         [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.2.2")],
-        "backup-server.keep_yearly: 10. Still planned: a write-once offsite copy (S3 Object Lock) and an archive role "
-        "in Paperless.", "/backups")
+        "Years to keep: 10, set on the backup server. Planned: a write-once offsite copy, an archive role in Paperless.", "/backups")
     # operation
     manual = [m["name"] for m in machines if not (m.get("updates") or {}).get("enabled", True)]
     add("updates", "Update windows", "partly" if manual else "ok",

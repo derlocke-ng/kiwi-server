@@ -4132,6 +4132,12 @@ class Control:
     def has_accounts(self):
         return any("accounts" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
 
+    def accounts_wait(self):
+        """The machine of the accounts while it is not installed yet, else "": nothing is asked of it then."""
+        from . import machtable
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
+                     if "accounts" in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
+
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say
         the settings, so this asks once and remembers the answer until the next look."""
@@ -4430,11 +4436,13 @@ class Control:
             return {"state": "locked"}
         if not self.has_accounts():
             return {"state": "none", "emergency_only": self.password_emergency()}
+        if self.accounts_wait():
+            return {"state": "waits", "host": self.accounts_wait(), "emergency_only": self.password_emergency()}
         from . import ui as uimod
         try:
             people = uimod.account_people(self.accounts_read("list"))
         except KiwiError as e:
-            return {"state": "down", "why": str(e).splitlines()[-1][:80], "emergency_only": self.password_emergency()}
+            return {"state": "down", "why": str(e).splitlines()[-1], "emergency_only": self.password_emergency()}
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
@@ -6442,7 +6450,7 @@ class Control:
     def netboot_state(self, name):
         """A machine's reinstall over the network, for its page and Kiwi (GET /api/machines/NAME/netboot): what
         netboot_states says (state none when nothing) and whether a reinstall can be asked for as things are: `can`,
-        `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
+        `cant_line` (its few words, for its ⋮) and `cant_why` (the CLI's reason: no netboot node at its site, a netboot node whose disk is not encrypted and bound
         to Tang servers, no MAC address known, the machine is the netboot node itself ...). `node` and `mac`: the
         ones a reinstall would use, while nothing is under way. NamedError no-such-machine; KiwiError: the store is
         closed."""
@@ -6469,17 +6477,18 @@ class Control:
             except (OSError, ValueError):
                 seen = {}
             return seen.get("encryption") or "", seen.get("swap") or ""
-        cant = None
+        cant = line = None
         if name == os.environ.get("KIWI_CONTROL_HOST"):
             cant = ("%s runs this control node: reinstalling it would wipe the network data it keeps while the job runs "
                     "on it" % name)
+            line = "It runs the control node"
         else:
             try:
                 node, mac = netbootmod.check(fleet, host, lambda h: mods.get(h.name) or [], said=said)
                 row.update(node=row["node"] or node.name, mac=row["mac"] or mac)
             except KiwiError as e:
-                cant = str(e)
-        return dict(row, can=cant is None, cant_why=cant)
+                cant, line = getattr(e, "cli", None) or str(e), getattr(e, "page", None)
+        return dict(row, can=cant is None, cant_why=cant, cant_line=line)
 
     def netboot_request(self, name, user, restart=False, hours=None):
         """Reinstall it over the network, as the CLI does with a control node: a netboot job (its installer made here,
@@ -7182,7 +7191,8 @@ class Control:
                     if busy is not None and wait is not self.lock and (busy is EVERY or row["host"] in busy):
                         kept.add(row["host"])
                         continue
-                    row["seen"] = self.clock()
+                    row["seen"] = self.clock()                      # (looked at; `answered`: when it last said something)
+                    row["answered"] = row["seen"] if row.get("ok") else (rows.get(row["host"]) or {}).get("answered") or 0
                     rows[row["host"]] = row
                     seen.append(row["host"])
                     if row["host"] not in order:

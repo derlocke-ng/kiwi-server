@@ -26,7 +26,8 @@ LIMIT = 64 * 1024
 # 32: Auto-connect with two masters (backlog 196, 18 Dec 2026): a watch of its own (kiwi-client-watch) follows NetworkManager,
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
-VERSION = 33
+# 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
+VERSION = 34        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"

@@ -438,7 +438,7 @@ def _when(days, now=None):
 
 def old_note(part, src_name, days, now=None):
     """The move's note on what it leaves on `src_name`: when it goes, and what changes that."""
-    what = "%s's old %s" % (part, "store, with the snapshots from before the move," if part == STORE else "data")
+    what = "%s's old %s" % (part, "store, with the backups from before the move," if part == STORE else "data")
     if not days:
         return "%s stays on %s's disk (%s: 0)" % (what, src_name, setting_words())
     return "%s on %s goes in %s, on %s; %s changes that" % (what, src_name, util.count(days, "day"), _when(days, now),

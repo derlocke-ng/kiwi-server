@@ -82,7 +82,7 @@ that every machine is set up.
    Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
    More: [Get a device onto the network](add-devices.md).
 4. **The machine on site.** From the starter stick it is installed already: *Set it up*. The control page then moves to
-   `https://control.papaya.home` (with your machine's name). Otherwise *Make its install media*, write the file to the USB stick, start
+   `https://control.home` (with your network's domain). Otherwise *Make its install media*, write the file to the USB stick, start
    the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set it up*.
 
 A step that says a machine does not answer yet is no fault: wait a minute and press it again.

@@ -230,10 +230,10 @@ the docs write them as the code has them.
 | Back up | taking a backup (*Back up now*) | [restic backup](https://restic.readthedocs.io/en/stable/040_backup.html) |
 | Save | storing settings, never a backup | |
 | Restore | getting data back | [restic restore](https://restic.readthedocs.io/en/stable/050_restore.html) |
-| snapshot | one restic point in time | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
+| backup | an app's data at one point in time (restic's snapshot; `kiwi-stack snapshots` lists them) | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
 | server snapshot | netcup's image of a server's disk | |
-| repository | where a machine's snapshots are stored | [restic repositories](https://restic.readthedocs.io/en/stable/045_working_with_repos.html) |
-| retention policy | which snapshots are kept | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
+| repository | where a machine's backups are stored | [restic repositories](https://restic.readthedocs.io/en/stable/045_working_with_repos.html) |
+| retention policy | which backups are kept | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
 | backup server | the machine that stores the others' backups (restic rest-server) | [rest-server](https://github.com/restic/rest-server) |
 | backup client | a machine whose backups a backup server holds | (same source) |
 | offsite copy | the backup server's copy at another place | [3-2-1 rule](https://www.backblaze.com/blog/the-3-2-1-backup-strategy/) |

@@ -5563,22 +5563,32 @@ def cmd_control(args):
                 print("    " + line)
         return
     if args.action in ("requests", "accept", "deny"):
-        if not folder:
+        node = bool(controlsync.remote_of(fleet_dir))       # (a network may have both: a control node and a synced folder)
+        if not folder and not node:
             raise util.Worded("this network keeps no synced folder: kiwi-server control push <network> --dir FOLDER first",
                               "this network keeps no synced folder yet")
+        asked = controlsync.joining_api(fleet_dir, key=key) if node else []
         if args.action == "requests":
-            found = controlsync.requests(folder)
+            found = controlsync.requests(folder) if folder else []
             if args.porcelain:
-                print(json.dumps({"folder": folder, "requests": found}))
+                print(json.dumps({"folder": folder or "", "requests": found + asked}))
             else:
                 for r in found:
                     print("%s (the computer %s) asks to join as controller: kiwi-server control accept %s %s" % (
                         r["name"], r["host"], args.fleet, r["name"]))
-                if not found:
+                for r in asked:
+                    print("%s asks to join as controller from %s, with the fingerprint %s%s. If its own screen shows the same: "
+                          "kiwi-server control accept %s %s" % (r["name"], r.get("from") or "?", r["fingerprint"],
+                                                                "; its code was used twice" if r.get("again") else "", args.fleet, r["name"]))
+                if not found and not asked:
                     util.say("nobody asks to join as controller")
             return
         if not args.link:
             raise KiwiError("which controller? kiwi-server control %s <network> <name>" % args.action)
+        if any(r["name"] == args.link for r in asked) or not folder:
+            controlsync.joining_api(fleet_dir, args.link, args.action == "accept", key)
+            util.say("%s joins now" % args.link if args.action == "accept" else "%s was refused" % args.link)
+            return
         controlsync.answer(fleet_dir, fleet_name, folder, args.link, args.action == "accept")
         util.say("%s can open the network data now; it fetches it with its next sync" % args.link if args.action == "accept"
                  else "%s was denied" % args.link)

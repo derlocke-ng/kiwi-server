@@ -513,6 +513,23 @@ def invite_api(fleet_dir, key=None):
     return "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
 
 
+def joining_api(fleet_dir, name=None, allow=None, key=None):
+    """The controllers that asked the control node to join and wait for a yes: [{name, fingerprint, from, since, again}];
+    with `name` that one is answered first (`allow`)."""
+    api, _key = api_for(fleet_dir, key)
+    if name:
+        status, out = api.call("POST", "/api/controllers/waiting/%s" % urllib.parse.quote(str(name), safe=""), {"allow": bool(allow)})
+        if status != 200:
+            raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+        return []
+    status, out = api.call("GET", "/api/controllers/waiting")
+    if status in (404, 405):
+        return []                       # an older control node: there every join went through at once
+    if status != 200:
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out.get("waiting") or []
+
+
 def invites_api(fleet_dir, withdraw=None, key=None):
     """The invites that are out on the control node, [{id, for, by, made, expires, phone}]; with `withdraw` that one
     is void first (DELETE /api/invites/ID)."""
@@ -719,6 +736,34 @@ def invite_mark(code):
     return mark
 
 
+JOIN_WAIT = 16 * 60         # seconds a joining controller asks for its answer: the request ends 15 minutes after its code was made
+
+
+def wait_for_yes(api, got, public, say=None, sleep=time.sleep, clock=time.monotonic):
+    """This controller asked to join and waits until one that is in allows it (docs/design/controllers.md, "A device that
+    is in says yes"): its fingerprint is said, for the person to compare on both screens, and the control node is asked
+    until it was allowed. KiwiError when it was refused, or nobody answered in time."""
+    mine = storemod.fingerprint(public)
+    if got.get("fingerprint") != mine:
+        raise KiwiError("the control node answered for another key than this controller's: not joined")
+    (say or util.say)("%s waits until a controller that is in allows it. Its fingerprint: %s" % (got["name"], mine), name="join-waits")
+    sys.stdout.flush()
+    end = clock() + JOIN_WAIT
+    while clock() < end:
+        sleep(3)
+        try:
+            status, out = api.call("POST", "/api/controller/hello", {"name": got["name"]})
+        except KiwiError:
+            continue                    # (away for a moment: asked again)
+        if status == 200:
+            return
+        if (out or {}).get("error") == "refused":
+            raise KiwiError("not joined: the request was refused, or nobody answered it in time")
+        if status == 404:
+            break
+    raise KiwiError("not joined: nobody allowed it within fifteen minutes. Make a new controller invite and try again")
+
+
 def join(fleet_dir, link, name, address=None, key_file=None):
     """This computer joins the fleet an invite is from, and fetches it. Makes its key (keyring,
     or key_file), learns the fleet's CA and checks it against all of the invite's mark (invite_mark)
@@ -749,6 +794,8 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     if status != 200 or not got.get("name"):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
                         "the controller invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page (Controllers, Add controller)")
+    if got.get("waits"):
+        wait_for_yes(api, got, public)
     # only now is the key worth keeping
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)

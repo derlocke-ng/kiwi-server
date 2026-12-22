@@ -7606,8 +7606,23 @@ class JoinDialog(Adw.Dialog):
             os.makedirs(self.folder, mode=0o700, exist_ok=True)
             try:
                 if "#join=" in link:         # the link on stdin, not among the arguments other programs can read
-                    r = subprocess.run([self.win.cli, "control", "join", path], input=link + "\n",
-                                       capture_output=True, text=True, timeout=180, env=cli_env())
+                    # it may wait for a yes (up to 16 minutes): its fingerprint is said at once, for the person to compare
+                    p = subprocess.Popen([self.win.cli, "control", "join", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=cli_env())
+                    late = threading.Timer(1100, p.kill)
+                    late.start()
+                    p.stdin.write(link + "\n")
+                    p.stdin.close()
+                    said = []
+                    for line in p.stdout:
+                        said.append(line)
+                        m = re.search(r"Its fingerprint: ([A-Z2-7]{4}(?:-[A-Z2-7]{4}){3})", line)
+                        if m:
+                            GLib.idle_add(self.waits, m.group(1))
+                    err = p.stderr.read()
+                    p.wait()
+                    late.cancel()
+                    r = subprocess.CompletedProcess(p.args, p.returncode, "".join(said), err)
                 else:
                     r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared],
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, env=cli_env())
@@ -7617,6 +7632,16 @@ class JoinDialog(Adw.Dialog):
                 rc, out = 1, str(e)
             GLib.idle_add(self.done, rc, out, path)
         threading.Thread(target=work, daemon=True).start()
+
+    def waits(self, fingerprint):
+        """It asked the control node: a controller that is in allows it, after comparing the fingerprint."""
+        self.note.set_css_classes([])
+        self.note.set_label("Waiting for a yes on the control page, in Kiwi or in Kiwi Server on a controller that is in. "
+                            "There and here the same fingerprint:\n\n%s" % fingerprint)
+        self.note.set_selectable(True)
+        self.note.set_visible(True)
+        self.go.set_label("Waiting…")
+        return False
 
     def done(self, rc, out, path):
         text = out.replace("error: ", "").replace(":: ", "").strip()
@@ -8277,7 +8302,7 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(came)
             GLib.idle_add(done, rc, text)
             # a computer asking to join is shown also when the sync failed: it may be what is needed
-            if os.path.isfile(os.path.join(os.path.dirname(path), "control", "folder")):
+            if any(os.path.isfile(os.path.join(os.path.dirname(path), "control", x)) for x in ("folder", "remote.json")):
                 rc2, out2, _e = run_cli(self.cli, ["control", "requests", path, "--porcelain"], timeout=60)
                 try:
                     asking = json.loads(out2)["requests"] if rc2 == 0 else []
@@ -8369,7 +8394,8 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def join_request(self, path, r):
-        """A computer asks, through the synced folder, to manage this network: the owner answers."""
+        """A computer or phone asks, through the synced folder or at the control node, to manage this network: the owner
+        answers. At the control node with the fingerprint of its key, to compare with its own screen."""
         if path != self.doc.path or r["name"] in getattr(self, "_asked", set()):
             return False
         self._asked = getattr(self, "_asked", set()) | {r["name"]}
@@ -8377,10 +8403,12 @@ class Window(Adw.ApplicationWindow):
             heading="%s wants to join as controller" % r["name"],
             body="The computer “%s” asks to manage this network, through your synced folder. Accept only if you "
                  "set that computer up yourself just now: it will be able to open every key of the network."
-                 % r["host"])
-        dlg.add_response("deny", "Deny")
+                 % r["host"] if not r.get("fingerprint") else
+                 "%sIts fingerprint:\n\n%s\n\nAllow it only if its own screen shows the same. It can then manage the whole network."
+                 % ("Two devices used one code: allow only your own.\n\n" if r.get("again") else "", r["fingerprint"]))
+        dlg.add_response("deny", "Refuse" if r.get("fingerprint") else "Deny")
         dlg.add_response("later", "Not now")
-        dlg.add_response("accept", "Accept")
+        dlg.add_response("accept", "Allow" if r.get("fingerprint") else "Accept")
         dlg.set_response_appearance("accept", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_response_appearance("deny", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("later")

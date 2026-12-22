@@ -21233,6 +21233,46 @@ class TestControllers(StoreBase):
         self.assertEqual(e.exception.code, 401)
         e.exception.close()
 
+    def test_a_controller_waits_for_a_yes_and_one_that_is_in_gives_it(self):
+        """Kiwi Server's join when the control node holds every join (docs/design/controllers.md): the command waits, says
+        its fingerprint, and goes on when a controller that is in allowed it with `control accept`; refused, nothing stays."""
+        rc, out = self.laptop_does("join", "--name", "first", stdin=self.n.new_invite(self.url) + "\n")
+        self.assertEqual(rc, 0, out)
+        self.n.join_approval = True
+        self.enterContext(mock.patch.object(controlsync.wait_for_yes, "__defaults__", (None, lambda s: time.sleep(0.05), time.monotonic)))
+        got = {}
+
+        def second(name):
+            folder = os.path.join(self.tmp, name)
+            os.makedirs(folder)
+            try:
+                got[name] = controlsync.join(folder, link, name, key_file=os.path.join(self.tmp, name + ".key"))
+            except KiwiError as e:
+                got[name] = e
+        for name, answer in (("second", "accept"), ("third", "deny")):
+            link = self.n.new_invite(self.url)
+            with mock.patch.object(util, "say", lambda text, name=None: got.setdefault("said", []).append((name, text))):
+                t = threading.Thread(target=second, args=(name,))
+                t.start()
+                for _ in range(200):
+                    if self.n.joining():
+                        break
+                    time.sleep(0.05)
+                fp = self.n.joining()[0]["fingerprint"]
+                self.assertNotIn(name, dict(self.n.controllers()))
+                rc, out = self.laptop_does("requests", "--porcelain")
+                self.assertEqual([(r["name"], r["fingerprint"]) for r in json.loads(out[out.index("{"):])["requests"]], [(name, fp)])
+                rc, out = self.laptop_does(answer, name)
+                self.assertEqual(rc, 0, out)
+                t.join(20)
+            self.assertIn(("join-waits", "%s waits until a controller that is in allows it. Its fingerprint: %s" % (name, fp)), got["said"])
+        self.assertEqual(got["second"], "second")
+        self.assertIn("second", dict(self.n.controllers()))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "second.key")))
+        self.assertIn("refused", str(got["third"]))
+        self.assertNotIn("third", dict(self.n.controllers()))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "third.key")))           # nothing of it is kept
+
     def test_join_sync_remove(self):
         link = self.n.new_invite(self.url)
         url, code = controlsync.parse_invite(link)

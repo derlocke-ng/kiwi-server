@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Joining, still off:** the page and Kiwi Server ask for a yes when a phone or computer wants to manage the network, with the fingerprint to compare: on Home, under Controllers, and in place of the QR code. Kiwi Server's own **Join as controller** waits for it.
+- **Name fields on the page** are checked by the browser again: their patterns were none for today's browsers.
 - **Network backup:** what `backup.extra` names and is not there is said, when the backup is made and under Recovery; it was left out without a word. One larger than the control page takes (64 MB) says how it is restored.
 - **Restoring a network** that was cut off, by a full disk or a power cut, goes on with the same command. It refused, for its own half-written files.
 - **Install media that cannot encrypt the disk** say what helps: with too little memory they told people to switch the TPM on.

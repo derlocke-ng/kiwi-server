@@ -83,6 +83,24 @@ def sentence(r):
     return "%s: %s.%s" % (p, what, {"must": " The network needs it.", "wait": " It can wait.", "normal": ""}[r["need"]])
 
 
+def line(r):
+    """The same as a row's line, under the app's name."""
+    if r["where"] == "here":
+        return "Runs here only"
+    return "Warm standby on %s" % r["standby"] if r["copies"] == "standby" else "Restored from its backups"
+
+
+def summary_line(rows):
+    """What a machine's stop takes with it, as a row's line: the apps the network needs by name, the others counted."""
+    needed = [r["part"] for r in rows if r["need"] == "must"]
+    rest = len(rows) - len(needed)
+    if not needed:
+        return "%s away until it is back" % ("Its app is" if rest == 1 else "Its %d apps are" % rest)
+    if len(needed) > 3:
+        needed, rest = needed[:3], len(rows) - 3
+    return "%s%s: away until it is back" % (", ".join(needed), " and %d more" % rest if rest else "")
+
+
 def summary(machine, rows):
     """One sentence for a machine: what its stop does to its parts."""
     needed = [r["part"] for r in rows if r["need"] == "must"]

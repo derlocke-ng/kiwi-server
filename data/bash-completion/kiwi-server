@@ -19,6 +19,19 @@ _kiwi_server_net() {
     else echo machine; fi
 }
 
+# what the commands and their actions take, as this release says it (kiwi-server completion), asked once per shell
+# (_kiwi_server keeps it in _KIWI_SERVER_TABLE): lines of COMMAND<TAB>ACTION<TAB>OPTIONS<TAB>old (ACTION -: the
+# command itself; old: not offered as a word). Empty with a kiwi-server that has no `completion` yet: the lists
+# below serve then.
+# the actions of command $1 that its help lists
+_kiwi_server_actions() {
+    awk -F'\t' -v c="$1" '$1 == c && $2 != "-" && $4 == "" { print $2 }' <<<"${_KIWI_SERVER_TABLE-}"
+}
+# the options of command $1, of its action $2 when one is given; fails when the table has no such line
+_kiwi_server_options() {
+    awk -F'\t' -v c="$1" -v a="${2:--}" '$1 == c && $2 == a { print $3; n++ } END { exit !n }' <<<"${_KIWI_SERVER_TABLE-}"
+}
+
 # the new names by what they act on: their words, and the old command each is
 _kiwi_server_verbs() {
     case "$1" in
@@ -53,8 +66,24 @@ _kiwi_server() {
     cmds="init add names backups sshca preview plan check link federate validate list show render build script ca openwrt apply next adopt take-in serve accounts signup control ram-watch watch status runbook gone remove connect logins ssh-config device enroll desktop client qr secrets mtu vps backup restore prune recovery compliance access onion rotate nbde unlock wake netboot power firmware move renumber warm-standby standby masters parts switchover switch container service history ai ring disks roles modules sources targets toolchain doctor version help update machine data network app disk"
     opts="--output-dir --cache --toolchain --image --porcelain --quiet --verbose -o -v --help --version --wireguard --full --via --name --domain --no-backup --offline --self-contained --local --ssh --passphrase-file --luks-password-file --backup-passphrase-file --dry-run --keep-daily --keep-weekly --keep-monthly --from --from-machine --list --into --no-run --group --address --split --existing --reuse-peer --master --qr --example --questions --answers --preset --target --os --now --new --restore --at --time --action --days --user --known-hosts --lines --here --this-computer --in-use --vpn-subnet"
 
-    if [[ $cur == -* ]]; then
-        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    [[ -n ${_KIWI_SERVER_TABLE+x} ]] ||
+        _KIWI_SERVER_TABLE=$(KIWI_COMPLETING=1 timeout 2 kiwi-server completion 2>/dev/null)
+    local i w=()
+    for (( i = 1; i < COMP_CWORD; i++ )); do
+        [[ ${COMP_WORDS[i]} == -* ]] || w+=("${COMP_WORDS[i]}")
+    done
+    if [[ $cur == -* ]]; then       # the options of this command, of its action when one is typed; else every option
+        local c="${w[0]-}" a="" x
+        case "$c" in
+            machine|data|network|app|disk)
+                [[ $c == machine && ( ${w[1]-} == restart || ${w[1]-} == off ) ]] && a=${w[1]}
+                c=$(_kiwi_server_old "$c" "${w[1]-}") ;;
+        esac
+        for x in "${w[@]:1}"; do
+            [[ -n $a ]] || ! _kiwi_server_options "$c" "$x" >/dev/null || a=$x
+        done
+        x=$(_kiwi_server_options "$c" "$a") || x=$(_kiwi_server_options "$c") || x=$opts
+        mapfile -t COMPREPLY < <(compgen -W "$x" -- "$cur")
         return
     fi
     case "$prev" in
@@ -74,10 +103,6 @@ _kiwi_server() {
             mapfile -t COMPREPLY < <(compgen -W "status build" -- "$cur"); return ;;
     esac
 
-    local i w=()
-    for (( i = 1; i < COMP_CWORD; i++ )); do
-        [[ ${COMP_WORDS[i]} == -* ]] || w+=("${COMP_WORDS[i]}")
-    done
     case "${w[0]-}" in
         machine|data|network|app|disk)
             if (( ${#w[@]} == 1 )); then
@@ -89,14 +114,25 @@ _kiwi_server() {
             w=("$(_kiwi_server_old "${w[0]}" "${w[1]}")" "${w[@]:2}") ;;
         device)
             if (( ${#w[@]} == 1 )); then
-                mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_verbs device)" -- "$cur"); return
-            fi ;;
+                local verbs
+                verbs=$(_kiwi_server_actions device)
+                mapfile -t COMPREPLY < <(compgen -W "${verbs:-$(_kiwi_server_verbs device)}" -- "$cur"); return
+            fi
+            if [[ ${w[1]} == qr ]]; then
+                mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return
+            fi
+            w=(device "${w[@]:2}") ;;
+        secrets|vps|ai|control|desktop|client)      # the action first, then the network and its machines
+            if (( ${#w[@]} == 1 )); then
+                mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_actions "${w[0]}")" -- "$cur"); return
+            fi
+            w=("${w[0]}" "${w[@]:2}") ;;
         update) w=(apply "${w[@]:1}") ;;
     esac
     local verb="${w[0]-}" fleet="${w[1]-}" net
     case "$verb" in
         "")  mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur") ;;
-        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|netboot|move|renumber|warm-standby|standby|masters|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|disks|next|container|service|history|power|firmware)
+        validate|list|show|preview|plan|check|link|federate|render|build|script|ca|openwrt|backup|backups|prune|nbde|unlock|wake|netboot|move|renumber|warm-standby|standby|masters|parts|switchover|switch|apply|adopt|take-in|status|enroll|ram-watch|watch|remove|logins|ssh-config|disks|next|container|service|history|power|firmware|ring|device|secrets|vps|ai|control|desktop|client)
             net=$(_kiwi_server_net "$fleet")
             if [[ -z $fleet ]]; then        # a fleet file, or a machine of the default network (not for a path)
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"
@@ -105,15 +141,32 @@ _kiwi_server() {
                 mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_machines "${net#net }")" -- "$cur")
             elif [[ $net == machine ]]; then   # no fleet file named: the default network's machines
                 mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_machines)" -- "$cur")
-            fi ;;
+            fi
+            # the action at the end: after the machine (power, ring), after the container (container)
+            i=$(( ${#w[@]} - 1 ))
+            [[ $net == "net "* || $net == path ]] && i=$(( i - 1 ))
+            case "$verb $i" in
+                "power 1"|"ring 1"|"container 2"|"service 2")
+                    [[ -z $(_kiwi_server_actions "$verb") ]] ||
+                        mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_actions "$verb")" -- "$cur") ;;
+            esac ;;
         init|restore|names|qr) mapfile -t COMPREPLY < <(compgen -f -- "$cur") ;;
-        runbook|gone|recovery|compliance|connect|access|onion|accounts)
+        runbook|gone|recovery|compliance|connect|access|onion)
             [[ -n $fleet ]] || mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur") ;;
-        rotate)
+        accounts|sources)           # the network, then the action (also with the network left out)
             if [[ -z $fleet ]]; then
-                mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"; compgen -W "ssh seed ring ca wireguard" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"; compgen -W "$(_kiwi_server_actions "$verb")" -- "$cur")
+            elif [[ $prev == "$fleet" && $(_kiwi_server_net "$fleet") != machine ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "$(_kiwi_server_actions "$verb")" -- "$cur")
+            fi ;;
+        rotate)
+            local kinds
+            kinds=$(_kiwi_server_actions rotate)
+            kinds=${kinds:-ssh seed ring ca wireguard}
+            if [[ -z $fleet ]]; then
+                mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur"; compgen -W "$kinds" -- "$cur")
             elif [[ $prev == "$fleet" ]]; then
-                mapfile -t COMPREPLY < <(compgen -W "ssh seed ring ca wireguard" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -W "$kinds" -- "$cur")
             elif [[ $prev == ring ]]; then
                 mapfile -t COMPREPLY < <(compgen -W "all" -- "$cur")
             fi ;;

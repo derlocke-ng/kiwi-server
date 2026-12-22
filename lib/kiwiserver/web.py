@@ -5438,7 +5438,9 @@ def make_app(control: Control):
         ms, _st, _info = machines()
         m = next((x for x in ms if x["name"] == name), None)
         if not m:
-            return RedirectResponse("/", status_code=303)
+            # (one just added or just gone: what was said on the way here is said there)
+            said = request.query_params.get("answer")
+            return RedirectResponse("/" + ("?answer=" + urllib.parse.quote(said) if said else ""), status_code=303)
         tab = request.query_params.get("tab", "overview")
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
         mine, jobs = history_sources(name)

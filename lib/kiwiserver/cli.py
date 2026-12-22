@@ -1761,6 +1761,9 @@ def cmd_remove(args):
     if is_master(h) and not any(is_master(x) for x in others):
         raise KiwiError("%s is the master of %d other machine(s): they would lose their network. Remove them first, or "
                         "set up another master" % (name, len(others)))
+    if getattr(args, "dry_run", False):
+        util.say("%s would leave the network for good: off the VPN, out of the fleet file. Nothing done" % name)
+        return
     if not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
@@ -2144,27 +2147,35 @@ def cmd_next(args):
         again = fleet.hosts[args.host]
         todo = [t for t in todo if t[0] is again] or [
             (again, "install", "", [], Outputs(out_dir, again, media_dir_for(args, fleet)))]
+    dry = getattr(args, "dry_run", False)       # only say: the step, and nothing of it done
     if not todo:
         changed = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir, None, ms))
         if changed:
             util.say("%s ha%s changes not applied yet" % (", ".join(changed), "s" if len(changed) == 1 else "ve"))
-            if args.yes or not sys.stdin.isatty() or not input(
-                    "Apply them now? [Enter to go on, n to stop]: ").strip().lower().startswith("n"):
+            if not dry and (args.yes or not sys.stdin.isatty() or not input(
+                    "Apply them now? [Enter to go on, n to stop]: ").strip().lower().startswith("n")):
                 rc = main(["apply", path] + changed)
                 if rc:
                     raise SystemExit(rc)
         for server, new in sorted(backup_untold(fleet).items()):
             util.say("%s does not take the backups of %s yet" % (server, ", ".join(new)))
-            if args.yes or not sys.stdin.isatty() or not input(
-                    "Tell it now? [Enter to go on, n to stop]: ").strip().lower().startswith("n"):
+            if not dry and (args.yes or not sys.stdin.isatty() or not input(
+                    "Tell it now? [Enter to go on, n to stop]: ").strip().lower().startswith("n")):
                 rc = main(["apply", path, server])
                 if rc:
                     raise SystemExit(rc)
+        if dry and (changed or backup_untold(fleet)):
+            util.say("nothing done: without --dry-run it is applied")
+            return
         util.say("every machine is set up. How they are: kiwi-server status %s" % typed_path(path))
         util.say("a device on the VPN: kiwi-server device add %s phone (it shows a QR code for the Kiwi app)" % typed_path(path))
         return
     h, phase, text, errs, o = todo[0]
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
+    if dry:
+        util.say("its next step: %s. Nothing done" % text if text else
+                 "%s is set up. Named, it is set up again, as after a new install. Nothing done" % h.name)
+        return
 
     def go(what):
         if args.yes or not sys.stdin.isatty():
@@ -3434,6 +3445,8 @@ def vps_boot_ram(args, fleet, client, server, h):
         raise util.Worded("no RAM image for %s yet: kiwi-server build %s %s" % (h.name, typed_path(fleet.path), h.name),
                           "%s has no RAM image yet: Make its install media first" % h.name)
     label = server.get("nickname") or server.get("name")
+    if vps_only_say(args, label):
+        return
     if not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this reboots %s from the RAM image: add --yes to go ahead" % label)
@@ -3484,6 +3497,8 @@ def vps_install(args, fleet, client, server):
                           "%s's ISO carries the role's secrets, and this would put them on the hosting provider's storage: "
                           "Make its install media again, without the role in them" % h.name)
     label = server.get("nickname") or server.get("name")
+    if vps_only_say(args, label):
+        return
     if not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this wipes %s: add --yes to go ahead" % label)
@@ -3525,12 +3540,30 @@ def print_probe(p):
         print("  disk:       %s, %s MiB, %s  ->  disk: %s" % (d["name"], d["mib"], d["driver"], d["device"] or "(unknown driver)"))
 
 
+# what each of them means for the server, as --dry-run says it
+VPS_MEANS = {"install": "its disk is wiped and the machine's ISO installed", "restart": "it is powered off and on",
+             "snapshot": "a server snapshot is taken while it runs", "snapshots": "a server snapshot is removed",
+             "revert": "its disk goes back to a server snapshot; what it wrote since is gone",
+             "rescue": "it is rebooted, into netcup's rescue system or back into its own"}
+
+
+def vps_only_say(args, label):
+    """With --dry-run: what the action would do to the server, said, and True (the caller returns). Called where the
+    action would begin to change something, after all it checks: a dry run refuses what the command refuses."""
+    if not getattr(args, "dry_run", False):
+        return False
+    util.say("%s: vps %s would be done there (%s). Nothing done" % (label, args.action, VPS_MEANS[args.action]))
+    return True
+
+
 def cmd_vps(args):
     fleet, _roles, _ms = load(args, need_roles=False)
     if fleet.errors:
         raise KiwiError(fleet.errors[0])
     client = netcup.Netcup(fleet.resolve_path("secrets/netcup.token"), args.api or netcup.BASE)
-    if args.action == "login":
+    if args.action == "login" and getattr(args, "dry_run", False):
+        util.say("vps login would open netcup's login page and keep its token. Nothing done")
+    elif args.action == "login":
         def show(url):
             util.tell("sign-in-page")       # the app opens the link on the line after it
             print("Open this page and log in to netcup:\n  %s" % url, flush=True)
@@ -3552,7 +3585,9 @@ def cmd_vps(args):
         if args.action == "snapshots":
             vps_snapshots(args, client, server, label)
         elif args.action == "snapshot":
-            vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION)
+            dry = getattr(args, "dry_run", False)       # (netcup is asked whether it can, as for the real one)
+            vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry)
+            vps_only_say(args, label)
         elif args.action == "revert":
             vps_revert(args, client, server, label)
         elif args.action == "rescue":
@@ -3561,6 +3596,8 @@ def cmd_vps(args):
             vps_install(args, fleet, client, server)
         elif args.action == "restart":          # a power cycle: nothing on the server is touched
             label = server.get("nickname") or server.get("name")
+            if vps_only_say(args, label):
+                return
             if client.state(server["id"]) != "SHUTOFF":
                 util.say("%s: powering off" % label)
                 client.power(server["id"], False)
@@ -3577,13 +3614,16 @@ def snapshot_name(when=None):
     return time.strftime("kiwi-%Y%m%d-%H%M", time.gmtime(when or time.time()))
 
 
-def vps_snapshot(client, server, label, name=None, why=""):
+def vps_snapshot(client, server, label, name=None, why="", check_only=False):
     """A snapshot of the server at netcup, while it runs when netcup allows that; otherwise
-    nothing is done and the reason is said (an offline one would switch the server off)."""
+    nothing is done and the reason is said (an offline one would switch the server off).
+    `check_only`: netcup is asked whether it can, and none is taken (a dry run)."""
     sid, name = server["id"], name or snapshot_name()
     problems = client.snapshot_problems(sid, True)
     if problems:
         raise KiwiError("%s: no server snapshot while it runs: %s" % (label, "; ".join(problems)))
+    if check_only:
+        return name
     util.say("%s: taking the server snapshot %s (it keeps running)" % (label, name))
     t0 = time.time()
     client.snapshot(sid, name, why, online=True)
@@ -3596,6 +3636,8 @@ def vps_snapshots(args, client, server, label):
     if args.delete:
         if netcup.untouchable(server):
             raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
+        if vps_only_say(args, label):
+            return
         client.delete_snapshot(sid, args.delete)
         util.say("%s: server snapshot %s removed" % (label, args.delete))
         return
@@ -3617,6 +3659,8 @@ def vps_rescue(args, fleet, client, server, label):
     what = (args.name or "").lower()
     if what not in ("on", "off"):
         raise KiwiError("kiwi-server vps rescue <network> <machine> --name on|off")
+    if vps_only_say(args, label):
+        return
     sid = server["id"]
     address = next((a["ip"] for a in server.get("ipv4Addresses") or []), "<its address>")
     # under the machine's name where it is one of the network's (its page shows it from there), else the server's
@@ -3662,6 +3706,8 @@ def vps_revert(args, client, server, label):
     if name not in [r.get("name") for r in client.snapshots(server["id"])]:
         raise util.Worded("%s has no server snapshot %s (kiwi-server vps snapshots)" % (label, name),
                           "%s has no server snapshot %s (its Server snapshots lists them)" % (label, name))
+    if vps_only_say(args, label):
+        return
     if not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this puts %s's disk back to %s, and what it wrote since is gone: add --yes" % (label, name))
@@ -5031,6 +5077,23 @@ def self_apply(update=False, role=None, address=None):
                                     % (body, agentmod.UNIT))
 
 
+def cmd_apply_or_preview(args):
+    """`apply`, or with --dry-run the preview of the same machines (--changed too): nothing is sent to a machine. The
+    command's own: what applies as a step of something else (adopt, a RAM master's watch, update) calls cmd_apply."""
+    if not getattr(args, "dry_run", False):
+        return cmd_apply(args)
+    if getattr(args, "changed", False):
+        fleet, roles, ms = load(args)
+        found = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir_for(args, fleet), None, ms))
+        if not found and not args.hosts:
+            util.say("every machine has what its settings say")
+            return
+        args.hosts = sorted(set(args.hosts or []) | set(found))
+    if not args.hosts:
+        raise KiwiError("which machine? kiwi-server apply <network> <machine...>")
+    return cmd_plan(args)
+
+
 def cmd_apply(args):
     """Re-render a host and run the role script on it: settings changed, a
     certificate renewed, a module added — without a reinstall."""
@@ -6050,6 +6113,10 @@ ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
 ACCOUNT_OPS = ("create", "link", "list", "delete", "jabber", "desktop", "member", "members",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
+ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect")
+# the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
+# it would do; a word that is none of them is refused as without --dry-run
+ACCOUNT_READS = ("list", "invites", "requests", "groups", "members", "where")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),
@@ -6100,6 +6167,9 @@ def cmd_accounts(args):
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
     what, rest = args.what, [a for a in (args.arg or [])]
+    if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase",):
+        util.say("accounts %s would be done on %s. Nothing done" % (" ".join([what] + rest), h.name))
+        return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
     if what == "export" and not args.jabber:
@@ -6286,6 +6356,10 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
         print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
         return
     only = None if args.only is None else [k.strip() for k in args.only.split(",") if k.strip()]
+    if getattr(args, "dry_run", False):         # only say: where the person has data
+        print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
+        util.say("nothing was erased")
+        return
     if not args.yes:
         print(json.dumps(erasemod.where(machines, accounts, name, ssh=args.ssh)))
         raise KiwiError("nothing was erased: that cannot be undone, so it needs --yes")
@@ -10145,6 +10219,8 @@ def cmd_netboot(args):
     node's machine agent fetches it from there (machines pull); without one kiwi-server hands it to the
     netboot node over SSH. A running UEFI machine gets a one-time BootNext to its network boot."""
     from . import controlsync
+    if getattr(args, "dry_run", False) and (args.cancel or args.out or args.restart):
+        raise KiwiError("--dry-run says what a reinstall would do; leave out --cancel, --out and --restart")
     fleet, roles, ms = load(args)
     fleet_path = os.path.abspath(args.fleet)
     fleet_dir = os.path.dirname(fleet_path)
@@ -10547,6 +10623,10 @@ def cmd_ring(args):
 def cmd_prune(args):
     """Old snapshots off the backup nodes. A machine can only add to its backups, so this
     is done from here, where the seed is."""
+    if args.every and args.dry_run:
+        util.say("the timer on this controller would be set to prune every %s. Nothing done" % args.every
+                 if args.every != "off" else "the timer on this controller that prunes would be removed. Nothing done")
+        return
     if args.every:
         return backupmod.prune_timer(os.path.abspath(args.fleet), args.every)
     fleet, roles, ms = load(args)
@@ -10895,6 +10975,11 @@ def cmd_update(args):
     job runs: apply --update --careful --reboot over the machines that are set up, the control node's own last."""
     fleet, _roles, _ms = load(args, need_roles=False)
     fleet.select(args.hosts)                    # a name that is no machine of it: said here, with a guess
+    if getattr(args, "dry_run", False):         # only say: the preview of the machines it would take, asked from here
+        a = build_parser().parse_args(update_argv(args.fleet, fleet, args.hosts) + ["--dry-run"])
+        for k in ("output_dir", "cache", "toolchain", "image", "porcelain", "quiet", "verbose"):
+            setattr(a, k, getattr(args, k))
+        return cmd_apply_or_preview(a)
     if forward_to_control(fleet, "update", args.hosts, ""):
         return
     nodes = control_hosts(fleet)
@@ -11002,6 +11087,10 @@ def _setup_presets():
 
 # the word list's names for actions (8 Dec 2026); the old names keep working
 NEW_ACTIONS = {"secrets": {"open": "unlock", "close": "lock", "rekey": "move-pq"}, "control": {"events": "watch"}}
+# One way to look first (the review of 1 Dec 2026, item 5): --dry-run only says, on every command that has it, and
+# wins over --yes (main); --yes does it without asking, and is taken where a command asks nobody anyway.
+DRY_RUN = "only say what it would do: nothing is changed, also with --yes"
+YES_ANYWAY = "do it without asking, as it does anyway (so that --yes and --dry-run stand on the same commands)"
 
 
 USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
@@ -11188,7 +11277,7 @@ COMMON = {
     "cache": "build desktop netboot render",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
-    "porcelain": "access ai backups ca control desktop device disks doctor firmware history list logins masters modules "
+    "porcelain": "access ai apply backups ca control desktop device disks doctor firmware history list logins masters modules "
                  "move mtu nbde netboot network notify onion parts power preview recovery renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
@@ -11273,6 +11362,7 @@ def build_parser():
     s.add_argument("--board", metavar="NAME", help="with --os armbian: the board's name at dl.armbian.com")
     s = sub("remove", cmd_remove); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="do not ask")
+    s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)
@@ -11281,6 +11371,7 @@ def build_parser():
     s = sub("next", cmd_next); s.add_argument("fleet", metavar="network")
     s.add_argument("host", nargs="?", metavar="machine", help="this machine, also when it was set up before: it was installed anew")
     s.add_argument("--yes", action="store_true", help="do the step without asking first")
+    s.add_argument("--dry-run", action="store_true", help="only say the next step: nothing is done, also with --yes")
     s.add_argument("--address", "--at", dest="at", metavar="ADDR",
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
@@ -11347,8 +11438,10 @@ def build_parser():
     s.add_argument("target", nargs="?", help="a machine of the network, or a server's id, address, name or nickname")
     s.add_argument("--server", help="the netcup server, when the machine does not say (vps.server in the fleet file)")
     s.add_argument("--yes", action="store_true", help="install: wipe the server's disk without asking")
+    s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # a fake netcup (tests)
     s = sub("runbook", cmd_recover, aliases=["gone", "recover"]); s.add_argument("fleet", metavar="network")   # gone: its name until 2.339, recover: in 2.93.0
+    s.add_argument("--yes", action="store_true", help=YES_ANYWAY)
     s.add_argument("--status", metavar="FILE", help="what `status --porcelain` said, instead of asking the machines again")
     s.add_argument("--dry-run", action="store_true", help="say what would be done, do nothing, remember nothing")
     s.add_argument("--reports", metavar="DIR", help="the machine agents' reports (the control node's): a machine is unreachable since its last one")
@@ -11372,7 +11465,7 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s = sub("preview", cmd_plan, aliases=["plan"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
-    s = sub("apply", cmd_apply); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
+    s = sub("apply", cmd_apply_or_preview); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--changed", action="store_true",
                    help="every machine with changes not applied yet (its role script is another now), besides those named")
     s.add_argument("--at-once", type=int, metavar="N",
@@ -11386,6 +11479,8 @@ def build_parser():
     s.add_argument("--new-host-key", action="store_true",
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")
     s.add_argument("--update", action="store_true", help="afterwards, restart the containers a newer container image came for (kiwi-stack update)")
+    s.add_argument("--dry-run", action="store_true", help="only say what it would change on each machine, as kiwi-server preview does; nothing is sent to a machine")
+    s.add_argument("--yes", action="store_true", help=YES_ANYWAY)
     s = sub("desktop", cmd_client, aliases=["client"])
     s.add_argument("action", choices=["add", "invite", "install", "iso", "list", "remove", "policy", "set", "joined"])
     s.add_argument("fleet", metavar="network")
@@ -11472,6 +11567,7 @@ def build_parser():
     s.add_argument("--only", metavar="APP@MACHINE,…",
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
+    s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",
                    help="export: the file's password on stdin (the control node made it); without it one is made and printed once")
@@ -11642,6 +11738,7 @@ def build_parser():
     s = sub("switchover", cmd_switch, aliases=["switch"]); s.add_argument("fleet", metavar="network"); s.add_argument("part", metavar="app")
     s.add_argument("host", nargs="?", metavar="machine", help="the machine with its warm standby, when it has more than one")
     s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
+    s.add_argument("--dry-run", action="store_true", help="only the preview: nothing is changed, also with --yes")
     s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")
     s.add_argument("name", nargs="?", metavar="standby", help="a standby master, with --in-use")
     s.add_argument("--in-use", action="store_true",
@@ -11654,6 +11751,7 @@ def build_parser():
         if name == "move":
             s.add_argument("what", nargs="*", metavar="APP FROM TO", help="an app to another machine, with its data, secrets and name")
             s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
+            s.add_argument("--dry-run", action="store_true", help="only the preview: nothing is changed, also with --yes")
             s.add_argument("--gone", action="store_true",
                            help="FROM is permanently unreachable: the app is restored from its newest backup (later changes are lost)")
         s.add_argument("--vpn-subnet", "--mesh", dest="mesh", metavar="SUBNET",
@@ -11670,6 +11768,7 @@ def build_parser():
     s.add_argument("--mac", help="its network interface's MAC address, where the fleet file has none and no apply learned it")
     s.add_argument("--via", metavar="MACHINE", help="the machine whose netboot app installs it (default: the one at its site)")
     s.add_argument("--yes", action="store_true", help="hand the netboot app its installer: its disk is wiped at its next network boot")
+    s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--cancel", action="store_true", help="it waits for no reinstall any more")
     s.add_argument("--hours", type=netboot_hours, default=netbootmod.HOURS,
                    help="how long it waits for its reinstall, at most a day (default %(default)s)")
@@ -11734,10 +11833,11 @@ def build_parser():
     s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
-    s.add_argument("--dry-run", action="store_true", help="only say what it means")
+    s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("firmware", cmd_firmware); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
+    s.add_argument("--dry-run", action="store_true", help="only say which fwupd offers: nothing is installed, also with --yes")
     s.add_argument("--now", action="store_true", help="with --yes: reboot it at once (without: in its maintenance window)")
     s.add_argument("--only", metavar="TOKENS", help="with --yes: only these updates, as the page showed them (--porcelain names "
                                                     "their tokens); nothing when one changed since")
@@ -11775,6 +11875,7 @@ def build_parser():
     s.add_argument("--keep-monthly", type=int, metavar="N", help="months (default: keep_monthly)")
     s.add_argument("--keep-yearly", type=int, metavar="N", help="years (default: keep_yearly; 10 for a company's records, GoBD)")
     s.add_argument("--dry-run", action="store_true", help="only say what would go")
+    s.add_argument("--yes", action="store_true", help=YES_ANYWAY)
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s.add_argument("--every", choices=("day", "week", "off"),
                    help="instead of pruning now: a timer on this controller that does it (a missed run comes at the next login), or none")
@@ -11807,6 +11908,8 @@ def build_parser():
     s.add_argument("hosts", nargs="*", metavar="machine",
                    help="only these, one after the other (without: every machine that is set up, and a control node "
                         "takes its own newer release first)")
+    s.add_argument("--dry-run", action="store_true", help="only say what it would change on each machine, as kiwi-server preview does; nothing is sent to a machine")
+    s.add_argument("--yes", action="store_true", help=YES_ANYWAY)
     s = sub("network", cmd_network); s.add_argument("action", choices=["use", "list"])
     s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
@@ -11863,6 +11966,8 @@ def main(argv=None):
     for name, fn in (("secrets", cmd_secrets), ("control", cmd_control)):
         if getattr(args, "fn", None) is fn:
             args.action = NEW_ACTIONS[name].get(args.action, args.action)
+    if getattr(args, "dry_run", False) and getattr(args, "yes", False):
+        args.yes = False                        # --dry-run only says, whatever else is asked for
     if args.version:
         cmd_version(args)
         return 0

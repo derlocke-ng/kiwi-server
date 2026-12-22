@@ -13,6 +13,8 @@ import types
 import unittest
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
@@ -318,6 +320,26 @@ class TestTheCommand(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "papaya", "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual([h.name for h in went.call_args.args[2]], ["quince", "papaya"])
+
+    def test_a_wrong_setting_keeps_no_machine_from_a_reboot(self):
+        """Nothing of the settings is written: one machine alone was rebooted, several were refused (22 Dec 2026)."""
+        f = self.network()
+        data = yaml.safe_load(util.read_text(f.path))
+        data["hosts"]["quince"]["ssh_port"] = 99999
+        data["hosts"]["papaya"].setdefault("network", {})["mtu"] = "no number"
+        write(f.path, yaml.safe_dump(data, sort_keys=False))
+        rc, out, err = self.run_cli("power", f.path, "quince", "papaya", "restart", "--porcelain")
+        self.assertEqual((rc, json.loads(out)["hosts"]), (0, ["quince", "papaya"]), err)
+        asked = []
+
+        def went(fleet, roles, hosts, renderer, me=None):
+            asked.extend((h.name, careful.to_ask(renderer, roles, h)) for h in careful.order(fleet, roles, hosts, renderer))
+            careful.network_names(renderer)
+        with mock.patch.object(careful, "reboot", went):
+            rc, out, err = self.run_cli("power", f.path, "quince", "papaya", "restart", "--yes")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(n for n, _ask in asked), ["papaya", "quince"])
+        self.assertIn("ssh_port", err)                      # said, and no reason to stop
 
     def test_the_words(self):
         self.assertEqual(power.several(["apple"]), "apple: away for a few minutes.")

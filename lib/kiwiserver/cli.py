@@ -10378,7 +10378,8 @@ def reboot_several(args, fleet, roles, ms, hosts):
         raise KiwiError("power off takes one machine at a time")
     if args.ssh:
         raise KiwiError("--ssh goes with exactly one machine")
-    check(fleet, roles, ms, hosts)
+    for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
+        util.warn(e)
     names, me = [h.name for h in hosts], agentmod.control_host(fleet)
     words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person")],
                              control=me is not None and me.name in names)

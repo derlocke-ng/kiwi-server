@@ -83,6 +83,10 @@ services:
     image: ghcr.io/nextcloud-releases/aio-apache:20261202_125732
     container_name: nextcloud-aio-apache
     init: true
+    command:
+    - /bin/sh
+    - /kiwi-start.sh
+    stop_grace_period: 135s
     restart: unless-stopped
     read_only: true
     user: '33'
@@ -120,6 +124,7 @@ services:
     volumes:
     - nextcloud_aio_nextcloud:/var/www/html:ro
     - nextcloud_aio_apache:/mnt/data:rw
+    - /home/user/docker/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z
     healthcheck:
       test: /healthcheck.sh
       interval: 30s

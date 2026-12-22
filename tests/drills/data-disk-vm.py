@@ -660,7 +660,7 @@ def again():
     dev = drives()[name]["path"]
     at = vm("realpath -m /mnt/data3")[1]
     # what the disk held before its erase is on it again
-    rc, out = vm("set -e; umount %s; wipefs -qa %s; mkfs.ext4 -q -L came-back %s; mount %s /mnt; echo old > /mnt/old-content; umount /mnt; udevadm settle" % (at, dev, dev, dev))
+    rc, out = vm("set -e; umount %s; wipefs -qa %s; mkfs.ext4 -q -L came-back %s; udevadm settle; n=0; until mount -t ext4 %s /mnt; do n=$((n + 1)); [ $n -lt 10 ]; sleep 1; done; echo old > /mnt/old-content; umount /mnt; udevadm settle" % (at, dev, dev, dev))
     rc2, out2 = apply()
     rc3, out3 = vm("cat %s/old-content; lsblk -rno FSTYPE,LABEL %s" % (at, dev))
     check(rc == 0 and rc2 == 0 and "old" in out3 and "ext4 came-back" in out3,

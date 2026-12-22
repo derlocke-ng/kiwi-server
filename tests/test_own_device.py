@@ -138,6 +138,8 @@ class OwnDeviceTest(WebBase):
         row = next(r for r in self.c.device_rows() if r["name"] == "viks-phone")
         self.assertIs(row["tunnel_choice"], False)
         self.assertIn("device-choice:on:viks-phone", [m["do"] for m in ui.device_row(row)["menu"]])
+        change = next(m["ask"][1] for m in ui.device_row(row)["menu"] if m["do"] == "device-tunnel:viks-phone")
+        self.assertIn("Block connections without VPN", change)                                      # (to a split tunnel)
         csrf = self.c.csrf(self.cookie.split("=", 1)[1])
         self.assertEqual(self.ask("/devices/tunnel-choice", {"name": "viks-phone", "on": "on", "csrf": csrf}), (303, "/devices"))
         self.assertIs(next(r for r in self.c.device_rows() if r["name"] == "viks-phone")["tunnel_choice"], True)
@@ -161,8 +163,11 @@ class OwnDeviceTest(WebBase):
         status, got = self.call("POST", "/api/watch", name, {})
         self.assertEqual(status, 200)
         self.assertEqual(self.call("GET", "/api/watch", None, token=got["token"])[0], 200)
-        for method, path in (("GET", "/api/devices/" + name), ("GET", "/api/machines"), ("GET", "/api/unlock/kit"), ("GET", "/api/fleet")):
+        for method, path in (("GET", "/api/devices/lime"), ("GET", "/api/machines"), ("GET", "/api/unlock/kit"), ("GET", "/api/fleet")):
             self.assertEqual(self.call(method, path, name)[0], 403, path)
+        got_it = self.call("GET", "/api/devices/" + name, name)                                 # (its own, which it has already)
+        self.assertEqual((got_it[0], got_it[1]["may_split"]), (200, False))
+        self.assertEqual(self.call("PUT", "/api/devices/" + name, name, {"split": True}), self.REFUSED)
         for person, code in (("-", 403), ("olga", 200), ("nora", 403)):                         # nobody's; an operator's; no role
             self.c.set_person(name, person)
             self.assertEqual(self.call("GET", "/api/devices/" + name, name)[0], code, person)

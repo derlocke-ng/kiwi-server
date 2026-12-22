@@ -59,7 +59,7 @@ tunnel WAN or not is a kiwi one usually."
   - `POST /api/devices` with that name and its own public key, within the hour after the yes. `group` is the code's or
     left out. `split` counts only with `tunnel_choice`, else the code's tunnel is made; the answer's `split` says which.
     Asked again with the same key it gives the same answer; with another key 409.
-  - `GET /api/devices/NAME` of that device, once its person has a role. `may_split` says whether it may change the
+  - `GET /api/devices/NAME` of that device. `may_split` says whether it may change the
     tunnel.
   - `PUT /api/devices/NAME` `{split}` where an admin allowed it, and nothing else.
   - `DELETE /api/devices/NAME-join`: its one-time VPN key, 200 also when that is gone.

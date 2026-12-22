@@ -3095,7 +3095,7 @@ class Control:
         if method == "DELETE":
             from . import addone
             return bool(role or waits) and name == addone.bootstrap_name(own["name"])
-        if name != own["name"] or not own.get("key") or not role:
+        if name != own["name"] or not own.get("key") or not (role or waits):
             return False
         return method == "GET" or (method == "PUT" and own.get("tunnel_choice") is True)
 

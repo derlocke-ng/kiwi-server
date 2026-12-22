@@ -68,6 +68,7 @@ TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through th
 # a phone's: beside its choice, on the page and in Kiwi Server (tried with Kiwi, 22 Dec 2026)
 TUNNEL_INFO_PHONE = ("Full: its Internet too. Split: only the network; with Android's Block connections without VPN it then has "
                      "no Internet.")
+TUNNEL_LOCK = "With Android's Block connections without VPN it then has no Internet."      # ...and where a phone's is changed
 # the admin decides whether who uses a phone may change its tunnel (the owner, 22 Dec 2026); the desktops' choice has the same words
 TUNNEL_CHOICE = "The person may change it"
 TUNNEL_CHOICE_INFO = "On: they choose full or split tunnel in the Kiwi app. An admin always may."

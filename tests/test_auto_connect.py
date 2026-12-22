@@ -20,7 +20,7 @@ KEY = "a-client-key-of-the-test"
 CA = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n"
 CONF_A = ("[Interface]\nPrivateKey = x\nAddress = 10.10.0.40/24\nDNS = 10.10.0.1\n[Peer]\nPublicKey = y\nPresharedKey = z\n"
           "AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\nEndpoint = 203.0.113.10:51820\n")
-CONF_B = CONF_A.replace("10.10.0.40/24", "10.11.0.40/24").replace("10.10.0.1", "10.11.0.1").replace("203.0.113.10", "192.168.2.70")
+CONF_B = CONF_A.replace("DNS = 10.10.0.1", "DNS = 10.11.0.2").replace("203.0.113.10", "192.168.2.70")
 MANGO = {"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:04:d7:23"]}
 ACT = "/org/freedesktop/NetworkManager/ActiveConnection/"
 # what origin/main wrote (machine agent 31) for this desktop with one master and with two: version 1, kept byte for byte
@@ -36,8 +36,8 @@ def host(name, role="node", modules=(), address=None, mesh=None):
 
 
 class Fleet:
-    """A network with the masters crumble (10.10.0.0/16) and, with `two`, crumble-b (10.11.0.0/16); its control node damson
-    on mango's LAN, as kiwi2's office-1 has it."""
+    """A network with the masters crumble (10.10.0.1) and, with `two`, crumble-b (10.10.0.2, its range for phones
+    10.11.0.0/16); its control node damson on mango's LAN, as kiwi2's office-1 has it."""
 
     def __init__(self, folder, clients, two=True):
         self.dir = folder
@@ -52,6 +52,9 @@ class Fleet:
 
     def masters(self):
         return list(self._masters)
+
+    def mesh_default(self):
+        return "10.10.0.0/16"
 
     def mesh_of(self, m):
         return m.role_settings_raw.get("mesh_subnet") or "10.10.0.0/16"
@@ -106,11 +109,14 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual(v2, {
             "version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "full", "locked": False,
             "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.10.0.0/16"], "dns": ["10.10.0.1"], "domains": []},
-                        {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.1"], "domains": []}],
+                        {"name": "crumble-b", "vpn": "kiwi-home-b", "mesh": ["10.11.0.0/16"], "dns": ["10.11.0.2"], "domains": []}],
             "prefer": "crumble",
             "gateways": [dict(MANGO, check=["10.79.0.5:443"])]})                   # the control page on mango's LAN
         self.assertNotIn("verified", v2)                                           # (the agent's own word, after its check)
-        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home", "b crumble-b 10.11.0.1 home"])
+        self.assertEqual(lines_of(body, "master"), ["a crumble 10.10.0.1 home 10.10.0.1", "b crumble-b 10.11.0.2 home 10.11.0.2"])
+        # the one address alone on both connections: with its /24 on each, what goes to that range could leave through crumble-b's
+        for key in ("vpn", "vpn_b"):
+            self.assertIn("Address = 10.10.0.40/32\n", base64.b64decode(lines_of(body, key)[0]).decode())
         self.assertEqual(lines_of(body, "gateway"), ["10.79.0.30 52:54:00:04:d7:23 10.79.0.5:443 mango"])
 
     def test_the_file_keeps_to_kiwi_killswitchs_rules(self):
@@ -118,13 +124,13 @@ class TestTheProfile(unittest.TestCase):
         ranges; a gateway's name once, at most 4 checks, literal address:port."""
         import ipaddress
         a = CONF_A.replace("0.0.0.0/0, ::/0", "10.10.0.0/16, 10.20.0.0/16")        # a linked network's range, named by both
-        b = CONF_B.replace("0.0.0.0/0, ::/0", "10.11.0.0/16, 10.20.0.0/16").replace("DNS = 10.11.0.1", "DNS = 10.11.0.1, 9.9.9.9")
+        b = CONF_B.replace("0.0.0.0/0, ::/0", "10.11.0.0/16, 10.20.0.0/16").replace("DNS = 10.11.0.2", "DNS = 10.11.0.2, 9.9.9.9")
         gws = [MANGO, dict(MANGO, ip="10.79.0.31"), {"name": "medlar", "ip": "10.1.0.1", "macs": []}]
         v2 = clientagent.killswitch_masters("home", {"kind": "managed"}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
                                                                          ("crumble-b", "kiwi-home-b", b, "10.11.0.0/16")],
                                             gws, {"mango": ["10.79.0.5:443"] * 6})
         self.assertEqual([m["mesh"] for m in v2["masters"]], [["10.10.0.0/16", "10.20.0.0/16"], ["10.11.0.0/16"]])
-        self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.1"])                    # (one outside its ranges is left out)
+        self.assertEqual(v2["masters"][1]["dns"], ["10.11.0.2"])                    # (one outside its ranges is left out)
         for m in v2["masters"]:
             self.assertTrue(all(any(ipaddress.ip_address(r) in ipaddress.ip_network(n) for n in m["mesh"]) for r in m["dns"]))
         self.assertEqual([g["name"] for g in v2["gateways"]], ["mango", "mango (10.79.0.31)"])    # no MAC: not trusted
@@ -156,9 +162,9 @@ class TestTheProfile(unittest.TestCase):
     def test_what_its_report_says(self):
         got = clientagent.parse("exit_gateway lime or papaya\nauto_connect off\nexit_gateway bad\"name\n")
         self.assertEqual((got["exit_gateway"], got["auto_connect"]), ("lime or papaya", "off"))
-        masters = [{"name": "crumble", "mesh": "10.10.0.0/16"}, {"name": "crumble-b", "mesh": "10.11.0.0/16"}]
+        masters = [{"name": "crumble", "mesh": "10.10.0.0/16", "dns": "10.10.0.1"}, {"name": "crumble-b", "mesh": "10.11.0.0/16", "dns": "10.11.0.2"}]
         self.assertEqual(machtable.desk_exit({"exit_gateway": "mango"}, masters), "mango")
-        self.assertEqual(machtable.desk_exit({"exit_via": "10.11.0.1"}, masters), "crumble-b")
+        self.assertEqual(machtable.desk_exit({"exit_via": "10.11.0.2"}, masters), "crumble-b")
 
     def test_the_watch_is_installed_with_the_agent_and_removed_with_it(self):
         s = clientagent.install_script(Fleet(tempfile.mkdtemp(), {"desk": {}}), "desk", "https://control.home", CA)
@@ -463,31 +469,31 @@ class TestTheAgent(unittest.TestCase):
     def test_a_master_that_says_it_stops_is_left_before_it_does(self):
         """kiwi-stack's ks_leave (22 Dec 2026): 35 s before a master stops on purpose its DNS server answers _kiwi-leaving.home."""
         self.apply()
-        self.assertIn("a crumble 10.10.0.1 home\n", self.read("state/masters"))
+        self.assertIn("a crumble 10.10.0.1 home 10.10.0.1\n", self.read("state/masters"))
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.w("ks-status", FULL)
         self.counters("kiwi-home", 1000, 1000)
         self.counters("kiwi-home-b", 1000, 1000)
         self.w("answering", "kiwi-home\nkiwi-home-b\n")
-        self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
+        self.says("10.10.0.1", 0), self.says("10.11.0.2", 0)
         self.look(1000)
         self.assertEqual(self.read("state/exit"), "")                           # neither stops: as it was
         self.assertIn("10.10.0.1\n", self.read("pinged"))
         with open(os.path.join(self.t, "udp/10.10.0.1/53"), "rb") as f:
             self.assertTrue(f.read().startswith(self.QUESTION))
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 1)
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 1)
         self.look(1015)
         self.assertEqual(self.read("state/exit"), "")                           # both do: nowhere to go
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 0)
         self.look(1018, quick=True)
         self.assertEqual(self.read("state/exit"), "")                           # (a quick look asks nobody)
         self.look(1030)
         self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
         self.assertIn("its master crumble stops in a moment: its Internet goes through crumble-b now", self.read("logged"))
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 0)
         self.look(1062)                                                         # crumble answers, and still says so
         self.assertEqual(self.read("state/exit"), "b\n")
-        self.says("10.10.0.1", 0), self.says("10.11.0.1", 0)
+        self.says("10.10.0.1", 0), self.says("10.11.0.2", 0)
         self.look(1095)
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
 
@@ -499,13 +505,13 @@ class TestTheAgent(unittest.TestCase):
         self.counters("kiwi-home", 1000, 1000)
         self.counters("kiwi-home-b", 1000, 1000)
         self.w("answering", "kiwi-home\nkiwi-home-b\n")
-        self.says("10.10.0.1", 1), self.says("10.11.0.1", 0)
-        self.w("pings", "10.10.0.1\n10.11.0.1\n")
+        self.says("10.10.0.1", 1), self.says("10.11.0.2", 0)
+        self.w("pings", "10.10.0.1\n10.11.0.2\n")
         self.look(1000)
         with open(os.path.join(self.t, "udp/10.10.0.1/53"), "rb") as f:
             self.assertFalse(f.read().startswith(self.QUESTION))
         self.assertEqual(self.read("state/exit"), "")
-        self.w("pings", "10.11.0.1\n")                                          # about to stop: no answer to a ping any more
+        self.w("pings", "10.11.0.2\n")                                          # about to stop: no answer to a ping any more
         self.look(1015)
         self.assertEqual(self.read("state/exit"), "b\n")
 

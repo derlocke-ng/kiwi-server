@@ -1,0 +1,139 @@
+"""One address per machine and device (docs/design/one-address.md), what kiwi-server works out for it: where each master is
+reached, the free address a second master gets, the range the boot names have, and what GET /api/devices/NAME says."""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from kiwiserver import access, bootrelay, cli, control, masters, wgeasy  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+from test_kiwiserver import Base, write  # noqa: E402
+
+A_KEY, B_KEY = "A" * 43 + "=", "B" * 43 + "="
+
+
+class OneAddress(Base):
+    def network(self, two=True, groups=None, **defaults):
+        """gate (10.8.0.1) and, with `two`, gate-b (its range for phones 10.9.0.0/16), and the machine fig."""
+        vs = dict({"groups": groups} if groups else {}, **defaults)
+        hosts = {"gate": {"role": "master", "target": "debian", "master": self.master()},
+                 "fig": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/fig.conf"}, "vpn_ip": "10.8.0.5",
+                                                  "preset": "minimal"}}}
+        if two:
+            hosts["gate-b"] = {"role": "master", "target": "debian", "master": self.master(**{
+                "mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn-b.example.org", "wg_password": "w"}})}
+        return self.fleet({"defaults": dict(self.base_defaults(), master=dict({"mesh_subnet": "10.8.0.0/16"},
+                                                                              **({"vpn-server": vs} if vs else {}))), "hosts": hosts})
+
+
+class TestTheMasters(OneAddress):
+    def test_where_each_master_is_and_where_a_plain_config_asks_it(self):
+        f = self.network()
+        gate, b = f.hosts["gate"], f.hosts["gate-b"]
+        self.assertEqual([cli.master_address(f, m) for m in (gate, b)], ["10.8.0.1", "10.8.0.2"])       # both in the VPN subnet
+        self.assertEqual([cli.master_asked(f, m) for m in (gate, b)], ["10.8.0.1", "10.9.0.2"])         # the second in its own range
+        b.overrides["master"]["vpn-server"]["server_ip"] = "10.8.0.77"                                  # what its block says wins
+        self.assertEqual((cli.master_address(f, b), cli.master_asked(f, b)), ("10.8.0.77", "10.9.0.77"))
+        one = self.network(two=False)
+        self.assertEqual(cli.master_asked(one, one.hosts["gate"]), "10.8.0.1")
+
+    def test_a_second_master_gets_the_first_address_nobody_has(self):
+        f = self.network(two=False)
+        gate = f.hosts["gate"]
+        self.assertEqual(masters.free_address(f, gate), "10.8.0.2")
+        write(f.resolve_path("secrets/fig.kiwi.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.0.2/24\n")
+        write(f.resolve_path("secrets/devices/annas-phone.conf"), "[Interface]\nPrivateKey =\nAddress = 10.8.0.3/32\n")
+        self.assertEqual(masters.free_address(f, gate), "10.8.0.4")
+
+
+class TestTheBootRange(OneAddress):
+    """The last /20 of the VPN subnet is where machines that wait at boot answer: nothing else has a place there."""
+
+    def test_no_group_and_no_range_of_devices_lies_in_it(self):
+        f = self.network(two=False)
+        self.assertEqual(str(bootrelay.boot_range(f)), "10.8.240.0/20")
+        self.assertEqual(f._boot_range_problems(), [])
+        f = self.network(groups={"family": {"subnet": "10.8.5.0/24", "reach": []}, "late": {"subnet": "10.8.241.0/24", "reach": []}})
+        said = [e for e in f.errors if "NAME-boot" in e]
+        self.assertEqual(len(said), 1, f.errors)                        # (said once, though both masters have the group)
+        self.assertIn("vpn-server.groups.late: 10.8.241.0/24 lies in 10.8.240.0/20", said[0])
+        f = self.network(two=False, wg_subnet="10.8.250.0/24")
+        self.assertTrue([e for e in f.errors if "vpn-server.wg_subnet: 10.8.250.0/24 lies in" in e], f.errors)
+
+    def test_a_small_vpn_subnet_has_none(self):
+        f = self.network(two=False)
+        f.defaults["master"]["mesh_subnet"] = "10.8.0.0/22"
+        self.assertIsNone(bootrelay.boot_range(f))
+        self.assertEqual((f._boot_range_problems(), bootrelay.boot_address(f.hosts["fig"])), ([], ""))
+
+    def test_a_new_group_is_given_no_range_there(self):
+        self.assertEqual(access.next_range({"a": {"subnet": "10.8.1.0/24"}}, "10.8.0.0/16"), "10.8.2.0/24")
+        full = {"g%d" % i: {"subnet": "10.8.%d.0/24" % i} for i in range(1, 240)}
+        self.assertEqual(access.next_range({k: v for k, v in full.items() if k != "g239"}, "10.8.0.0/16"), "10.8.239.0/24")
+        with self.assertRaisesRegex(KiwiError, "no free VPN subnet"):       # (10.8.240.0/24 and on are free, and not given)
+            access.next_range(full, "10.8.0.0/16")
+
+
+class TestWhatADeviceIsTold(OneAddress):
+    CONFIG = ("[Interface]\nPrivateKey =\nAddress = 10.8.5.4/16\nDNS = 10.8.0.1, 10.9.0.2\nMTU = 1280\n\n"
+              "[Peer]\nPublicKey = %s\nPresharedKey = p\nAllowedIPs = %%s\nPersistentKeepalive = 25\nEndpoint = vpn.example.org:51820\n\n"
+              "[Peer]\nPublicKey = %s\nPresharedKey = q\nAllowedIPs = 10.9.0.0/16\nPersistentKeepalive = 25\nEndpoint = vpn-b.example.org:51820\n"
+              % (A_KEY, B_KEY))
+
+    def info(self, f, config):
+        """Control.device_info over this network's listing (`list --porcelain`), without a control node."""
+        class C:
+            device_vpn_next = lambda self, conf: []        # noqa: E731
+            device_config = lambda self, name: config if name == "annas-phone" else None      # noqa: E731
+            fleet_info = lambda self: {"mesh": "10.8.0.0/16", "masters": json.loads(json.dumps(cli.masters_seen(f)))}     # noqa: E731
+        return control.Control.device_info(C(), "annas-phone")
+
+    def test_one_address_and_a_peer_per_master(self):
+        got = self.info(self.network(), self.CONFIG % "10.8.0.0/16")
+        self.assertEqual(sorted(got), ["address", "config", "masters", "name", "split", "sum", "vpn_next", "vpn_subnet"])
+        self.assertEqual((got["address"], got["vpn_subnet"], got["split"]), ("10.8.5.4", "10.8.0.0/16", True))
+        self.assertEqual(got["masters"], [
+            {"name": "gate", "public_key": A_KEY, "endpoint": "vpn.example.org:51820", "address": "10.8.0.1", "dns": "10.8.0.1",
+             "range": "10.8.0.0/16", "translated": False},
+            {"name": "gate-b", "public_key": B_KEY, "endpoint": "vpn-b.example.org:51820", "address": "10.8.0.2", "dns": "10.9.0.2",
+             "range": "10.9.0.0/16", "translated": True}])
+        self.assertFalse(self.info(self.network(), self.CONFIG % "0.0.0.0/0, ::/0")["split"])
+
+    def test_the_exits_master_comes_first_and_nothing_else_changes(self):
+        """A group whose exit is the second master: its peer first, in the config and in `masters`."""
+        got = self.info(self.network(), wgeasy.exit_first(self.CONFIG % "10.8.0.0/16", ["10.8.0.0/16", "10.9.0.0/16"], "10.9.0.0/16"))
+        self.assertEqual([(m["name"], m["range"], m["translated"]) for m in got["masters"]],
+                         [("gate-b", "10.9.0.0/16", True), ("gate", "10.8.0.0/16", False)])
+        self.assertEqual(got["address"], "10.8.5.4")
+        self.assertIn("DNS = 10.9.0.2, 10.8.0.1", got["config"])
+
+    def test_with_one_master_the_same_shape(self):
+        config = (self.CONFIG % "10.8.0.0/16").split("\n\n[Peer]\nPublicKey = " + B_KEY)[0] + "\n"
+        f = self.network(two=False)
+        got = self.info(f, config)
+        self.assertEqual([(m["name"], m["address"], m["dns"], m["translated"]) for m in got["masters"]],
+                         [("gate", "10.8.0.1", "10.8.0.1", False)])
+        self.assertEqual((got["address"], got["vpn_subnet"]), ("10.8.5.4", "10.8.0.0/16"))
+
+
+class TestADesktop(OneAddress):
+    def test_a_connection_per_master_each_with_its_one_address_alone(self):
+        """With the /24 its master writes on both connections, each would have a route to the desktop's own group's range, and
+        what goes there could leave through the second master's, whose peer does not carry it."""
+        import base64
+        from kiwiserver import clientagent
+        f = self.network()
+        conf = "[Interface]\nPrivateKey = k\nAddress = 10.8.0.40/24\nDNS = %s\n\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\nEndpoint = %s:51820\n"
+        write(f.resolve_path("secrets/devices/desk.conf"), conf % ("10.8.0.1", A_KEY, "10.8.0.0/16", "vpn.example.org"))
+        write(f.resolve_path("secrets/devices/desk@gate-b.conf"), conf % ("10.9.0.2", B_KEY, "10.9.0.0/16", "vpn-b.example.org"))
+        lines = dict(ln.split(" ", 1) for ln in clientagent.profile(f, "desk").decode().splitlines() if ln.startswith(("vpn ", "vpn_b ")))
+        for key, allowed in (("vpn", "10.8.0.0/16"), ("vpn_b", "10.9.0.0/16")):
+            text = base64.b64decode(lines[key]).decode()
+            self.assertIn("Address = 10.8.0.40/32\n", text)
+            self.assertIn("AllowedIPs = %s\n" % allowed, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

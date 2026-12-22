@@ -940,7 +940,7 @@ class Fleet:
 
     def vpn_groups(self):
         """The VPN's groups as the fleet file gives them to the network's first master (vpn-server.groups): {} when it
-        names none. A second master in use has them at the same places in its own range."""
+        names none. A second master in use has the same."""
         every = self.masters()
         groups = ((every[0].role_settings_raw or {}).get("vpn-server") or {}).get("groups") if every else None
         return groups if isinstance(groups, dict) else {}
@@ -948,8 +948,8 @@ class Fleet:
     def ranges_in_use(self):
         """Every address range the network uses besides its sites' LANs, each with what it is in the words a sentence
         says it with: [(what, ip_network)], the most particular first. A LAN group keeps out of all of them
-        (access.lan_problems): the VPN groups, each master's range of the VPN devices in no group and its isolated
-        subnet, each linked network's groups, each master's VPN subnet, each linked network's VPN subnet as it is seen
+        (access.lan_problems): the VPN groups, the range of the VPN devices in no group and the isolated subnet, each
+        linked network's groups, the VPN subnet, a second master's range for phones, each linked network's VPN subnet as it is seen
         here, each machine's Docker subnet, Docker's default bridge and podman's default network (a container a machine
         runs by itself, outside its stack). A site's LAN and a machine's VLANs are none of them: a LAN group is a piece of
         a site's network (a guest Wi-Fi, a VLAN), and may be the whole of it."""
@@ -963,7 +963,7 @@ class Fleet:
             if n.version == 4 and all(n != o for _w, o in out):
                 out.append((what, n))
         every = self.masters()
-        whose = (lambda m: "%s's " % m.name) if len(every) > 1 else (lambda m: "the ")     # noqa: E731
+        whose = lambda m: "the " if m is every[0] else "%s's " % m.name     # noqa: E731  (a second master's are the network's: said once)
         partners = {}
         for m in every:
             # its VPN server's settings as resolved, the module's defaults in them (an older network's groups keep 10.8

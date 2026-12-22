@@ -8,7 +8,7 @@ It keeps the network's own WireGuard, its masters and its keys.
 
 Built in kiwi-modules (mesh 0.4.0, vpn-server 1.8.0, dns 1.5.0), kiwi-stack and kiwi-server, and
 proven with the kernel's WireGuard in network namespaces ("Tried" below). Not tried on machines yet:
-`tests/drills/one-address.sh` is the drill for a test network. A network is set up anew for it; there
+`tests/drills/one-address.py` is the drill for a test network. A network is set up anew for it; there
 is no changeover from the addresses of before.
 
 ## What a machine and a device have
@@ -84,6 +84,10 @@ keeps a range of its own (10.9.0.0/16), for them alone:
   ranges).
 - The second master answers there itself (10.9.0.2), and its DNS gives a name the address of the range
   a question came in on. Its group rules are the first master's: they see the device's one address.
+- A desktop has a WireGuard connection per master, each with its one address alone (`/32`): with the
+  `/24` its master writes, both connections would have a route to its own group's range, and what goes
+  there could leave through the second one, which does not carry it. A connection's master is where it
+  asks for names (its first DNS server); the machine agent and its report go by that.
 - Kiwi, which follows the masters itself, needs none of it: it gives the VPN subnet to the master in
   use, which takes the phone at its one address.
 
@@ -123,6 +127,9 @@ A machine that waits at boot for its LUKS password has a name: `lime-boot`.
 
 - Its address is its own, on every master: the place in the last /20 of the VPN subnet that its tunnel's
   port has after 61000 (10.8.0.5 has port 61005 and `lime-boot` at 10.8.240.5). It is in the zone.
+- No VPN group and no range of devices may lie in that /20 (`kiwi-server validate` refuses it, and a new
+  group is given none there). The linked networks' addresses, the last /24, lie in it and stay: their
+  connections come from there, and nothing is asked there.
 - A master passes port 22 of that address to the tunnel the boot system dials already
   ([unlock-kit.md](unlock-kit.md)). Nothing changes on the machines or in their boot systems.
 - It is refused while the machine does not wait, and for everyone but the control node and the admin

@@ -794,16 +794,14 @@ def internet_of(configs, masters, groups=None, exits=None):
 
 
 def desk_exit(facts, masters):
-    """The master that carries a desktop's Internet now, as its agent reports it: the master's address
-    (`exit_via`, agent 18), else `exit a` or `exit b` (agent 17: a was the network's first master, before a group
-    could name its exit); the network's gateway on a LAN its agent checked (`exit_gateway`, agent 32: Auto-connect); "" when
+    """The master that carries a desktop's Internet now, as its agent reports it: where that connection asks its master
+    (`exit_via`: the master's `dns`), else `exit a` or `exit b` in the network's order; the network's gateway on a LAN its agent checked (`exit_gateway`, agent 32: Auto-connect); "" when
     it does not say (one master, or not everything through the VPN)."""
     facts = facts or {}
     if facts.get("exit_gateway") and masters:
         return str(facts["exit_gateway"])
     via = str(facts.get("exit_via") or "")
-    if via:         # where its connection asks that master (agent 37); before that the first address of the master's range
-        return next((x["name"] for x in masters or [] if via in (x.get("dns"), x.get("address"))),
-                    next((x["name"] for x in masters or [] if _in(via, x.get("mesh"))), ""))
+    if via:
+        return next((x["name"] for x in masters or [] if via in (x.get("dns"), x.get("address"))), "")
     i = {"a": 0, "b": 1}.get(str(facts.get("exit") or ""))
     return masters[i]["name"] if i is not None and i < len(masters or []) else ""

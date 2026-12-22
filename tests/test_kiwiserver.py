@@ -8760,8 +8760,8 @@ class TestStandby(Base):
             "store": {"role": "node", "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.8.0.9",
                                                "preset": "minimal"}}}})
 
-    def test_two_masters_in_use_each_have_a_mesh_range_of_their_own(self):
-        """docs/design/two-masters.md: two masters, both in use, each a hub with its own mesh range."""
+    def test_a_second_master_in_use_has_a_range_of_its_own(self):
+        """docs/design/one-address.md: the range it translates for phones with the plain WireGuard app overlaps nothing."""
         def two(mesh_b=None):
             b = self.master()
             if mesh_b:
@@ -8776,7 +8776,7 @@ class TestStandby(Base):
         self.assertEqual((f.mesh_of(f.hosts["gate"]), f.mesh_of(f.hosts["gate-b"])), ("10.8.0.0/16", "10.9.0.0/16"))
         self.assertEqual([e for e in f.errors if "mesh" in e], [])
         same = two()                                                                  # both on the network's range
-        self.assertTrue([e for e in same.errors if "their VPN subnets overlap" in e and "hosts.gate-b.master.mesh_subnet" in e],
+        self.assertTrue([e for e in same.errors if "their ranges overlap" in e and "hosts.gate-b.master.mesh_subnet" in e],
                         same.errors)
         self.assertTrue([e for e in two("10.8.128.0/17").errors if "overlap" in e])   # a part of the other's range
         self.assertTrue([e for e in two("ten-nine").errors if "is not a VPN subnet" in e])
@@ -18160,18 +18160,18 @@ class TestWeb(WebBase):
         self.assertFalse(self.c.looking, "the look the login started did not end")
 
     def test_two_masters_are_shown_where_it_matters(self):
-        """docs/design/two-masters.md, the control page's view: Home and the Machines table show both masters with their
-        range and whether each answers; a machine's page its address on each; Devices each device's address on each and
-        the master that carries its Internet; a desktop the master its agent says carries it now. One master: none of it."""
+        """docs/design/one-address.md, the control page's view: Home shows both masters with their VPN address and whether
+        each answers, the Machines table and its page a second master's range for phones; a machine's page and Devices the
+        one address with the masters it is on; Devices the master that carries a device's Internet; a desktop the master its agent says carries it now. One master: none of it."""
         from kiwiserver import clientagent
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.wait_look()
-        two = [{"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "wg_host": "a.example"},
-               {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "b.example"}]
+        two = [{"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "dns": "10.8.0.1", "wg_host": "a.example"},
+               {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.8.0.2", "dns": "10.9.0.2", "wg_host": "b.example"}]
         hosts = [{"name": n, "hostname": n + ".home", "role": "master", "phase": "applied", "modules": [], "sites": [],
-                  "vpn_ip": a, "wg_host": w} for n, a, w in (("gate", "10.8.0.1", "a.example"), ("gate-b", "10.9.0.1", "b.example"))]
+                  "vpn_ip": a, "wg_host": w} for n, a, w in (("gate", "10.8.0.1", "a.example"), ("gate-b", "10.8.0.2", "b.example"))]
         hosts.append({"name": "fig", "hostname": "fig.home", "role": "node", "phase": "applied", "modules": [], "sites": [],
-                      "vpn_ip": "10.8.0.5", "places": [{"master": "gate", "address": "10.8.0.5"}, {"master": "gate-b", "address": "10.9.0.5"}]})
+                      "vpn_ip": "10.8.0.5", "places": [{"master": "gate", "address": "10.8.0.5"}, {"master": "gate-b", "address": "10.8.0.5"}]})
 
         def look(masters, down=()):
             util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": hosts, "masters": masters}))
@@ -18182,41 +18182,40 @@ class TestWeb(WebBase):
         look(two, down=["gate-b"])
         home = self.ask("/")[1]
         self.assertIn("<h2>Masters", home)
-        self.assertRegex(home, r'href="/hosts/gate"><span class="rt">gate<small><code>10\.8\.0\.0/16</code></small></span>\s*<span class="badge ok">reachable</span>')
-        self.assertRegex(home, r'href="/hosts/gate-b"><span class="rt">gate-b<small><code>10\.9\.0\.0/16</code></small></span>\s*<span class="badge bad">unreachable</span>')
+        self.assertRegex(home, r'href="/hosts/gate"><span class="rt">gate<small><code>10\.8\.0\.1</code></small></span>\s*<span class="badge ok">reachable</span>')
+        self.assertRegex(home, r'href="/hosts/gate-b"><span class="rt">gate-b<small><code>10\.8\.0\.2</code></small></span>\s*<span class="badge bad">unreachable</span>')
         self.assertIn("gate-b is unreachable: gate carries the network until it is back.", home)
         table = self.ask("/machines")[1]
         self.assertRegex(table, r'<b>gate-b</b></a> <span class="sm" title="[^"]*">10\.9\.0\.0/16</span>')
+        self.assertNotIn("10.8.0.0/16", table)                          # (the first master's range is the network's)
         fig = self.ask("/hosts/fig")[1]
-        self.assertIn("VPN addresses", fig)
-        self.assertIn('10.8.0.5 <span class="muted">on gate</span><br>10.9.0.5 <span class="muted">on gate-b</span>', fig)
-        self.assertRegex(self.ask("/hosts/gate-b")[1], r"VPN subnet.*</dt><dd>10\.9\.0\.0/16</dd>")
+        self.assertIn('10.8.0.5 <span class="muted">on gate, gate-b</span>', fig)
+        self.assertRegex(self.ask("/hosts/gate-b")[1], r"Range for phones.*</dt><dd>10\.9\.0\.0/16</dd>")
         # a phone: one config with both; a desktop: a config per master, and its agent says which carries its Internet
         ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
         os.makedirs(ddir, exist_ok=True)
         util.write_text(os.path.join(ddir, "annas-phone.conf"),
-                        "[Interface]\nPrivateKey = made-up\nAddress = 10.8.5.4/16, 10.9.5.3/16\n\n[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+                        "[Interface]\nPrivateKey = made-up\nAddress = 10.8.5.4/16\n\n[Peer]\nAllowedIPs = 0.0.0.0/0, ::/0\n"
                         "Endpoint = a.example:51820\n\n[Peer]\nAllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n", 0o600)
         util.write_text(os.path.join(ddir, "desk.conf"), "[Interface]\nAddress = 10.8.0.40/24\n[Peer]\nAllowedIPs = 10.8.0.0/16\n"
                         "Endpoint = a.example:51820\n", 0o600)
-        util.write_text(os.path.join(ddir, "desk@gate-b.conf"), "[Interface]\nAddress = 10.9.0.40/24\n[Peer]\n"
+        util.write_text(os.path.join(ddir, "desk@gate-b.conf"), "[Interface]\nAddress = 10.8.0.40/24\n[Peer]\n"
                         "AllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n", 0o600)
         self.c._gen += 1
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
-        clientagent.keep(self.c.reports_dir, "desk", b"os Bluefin\nvpn kiwi-home 10.8.0.40/24\nvpn kiwi-home-b 10.9.0.40/24\n"
-                                                     b"exit b\nagent 17\n")
+        clientagent.keep(self.c.reports_dir, "desk", b"os Bluefin\nvpn kiwi-home 10.8.0.40/32\nvpn kiwi-home-b 10.8.0.40/32\n"
+                                                     b"exit b\nexit_via 10.9.0.2\nagent 37\n")
         devices = self.ask("/devices")[1]
-        self.assertIn('<code class="sm">10.8.5.4</code> <span class="sm">gate</span><br><code class="sm">10.9.5.3</code> '
-                      '<span class="sm">gate-b</span>', devices)
+        self.assertIn('<code class="sm">10.8.5.4</code> <span class="sm">gate, gate-b</span>', devices)
         self.assertRegex(devices, r'Full tunnel <span class="sm" title="[^"]*">exit gate</span>')
-        self.assertIn('<code class="sm">10.9.0.40</code> <span class="sm">gate-b</span>', devices)     # from its own config there
+        self.assertIn('<code class="sm">10.8.0.40</code> <span class="sm">gate, gate-b</span>', devices)     # from its own config there
         self.assertNotIn("<b>desk@gate-b</b>", devices)                     # a second master's config is no device
         self.assertIn("Exit through gate-b", devices)                   # Computers that report: as its agent says
         self.assertRegex(self.ask("/desktops/desk")[1], r"<dt>Exit<span class=\"info\"[^>]*>i</span></dt><dd>through gate-b</dd>")
         # one master: the pages as they were
         look(two[:1])
-        for path, gone in (("/", "<strong>Masters"), ("/machines", "10.8.0.0/16"), ("/hosts/fig", "VPN addresses"),
+        for path, gone in (("/", "<strong>Masters"), ("/machines", "10.8.0.0/16"), ("/hosts/fig", "on gate"),
                            ("/devices", "through gate"), ("/desktops/desk", "<dt>Internet")):
             self.assertNotIn(gone, self.ask(path)[1], path)
         self.assertIn("<dt>VPN address</dt><dd>10.8.0.5</dd>", self.ask("/hosts/fig")[1])

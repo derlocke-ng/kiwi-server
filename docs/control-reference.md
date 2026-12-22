@@ -233,21 +233,22 @@ Tick machines (the checkbox in a site's heading ticks the whole site) and a bar 
 
 ### Two masters
 
-A network can have two masters in use, each with a VPN subnet of its own (see
-[the design](design/two-masters.md)). Then the page shows both where it matters. With one
+A network can have two masters in use. Every machine and device has the same VPN address on both
+(see [the design](design/one-address.md)). Then the page shows both where it matters. With one
 master none of this shows.
 
-- **Home**: a card *Masters*, each master with its VPN subnet and whether it is reachable now,
+- **Home**: a card *Masters*, each master with its VPN address and whether it is reachable now,
   as the last status check saw it. When one is unreachable, the card says who carries the
   network: "gate-b is unreachable: gate carries the network until it is back."
-- **Machines**: each master's VPN subnet beside its name.
-- **A machine's page**: under Details, its VPN address on each master (*VPN addresses*); a
-  master's page shows its VPN subnet.
-- **Devices**: each device's VPN address on each master, and, beside *Full tunnel*, the master
+- **Machines**: beside the second master's name, its range for phones: the range it translates to
+  the VPN subnet for devices with the plain WireGuard app.
+- **A machine's page**: under Details, its VPN address and the masters it is on; the second
+  master's page shows its *Range for phones*.
+- **Devices**: each device's VPN address, the masters it is on, and, beside *Full tunnel*, the master
   that carries its Internet traffic: the first master in its WireGuard config.
 - **A desktop**: on its Overview and under *Desktops*, the master that carries its Internet
   traffic now, as its machine agent (the background service that reports to the control node)
-  says. The machine agent (version 17 and later) moves the Internet traffic to the second
+  says. The machine agent moves the Internet traffic to the second
   master while the first is unreachable.
 
 Kiwi Server shows the same.

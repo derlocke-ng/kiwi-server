@@ -67,7 +67,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
                     ' https://*) u=$1 ;; esac; shift; done\n'
                     'case $u in */api/client/profile) cp %(t)s/profile "$o"; printf "HTTP/2 200\\r\\nX-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/profile.sign)" > "$h"; printf 200 ;;\n'
                     '  *) n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac\n',
-            "nmcli": 'echo "nmcli $*" >> %(t)s/nm\ncase "$*" in "-t -f NAME connection show") cat %(t)s/conns 2>/dev/null ;;'
+            "nmcli": '[ -s %(t)s/dns ] && [ "${*:1:2}" = "-g ipv4.dns" ] && exec sed -n "s/^${*: -1} //p" %(t)s/dns\n'
+                     'echo "nmcli $*" >> %(t)s/nm\ncase "$*" in "-t -f NAME connection show") cat %(t)s/conns 2>/dev/null ;;'
                      ' "connection import type wireguard file "*) cp "${@: -1}" %(t)s/imported; echo kiwi-home >> %(t)s/conns ;; esac\n',
             "update-ca-trust": 'echo updated >> %(t)s/trust\n',
             "systemd-run": 'echo "systemd-run $*" >> %(t)s/said\n',
@@ -297,34 +298,33 @@ class TestClientProfileAndOrders(unittest.TestCase):
         import base64
         import hashlib
         conf_a = self.conf.replace("AllowedIPs = 10.9.0.0/16", "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0")
-        conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
+        conf_b = self.conf.replace("10.9.0.0/16", "10.10.0.0/16")
         body = self.profile.decode().replace(base64.b64encode(self.conf.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
             .replace("vpn_mode split", "vpn_mode full\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
-        self.w("bin/ip", 'case "$*" in *"dev kiwi-home-b"*) echo "10.10.0.0/16 proto static scope link metric 50" ;;'
-                         ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static scope link metric 50"; echo "default proto static" ;; esac\n', 0o755)
+        self.w("dns", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.2\n")                    # each connection's DNS server: its master
         self.w("bin/ping", 'for a; do last=$prev; prev=$a; done\ngrep -qx "$last $prev" %s/answering\n' % self.t, 0o755)
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")
+        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.2\n")
         self.run_agent()
         self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0", self.read("imported"))      # B can carry it
         self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", self.read("nm"))   # but does not
         self.assertIn("connection modify kiwi-home ipv4.never-default no", self.read("nm"))
         self.assertEqual(self.read("state/exit"), "")
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")                                    # A is gone
+        self.w("answering", "kiwi-home-b 10.10.0.2\n")                                    # A is gone
         self.w("nm", "")
         self.run_agent()
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes\nnmcli connection modify kiwi-home-b ipv4.never-default no", nm)
         self.assertNotIn("device reapply", nm)                                 # it drops the preshared key
         self.assertEqual(self.read("state/exit"), "b\n")
-        self.assertIn("its first master (10.9.0.1) does not answer: its Internet goes through the second (10.10.0.1) now",
+        self.assertIn("its first master (10.9.0.1) does not answer: its Internet goes through the second (10.10.0.2) now",
                       self.read("logged"))
         self.w("nm", "")
         self.run_agent()                                                                  # still gone: nothing anew
         self.assertNotIn("never-default", self.read("nm"))
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")               # A is back
+        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.2\n")               # A is back
         self.run_agent()
         self.assertIn("connection modify kiwi-home-b ipv4.never-default yes\nnmcli connection modify kiwi-home ipv4.never-default no",
                       self.read("nm"))
@@ -332,7 +332,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertIn("its first master (10.9.0.1) answers again", self.read("logged"))
         # its group's exit becomes B while A does not answer: the profile flips its connections, and the Internet
         # goes through the new first one (B) at once, not through the second (A, gone) until the next watch (agent 18)
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")
+        self.w("answering", "kiwi-home-b 10.10.0.2\n")
         self.run_agent()
         self.assertEqual(self.read("state/exit"), "b\n")
         flipped = body.decode().replace(base64.b64encode(conf_a.encode()).decode(), "A-CONF") \
@@ -1059,17 +1059,17 @@ class TestClientAgent(unittest.TestCase):
             return head, f.read()
 
     def test_with_two_masters_it_says_which_master_carries_its_internet(self):
-        """Agent 18: `exit a|b` and the master's address (`exit_via`). Which master its first connection goes to
+        """`exit a|b` and where that connection asks its master (`exit_via`). Which master its first connection goes to
         follows its group's exit, so only the address names the master."""
         st = os.path.join(self.t, "st")
         os.makedirs(st)
         for k, v in (("vpn-b.sum", "x"), ("vpn.mode", "full"), ("vpn.name", "kiwi-home")):
             with open(os.path.join(st, k), "w") as f:
                 f.write(v + "\n")
-        with open(os.path.join(self.t, "bin", "ip"), "w") as f:
-            f.write('#!/bin/sh\ncase "$*" in *"dev kiwi-home-b"*) echo "10.8.0.0/16 proto static" ;;'
-                    ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static"; echo "default proto static" ;; esac\n')
-        os.chmod(os.path.join(self.t, "bin", "ip"), 0o755)
+        with open(os.path.join(self.t, "bin", "nmcli"), "w") as f:       # each connection's DNS servers: its master first
+            f.write('#!/bin/sh\ncase "$*" in "-g ipv4.dns connection show kiwi-home-b") echo "10.8.0.1, 10.8.0.9" ;;'
+                    ' "-g ipv4.dns connection show kiwi-home") echo 10.9.0.2 ;; esac\n')
+        os.chmod(os.path.join(self.t, "bin", "nmcli"), 0o755)
         facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", st)
 
         def said():
@@ -1077,7 +1077,7 @@ class TestClientAgent(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
             got = clientagent.parse(r.stdout)
             return got.get("exit"), got.get("exit_via")
-        self.assertEqual(said(), ("a", "10.9.0.1"))
+        self.assertEqual(said(), ("a", "10.9.0.2"))
         with open(os.path.join(st, "exit"), "w") as f:
             f.write("b\n")
         self.assertEqual(said(), ("b", "10.8.0.1"))

@@ -1004,8 +1004,7 @@ class Renderer:
                 if h.standby_of:
                     continue
                 master = h.role in self.roles and self.roles[h.role].node_type == "master"
-                machines.append({"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname), "master": master,
-                                 "also": []})
+                machines.append({"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname), "master": master})
             host.module_settings["gateway"]["lan_groups"] = accessmod.gateway_lan(self._lan, machines)
         if role.node_type != "master" and "vpn-client" in host.modules and self._master_ip:
             # its master has a standby: the tunnel moves there when the master is gone (docs/design/standby.md)

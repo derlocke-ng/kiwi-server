@@ -103,12 +103,12 @@ network *Linked networks*. The control page draws the same map. Home also lists
 the Setup steps of every machine not installed yet: putting it on the VPN,
 building its install media, installing, applying.
 
-With two masters in use, *Masters* lists both, each with its VPN subnet and
+With two masters in use, *Masters* lists both, each with its VPN address and
 whether it answers now, and says which one carries the network while the other
-is Unreachable. A click on one opens it. In the Machines table each master's
-VPN subnet stands beside its name; a machine's *Address* shows its VPN address
-on each master (*VPN addresses*); *Devices* shows each device's VPN address on
-each master and the master that carries its Internet, and for a desktop (a
+is Unreachable. A click on one opens it. In the Machines table the second
+master's range for phones stands beside its name; a machine's *Address* shows its
+VPN address and the masters it is on; *Devices* shows each device's VPN address,
+the masters it is on and the master that carries its Internet, and for a desktop (a
 person's computer with Kiwi Agent) the master that its machine agent says
 carries its Internet now. The control page
 shows the same ([Two masters](control-reference.md#two-masters)). With one master none of

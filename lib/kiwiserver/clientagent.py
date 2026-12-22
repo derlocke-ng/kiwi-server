@@ -2048,8 +2048,16 @@ def _asked(fleet, master):
     try:
         from . import cli
         return cli.master_asked(fleet, master)
-    except (AttributeError, KeyError, TypeError, ValueError, KiwiError):
+    except (ValueError, KiwiError):
         return ""
+
+
+def one_address(data):
+    """A config with the computer's one address alone (/32), not the /24 its master writes: it has the same address on both
+    masters, and two connections with the same /24 would each have a route to it. What went to an address of its own
+    group's range could leave through the second master's connection, whose peer does not carry the VPN subnet, and be
+    dropped. What each connection carries is its AllowedIPs."""
+    return re.sub(rb"(?m)^(\s*Address\s*=\s*[0-9.]+)/\d+", rb"\1/32", data)
 
 
 def with_range(data, mesh):
@@ -2097,13 +2105,13 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
         if len(every) > 1:
-            data = with_range(data, fleet.mesh_of(order[0]))
+            data = one_address(with_range(data, fleet.mesh_of(order[0])))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
     if len(every) > 1:          # the second master in use: its own connection (docs/design/two-masters.md)
         conf_b = at(order[1])
         if os.path.isfile(conf_b):
-            lines.append("vpn_b " + base64.b64encode(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1]))).decode())
+            lines.append("vpn_b " + base64.b64encode(one_address(with_range(util.read_bytes(conf_b), fleet.mesh_of(order[1])))).decode())
     # a master's new WireGuard key, announced (docs/design/rotate-ca-vpn.md): its connection (a: the first, b: the
     # second) takes it by itself when that master stays silent
     if os.path.isfile(first):

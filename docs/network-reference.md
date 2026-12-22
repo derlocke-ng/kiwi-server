@@ -136,6 +136,12 @@ address or with DHCP, and a machine's notes say whom it reaches directly. A
 device at home without the VPN reaches `cloud.papaya.home` through its site's
 gateway. A device with its tunnel on at home goes through a master.
 
+A machine that waits at boot for its LUKS password has a name of its own:
+`lime-boot.home`. While it waits, SSH at that name (port 22) reaches its boot
+system through whichever master the VPN goes through, for the control node and
+the admin groups only. `kiwi-server unlock` tries the machine's own LAN first and
+then this name.
+
 A public name (`status.example.org`, `cloud.example.org`) is never one of the
 network's own: the Pi-holes and hosts files do not know it, so it resolves to
 the master's public IP address at home and on the VPN as on the Internet. What is
@@ -551,7 +557,7 @@ name that is not a master in use is refused.
 - Nodes keep their own way to the Internet.
 
 With two masters, the groups belong in the fleet file's defaults, so both masters
-have them, each in its own VPN subnet. `kiwi-server access` writes them there, and
+have them. `kiwi-server access` writes them there, and
 moves them there from the first master's own block. `kiwi-server validate` warns
 when only one master has groups of its own. On the
 control page and in Kiwi Server the choice is *Exit through* under each group in

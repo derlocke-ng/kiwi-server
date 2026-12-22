@@ -330,10 +330,10 @@ class TestParts(unittest.TestCase):
 
 
 class TestTwoMasters(unittest.TestCase):
-    """docs/design/two-masters.md: what the page and the app show of two masters in use."""
-    A = {"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "wg_host": "a.example"}
-    B = {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "b.example"}
-    PHONE = ("[Interface]\nPrivateKey = k\nAddress = 10.8.5.4/16, 10.9.5.3/16\nDNS = 10.8.0.1, 10.9.0.1\n\n[Peer]\nPublicKey = a\n"
+    """docs/design/one-address.md: what the page and the app show of two masters in use. A device has one address on both."""
+    A = {"name": "gate", "mesh": "10.8.0.0/16", "address": "10.8.0.1", "dns": "10.8.0.1", "wg_host": "a.example"}
+    B = {"name": "gate-b", "mesh": "10.9.0.0/16", "address": "10.8.0.2", "dns": "10.9.0.2", "wg_host": "b.example"}
+    PHONE = ("[Interface]\nPrivateKey = k\nAddress = 10.8.5.4/16\nDNS = 10.8.0.1, 10.9.0.2\n\n[Peer]\nPublicKey = a\n"
              "AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = a.example:51820\n\n[Peer]\nPublicKey = b\nAllowedIPs = 10.9.0.0/16\n"
              "Endpoint = b.example:51820\n")
 
@@ -341,7 +341,7 @@ class TestTwoMasters(unittest.TestCase):
         self.assertEqual(mt.masters_in_use({"masters": [self.A]}), [])
         self.assertEqual(mt.masters_in_use({}), [])
         self.assertEqual(mt.masters_now([], [m("gate")]), ([], ""))
-        self.assertEqual(mt.device_places([self.PHONE], []), [])
+        self.assertEqual(mt.device_places({"gate": self.PHONE}, []), [])
         self.assertEqual(mt.internet_master(self.PHONE, []), "")
         self.assertEqual(mt.desk_exit({"exit": "b"}, []), "")
 
@@ -356,41 +356,44 @@ class TestTwoMasters(unittest.TestCase):
         self.assertEqual(mt.masters_now(two, [])[0][0]["words"], "pending")                  # not looked at yet
         waits = mt.masters_now(two, [m("gate", "down", locked=True), m("gate-b")])
         self.assertEqual((waits[0][0]["words"], waits[0][0]["level"], waits[1]), ("waiting for unlock", "warn", ""))
-        self.assertEqual(mt.mesh_of(two), {"gate": "10.8.0.0/16", "gate-b": "10.9.0.0/16"})
+        self.assertEqual(mt.mesh_of(two), {"gate": "", "gate-b": "10.9.0.0/16"})     # only a second master has a range of its own
 
     def test_a_devices_address_on_each_and_who_carries_its_internet(self):
         two = [self.A, self.B]
-        self.assertEqual(mt.device_places([self.PHONE], two),
-                         [{"master": "gate", "address": "10.8.5.4"}, {"master": "gate-b", "address": "10.9.5.3"}])
+        places = mt.device_places({"gate": self.PHONE}, two)
+        self.assertEqual(places, [{"master": "gate", "address": "10.8.5.4"}, {"master": "gate-b", "address": "10.8.5.4"}])
+        self.assertEqual(mt.places_by(places), [("10.8.5.4", ["gate", "gate-b"])])             # said once
+        self.assertEqual(mt.peer_masters(self.PHONE, two), ["gate", "gate-b"])
         self.assertEqual(mt.internet_master(self.PHONE, two), "gate")
         split = self.PHONE.replace("0.0.0.0/0, ::/0", "10.8.0.0/16")
         self.assertEqual(mt.internet_master(split, two), "")                         # only the network: its own Internet
         # a computer: a config per master (its agent makes a connection each)
         desk_a = "[Interface]\nAddress = 10.8.0.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = a.example:51820\n"
-        desk_b = "[Interface]\nAddress = 10.9.0.40/24\n[Peer]\nAllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n"
-        self.assertEqual([x["address"] for x in mt.device_places([desk_a, desk_b], two)], ["10.8.0.40", "10.9.0.40"])
-        self.assertEqual([x["address"] for x in mt.device_places([desk_a], two)], ["10.8.0.40", ""])     # not on B yet
-        # both masters behind one name: the first peer is known by the first address
+        desk_b = "[Interface]\nAddress = 10.8.0.40/24\n[Peer]\nAllowedIPs = 10.9.0.0/16\nEndpoint = b.example:51820\n"
+        self.assertEqual([x["address"] for x in mt.device_places({"gate": desk_a, "gate-b": desk_b}, two)], ["10.8.0.40", "10.8.0.40"])
+        half = mt.device_places({"gate": desk_a}, two)
+        self.assertEqual(mt.places_by(half), [("10.8.0.40", ["gate"]), ("", ["gate-b"])])      # not on B yet
+        # both masters behind one name: a second master's peer is known by its range, the other is the one left
         same = self.PHONE.replace("b.example", "a.example")
         self.assertEqual(mt.internet_master(same, two), "gate")
-        rows = [{"name": "annas-phone", "address": "10.8.5.4", "places": mt.device_places([self.PHONE], two)}]
-        self.assertEqual([d["name"] for d in mt.device_table(rows, "10.9.5")["devices"]], ["annas-phone"])   # either address
+        rows = [{"name": "annas-phone", "address": "10.8.5.4", "places": places}]
+        self.assertEqual([d["name"] for d in mt.device_table(rows, "10.8.5")["devices"]], ["annas-phone"])
 
     def test_a_desktops_internet_as_its_agent_says(self):
         two = [self.A, self.B]
         self.assertEqual(mt.desk_exit({"exit": "a"}, two), "gate")
         self.assertEqual(mt.desk_exit({"exit": "b"}, two), "gate-b")
-        self.assertEqual(mt.desk_exit({}, two), "")                                  # an older agent says nothing
-        # agent 18 says the master's address too: its first connection goes to its group's exit, which may be B
-        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.1"}, two), "gate-b")
+        self.assertEqual(mt.desk_exit({}, two), "")                                  # not everything through the VPN
+        # where its connection asks its master: its first connection goes to its group's exit, which may be B
+        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.2"}, two), "gate-b")
         self.assertEqual(mt.desk_exit({"exit": "b", "exit_via": "10.8.0.1"}, two), "gate")
-        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.1"}, []), "")    # one master: nothing to say
+        self.assertEqual(mt.desk_exit({"exit": "a", "exit_via": "10.9.0.2"}, []), "")    # one master: nothing to say
 
     def test_a_computers_internet_goes_by_its_groups_exit(self):
         """A computer has a config per master; its agent's first connection goes to its group's exit."""
         two = [self.A, self.B]
         desk_a = "[Interface]\nAddress = 10.8.5.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = a.example:51820\n"
-        desk_b = "[Interface]\nAddress = 10.9.5.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = b.example:51820\n"
+        desk_b = "[Interface]\nAddress = 10.8.5.40/24\n[Peer]\nAllowedIPs = 0.0.0.0/0\nEndpoint = b.example:51820\n"
         both, groups = {"gate": desk_a, "gate-b": desk_b}, {"family": "10.8.5.0/24", "devices": "10.8.3.0/24"}
         self.assertEqual(mt.internet_of(both, two, groups, {"family": "gate-b"}), "gate-b")
         self.assertEqual(mt.internet_of(both, two, groups, {"devices": "gate-b"}), "gate")      # another group's

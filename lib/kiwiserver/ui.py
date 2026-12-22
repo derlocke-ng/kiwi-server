@@ -1333,6 +1333,8 @@ def backup_rows(m, listed=False, places=()):
                 button("Back up without restoring", "start-new:%s" % name, "", [
                     "Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay until "
                                                   "pruned." % name, "Back up without restoring"])]))
+    if not listed:                      # (Backups' one list has a machine a line: its page and Home say it)
+        rows += problem_rows([(name, p) for p in m["problems"] if p.get("key") == "restore-broke"], False)
     return rows
 
 

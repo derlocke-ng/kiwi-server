@@ -17124,6 +17124,9 @@ class TestControl(StoreBase):
         self.assertIn("--once", c.argv("watch"))
         self.assertEqual(c.argv("save", ["papaya"])[-4:], ["backups", c.fleet_path, "papaya", "--now"])
         self.assertEqual(c.argv("start-new", ["papaya"])[-4:], ["backups", c.fleet_path, "papaya", "--new"])
+        self.assertEqual(c.argv("start-anyway", ["papaya"], module="cloud")[-5:], ["backups", c.fleet_path, "papaya", "cloud", "--start-anyway"])
+        for hosts, module in ((["papaya"], ""), (["papaya"], "--new"), (["papaya", "lychee"], "cloud")):
+            self.assertRaises(KiwiError, c.argv, "start-anyway", hosts, module=module)
         self.assertEqual(c.argv("prune", ["lychee"])[-3:], ["prune", c.fleet_path, "lychee"])
         self.assertEqual(c.argv("service", ["lychee"], "restart", "kn-nginx")[-5:],
                          ["service", c.fleet_path, "lychee", "kn-nginx", "restart"])
@@ -26844,6 +26847,48 @@ class TestRecovery(Base):
         h = f.hosts["papaya"]
         rolesmod.resolve_settings(self.roles[h.role], h, self.ms)
         self.assertEqual(cli.restorable(h, self.ms), {"reverse-proxy", "vault"})     # not vpn-client, which keeps nothing
+
+    def test_an_app_kept_down_is_restored_again_or_started_anyway(self):
+        """Backlog 251 (b). One whose move was cut off comes from the machine it left: this machine's own copy of it is
+        from before, and older."""
+        f = self.network()
+        ran, taken, source = [], [], ["quince.kiwi"]
+
+        def run(tgt, script, data=None, **k):
+            return ("vault %s\n" % source[0]).encode() if "not-back" in script and source else b""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
+                mock.patch.object(remote, "run", run), \
+                mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
+                mock.patch.object(cli, "restore_from", lambda fl, r, m, dst, src, parts, **k: taken.append((dst.name, src.name, parts)) or ""), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            again = ["backups", f.path, "papaya", "vault", "--restore"]
+            self.assertEqual(cli.main(again), 0, err.getvalue())
+            self.assertEqual((ran, taken), ([], [("papaya", "quince", ["vault"])]))
+            source[0] = "gone.kiwi"
+            self.assertEqual(cli.main(again), 1)
+            self.assertIn("gone.kiwi, which is not in the network any more", err.getvalue())
+            source.clear()
+            self.assertEqual(cli.main(again), 0)
+            self.assertEqual(ran, ["kiwi-stack restore vault"])
+            self.assertEqual(cli.main(["backups", f.path, "papaya", "vault", "--start-anyway"]), 0)
+            self.assertEqual(cli.main(["backups", f.path, "papaya", "--start-anyway"]), 1)
+        self.assertRegex(ran[1], r"^bash \S+/kiwi/backup\.sh start-anyway vault$")
+        self.assertEqual((len(ran), len(taken)), (2, 1))
+        self.assertIn("papaya: vault was started on what is there", out.getvalue())
+
+    def test_a_move_counts_as_broken_off_only_with_its_mark(self):
+        """backup.sh writes the machine down before the mark, and takes the mark away first: the file alone says nothing."""
+        f = self.network()
+        h = f.hosts["papaya"]
+        with tempfile.TemporaryDirectory() as tmp:
+            there = os.path.join(tmp, "kiwi", "backup", "not-back")
+            os.makedirs(there)
+            for name, text in (("vault", "kn-vault\n"), (".vault.from", "quince.kiwi\n"), (".cloud.from", "quince.kiwi\n"), ("git", "kn-git\n")):
+                util.write_text(os.path.join(there, name), text)
+            with mock.patch.object(cli, "_backup_sh", lambda h: os.path.join(tmp, "kiwi", "backup.sh")), \
+                    mock.patch.object(remote, "run", lambda tgt, script, **k: subprocess.run(["sh", "-c", script], stdout=subprocess.PIPE, check=True).stdout):
+                self.assertEqual(cli.broke_off_from(h, ["cloud", "git", "vault", "$(id)"], "core@papaya"), {"vault": "quince.kiwi"})
 
     def test_a_moving_address_for_the_two_machines_of_a_site(self):
         """basics-twice.md: lychee and papaya share 192.168.2.70; the first by name holds it, each

@@ -53,7 +53,7 @@ class TestData(StoreBase):
         self.ran.append(len(data or b""))
         if self.cut and self.cut in script:         # the machine loses its power there
             script = script[:script.index(self.cut)] + "\nexit 9"
-        r = subprocess.run(["bash", "-c", script], input=data, capture_output=True)
+        r = subprocess.run(["sh", "-c", script], input=data, capture_output=True)
         if r.returncode:
             raise KiwiError(r.stderr.decode() or "it ended")
         return r.stdout
@@ -266,6 +266,36 @@ class TestNetwork(Net):
         self.assertNotIn("control-spare", data["hosts"]["quince"]["node"]["modules"])
         self.assertNotIn("control-spare", f.raw["hosts"]["fig"]["node"]["modules"])           # (a copy)
         self.assertEqual(spare.chosen(f.raw, f, "quince"), f.raw)
+
+    @unittest.skipUnless(have("age"), "age not installed")
+    def test_the_control_nodes_own_command_brings_it_over_ssh(self):
+        """`control spare-send`, as the control node runs it each minute, with a stand-in for ssh that runs the script here."""
+        import io
+        from contextlib import redirect_stdout
+        there, work, bin_ = (os.path.join(self.tmp, x) for x in ("docker", "work", "bin"))
+        f = self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
+                             "node": self.node("10.8.0.40", "control-spare", docker_dir=there)})
+        for name, text in (("ssh", '#!/bin/bash\neval "${@: -1}"\n'), ("sudo", '#!/bin/bash\nexec "$@"\n')):
+            write(os.path.join(bin_, name), text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        node = os.path.join(self.tmp, "disk")
+        _key, public = storemod.keygen(False)
+        write(os.path.join(node, "secrets.recipients"), "# store: 0123456789abcdef\n# control (the control page's password)\n%s\n" % public)
+        for name in ("secrets.age", "fleet.yaml.age", "control/salt"):
+            write(os.path.join(node, name), "x")
+        spare.stage(node, work)
+
+        def asked():
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}), redirect_stdout(out):
+                self.assertEqual(cli.main(["control", "spare-send", f.path, "--dir", work, "--ssh", "core@quince"]) or 0, 0)
+            return json.loads(out.getvalue())
+        self.assertEqual(asked(), {"machine": "quince", "did": "none"})
+        os.makedirs(os.path.join(there, "kn-control"))
+        self.assertEqual(asked(), {"machine": "quince", "did": "sent"})
+        self.assertEqual(asked(), {"machine": "quince", "did": "kept"})
+        got = spare.received(os.path.join(there, "kn-control"))
+        self.assertEqual((got["control"], got["url"], got["wrong"]), ("papaya", "https://control.kiwi", ""))
 
     def test_the_command_line_sets_it_and_takes_it_away(self):
         import io

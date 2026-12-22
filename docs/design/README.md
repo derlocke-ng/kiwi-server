@@ -14,12 +14,14 @@ today is in the [documentation](../README.md).
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
+| [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services for strangers over Tor, never through a home connection |
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
+| [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
@@ -29,7 +31,7 @@ today is in the [documentation](../README.md).
 | [A standby master](standby.md) | the same master on a second machine, which takes over when the first is gone |
 | [A local AI](ai.md) | the `ai` module: Unsloth Studio on a machine with a graphics card, or llama.cpp alone on one without |
 | [Encrypted disks by default](encryption.md) | every operating system encrypted, and how each disk unlocks at boot |
-| [NBDE](unlock.md) | the ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
+| [Disk unlock](unlock.md) | network unlock (NBDE) and the other ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
 | [Unlock from Kiwi](unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
 | [The control page, Kiwi Server and Kiwi as server management](ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |
@@ -41,5 +43,6 @@ today is in the [documentation](../README.md).
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
 | [A public website](website.md) | the front page from a pinned repository of pages |
 | [The master's VPN server without wg-easy](wireguard-plain.md) | plain WireGuard as an option per master. Built |
+| [AmneziaWG as an option](amneziawg.md) | WireGuard that a network cannot recognise and block: what it takes on the master, phones, desktops (proposal) |
 | [One look](look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 | [The security baseline of a Debian machine](debian-baseline.md) | a firewall, an SSH guard and kernel settings on Debian and Armbian machines, what each opens and why. Built, not yet tested on real hardware |

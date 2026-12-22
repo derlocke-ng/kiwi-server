@@ -60,7 +60,7 @@ WORDS = (
     (r"allowed (.+) to manage the network", "{0} is a controller", "Its request was accepted"),
     (r"refused (.+), who asked to manage the network", "{0} refused", "It asked to join"),
     (r"refused (.+): another request with the same controller invite was allowed", "{0} refused", "Its invite let another one in"),
-    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery, Controller lost."),
+    (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
@@ -145,6 +145,7 @@ WORDS = (
     (r"removed the desktop (.+)", "Desktop {0} removed", ""), (r"changed the settings of the desktop (.+)", "Desktop {0} changed", ""),
     (r"changed how the desktop (.+) is installed", "Install options changed", "Of the desktop {0}"),
     (r"made the enrolment code of the desktop (.+) \(one use, (\d+) hours\)", "Enrolment code made", "Desktop {0}, one use, {1} hours"),
+    (r"the desktop (.+) is enrolled: .*", "Desktop {0} enrolled", "Its new signing key counts from now on"),
     (r"the desktop (.+) fetched Kiwi Agent", "Kiwi Agent fetched", "By the desktop {0}"),
     (r"the install media of the desktop (.+) removed: .*", "Install media removed", "Of the desktop {0}: used up"),
     # accounts

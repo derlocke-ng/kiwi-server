@@ -16,13 +16,14 @@ takes a controller invite, a link from a network's control page
 ([control.md](control.md)).
 
 **Kiwi Server** in the app grid opens the network you had last. The sidebar on
-the left names the network's areas, the same fifteen in the same order as the
-menu of the control page ([control.md](control.md)): *Home*, *Machines* and
-*Services*; under *Access* the *Devices*, *Accounts*, *Access rules* and
-*Linked networks*; under *Safety* the *Backups*, *Recovery*, *NBDE*
-(Network-Bound Disk Encryption: each machine's disk is unlocked at boot by Tang
-servers) and *Controllers*; under *More* the *Audit log*, *Settings*,
-*Module sources* and *Help*. Each is a page of the window. At the sidebar's
+the left names the network's areas, the same sixteen in the same order as the
+menu of the control page ([control.md](control.md)): *Overview*, *Machines*,
+*Services* and *Activity* (the audit log); under *Network* the *Devices*, *Accounts*,
+*Access rules* and *Linked networks*; under *Recovery* the *Backups*, the
+*Recovery plan* and *Disk unlock* (how each machine's disk is unlocked at boot:
+by Tang servers, which is network unlock or NBDE, or by its LUKS password);
+under *Administration* the *Controllers*, *Network settings*, *Module sources*,
+*Compliance* and *Help*. Each is a page of the window. At the sidebar's
 foot the machines are counted by their state (a click on a count shows those
 machines), and a padlock opens and closes the secret store (the encrypted file
 that holds the network's secrets).
@@ -39,7 +40,7 @@ machines have changes that are saved and not applied yet, with *Apply*.
 Settings, Access rules and Linked networks all save there, each on its own
 line; Ctrl+S saves all of them at once. After *Discard* of changed settings,
 *Undo* in the message brings them back for a few seconds. *Save* and *Discard* also work while
-a job runs; *Apply* waits for it. NBDE's switches, the idle timeout and Kiwi
+a job runs; *Apply* waits for it. Disk unlock's switches, the idle timeout and Kiwi
 Server's Preferences take effect at once.
 
 When the network has a control node, *Save* sends the settings you changed to
@@ -51,7 +52,7 @@ as the desktop's *Settings* on the control page save them. Some changes are stil
 saved on this computer and sent with the next sync: changes the control node's
 *Settings* do not cover (a desktop's apps and GNOME settings, a machine removed
 before saving, a list emptied on a machine that would otherwise take the list
-from *Defaults*), a desktop's settings while the control node runs an older
+from *Network settings*), a desktop's settings while the control node runs an older
 kiwi-server, and every save while the control node does not answer. If the control node saved your change but Kiwi Server could
 not fetch the network data afterwards, the file on this computer stays as it
 was and Kiwi Server says so; *Save* again or *Sync now* fetches it later.
@@ -82,7 +83,7 @@ first-run setup in four steps: *Requirements*, *The master*
 next one opens. `kiwi-server init` runs the same first-run setup in a
 terminal.
 
-## Home
+## Overview
 
 It counts machines, services and problems, and says how old the oldest last
 backup is. A click on a number goes where it comes from: the Machines table
@@ -99,7 +100,7 @@ it may reach here (`share` in `federation.yaml`). What a linked network opens to
 this one stands under it in a violet zone: its master's DNS says so over the
 link, and the status check asks it. Pointing at a machine or a linked network
 shows its lines and dims the rest; a click on a machine opens it, on a linked
-network *Linked networks*. The control page draws the same map. Home also lists
+network *Linked networks*. The control page draws the same map. Overview also lists
 the Setup steps of every machine not installed yet: putting it on the VPN,
 building its install media, installing, applying.
 
@@ -115,7 +116,7 @@ shows the same ([Two masters](control-reference.md#two-masters)). With one maste
 this shows.
 
 *Problems* says, under each thing, what to do about it, with a button where an
-area helps: *Recovery*, *NBDE*, *Backups*. A warning that is so on purpose (a
+area helps: *Recovery plan*, *Disk unlock*, *Backups*. A warning that is so on purpose (a
 disk left unencrypted, say) has *Mute*: the machine's setting `quiet` keeps it
 as a note from then on, and its settings bring it back. Something broken can
 never be muted.
@@ -174,7 +175,7 @@ Above the table:
 - **Update network…**, **Add machine** (its steps *Kind*, *Install method*
   and *Preset and name*, with every app to tick: the control page's steps, in
   its words, each way run by Kiwi Server) and, behind the dots, *Render every
-  machine* and *Make install media for every machine…*. The **+** on top of the
+  machine* and *Make all media…* (install media for every machine). The **+** on top of the
   sidebar opens *Add machine* from any place.
 
 Ticking machines shows *Check now*, *Preview*, *Reboot* and *Apply* for the ticked ones.
@@ -212,13 +213,13 @@ same as on the control page:
   you reveal it; see [Log in to a service](machines-reference.md#log-in-to-a-service));
   under them the containers with *Restart*, *Stop* and their log.
 - **Settings** has two lists. *This machine*: Machine, Role (what kind of
-  machine it is, and that role's own settings), LAN, OS updates, NBDE and
+  machine it is, and that role's own settings), LAN, OS updates, Disk unlock and
   Advanced. *Apps*: first *Add or remove…*, then one entry for each app
   that is on, by its short name. *Add or remove…* lists every app the machine's
   role can run, by category (Productivity, Storage, Network, Security, Gaming,
   Core), each with its whole description, its requirements and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
-  takes from *Defaults* ("from Defaults: UTC");
+  takes from *Network settings* ("every machine: UTC");
   *Only what papaya sets itself*, at the foot of the list, hides those. A field's "?" says what it is for.
 - **Backups**: its last backup, *Back up now* and *Restore…* (every backup that
   is kept); on a backup server *Stored on …*, the machines whose backups it keeps
@@ -237,11 +238,11 @@ same as on the control page:
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
 | Backups | the network backup (the network's settings and keys in one encrypted file: *Back up the network now*, *Download network backup*, *Restore network…*), then each machine's last backup with *Back up now* and *Restore…*, then the backup servers with *Prune now* and their *Offsite copy* |
-| Recovery | what would be lost if something broke today, and what to do about each gap |
-| NBDE | the Clevis policy (which machine's Tang servers unlock whose disk), and what happens after a power cut |
+| Recovery plan | what would be lost if something broke today, and what to do about each gap |
+| Disk unlock | which machine's Tang servers unlock whose disk (network unlock, NBDE), their switches, and what happens after a power cut |
 | Controllers | as the control page has it: *Controllers*, each with what it is (Kiwi Server on a computer, the Kiwi app on a phone, the control node, your recovery key), *this controller* marked, a ⋮ with *Remove…* (not this controller, the control node's own key or the recovery key), *Add controller…* in its header and *Controller keys* (*Rekey to hybrid…*); *Controller invites* not used yet, each with ⋮ *Revoke…*; *Network data*: *Kept on* (the control node, a synced folder or only here; *Change…*) and *Sync* (*Sync now*, ⋮ *Compare…*); this controller's *Secret store*; *Rotate keys* only while a rotation is under way (a controller's ⋮ *Lost or stolen…* opens it); *SSH CA* (*Create…*, then short-lived SSH certificates) |
-| Audit log | what was done, by whom |
-| Settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security-reference.md#documents-for-audits)) |
+| Activity | the audit log: what was done, by whom |
+| Network settings | what every machine takes unless it sets its own; *Documents for audits* (see [Security](security-reference.md#documents-for-audits)) |
 | Module sources | where modules come from besides kiwi-server's own |
 | Help | the documentation, and whether this controller has the build tools to make install media |
 
@@ -314,16 +315,16 @@ is, then only what that kind needs, as the control page does
 - *Smartphone*: a name, a *Group* (each with its access) and *Controller* (it may
   manage the network). With it, the control node makes the phone's one QR code
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
-  *Join as controller*, scan it. Without it, *Traffic through the VPN* and then the
+  *Join as controller*, scan it. Without it, *VPN traffic* and then the
   device's QR code and its WireGuard config.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
-  *Traffic through the VPN* (*Split tunnel* first, as before), then show its enrolment
+  *VPN traffic* (*Split tunnel* first, as before), then show its enrolment
   code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
   its group, and Kiwi Server shows its controller invite too.
 
 The group offered first is the one a new device should get: one without the admin services.
-*Traffic through the VPN*, *Split tunnel* (only the network through the VPN) makes a split
+*VPN traffic*, *Split tunnel* (only the network through the VPN) makes a split
 config, as `enroll --split` does (see [Joining the VPN](network-reference.md#joining-the-vpn)).
 
 Kiwi Server writes plain YAML: comments in a hand-written fleet file are not

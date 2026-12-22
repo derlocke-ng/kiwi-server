@@ -5,9 +5,29 @@ name. This page lists the names, one line each, with the standard or upstream
 source where there is one. The control page, Kiwi Server, Kiwi, Kiwi Agent, the
 command line and these docs use the same words.
 
-Some commands, fleet keys and API fields still carry older words, for example
-`kiwi-server take-in`, `unlock.rings` or `/api/hosts`. They keep working, and
-the docs write them as the code has them.
+Some commands, fleet keys, API fields and addresses still carry older words. They
+keep working, and the docs write them as the code has them:
+
+| In the code | Its name for people |
+|---|---|
+| `kiwi-server take-in`, `/api/hosts` | adopt, machine |
+| `defaults:` in the fleet file, `/settings` | Network settings |
+| `/` on the control page, `/api/home` | Overview |
+| `/activity`, `control activity` | Activity (the audit log) |
+| `/recovery`, `kiwi-server recovery` | Recovery plan |
+| `/unlock`, `kiwi-server nbde`, `kiwi-server unlock` without a machine | Disk unlock |
+| `/federation`, `kiwi-server federate` | Linked networks |
+| `unlock.opens: by-itself`, `by-a-person` | At boot: Automatic, Manual |
+| `unlock.rings`, `unlock.via` | Tang servers, Tang URLs |
+| `unlock.threshold`, `unlock.control_threshold` | Required responses |
+| `unlock.switch`, `kiwi-server ring` | Dedicated Tang server |
+| `unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
+| `unlock.leash` | Reboot on Tang loss |
+| `unlock.control` | Secret store: Tang servers |
+| `recovery:` in the fleet file | Runbook; `recovery.unlock` is Control node unlock |
+
+Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too:
+"nbde", "defaults", "home", "audit log", "threshold", "leash", and "hostname" written in one word.
 
 ## The network and its machines
 
@@ -86,6 +106,7 @@ the docs write them as the code has them.
 | Access rules | what each group may reach | |
 | Every app | an access rule: every service, but no admin services | |
 | Everything on the VPN | an access rule for all addresses | |
+| VPN traffic | a device's or a desktop's choice of what goes through the VPN: full tunnel or split tunnel | |
 | full tunnel, split tunnel | everything through the VPN, or only the network | [NIST split tunneling](https://csrc.nist.gov/glossary/term/split_tunneling) |
 | kill switch | a desktop's setting: full tunnel, split tunnel or off (values `full`, `network`, `off`) | |
 | Reach other devices | whether a device may reach the other machines and devices on the VPN | |
@@ -93,7 +114,7 @@ the docs write them as the code has them.
 | QR code | the square barcode | [ISO/IEC 18004](https://www.iso.org/standard/62021.html) |
 | latest handshake | when a machine, desktop or device last talked to the master over the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | pre-shared key | WireGuard's extra symmetric key | [WireGuard protocol](https://www.wireguard.com/protocol/) |
-| Auto-connect | Kiwi turning the phone's VPN on automatically away from a site | |
+| Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and to the network's gateway on a checked LAN | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
 | VPN server | the master's WireGuard server: plain WireGuard; wg-easy in networks made before 18 Dec 2026 | [wg-easy](https://github.com/wg-easy/wg-easy) |
@@ -149,7 +170,9 @@ the docs write them as the code has them.
 
 | Name | What it is | Source |
 |---|---|---|
-| Home, Overview | the start screen; a machine's first tab | |
+| Overview | the network's first area; a machine's first tab | |
+| Activity | the area with the audit log | |
+| Network settings | the area with what every machine takes unless it sets its own (the fleet file's `defaults:`) | |
 | status check | the control node asking every machine for its state (*Check now*) | [Icinga checks](https://icinga.com/docs/icinga-2/latest/doc/03-monitoring-basics/) |
 | Check interval | how often the control node runs a status check | |
 | Refresh | fetching the view again from the control node, without a job | |
@@ -157,7 +180,7 @@ the docs write them as the code has them.
 | Not installed, Suspended, Waiting for unlock | a machine not installed yet, suspended by schedule, or waiting at boot for its disk to be unlocked | |
 | Reporting, Away, Not enrolled | the states of a desktop | |
 | Running, Idle, Stopped | the states of a game server | |
-| Problems | Home's list of everything that is not OK | (same source) |
+| Problems | Overview's list of everything that is not OK | (same source) |
 | incident | a needed app that does not answer; an outage on the status page | [PagerDuty incidents](https://support.pagerduty.com/docs/incidents) |
 | Acknowledge | taking an incident on | (same source) |
 | Mute | hiding a warning on purpose (*Muted warnings*) | [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/) |
@@ -178,9 +201,9 @@ the docs write them as the code has them.
 | suspend | a scheduled sleep of a machine | [systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html) |
 | idle | a game server stopped while nobody plays; it starts when someone joins | |
 | VM host | the computer a VM desktop runs on | [libvirt](https://libvirt.org/) |
-| runbook | rules set beforehand for an unreachable machine | [AWS runbooks](https://docs.aws.amazon.com/wellarchitected/latest/operational-excellence-pillar/ops_ready_to_support_use_runbooks.html) |
+| runbook | rules set beforehand for an unreachable machine (*Runbook* in Network settings) | [AWS runbooks](https://docs.aws.amazon.com/wellarchitected/latest/operational-excellence-pillar/ops_ready_to_support_use_runbooks.html) |
 | watchdog | the hardware watchdog | |
-| Recovery | the area that checks that the network would come back (Readiness, Scenarios) | [NIST SP 800-34](https://csrc.nist.gov/pubs/sp/800/34/r1/upd1/final) |
+| Recovery plan | the area that checks that the network would come back (Readiness, Scenarios) | [NIST SP 800-34](https://csrc.nist.gov/pubs/sp/800/34/r1/upd1/final) |
 | Rebuild | rebuilding a machine that was lost or replaced | |
 | move, renumber, rekey | moving an app; new network numbers; new secret store keys | |
 | name check | `kiwi-server check`: every name answers, every certificate is valid | |
@@ -189,23 +212,25 @@ the docs write them as the code has them.
 
 | Name | What it is | Source |
 |---|---|---|
-| NBDE | Network-Bound Disk Encryption: each disk is bound with Clevis to Tang servers and unlocks at boot while they answer | [Red Hat NBDE](https://access.redhat.com/articles/6987053) |
-| Tang server | one Tang instance; by its role a switch, emergency, health, control or controller Tang server | [Tang](https://github.com/latchset/tang) |
+| Disk unlock | the area, and a machine's settings section, for how a disk is unlocked at boot | |
+| Network unlock (NBDE) | the automatic method. Network-bound disk encryption: each disk is bound with Clevis to Tang servers and unlocks at boot while they answer | [Red Hat NBDE](https://access.redhat.com/articles/6987053) |
+| At boot | a machine's setting: *Automatic* (network unlock) or *Manual* (its LUKS password, or Unlock disk) | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
+| Tang server | one Tang instance; by its role a dedicated, emergency, health, control or controller Tang server | [Tang](https://github.com/latchset/tang) |
+| Dedicated Tang server | a Tang server for one machine alone: stopping it turns that machine's network unlock off | |
 | Tang keys | a Tang server's own key pair; it never holds part of a disk's key | (same source) |
 | Clevis binding | a disk's link to Tang servers | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Clevis policy | which Tang servers together unlock a disk | [clevis-encrypt-sss(1)](https://github.com/latchset/clevis/blob/master/src/pins/sss/clevis-encrypt-sss.1.adoc) |
-| threshold | how many Tang servers must answer | (same source) |
+| Required responses | how many Tang servers must answer (Clevis's threshold) | (same source) |
 | Tang URL | where a Tang server is reached | [Clevis](https://github.com/latchset/clevis) |
-| automated unlocking | a machine's on/off for unlocking by its Tang servers | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
-| unlock window | automated unlocking for some minutes only | |
+| unlock window | network unlock for some minutes only | |
 | Tang port forward | the master passing the Tang port on to a Tang server at home | [netfilter](https://www.netfilter.org/documentation/) |
 | encryption | full-disk encryption with LUKS | [cryptsetup](https://man7.org/linux/man-pages/man8/cryptsetup.8.html) |
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Unlock disk | unlocking a disk that waits at boot | |
-| remote unlock | the control node typing the LUKS password into a waiting machine | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
-| SSH in the initramfs | SSH into a machine that waits at boot | (same source) |
+| Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
+| Boot SSH | SSH into a machine that waits at boot (Dropbear in the initramfs); *Allowed networks* says where from | (same source) |
 | initramfs | the early-boot system | [kernel docs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html) |
-| leash | a machine restarting into the locked state when its Tang servers are gone for some minutes | |
+| Reboot on Tang loss | a machine restarting into the locked state when its Tang servers are gone for some minutes (the leash) | |
 | opener | the helper that opens an SSH tunnel to a waiting initramfs | |
 | Rotate | replacing keys | [NIST SP 800-57](https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final) |
 | Skip | leaving a machine out of a rotation | |

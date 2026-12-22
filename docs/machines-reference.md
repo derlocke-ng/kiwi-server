@@ -959,6 +959,11 @@ does not run, and the machine agent looks once a minute, with its report.
   for one that was installed another way. The kill switch keeps the mode a person picked for as
   long as the file exists, so the agent replaces the file and never removes it while the desktop
   has a place on the VPN.
+- **What the desktop's page says.** The agent's report names what is wrong with the kill
+  switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
+  desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
+  *Kill switch refused the network's file* with the kill switch's reason, and *Kill switch too
+  old*. Machine agent 40 or later reports the first two.
 - **The kill switch's limits.** kiwi-killswitch 0.4.4 takes 32 gateways in the file, 16 MAC
   addresses at one gateway, 32 ranges and 8 DNS servers for one master, and refuses a file with
   more. The file never has more: with more gateways than that, a desktop gets the gateway it

@@ -6672,6 +6672,9 @@ class DeviceDialog(Area):
         clock = clientagent.clock_words(report)
         if clock:
             parts.append(clock[0][0].lower() + clock[0][1:])
+        ks = clientagent.killswitch_words(report)       # (missing on a managed desktop, a file it refused, too old)
+        if ks:
+            parts.append(ks[0][0].lower() + ks[0][1:])
         if report.get("box_of"):
             parts.append("VM host %s" % report["box_of"])
         if f.get("os"):

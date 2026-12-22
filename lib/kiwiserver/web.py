@@ -1518,7 +1518,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 {% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}
 <div class="scroll"><table class="tbl"><thead><tr><th>Desktop</th><th>State</th><th>VM host</th><th>Operating system</th><th>VPN</th><th>Disk</th><th>OS updates</th><th></th></tr></thead><tbody>
 {% for c in clients %}{% set f = c.facts %}<tr><td><b>{{ c.name }}</b>{% if f.hostname and f.hostname != c.name %}<br><span class="sm">{{ f.hostname }}</span>{% endif %}</td>
-<td>{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
+<td>{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}{% set kw = killswitch_words(c) %}{% if kw %}<span class="badge {{ kw[1] }}" title="{{ kw[2] }}">{{ kw[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
 {"on": "Reporting", "away": "Away", "never": "Not enrolled"}[c.state] }}</span></td>
 <td>{{ c.box_of if c.box_of else ("bare metal" if f.box else "-") }}</td>
 <td>{{ f.os or "-" }}{% if f.profile %}<br><span class="sm" title="The profile it applied: the network's CA, its VPN">profile {{ f.profile[:7] }}</span>{% endif %}</td>
@@ -2843,7 +2843,7 @@ def make_app(control: Control):
     from .facts import QUIETABLE
     env.globals.update(quietable=QUIETABLE)
     from . import clientagent as clientagentmod
-    env.globals.update(clock_words=clientagentmod.clock_words)
+    env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words)
 
     env.globals.update(engine_words=uimod.engine_words)
 

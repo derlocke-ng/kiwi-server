@@ -349,10 +349,39 @@ class TestTheSetting(unittest.TestCase):
         said = {"takes": True, "disk": "", "updates": "", "agent": ""}
         rows = [r for g in ui.desktop_overview(v, said, 0) if g.get("title") == "Status" for r in g["rows"]]
         self.assertEqual([r.get("subtitle") or r.get("sub") or r.get("value") for r in rows if r.get("title") == "Kill switch"],
-                         ["Too old: update kiwi-killswitch on it"])
+                         ["Too old"])
         v["report"]["facts"] = {}
         rows = [r for g in ui.desktop_overview(v, said, 0) if g.get("title") == "Status" for r in g["rows"]]
         self.assertEqual([r for r in rows if r.get("title") == "Kill switch"], [])
+
+    def test_a_refused_file_and_a_missing_kill_switch_show_on_every_surface(self):
+        """Backlog 274: a freshly installed managed desktop had the network's locked file and no kill switch, its Internet
+        beside the VPN, and no surface said so. And a file the kill switch refuses protects nothing: its reason shows."""
+        got = clientagent.parse("killswitch refused masters: crumble: mesh: at least one network is needed\n")
+        self.assertEqual(got["killswitch"], "refused masters: crumble: mesh: at least one network is needed")
+        self.assertEqual(clientagent.parse("killswitch missing\n")["killswitch"], "missing")
+        for bad in ("killswitch refused \x1b[31mred\n", "killswitch refused\n", "killswitch fine\n"):
+            self.assertNotIn("killswitch", clientagent.parse(bad))
+        self.assertIsNone(clientagent.killswitch_words({"facts": {}}))
+        words = {v: clientagent.killswitch_words({"facts": {"killswitch": v}}) for v in ("missing", "refused prefer: no", "old")}
+        self.assertEqual([(w[0], w[1]) for w in words.values()],
+                         [("Kill switch missing", "bad"), ("Kill switch refused the network's file: prefer: no", "bad"),
+                          ("Kill switch too old", "warn")])
+        for w in words.values():
+            self.assertLessEqual(len(w[2]), 140)
+        # the desktop's own page, with the reason as the kill switch wrote it
+        v = {"name": "desk", "block": {}, "report": {"facts": {"killswitch": "refused gateways: MAC needed"}, "seen": 0}, "row": {}}
+        rows = [r for g in ui.desktop_overview(v, {"takes": True, "disk": "", "updates": "", "agent": ""}, 0)
+                if g.get("title") == "Status" for r in g["rows"]]
+        self.assertEqual([r.get("subtitle") or r.get("sub") or r.get("value") for r in rows if r.get("title") == "Kill switch"],
+                         ["Refused the network's file: gateways: MAC needed"])
+        # the tables: the shared look's state, the classic page's badge, Kiwi Server's line
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        for path, part in (("lib/kiwiserver/ui.py", "state = cell(ks[0], pill=ks[1], tip=ks[2])"),
+                           ("lib/kiwiserver/web.py", '{% set kw = killswitch_words(c) %}{% if kw %}<span class="badge {{ kw[1] }}"'),
+                           ("gui/kiwi-server-gui", "ks = clientagent.killswitch_words(report)")):
+            with open(os.path.join(here, path)) as f:
+                self.assertIn(part, f.read(), path)
 
 
 NM_RUN = "8affdee65dfa4e808e67b2093b99aab6"
@@ -886,6 +915,29 @@ class TestTheAgent(Harness):
         self.look(1200)
         self.assertEqual(self.read("curl-check"), "")
         self.assertNotIn("verified", self.policy())
+
+    def test_its_report_says_when_the_kill_switch_refused_the_file_or_is_missing(self):
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+            .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+
+        def said():
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            return clientagent.parse(r.stdout).get("killswitch")
+        self.apply()
+        self.assertIsNone(said())
+        self.w("ks-status", FULL + "network_error = masters: a range is \x1b[31mlisted twice\n")
+        self.look(1000)
+        self.look(1015)
+        self.assertEqual(said(), "refused masters: a range is [31mlisted twice")      # (nothing but plain letters of it)
+        self.assertEqual(self.read("logged").count("the kill switch refused the network's file: masters: a range"), 1)
+        self.w("ks-status", FULL)                                               # it took the next one
+        self.look(1030)
+        self.assertIsNone(said())
+        # a managed desktop without a kill switch: the network's locked file, and nothing that enforces it
+        os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
+        self.assertIsNone(said())                                               # (a person's own computer: theirs to install)
+        self.w("state/kind", "managed\n")
+        self.assertEqual(said(), "missing")
 
     def test_the_gateway_carries_the_internet_only_once_the_kill_switch_trusts_it(self):
         """The master keeps the default route until the kill switch's status says `trusted`: no moment without either, and

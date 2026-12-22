@@ -1985,10 +1985,12 @@ def desktop_row(d, masters=(), now=None):
         words, level = DESKTOP_STATES.get(rep.get("state"), (rep.get("state") or "?", "dim"))
         state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
         from . import clientagent
-        clock = clientagent.clock_words(rep)
+        clock, ks = clientagent.clock_words(rep), clientagent.killswitch_words(rep)
         if clock:
             state = cell(clock[0], pill=clock[1], tip="Set its date and time to automatic" + (
                 ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
+        elif ks:        # (its kill switch: missing on a managed desktop, a file it refused, too old)
+            state = cell(ks[0], pill=ks[1], tip=ks[2])
     exit_ = machtable.desk_exit(f, masters)
     vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
     if f.get("crypt"):
@@ -2204,9 +2206,10 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
-    if f.get("killswitch") == "old":        # (its agent needs kiwi-killswitch 0.4.4: an older one takes no network policy)
-        rows.append(row("Kill switch", "Too old: update kiwi-killswitch on it", property=True, lines=0, dot="warn",
-                        info="Its machine agent needs kiwi-killswitch 0.4.4 or later for the network's policy."))
+    ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
+    if ks:
+        what = ks[0].replace("Kill switch ", "", 1)
+        rows.append(row("Kill switch", what[0].upper() + what[1:], property=True, lines=0, dot=ks[1], info=ks[2]))
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))

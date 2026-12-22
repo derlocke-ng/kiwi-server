@@ -3693,7 +3693,12 @@ class AccountsDialog(Area):
             self.win.toast(said)
             return
         if getattr(self, "offboard_page", None) is not None and self.nav.get_visible_page() is self.offboard_page:
-            self.nav.pop()                  # (after a step: the place anew, not a second one on top)
+            # after a step: the place anew, not a second one on top. Not a person's Back: the list is not asked again
+            # in its place (Retry, Skip, Done and Refresh led back to Accounts)
+            if getattr(self, "offboard_back", None):
+                self.offboard_page.disconnect(self.offboard_back)
+                self.offboard_back, changed = None, True
+            self.nav.pop()
         if got.get("ended"):
             self.win.toast("%s is offboarded" % got["name"])
             self.load()
@@ -3709,8 +3714,8 @@ class AccountsDialog(Area):
         tb = Adw.ToolbarView(content=col.widget)
         tb.add_top_bar(head)
         self.offboard_page = Adw.NavigationPage(child=tb, title=place["title"])
-        if changed:                         # (Back leads to a list that knows of it)
-            self.offboard_page.connect("hidden", lambda *_: self.load())
+        # (Back leads to a list that knows of it)
+        self.offboard_back = self.offboard_page.connect("hidden", lambda *_: self.load()) if changed else None
         self.push(self.offboard_page)
 
     def scim(self, then=None):

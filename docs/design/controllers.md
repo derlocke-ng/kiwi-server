@@ -108,8 +108,8 @@ starts jobs and updates, changes no settings and no accounts, sees no secrets; a
 
 | Word | What it is | viewer | operator | admin |
 |---|---|---|---|---|
-| `read` | See the network: machines, services, devices, jobs and their logs, the audit log, backups, access rules, what a machine's settings make (secrets masked) | yes | yes | yes |
-| `jobs` | Start, stop and retry jobs that change no setting: check, preview, apply, restart, power off, wake, unlock disk, back up now, a container's restart and log, acknowledge an emergency | | yes | yes |
+| `read` | See the network: machines, services, devices, jobs and how they ended, the audit log, backups, access rules, what a machine's settings make (secrets masked) | yes | yes | yes |
+| `jobs` | Start, stop and retry jobs that change no setting, and read their logs: check, preview, apply, restart, power off, wake, unlock disk, back up now, a container's restart and log, acknowledge an emergency | | yes | yes |
 | `updates` | Update machines, firmware and the control node; a container back to the image before an update | | yes | yes |
 | `settings` | Change the network's data: settings, machines (add, rebuild, remove, restore, move apps), devices and desktops, access rules, linked networks, module sources, Tang servers | | | yes |
 | `accounts` | The people: accounts, groups, invites, sign-ups, SCIM, erase. Reading them too (names, addresses, password links) | | | yes |
@@ -121,7 +121,8 @@ checks for itself: a machine's signature, a setup code, an invite, the SCIM toke
 (log out), `watch` (the watch token's controller may read), `job` or `order`. A job takes what its action takes
 (`may.JOBS`, by its `at` for a container), its Stop and Retry the same; an order for an agent likewise
 (`may.ORDERS`). A restore is `settings`: it brings older data back over what is there, the accounts of a day when
-one was an admin too. A route that shows a secret only when asked (`?show=luks`, install media as a file) asks for
+one was an admin too. An apply over an address the asker names is `settings`: a job goes where the network's data
+says a machine is. A job's log is `jobs`: it is what a machine printed; its state and summary are `read`. A route that shows a secret only when asked (`?show=luks`, install media as a file) asks for
 `secrets` there.
 
 **The gate** is one dependency of the control page before every route (`web.py`, `gate`). It only refuses: a

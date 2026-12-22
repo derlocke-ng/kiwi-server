@@ -68,6 +68,9 @@ class WordsTest(unittest.TestCase):
         for a in controlmod.ACTIONS:
             self.assertTrue(may.allows("admin", may.job_needs(a)), a)
             self.assertFalse(may.allows("viewer", may.job_needs(a)), a)
+        # an apply goes where the network's data says the machine is; to an address the asker names: settings
+        self.assertEqual([may.job_needs("apply", at) for at in ("", "192.168.1.30", "203.0.113.66", "x")],
+                         ["jobs", "settings", "settings", "settings"])
         # a container: its restart is a job, back to the image before an update is an update's
         self.assertEqual([may.job_needs("service", at) for at in ("restart", "stop", "start", "logs", "go-back", "forget")],
                          ["jobs", "jobs", "jobs", "jobs", "updates", "updates"])
@@ -257,7 +260,7 @@ class RoutesTest(WebBase):
         with mock.patch.object(self.c, "start", start), mock.patch.object(self.c, "desk_media", lambda name, who: JOB):
             for role in may.ROLES:
                 for action in controlmod.ACTIONS:
-                    ats = [k for k in may.JOBS[action] if k] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
+                    ats = [{"*": "192.168.1.30"}.get(k, k) for k in may.JOBS[action]] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
                     for at in ats:
                         word = may.job_needs(action, at)
                         with self.as_role(role):
@@ -318,12 +321,13 @@ class RoutesTest(WebBase):
     def test_a_jobs_stop_and_retry_take_what_starting_it_takes(self):
         jobs = {JOB: {"id": JOB, "action": "rotate-seed", "hosts": [], "state": "running", "ask": {}},
                 JOB[:-1] + "0": {"id": JOB[:-1] + "0", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {}},
-                JOB[:-1] + "1": {"id": JOB[:-1] + "1", "action": "service", "hosts": [self.machine], "state": "failed", "ask": {"at": "go-back"}}}
+                JOB[:-1] + "1": {"id": JOB[:-1] + "1", "action": "service", "hosts": [self.machine], "state": "failed", "ask": {"at": "go-back"}},
+                JOB[:-1] + "2": {"id": JOB[:-1] + "2", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {"at": "192.168.1.30"}}}
         done = []
         with mock.patch.object(self.c, "job", lambda jid: jobs.get(jid)), \
                 mock.patch.object(self.c, "stop", lambda jid, user="admin": done.append(("stop", jid)) or True), \
                 mock.patch.object(self.c, "again", lambda jid, user="admin", skip=False: done.append(("again", jid)) or JOB):
-            for jid, word in ((JOB, "controllers"), (JOB[:-1] + "0", "jobs"), (JOB[:-1] + "1", "updates")):
+            for jid, word in ((JOB, "controllers"), (JOB[:-1] + "0", "jobs"), (JOB[:-1] + "1", "updates"), (JOB[:-1] + "2", "settings")):
                 for role in may.ROLES:
                     with self.as_role(role):
                         del done[:]
@@ -337,6 +341,26 @@ class RoutesTest(WebBase):
                         self.refused(got[0], may.needs(word))
                         self.refused(got[1], may.needs(word))
                         self.assertEqual(done, [])
+
+    def test_a_jobs_log_is_for_who_may_start_jobs(self):
+        """What a machine printed: a viewer sees how a job ended, not its log."""
+        job = {"id": JOB, "action": "apply", "hosts": [self.machine], "user": "admin", "state": "ok", "started": 1, "ended": 2, "rc": 0}
+        with mock.patch.object(self.c, "job", lambda jid: dict(job) if jid == JOB else None), \
+                mock.patch.object(self.c, "log", lambda jid, offset=0: ("the machine said so\n", 20)), \
+                mock.patch.object(self.c, "retry", lambda j: None):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    state = self.call("GET", "/api/jobs/" + JOB)
+                    page = self.ask("/jobs/" + JOB)
+                    log = self.call("GET", "/api/jobs/%s/log" % JOB)
+                    text = self.call("GET", "/api/jobs/%s/log?text=1" % JOB)
+                self.assertEqual((state[0], state[1]["state"], page[0]), (200, "ok", 200), role)
+                self.assertNotIn("the machine said so", page[1])
+                if role == "viewer":
+                    self.refused(log, "operator")
+                    self.refused(text, "operator")
+                else:
+                    self.assertEqual((log[0], log[1]["text"], text), (200, "the machine said so\n", (200, b"the machine said so\n")), role)
 
     def test_a_secret_shown_only_when_asked_for(self):
         shown = lambda: [e["what"] for e in self.c.audit_tail(3) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731

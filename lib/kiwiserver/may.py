@@ -13,8 +13,8 @@ import re
 ROLES = ("viewer", "operator", "admin")         # each has what the one before it has
 
 # what a person can do, in the order the pages name it, with the least role that may
-MAY = (("read", "viewer"),            # see the network: machines, services, devices, jobs and their logs, the audit log
-       ("jobs", "operator"),          # start, stop and retry jobs that change no setting: check, apply, restart, back up, unlock
+MAY = (("read", "viewer"),            # see the network: machines, services, devices, jobs and how they ended, the audit log
+       ("jobs", "operator"),          # start, stop and retry jobs that change no setting, and read their logs
        ("updates", "operator"),       # update machines, firmware and the control node
        ("settings", "admin"),         # change the network's data: settings, machines, devices, access rules, linked networks
        ("accounts", "admin"),         # the people: accounts, groups, invites, sign-ups, SCIM, erase
@@ -64,9 +64,12 @@ def role_of_groups(groups):
     return max(mine, key=ROLES.index) if mine else ""
 
 
-# ---- jobs: what starting each action of control.ACTIONS takes. A dict: by the job's `at`, "" for every other -----------
+# ---- jobs: what starting each action of control.ACTIONS takes. A dict: by the job's `at`; "" for none, and for every
+# other where there is no "*" (any `at` that is not named) ---------------------------------------------------------------
 JOBS = {
-    "status": "jobs", "plan": "jobs", "apply": "jobs", "check": "jobs", "watch": "jobs", "doctor": "jobs", "tell-test": "jobs",
+    "status": "jobs", "plan": "jobs", "check": "jobs", "watch": "jobs", "doctor": "jobs", "tell-test": "jobs",
+    # an apply goes to the machine as the network's data names it; to an address the asker names instead: settings
+    "apply": {"": "jobs", "*": "settings"},
     "backup": "jobs", "save": "jobs",                                   # back up now: the network's data, a machine
     "unlock": "jobs", "wake": "jobs", "reboot": "jobs", "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
@@ -98,7 +101,8 @@ def job_needs(action, at=""):
     """The word of MAY a job takes; None for an action that is none (the route says so itself)."""
     rule = JOBS.get(action)
     if isinstance(rule, dict):
-        return rule.get(str(at or ""), rule[""])
+        at = str(at or "")
+        return rule[at] if at in rule else rule["*"] if at and "*" in rule else rule[""]
     return rule
 
 
@@ -167,14 +171,16 @@ ROUTES.update(_routes(
     "GET:/api/hosts/{name}/netboot GET:/api/machines/{name}/netboot GET:/api/hosts/{name}/snapshots",
     "GET:/api/machines/{name}/snapshots GET:/api/clients GET:/api/desktops GET:/api/desktops/{name}/install",
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
-    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/jobs/{jid}/log GET:/api/orders GET:/api/activity GET:/api/v1/activity",
+    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
     # what a button does (it does nothing), a controller's own watch token, the store opened with the network password
     "POST:/api/act POST:/api/watch DELETE:/api/watch POST:/api/store/open"))
 ROUTES.update(_routes(
-    "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again"))
+    "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
+    # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
+    "GET:/api/jobs/{jid}/log"))
 ROUTES.update(_routes("updates", "POST:/hosts/{name}/now"))
 ROUTES.update(_routes(
     "settings",

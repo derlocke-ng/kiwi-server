@@ -2170,7 +2170,7 @@ class TestIso(Base):
         iso.coreos_iso(FakeTC(), h, ign, os.path.join(self.tmp, "o", "a.iso"), self.tmp)
         script = util.read_text(calls[2][calls[2].index("--pre-install") + 1])
         self.assertLess(script.index("tpm_version_major"), script.index("dest-device: %s"))
-        self.assertIn("set encryption: false for a", script)
+        self.assertIn("switch Disk encryption off in the settings of a (Next install)", script)
         self.assertEqual(script.count("#!/bin/bash"), 1)
         self.assertEqual(subprocess.run(["bash", "-n", calls[2][calls[2].index("--pre-install") + 1]]).returncode, 0)
         self.assertEqual(coreos_t.build_butane(h, "echo role\n")["boot_device"], {"luks": {"tpm2": True, "discard": True}})

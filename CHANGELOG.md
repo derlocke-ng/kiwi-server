@@ -4,6 +4,8 @@
 
 - **A master that stops on purpose says so first** (kiwi-stack 0.9.85, with two masters in use): its names lead to the other master 35 seconds before an update or a restart takes it down, and desktops move their Internet in that time (desktop agent 35). Until now everyone waited until it had not answered for 15 seconds.
 - **Never both masters down:** an apply of the network leaves the second master alone while the first one is away or not well. Apply it by itself to do it all the same.
+- **A machine without a TPM 2.0** can be set to install without disk encryption where people are: *Disk encryption* under its settings, Next install. The installer named a line of the network file. Its secrets still need a yes of their own.
+- **A machine that is not installed yet** was listed as "not encrypted", though its install media encrypt the disk.
 
 ## 2.414.0 — Release images, backups that say what they lack
 

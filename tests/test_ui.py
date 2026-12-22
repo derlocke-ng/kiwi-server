@@ -1,6 +1,7 @@
 """One definition of a place (lib/kiwiserver/ui.py), drawn by Kiwi Server and by the control page (uihtml.py): the
 places from the made-up network say what Kiwi Server says, every `do` has a way on each side or is the other side's,
 and the page draws them (KIWI_UI=shared) with the same groups, rows and buttons."""
+import datetime
 import json
 import os
 import re
@@ -1062,6 +1063,12 @@ class PlacesTest(unittest.TestCase):
         for place, _sides in places():
             walk(place, place.get("key"))
         self.assertEqual(found, [])
+
+    def test_the_time_of_a_backup_has_its_year_when_that_is_another(self):
+        now = datetime.datetime(2026, 12, 22, 12).timestamp()
+        self.assertEqual(ui.local_time("2026-11-10T19:01:07.123456789", now), "Tue 10 Nov 19:01")
+        self.assertEqual(ui.local_time("2025-11-10T19:01:07", now), "Mon 10 Nov 2025 19:01")
+        self.assertEqual(ui.local_time("no time at all, no", now), "no time at all, ")
 
     def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
         """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""

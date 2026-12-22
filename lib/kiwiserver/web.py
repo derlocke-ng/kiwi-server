@@ -7725,8 +7725,11 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         try:
-            return page("snapshots.html", request, "/backups", host=name, snaps=control.snapshots(name),
-                        titles={m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}, local_time=uimod.local_time)
+            titles = {m["name"]: m.get("title") for m in (control.schema() or {}).get("modules") or []}
+        except (KiwiError, OSError, ValueError):
+            titles = {}
+        try:
+            return page("snapshots.html", request, "/backups", host=name, snaps=control.snapshots(name), titles=titles, local_time=uimod.local_time)
         except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
             said = "Its backup servers took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)
             return page("snapshots.html", request, "/backups", host=name, snaps=None, error=said)

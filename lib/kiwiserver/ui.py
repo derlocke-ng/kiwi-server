@@ -683,11 +683,12 @@ def clock_at(t, now=None):
     return hhmm if time.localtime(now)[:3] == at[:3] else "tomorrow " + hhmm
 
 
-def local_time(iso):
-    """restic's time (nanoseconds, an offset) as local 'Tue 10 Nov 19:01'."""
+def local_time(iso, now=None):
+    """restic's time (nanoseconds, an offset) as local 'Tue 10 Nov 19:01', with its year when that is not this one."""
     try:
         t = datetime.datetime.fromisoformat(re.sub(r"(\.\d+)", "", iso).replace("Z", "+00:00"))
-        return t.astimezone().strftime("%a %d %b %H:%M")
+        t = t.astimezone()
+        return t.strftime("%a %d %b %H:%M" if t.year == time.localtime(now).tm_year else "%a %d %b %Y %H:%M")
     except ValueError:
         return iso[:16]
 

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 590" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="760" height="590" fill="#fff"/>
+  <text x="380" y="26" text-anchor="middle" font-size="16" font-weight="700">IPv4 and IPv6, one pair of addresses per machine</text>
+  <!-- the way out -->
+  <rect x="150" y="42" width="460" height="34" rx="6" fill="#eef4fb" stroke="#7a9cc6"/>
+  <text x="380" y="64" text-anchor="middle">VPN provider, then the Internet: both families leave from one address</text>
+  <line x1="250" y1="76" x2="250" y2="96" stroke="#7a9cc6" stroke-width="2"/>
+  <line x1="510" y1="76" x2="510" y2="96" stroke="#7a9cc6" stroke-width="2"/>
+  <!-- the masters -->
+  <rect x="150" y="96" width="200" height="70" rx="8" fill="#e8f1fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="250" y="117" text-anchor="middle" font-weight="700">Master A</text>
+  <text x="250" y="136" text-anchor="middle" font-size="12">203.0.113.1 and 2001:db8::1</text>
+  <text x="250" y="154" text-anchor="middle" fill="#555" font-size="12">10.8.0.1 · fd44:30a0:dba7::1</text>
+  <rect x="410" y="96" width="200" height="70" rx="8" fill="#e8f1fb" stroke="#2f6db5" stroke-width="2"/>
+  <text x="510" y="117" text-anchor="middle" font-weight="700">Master B</text>
+  <text x="510" y="136" text-anchor="middle" font-size="12">203.0.113.2 and 2001:db8::2</text>
+  <text x="510" y="154" text-anchor="middle" fill="#555" font-size="12">10.8.0.2 · fd44:30a0:dba7::2</text>
+  <!-- the ways to the masters, each over the family the place has -->
+  <g stroke="#2f6db5" stroke-width="1.8" fill="none">
+    <line x1="110" y1="258" x2="200" y2="166"/><line x1="480" y1="258" x2="300" y2="166"/><line x1="650" y1="258" x2="335" y2="166"/>
+  </g>
+  <g stroke="#2f6db5" stroke-width="1.8" fill="none" stroke-dasharray="6 4">
+    <line x1="140" y1="258" x2="425" y2="166"/><line x1="520" y1="258" x2="500" y2="166"/><line x1="680" y1="258" x2="590" y2="166"/>
+  </g>
+  <text x="96" y="208" text-anchor="middle" fill="#2f6db5" font-size="12">over IPv6</text>
+  <rect x="372" y="218" width="64" height="16" fill="#fff"/>
+  <text x="404" y="231" text-anchor="middle" fill="#2f6db5" font-size="12">over IPv4</text>
+  <text x="694" y="208" text-anchor="middle" fill="#2f6db5" font-size="12">over IPv6</text>
+  <!-- the site -->
+  <rect x="24" y="236" width="372" height="176" rx="12" fill="none" stroke="#9aa7b5" stroke-width="1.5"/>
+  <rect x="88" y="403" width="244" height="18" fill="#fff"/>
+  <text x="210" y="417" text-anchor="middle" fill="#555" font-weight="700">Site: head office, a DS-Lite line</text>
+  <rect x="40" y="258" width="156" height="92" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="118" y="279" text-anchor="middle" font-weight="700">lime, the gateway</text>
+  <text x="118" y="304" text-anchor="middle" font-size="15">10.8.0.5</text>
+  <text x="118" y="328" text-anchor="middle" font-size="12">fd44:30a0:dba7::5</text>
+  <rect x="224" y="258" width="156" height="92" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="302" y="279" text-anchor="middle" font-weight="700">a printer, no VPN</text>
+  <text x="302" y="304" text-anchor="middle" font-size="15">192.168.1.50</text>
+  <text x="302" y="328" text-anchor="middle" font-size="12">fd44:30a0:dba7:1001::…</text>
+  <line x1="196" y1="304" x2="224" y2="304" stroke="#d9730d" stroke-width="3.5"/>
+  <text x="210" y="372" text-anchor="middle" fill="#a8560a" font-weight="700">the gateway advertises a /64 of the network</text>
+  <text x="210" y="390" text-anchor="middle" fill="#a8560a">other sites reach the printer at that address</text>
+  <!-- elsewhere -->
+  <rect x="416" y="236" width="328" height="176" rx="12" fill="none" stroke="#9aa7b5" stroke-width="1.5"/>
+  <rect x="540" y="403" width="80" height="18" fill="#fff"/>
+  <text x="580" y="417" text-anchor="middle" fill="#555" font-weight="700">Elsewhere</text>
+  <rect x="430" y="258" width="146" height="92" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="503" y="279" text-anchor="middle" font-weight="700">a laptop</text>
+  <text x="503" y="296" text-anchor="middle" fill="#555" font-size="12">hotel Wi-Fi, IPv4 only</text>
+  <text x="503" y="318" text-anchor="middle" font-size="15">10.8.3.9</text>
+  <text x="503" y="338" text-anchor="middle" font-size="12">fd44:30a0:dba7:3::9</text>
+  <rect x="588" y="258" width="146" height="92" rx="8" fill="#f7f8fa" stroke="#667"/>
+  <text x="661" y="279" text-anchor="middle" font-weight="700">a phone</text>
+  <text x="661" y="296" text-anchor="middle" fill="#555" font-size="12">mobile line, IPv6 only</text>
+  <text x="661" y="318" text-anchor="middle" font-size="15">10.8.3.14</text>
+  <text x="661" y="338" text-anchor="middle" font-size="12">fd44:30a0:dba7:3::14</text>
+  <text x="580" y="372" text-anchor="middle" fill="#555">inside the VPN both have both families:</text>
+  <text x="580" y="390" text-anchor="middle" fill="#555">IPv4 and IPv6 sites through the master</text>
+  <!-- one number, two notations -->
+  <rect x="24" y="436" width="712" height="118" rx="10" fill="#fbf6ee" stroke="#d9b98a"/>
+  <text x="44" y="461" font-weight="700">lime</text><text x="150" y="461">10.8.0.5</text><text x="270" y="461">fd44:30a0:dba7::5</text><text x="466" y="461">from both masters, at every site</text>
+  <text x="44" y="487" font-weight="700">group 3</text><text x="150" y="487">10.8.3.0/24</text><text x="270" y="487">fd44:30a0:dba7:3::/64</text><text x="466" y="487">one access rule, written for both</text>
+  <text x="44" y="513" font-weight="700">head office</text><text x="150" y="513">192.168.1.0/24</text><text x="270" y="513">fd44:30a0:dba7:1001::/64</text><text x="466" y="513">only the second one is the network's</text>
+  <text x="44" y="539" font-weight="700">the network</text><text x="150" y="539">10.8.0.0/16</text><text x="270" y="539">fd44:30a0:dba7::/48</text><text x="466" y="539">from its seed: no linked network has it</text>
+  <text x="736" y="576" text-anchor="end" fill="#777" font-size="11">Proposal, 22 December 2026</text>
+</svg>

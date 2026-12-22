@@ -716,7 +716,8 @@ with that CA certificate; polkit asks for the password of the desktop's user. A 
 once, within a day. kiwi-server need not be on the desktop. A new code: the desktop's page, its
 menu, *Enrolment code*.
 
-**Or from a controller:**
+**Or from a controller** that is joined to the control node (`install` and `invite` get the enrolment there;
+elsewhere they say that it has to join first):
 
 ```bash
 kiwi-server client add fleet.yaml desk --vpn
@@ -727,8 +728,8 @@ kiwi-server client install fleet.yaml desk --here
 `--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
 through the VPN, not only the network). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
-instead of the command. `install --here` puts the machine agent on the computer you run it on
-(`sudo` asks for your password); `--ssh USER@ADDRESS` puts it on another one.
+instead of the command. `install --here` enrols the computer you run it on and puts the machine
+agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
 `client invite fleet.yaml NAME` prints the one-time enrolment command, as the control page shows
 it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.
@@ -743,7 +744,7 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
 managed desktop only), `rings` (its Tang servers, separated by commas; empty for none), `apps`
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
-`auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect-with-two-masters) below). How
+`auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect) below). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
 `own`), `network` (`dhcp`, or its address, its gateway and its DNS servers, separated by
 commas), `wifi`, `admin_key` and `over_vpn` (`yes`: for a place where no machine of the network stands; its
@@ -762,8 +763,11 @@ password that still opens it. An older machine agent keeps the password it has u
 itself.
 
 **Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
-put there: its VPN connection, the network's CA certificate, its disk's Clevis binding to the
-Tang servers, and the machine agent itself.
+put there: its VPN connections, the network's policy for kiwi-killswitch
+(`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
+the Tang servers, the mask on Tailscale's service, and the machine agent itself. The kill switch
+stays on or off as it was. If it was on, it blocks everything until you pick a connection in it
+or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then
@@ -881,18 +885,26 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   (`kiwi-home` for `home`) that comes up automatically. Only the network goes through it (split
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
-- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.3.0
+  The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
+  has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
+  beside the tunnel (machine agent 42 or later).
+- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
   or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
-  network's gateway nodes when the desktop is on its LAN), split tunnel (`network`: only the
-  network; the Internet the desktop's own way), or off (`off`). In both tunnel modes (`full` and
-  `network`) every name is asked at the network's DNS server, with its blocklist; `off` is the
-  desktop as it was. The machine agent writes `/etc/kiwi-killswitch/network.json` from the
-  profile. On a person's own desktop the kill switch is theirs: every mode, starting with `full`
-  for a desktop added with `--full`, else `network`. On a managed desktop the network sets it:
-  `killswitch_mode` in its block (`full` when not said), and its people cannot change it. The
-  desktop's *Settings* in Kiwi Server and on the control page set it (*Kill switch*).
-- With two masters in use, *Auto-connect* is on unless you turn it off: see below.
+  network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
+  only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
+  (`full` and `network`) every name is asked at the network's DNS server, with its blocklist;
+  `off` is the desktop as it was. The machine agent writes `/etc/kiwi-killswitch/network.json`
+  from the profile. On a person's own desktop the kill switch is theirs: every mode, starting
+  with `full` for a desktop added with `--full`, else `network`. On a managed desktop the
+  network sets it: `killswitch_mode` in its block (`full` when not said), and its people cannot
+  change it. The desktop's *Settings* in Kiwi Server and on the control page set it
+  (*Kill switch*).
+- *Auto-connect* is on unless you turn it off: see below.
+- On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
+  Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall
+  allows it. When the desktop is no longer managed, the agent takes the mask off and does not
+  start the service. Machine agent 44 or later.
 - It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
   is told and has five minutes) and *Apply profile*, buttons in the
   Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
@@ -910,49 +922,114 @@ built yet.
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
 desktop.
 
-### Auto-connect with two masters
+### Auto-connect
 
-With two masters in use, a desktop has a VPN connection to each of them (`kiwi-home` and
-`kiwi-home-b`). *Auto-connect* is the setting that lets its machine agent move the VPN with the
-computer. It is on unless you turn it off: `auto_connect: false` in the desktop's block, the
-*Auto-connect* switch in its *Settings* (shown with two masters), or
-`kiwi-server client set fleet.yaml office-1 auto_connect=no`. Machine agent 32 or later does it.
+A desktop on the VPN has one VPN connection to each master in use: `kiwi-home`, and with a
+second master `kiwi-home-b`. Its machine agent keeps these connections. It brings them up and
+down, and it decides which one is the default route, the connection that carries the Internet.
+kiwi-killswitch changes none of them: it only blocks what must not leave the desktop.
 
-With Auto-connect on, the machine agent runs a second service, `kiwi-client-watch`, as root. It
-looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
-sleep), and every 15 seconds otherwise. In between, every 3 seconds, it only reads how many bytes
-went out through the master in use and how many came back:
+*Auto-connect* decides whether the VPN is moved: to the other master when the one in use does not
+answer, and to the network's gateway on a LAN that the agent checked. It is on unless you turn it
+off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch in its *Settings*,
+or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
+first master carries the Internet and answers every name on every LAN, and no LAN is checked.
+Everything else below stays the same. Machine agent 39 or later does it with one master as with
+two.
 
+The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
+off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
+sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts), and
+every 15 seconds otherwise (every 20 seconds on a LAN it checked). With two masters and
+Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. Before machine
+agent 44 this service did not run with Auto-connect off.
+
+- **The kill switch's mode.** In `full` and `network` the agent keeps the masters' connections
+  up, and in `network` none of them is the default route. When the kill switch is set to `own`
+  or `off`, the agent takes them down once, and NetworkManager no longer brings them up
+  automatically. After that they are the person's: one they bring up by hand stays up. The
+  connection they protect in `own` is never touched; in `off` every master's connection goes
+  down. Without kiwi-killswitch, the desktop stays
+  as it was added: everything through the VPN, or only the network.
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
-  one its VPN group names, else the network's first master. When traffic goes out through it and
-  nothing comes back, the agent asks that master's DNS server through its connection. After 15
-  seconds without an answer, the other master gets the default route if it answers. The first
-  one gets it back as soon as it answers again; the agent asks it every 30 seconds.
+  one its VPN group names, else the network's first master. With two masters, the agent sends an
+  ICMP echo to that master's own VPN address, through its VPN connection, every 2 seconds. After
+  three echoes in a row without an answer, the other master gets the default route if it answers
+  one. The first one gets it back when it answers again; the agent asks it every 30 seconds. Only
+  these echoes count, not the age of WireGuard's last handshake: a session lasts up to 3 minutes
+  after a master is gone. When neither master answers (the desktop has no link), nothing moves,
+  and the count starts again.
 - **The DNS server for every name.** With split tunnel, and on the network's own LAN, no master
   carries the Internet, and every name is asked at one master's DNS server (`prefer` in the kill
-  switch's file). When that master does not answer, the agent moves the names to the other one
-  in the same way.
-- **The kill switch.** With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch)
-  0.4.0 or later, the agent writes version 2 of `/etc/kiwi-killswitch/network.json`, which names
-  both masters. The kill switch then accepts either master as the exit and changes none of the
-  masters' connections. The agent keeps both connections up in the kill switch's `full` and
-  `network` modes. When the kill switch is set to `own` or `off`, the agent takes them down once,
-  and NetworkManager no longer brings them up automatically. After that they are the person's:
-  one they bring up by hand stays up, and the connection they protect in `own` is never touched.
-  An older kill switch gets version 1 of the file, as before. If the kill switch is removed, or
-  refuses version 2, the agent writes version 1 at once and applies the profile again with its
-  next report. A file version 2 that was refused is not tried again until the network changes it.
+  switch's file). With two masters, when that master does not answer, the agent moves the names
+  to the other one in the same way.
+- **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
+  (kiwi-killswitch's
+  [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
+  reads the version from the kill switch's status (`version`). With an older one the agent
+  writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
+  old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
+  for as long as the file exists, so the agent replaces the file and never removes it while the
+  desktop has a place on the VPN. With every report and every look, the agent compares the file
+  itself with what it should be, and writes it again when it differs, when others may write it,
+  or when a symbolic link is in its place.
+- **A VPN connection that is gone or changed.** The agent keeps what makes its VPN connections
+  from its last profile in `/var/lib/kiwi-client/vpn.profile`, readable by root only. When
+  NetworkManager no longer has one of them, the agent makes it again at its next look, without
+  the control node. Machine agent 44 or later does the same with a connection whose file in
+  NetworkManager names another server, other WireGuard keys, other ranges or another firewall
+  mark than the agent wrote. It also turns NetworkManager's `autoconnect` back on.
+- **A kill switch that does not run.** When `kiwi-killswitchd.service` is stopped, its firewall
+  rules stay loaded, and systemd does not start it again. The agent's report says so, and on a
+  managed desktop the agent starts the service with its next report, a minute later. When the
+  firewall rules are gone too, it does not: that is what `kiwi-killswitch panic` leaves when it
+  cannot save its settings. On a person's own desktop it only reports it. Machine agent 44 or
+  later.
+- **A kill switch that is set aside.** `kiwi-killswitch panic`, as root, is the way out of a
+  network file that locks a desktop out. It removes the protection until the network's file
+  changes. The agent reports it and does not undo it: it leaves the file as it is until the
+  network sends changed kill switch settings. Machine agent 44 or later.
+- **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
+  address while the kill switch trusts the network's gateway and the control node is on the
+  desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are
+  open on the LAN, and only to root.
+- **What the desktop's page says.** The agent's report names what is wrong with the kill
+  switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
+  desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
+  *Kill switch refused the network's file* with the kill switch's reason, *Kill switch too old*,
+  *Kill switch not running* and *Kill switch set aside*. Machine agent 40 or later reports the
+  first two, 44 or later the last two.
+- **The kill switch's limits.** kiwi-killswitch 0.4.5 takes 8 masters in the file, 64 ranges and
+  8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
+  gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it
+  reports from behind first, then the others of that site, then the rest up to the limit.
+  `kiwi-server validate` warns when the network has more gateways, or more machines that hold
+  one moving address, than the kill switch takes.
+- **The kill switch's status.** The agent reads it when the kill switch sends its D-Bus signal
+  `Changed`, when the kill switch starts or stops, and every 5 minutes. It follows the signals
+  with `busctl`; while that does not work, it reads the status with every look.
 - **The network's own LAN.** On a LAN whose router is one of the network's gateways, with one of
-  its MAC addresses, the agent checks that the control page answers at the control node's LAN
-  address with a certificate of the network's CA. Only then does it record the LAN as checked
-  (`verified` in the kill switch's file, with NetworkManager's run: `nm_invocation`) and let the
-  Internet go through the gateway. An address and a MAC address can be copied by any LAN; the
-  certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a resume), a
-  restart of NetworkManager and a new boot all end the record, and the agent checks again. The
-  record is kept in RAM only, and it leaves the kill switch's file when the watch starts and when
-  it stops. kiwi-killswitch 0.4.1 needs `nm_invocation` in it; 0.4.0 passes it over. A gateway
-  whose LAN has no control node with a static address is never treated as the network's own LAN:
-  full tunnel goes through the masters there.
+  its MAC addresses, the agent asks a machine of the network there and checks its certificate
+  against the network's CA. It asks the control page at the control node's LAN address, where
+  the control node is on that LAN, and the gateway's own page: its reverse proxy at the
+  gateway's address, under the machine's own name, which needs the network's status page. Only
+  then does it record the LAN as checked (`verified` in the kill switch's file, with
+  NetworkManager's run, `nm_invocation`, and with `link_losses`: how often the network card, and
+  the cards directly under a bridge or a bond, had lost their link, counted before the check).
+  The Internet goes through the gateway once the kill switch's status says that it trusts the
+  gateway; until then a master carries it. An address and a MAC address can be copied by any
+  LAN; the certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a
+  resume), a lost link, a restart of NetworkManager and a new boot all end the record, and the
+  agent checks again. NetworkManager keeps an activation when a cable is out for a few seconds,
+  which is time enough to plug the desktop into another LAN; the count of lost links ends the
+  record then. While the record stands, the agent repeats the check every 20 seconds: when the
+  LAN is swapped behind a switch, the network card keeps its link, and only the certificate
+  tells the two LANs apart. The record ends when nothing answers twice in a row, and at once
+  when something answers without a certificate of the network's CA for that name; a master
+  carries the Internet then. The record is kept in RAM only, and it leaves the kill switch's file when the watch starts and
+  when it stops. A gateway whose LAN has
+  neither is never treated as the network's own LAN: the VPN is used there too.
 
 `sudo kiwi-client-agent look` runs one look and prints what it found. The same state is in
 `/run/kiwi-client/connect`, readable by every user, for Kiwi Agent:
@@ -966,13 +1043,12 @@ master a kiwi-home up crumble
 master b kiwi-home-b up crumble-b
 ```
 
-`exit` is `master NAME`, `gateway NAME` or `none`, and `prefer` names the master whose DNS server
-gets every name while none carries the Internet. `home DEVICE GATEWAY` appears on a checked LAN,
-and `silent_since TIME` while the master in use does not answer. kiwi-killswitch 0.4.1 also says
-in its own status, over D-Bus, how each master's connection is (`network_master_states`: down,
-with or without a WireGuard session) and whether a gateway is trusted now, or why not
-(`network_gateway`). With Auto-connect off, the exit moves once a minute, as before, and the kill
-switch gets version 1 of its file.
+`auto` is `on` or `off`. `exit` is `master NAME`, `gateway NAME` or `none`, and `prefer` names the
+master whose DNS server gets every name while none carries the Internet. `home DEVICE GATEWAY`
+appears on a checked LAN, and `silent_since TIME` while the master in use does not answer. With
+one master there is one `master` line. kiwi-killswitch also says in its own status, over D-Bus,
+how each master's connection is (`network_master_states`: down, with or without a WireGuard
+session) and whether a gateway is trusted now, or why not (`network_gateway`).
 
 ## Remove a machine
 

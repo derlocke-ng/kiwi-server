@@ -8174,7 +8174,7 @@ def cmd_rotate(args):
             try:
                 if unlock._way(h) in ("not encrypted", "in RAM"):
                     raise KiwiError("%s has no encrypted disk" % h.name)
-                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync())
+                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync(), since=args.since or 0)
             except KiwiError as e:
                 left.append(h.name)
                 util.error(e)
@@ -11548,6 +11548,8 @@ def build_parser():
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
+    s.add_argument("--since", type=int, metavar="SECONDS", help="luks: a new LUKS password made before this time is finished, "
+                                                                  "then replaced by another (an offboarding's beginning)")
     s.add_argument("--key-type", choices=("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"),
                    help="ca: the new CA's kind of key (default: tls.ca_key, else rsa4096). Browsers and Android take RSA and ECDSA only")
     s.add_argument("--finish", action="store_true", help="ca, wireguard: the rotation is done; the old CA or the announcement goes")

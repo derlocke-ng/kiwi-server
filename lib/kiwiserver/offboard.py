@@ -23,6 +23,7 @@ KEEP = 50                       # finished ones kept, for who asks later (their 
 TRIES = 3                       # a job that this node's own restart cut is started again, so often at most
 AGAIN = 2                       # a rotation whose job ended well and that still shows none since they left: so often anew
 WAIT = 3                        # seconds a click waits for what follows it: in the usual case all of it is done by then
+DESK_DAYS = 7                   # a desktop's disk takes its new LUKS password with its agent's next report: so long waited for
 SETTLED = ("ok", "skipped")
 ACCESS = ("account", "controller", "device")
 # each rotation: the job that does it. `of`: what a key's second half goes in as
@@ -418,8 +419,21 @@ class Offboarding:
         one, whose keys were made while the person still read the network's data; a CA and a WireGuard key it only
         begins (rotate.py)."""
         now, since, kind = int(self.c.clock()), rec["begun"], s["key"].partition(":")[0]
-        if kind == "luks":              # (no state of its own: its job made the passwords now)
-            s.update(state="ok", at=now, error="")
+        if kind == "luks":
+            # a machine's disk has its new one when the job ends well. A desktop's only got it made: its agent gives it to
+            # the disk with its next report, and says which one the disk takes. Until then the old one opens it
+            made = s.setdefault("made", now)
+            try:
+                left = self.c.desks_behind(s.get("hosts") or [])
+            except (KiwiError, OSError, ValueError):        # (the fleet file cannot be read just now: none is known to have it)
+                left = s.get("waits") or list(s.get("hosts") or [])
+            if not left:
+                s.update(state="ok", at=now, error="", waits=[])
+            elif now - made > DESK_DAYS * 86400:
+                s.update(state="failed", at=now, waits=left, error="%s: no report in %d days. The old LUKS password still opens"
+                         % (", ".join(left), DESK_DAYS))
+            else:
+                s.update(state="begun", older=False, waits=left, error="")
             return
         under, done = self._times(s["key"])
         mine = s["state"] == "begun" and not s.get("older")     # one begun for this offboarding was under way
@@ -442,6 +456,10 @@ class Offboarding:
             for s in [s for s in (rec or {}).get("steps") or [] if s["state"] == "waiting" and s["key"].partition(":")[0] in JOBS]:
                 kind, _c, what = s["key"].partition(":")
                 action, goes = JOBS[kind]
+                if kind == "luks" and s.get("made"):        # made already (Retry): waited for anew, no third password
+                    s.update(state="begun", made=int(self.c.clock()), error="")
+                    self._write(rec)
+                    continue
                 under, done = self._times(s["key"]) if kind != "luks" else (None, None)
                 if under is None and done is not None and done >= rec["begun"]:
                     # rotated since they left (another one's offboarding, a person under Rotate keys): that is it
@@ -454,8 +472,9 @@ class Offboarding:
                     continue
                 try:
                     with self.c.done_for(rec["by"], rec.get("person")):
+                        # (luks: when they left, so that a password from before is not gone on with: luks.renew)
                         jid = self.c.start(action, s.get("hosts") or [] if goes == "hosts" else [], user=rec["by"],
-                                           module=what if goes == "module" else "")
+                                           module=what if goes == "module" else "", at=str(rec["begun"]) if kind == "luks" else "")
                 except (KiwiError, OSError, ValueError) as e:
                     s.update(state="failed", at=int(self.c.clock()), error=str(e)[:300])
                     self._write(rec)

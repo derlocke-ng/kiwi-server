@@ -2917,7 +2917,9 @@ def _offboard_state(name, rec):
         sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
         if s["state"] == "failed":
             sub, rest = fit(s.get("error") or "", TEXT_LIMITS["sub"])
-        if s["state"] == "begun":           # its job is over, the rotation is not: Rotate keys says who it waits for
+        if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
+            sub, rest = fit("Waits for a report of: %s" % ", ".join(s.get("waits") or []), TEXT_LIMITS["sub"])
+        elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
             sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
             buttons.append(button("Rotate keys", "lost", "flat"))
         if s["state"] == "failed":
@@ -2928,7 +2930,8 @@ def _offboard_state(name, rec):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
         if s["state"] in ("failed", "waiting", "begun") and kindof != "account":
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
-        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(s.get("error")) if rest else "")
+        whole = "Desktops that wait: %s" % ", ".join(s.get("waits") or []) if s["state"] == "begun" else s.get("error")
+        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(whole) if rest else "")
 
     def hand(h):
         if h["done"]:

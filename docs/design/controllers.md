@@ -180,6 +180,12 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   that was under way before is only finished by it, with keys from before: it is started once more. A CA and a
   WireGuard key are only begun by it: the step is `begun` until the control node finished them. One rotation job
   at a time, over all open offboardings; a rotation finished since both left does for both.
+- **LUKS passwords.** A machine's is on its disk when the job ends well. One that an earlier run made and did not
+  finish with is from before (`secrets/luks/NAME.made` says when it was made): the job gets the offboarding's
+  beginning (`rotate luks --since`), finishes that one, since the disk may have it, and makes another. A desktop's
+  is only made by the job: its agent gives it to the disk with its next report and says which one the disk takes
+  (`Control.desks_behind`). The step is `begun` until then, and fails with the desktop's name after 7 days without
+  that report; Retry waits again and makes no third one.
 - The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
   three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
   deleted meanwhile is done.
@@ -188,9 +194,8 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`
   (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
-- Not covered: sessions that are still open inside the apps, a desktop's LUKS password between the job and its
-  agent's next report (the job makes the new one, the agent gives it to the disk), and what a person wrote down
-  or copied by other means. The page says what is left to do by hand.
+- Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
+  means. The page says what is left to do by hand.
 
 ## Scopes: what a site controller holds
 

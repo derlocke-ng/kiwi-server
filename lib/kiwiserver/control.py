@@ -3399,10 +3399,12 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["mtu", self.fleet_path, hosts[0], "--write"]
-        if action == "rotate-luks":
+        if action == "rotate-luks":         # at: an offboarding's beginning (seconds), see luks.renew
             if not hosts:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["rotate", self.fleet_path, "luks"] + list(hosts)
+            if at and not at.isdigit():
+                raise KiwiError("rotate-luks: at is a time in seconds")
+            return list(self.kiwi) + ["rotate", self.fleet_path, "luks"] + list(hosts) + (["--since", at] if at else [])
         if action == "nbde-tang":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--tang"]
         if action in ("nbde-off", "nbde-on"):
@@ -4858,6 +4860,16 @@ class Control:
         if block is None or not clientagent.disk_by_network(block):
             return None
         return clientagent.disk_password_now(fleet, name, self._desk_facts(name))
+
+    def desks_behind(self, names):
+        """The desktops among `names` whose disk has not taken the LUKS password the network wants on it: a new one waits
+        for its agent, which gives it to the disk with its next report and says which one the disk takes
+        (clientagent.disk_renew). Not the ones whose person keeps it. One that never reported is behind."""
+        from . import clientagent, config
+        fleet = config.Fleet.load(self.fleet_path)
+        desks = clientagent.names(fleet)
+        return [n for n in names if n in desks and clientagent.disk_by_network(desks[n])
+                and self._desk_facts(n).get("disk") != clientagent.disk_sum(clientagent.disk_password(fleet, n))]
 
     def _desk_facts(self, name):
         """The facts of a desktop's last report ({} without one)."""

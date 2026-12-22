@@ -966,12 +966,12 @@ def assess(f, quiet=(), now=None):
     if back and now < back["at"] + back["by"] + CLOCK_MARGIN:
         # WireGuard refuses handshakes dated before the last one it took: until the time has caught up
         problems.append(warn("its clock was set back %s at %s: until %s the VPN's other ends may refuse it"
-                             % (lasts_s(back["by"]), time.strftime("%H:%M", time.localtime(back["at"])),
-                                time.strftime("%H:%M", time.localtime(back["at"] + back["by"]))), "clock-back"))
+                             % (lasts_s(back["by"]), util.at(back["at"]),
+                                util.at(back["at"] + back["by"])), "clock-back"))
     frag = f.get("fragmented")
     if frag and now - frag["at"] < FRAGMENT_SHOWN:
         notes.append("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
-                     "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], time.strftime("%H:%M", time.localtime(frag["at"]))))
+                     "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], util.at(frag["at"])))
     held = f.get("restart_held")
     job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", str((held or {}).get("who") or "")))
     if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
@@ -982,7 +982,7 @@ def assess(f, quiet=(), now=None):
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
-                             % time.strftime("%d %b", time.localtime(f["os_held"] + 7 * 86400)), "os-held"))
+                             % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held"))
     if f.get("reboot") and (f.get("reboot_age") or 0) >= REBOOT_WAITS:
         # weeks: its window did not take it (a guard, a lock, no window); the research of 13 Dec 2026: only a note
         problems.append(warn("an update has waited %d days for a reboot" % (f["reboot_age"] // 86400), "reboot-waits"))
@@ -995,7 +995,7 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]))
     for a in f.get("runbook") or []:     # what its runbook did by itself, as the admins wrote it (the last hour)
-        notes.append("the runbook, %s: %s" % (time.strftime("%H:%M", time.localtime(a["at"])), a["what"]))
+        notes.append("the runbook, %s: %s" % (util.at(a["at"]), a["what"]))
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
         problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke"))

@@ -392,8 +392,8 @@ def setting_words():
 
 
 def _when(days, now=None):
-    t = time.localtime((time.time() if now is None else now) + days * 86400)
-    return "%d %s" % (t.tm_mday, time.strftime("%b %Y", t))
+    t = util.local((time.time() if now is None else now) + days * 86400)
+    return "%d %s" % (t.day, t.strftime("%b %Y"))
 
 
 def old_note(part, src_name, days, now=None):

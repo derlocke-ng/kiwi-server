@@ -1,5 +1,6 @@
 """Small helpers shared by every module: output, hashing, files."""
 import base64
+import datetime
 import hashlib
 import os
 import re
@@ -509,6 +510,51 @@ def failed(text, what, most=300):
     if line.startswith("error: "):
         line = line[len("error: "):]
     return NamedError(told.names[-1] if told.names else None, (without_command(line) or what)[:most])
+
+
+# ---- the time ----------------------------------------------------------------------------------
+_network = {"path": None, "read": None, "zone": None}      # the fleet file whose defaults.timezone counts, as last read
+
+
+def network_zone(path):
+    """Which network's time zone `at` uses: the one in this fleet file. Set by the control service, a command and the app."""
+    if path != _network["path"]:
+        _network.update(path=path, read=None, zone=None)
+
+
+def zone():
+    """The network's time zone; None (this computer's own) without one in the file, or with a name nobody knows. A file that
+    is not there now (the secret store is closed): the zone it had."""
+    if not _network["path"]:
+        return None
+    import yaml
+    import zoneinfo
+    path = os.path.realpath(_network["path"])
+    try:
+        st = os.stat(path)
+        read = (path, st.st_mtime_ns, st.st_size)
+        if _network["read"] != read:
+            found = None
+            try:
+                data = yaml.safe_load(read_text(path)) or {}
+                found = zoneinfo.ZoneInfo(str((data.get("defaults") or {}).get("timezone") or ""))
+            except (ValueError, AttributeError, yaml.YAMLError, zoneinfo.ZoneInfoNotFoundError):
+                pass
+            _network.update(zone=found, read=read)
+    except (OSError, KiwiError):
+        pass
+    return _network["zone"]
+
+
+def local(t):
+    """A moment (seconds) as the network's clocks have it: a datetime."""
+    return datetime.datetime.fromtimestamp(t, zone())
+
+
+def at(t, form="%H:%M"):
+    """A moment (seconds) as people read it, in the network's time zone. Every time shown goes through here: the control
+    node's container runs in UTC, and a restart of 09:32 stood at 08:32 on its page (20 Dec 2026)."""
+    return local(t).strftime(form)
 
 
 def count(n, word, many=None):

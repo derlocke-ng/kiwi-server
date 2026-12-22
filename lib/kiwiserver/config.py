@@ -1148,13 +1148,15 @@ class Fleet:
         return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
 
     def seed_from(self):
-        """The id of the seed this one replaced, or "": a machine takes a changed seed from
-        that one only."""
+        """The ids of the seeds before this one, with spaces between, or "": a machine takes a changed seed from one of
+        them only. Not just the last: a machine that was off or skipped through two rotations has an older one."""
         p = self.resolve_path("secrets/rotation.json")
         if not util.there(p):
             return ""
         state = json.loads(util.read_text(p))
-        return str((state.get("seed") or {}).get("from") or (state.get("last") or {}).get("seed_from") or "")
+        before = str((state.get("last") or {}).get("seed_from") or "").split()
+        now = str((state.get("seed") or {}).get("from") or "")
+        return " ".join(before + [now] * bool(now and now not in before))
 
     def derive_secret(self, *parts, length=32):
         """A generated secret, stable for the same seed and the same parts:

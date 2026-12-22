@@ -512,5 +512,18 @@ class TextTest(unittest.TestCase):
         self.assertEqual(machinekey.answered(f, state, {"deb": "kiwi-engine own Z=\n"}), [])
 
 
+class VendoredTest(unittest.TestCase):
+    """What a rotation needs on the machines (kiwi-stack) and the masters (kiwi-modules) is in the copies kept here: a machine
+    asked for a key by a kiwi-stack that makes none, or a master that knows no pair, only waits."""
+
+    def test_the_copies_here_know_it(self):
+        def has(path, *words):
+            text = util.read_text(os.path.join(HERE, "..", *path.split("/")))
+            self.assertEqual([w for w in words if w not in text], [], "%s is from before: vendor the newer one (tools/vendor.sh)" % path)
+        has("roles/common/lib.sh", "ks_wg_preflight", "ks_seed_before")
+        has("roles/common/kiwi-stack", "wg-key")
+        has("modules/vpn-server/run.sh.j2", "/run/kiwi-next")
+
+
 if __name__ == "__main__":
     unittest.main()

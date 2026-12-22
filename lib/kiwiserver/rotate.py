@@ -444,7 +444,7 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         old = fleet.resolve_path("secrets/seed") + OLD
         if os.path.isfile(old):
             os.remove(old)
-        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=state["seed"]["from"])
+        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=fleet.seed_from())
         state["seed"] = None
         _save(fleet, state)
         keep()

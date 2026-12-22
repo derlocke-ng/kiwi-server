@@ -50,7 +50,9 @@ next run must finish.
 
 - **A machine installed anew** holds none of the keys it made. An apply sees that and gives it one made here, the same
   way. Install media bring such a key from the start; the running machine keeps working until it is wiped. Rotate
-  again after the install to have the private half on the machine only.
+  again after the install to have the private half on the machine only. When the master says that the machine's tunnel
+  still runs with the key it no longer holds, that key stays until the other one is heard; when the master does not
+  say, nothing changes.
 - **A network backup from before the rotation** names the old keys. A network restored from it does not let the
   machine onto the VPN: reach it over the LAN and apply. Make a network backup after a rotation.
 - **Skip** leaves a machine as it is. When it was told of its new key already, its masters keep both.

@@ -21982,6 +21982,14 @@ class TestRotate(Base):
         sh = self.stack_vars(f, "sh3")
         self.assertIn("KS_SEED_FROM='%s'" % f.seed_from(), sh)
         self.assertIn("KS_SEED_ID='%s'" % f.seed_id(), sh)
+        # a machine that was off through two rotations has the seed before the last one: both are named
+        first, second = f.seed_from(), f.seed_id()
+        self.rotate.seed_begin(f, self.ms)
+        f = config.Fleet.load(f.path)
+        self.assertIn("KS_SEED_FROM='%s %s'" % (first, second), self.stack_vars(f, "sh3"))         # while it is under way
+        self.rotate.seed(f, self.ms, lambda n: 0, say=lambda _x: None)
+        f = config.Fleet.load(f.path)
+        self.assertEqual(f.seed_from(), "%s %s" % (first, second))                                  # and after it
 
     def test_the_seed_command_tells_the_others_and_applies_each_machine(self):
         f = self.seed_fleet()

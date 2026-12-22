@@ -10470,6 +10470,9 @@ def cmd_unlock(args):
             unlock.say_picture(rows)
         return
     hosts = fleet.select([args.host])
+    if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
+        unlock.open_data(hosts[0], remote.reach(hosts[0]))
+        return
     if getattr(args, "window", False):  # auto-unlock off: the watchdog opens it for a while (docs/design/unlock.md)
         h = hosts[0]
         if not unlock.waits_for_a_person(h):
@@ -11780,6 +11783,8 @@ def build_parser():
     s.add_argument("--automated", choices=("on", "off"),
                    help="automated unlocking on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
+    s.add_argument("--data", action="store_true",
+                   help="it runs and a data disk of it is locked (its Tang servers are away): open the disk with the machine's LUKS password")
     s.add_argument("--manual", action="store_true", help="remote unlock: type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",
                    help="the fingerprint of the SSH key the machine's boot system shows, when it is not on record (installed anew)")

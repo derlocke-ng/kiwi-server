@@ -67,6 +67,11 @@ Built with *Use for data…* (`tests/test_datadisk.py`, `tests/test_datadisk_sur
    file, so no apply erases, whatever the disk holds later.
 4. An erase cut off in its middle leaves no line and blocks no apply. The disk is shown as what
    it holds then and is erased again by its name.
+5. A formatting cut off in its middle is finished by the next apply. It leaves a LUKS header
+   without a key slot, or a filesystem that does not mount, and both look like data. The role
+   gives what it makes a UUID and notes it on the system disk before it begins (`NAME.making`).
+   It formats again only what has that UUID and is not finished: no key slot, or no mount. A
+   disk is used only after the note is gone.
 
 ## How a data disk is keyed
 
@@ -97,7 +102,8 @@ travels in a bundle), and it must be able to set a disk up alone, at a first sta
    tree the system disk is bound to.
 3. Only when the Tang servers gave the disk's key from the machine in that same run (`clevis luks
    pass`), and the LUKS password opens the disk, the key file's key slot and the key file go.
-   Clevis binds without asking a Tang server, so a binding alone proves nothing.
+   Clevis binds without asking a Tang server, so a binding alone proves nothing. For the same
+   reason a binding to other Tang servers goes only after the new ones gave the key.
 
 Each step is made with something that opens the disk at that moment, and a new way in is tried
 before an old one goes. A run that is cut off leaves a disk that opens, and the next run goes on.
@@ -106,7 +112,9 @@ before an old one goes. A run that is cut off leaves a disk that opens, and the 
 servers has none: `kiwi-data-disks.service` opens it after `network-online.target` (`clevis luks
 unlock`, or the key file while there still is one) and mounts it. It asks every 10 seconds for 5
 minutes and then fails; systemd starts it again each minute. While a disk is locked or missing
-nothing is mounted at its place. The role writes the data disks into a table
+nothing is mounted at its place. A person opens it meanwhile with `kiwi-server unlock NETWORK
+MACHINE --data` (`unlock.open_data`): the machine's LUKS password goes over SSH on stdin, and no
+key slot and no file on the machine changes. The role writes the data disks into a table
 (`/etc/kiwi-server/disks/table`: name, LUKS UUID, place, way), which the service, the machine's
 report (`data_disks`: place, state, way) and the scripts below read.
 

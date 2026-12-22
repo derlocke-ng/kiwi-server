@@ -116,6 +116,10 @@ hosts:
 
 ### Use for data
 
+A data disk is a second disk of a machine that holds files and no part of the
+system. The system stays on the system disk, so the machine can be installed
+anew without touching what is on the data disk.
+
 *Disks it has* and the **Disks** list on a machine's Overview show each whole
 disk with its model, its size, its serial number and what is on it. *Use for
 data…* makes one a data disk, with no line to type:
@@ -157,7 +161,9 @@ changes nothing.
 
 If an erase is cut off in its middle, by a power cut for example, look at the
 machine's disks again. The disk is shown as what it holds now, and you erase it
-again the same way.
+again the same way. An apply that is cut off while it formats an empty disk
+needs nothing from you: the next apply formats that disk again. It recognises
+the disk by a UUID that it noted before it began, and never formats another one.
 
 An app does not move its data to a new data disk yet. Where an app has a
 setting for the folder its data lives in, such as Nextcloud's, set it to a
@@ -231,6 +237,17 @@ a Tang server that answers late still opens the disk. While a data disk is
 locked or missing, nothing is mounted at its place, and the machine's report
 says which disk it is.
 
+While the Tang servers are away, you can open the disk yourself. This opens the
+locked data disks of a running machine with its LUKS password from the
+network's secrets, and mounts them:
+
+```bash
+kiwi-server unlock ~/kiwi/fleet.yaml papaya --data
+```
+
+The password goes over SSH and is not kept on the machine. After the next
+restart the disk waits for its Tang servers again.
+
 `kiwi-server rotate <network> luks <machine>` gives the machine's data disks the
 new LUKS password as well, and the old one opens none of them afterwards. A data
 disk that is not plugged in keeps the old password; the command says so, and the
@@ -239,6 +256,22 @@ disk takes the new one at the next apply that finds it.
 When the network gets a new seed (`rotate seed`), a key file's key changes. The
 next apply adds the new key to the disk before it replaces the file, then
 removes the old key.
+
+### When the machine is installed anew
+
+The installation erases the system disk. The data disk is not touched, and its
+line stays in the fleet file. The first apply finds the disk, opens it and
+mounts it with everything on it; it formats only a disk with nothing on it.
+
+- With Tang servers, they open the disk at that apply. They have to answer from
+  the machine. The new installation has a new LUKS password, which kiwi-server
+  adds to the disk then.
+- With a key file, the apply brings the same key again. It comes from the
+  network's seed, so the network's secrets have to be the same ones.
+- A data disk that is not encrypted is mounted as it is.
+
+A data disk is not a backup. What is on it is lost with the disk, so back up
+the apps that keep data there.
 
 `tests/drills/data-disk-vm.py` tries all of this on a virtual machine with real
 disks.

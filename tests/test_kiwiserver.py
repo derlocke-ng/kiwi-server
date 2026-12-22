@@ -7454,7 +7454,7 @@ class TestMounts(Base):
         for k in keys:
             self.assertNotIn(k, script)
             self.assertNotIn(util.b64(k), script)
-        self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --key-file", tail)
+        self.assertIn("cryptsetup luksFormat --batch-mode --type luks2 --uuid", tail)
         self.assertIn("$etc/crypttab", tail)
         self.assertIn("etc=${KS_ETC:-/etc}", tail)
         self.assertIn('[[ $enc == 1 ]]', tail)                            # only a new, empty disk is encrypted

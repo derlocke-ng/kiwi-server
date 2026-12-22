@@ -34,6 +34,7 @@ OLD_SPELLINGS = [
     ["vps", "revert", F, "sorbet", "--name", "kiwi-20261201-1000", "--yes"],
     ["unlock", F, "papaya", "--accept-boot-key", TAR],
     ["unlock", F, "--boot-keys"],
+    ["unlock", F, "--data"],
     ["unlock", F, "papaya", "--window"],
     ["backup", F],
     ["accounts", F, "erase", "anna", "--yes", "--only", "nextcloud@papaya"],

@@ -2,7 +2,7 @@
 """Use for data… on real disks (docs/design/disks.md): one virtual machine with seven extra disks, on a VM host.
 
     tests/drills/data-disk-vm.py up debian13|debian12|coreos
-    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | swap | again | boot | key | tang | rotate
+    tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | key | tang | rotate
     tests/drills/data-disk-vm.py all          every step above, in that order
     tests/drills/data-disk-vm.py down         the VM, its disks and the drill's network are gone (the images stay)
 
@@ -18,6 +18,8 @@ What each step proves, a PASS or FAIL line per check:
            no line carries an erase, and an apply erases nothing)
   cut      the power cut in the middle of an erase (the VM is killed): no line, the apply goes through, the disk
            is offered again as what it holds now, and is erased by its name (finding 5)
+  formatting  the power cut while an apply formats a data disk: the next apply finishes it (also in `key` and `tang`:
+           a LUKS header begun, the filesystem in it begun)
   swap     another disk under the same name between the look and the click: refused, nothing erased (finding 1)
   again    an apply after all of it erases nothing: a disk that got data again under a used name keeps it (finding 2)
   boot     a restart: the data disks are mounted again, and a disk taken out is said as missing
@@ -25,6 +27,7 @@ What each step proves, a PASS or FAIL line per check:
            and nowhere in the role script; the machine's LUKS password opens it too; a restart opens it
   tang     a machine that opens with Tang servers: the data disk bound to them and to the machine's LUKS password,
            the key file gone; a restart opens it after the network is up, also when the Tang server answers late
+           while it is off: a person opens the disk with the machine's LUKS password (`unlock MACHINE --data`)
   rotate   `rotate luks`: the new LUKS password opens the data disks, the old one does not
 
 The VM (hdisk-lab, 3 GB) is on libvirt's NAT network `default` of the VM host (VMHOST, default sh3); kiwi-server
@@ -232,9 +235,9 @@ def up(system):
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])
     # its console, recorded from its start into a file of ours (the socket is qemu's)
-    on("cd %s && nohup python3 -c 'import socket,sys,time\ns=socket.socket(socket.AF_UNIX)\nfor i in range(50):\n    try: s.connect(sys.argv[1]); break\n"
+    on("cd %s && { nohup python3 -c 'import socket,sys,time\ns=socket.socket(socket.AF_UNIX)\nfor i in range(50):\n    try: s.connect(sys.argv[1]); break\n"
        "    except OSError: time.sleep(0.2)\nf=open(sys.argv[2],\"ab\")\nwhile True:\n    d=s.recv(4096)\n    if not d: break\n    f.write(d); f.flush()' "
-       "%s/serial %s/console.log >/dev/null 2>&1 &" % (D, D, D))
+       "%s/serial %s/console.log & } >/dev/null 2>&1 </dev/null" % (D, D, D))      # (the braces: a shell left behind would hold this SSH session)
     say("the VM %s (%s, 3 GB, %d extra disks) is started on %s" % (VM, system, len(DISKS), VMHOST))
     address = [None]
     try:
@@ -554,6 +557,64 @@ def cut():
           "erased again by its name, with what was shown now; the apply makes it a data disk", out + out2[-600:])
 
 
+def as_installed_anew(places):
+    """The system disk as a machine installed anew has it, for its data disks: closed, and nothing of them on it (no
+    key file, no table, no line in fstab or crypttab, no unit). The data disks are not touched."""
+    return vm("systemctl disable -q --now kiwi-data-disks.service 2>/dev/null; for at in %s; do umount $at; cryptsetup close kiwi-data$(echo $at | tr / -); done; "
+              "sed -i '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' /etc/fstab /etc/crypttab; "
+              "rm -rf /etc/kiwi-server/disks /run/kiwi-server/data-disks /etc/systemd/system/kiwi-data-disks.service /usr/local/sbin/kiwi-data-disks; "
+              "systemctl daemon-reload; ls /dev/mapper" % " ".join(places))
+
+
+def format_cuts(serial, target, way, moments):
+    """The power cut while an apply formats a data disk: at each of `moments` (what the disk holds by then: words,
+    a shell test on $dev and $name) the VM is killed, started again, and the next apply has to finish the disk."""
+    name = by_id(serial)
+    for words, test in moments:
+        free_disks(serial)
+        dev = drives()[name]["path"]
+        rc, out = use(name)
+        at = vm("realpath -m %s" % next((m.split()[1] for m in mounts() if name in m), "/nonexistent"))[1]
+        mapper = "kiwi-data" + at.replace("/", "-")
+        vm("rm -f /etc/kiwi-server/disks/%s.*" % mapper)
+        slow(target, 40)
+        p = subprocess.Popen([KIWI, "apply", FLEET, HOST, "--ssh", ssh_target()], env=dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0"),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        seen = vm("dev=%s name=%s; n=0; until %s; do n=$((n + 1)); [ $n -lt 9000 ] || exit 9; sleep 0.05; done 2>/dev/null" % (dev, mapper, test), 300)[0]
+        on("%s destroy %s >/dev/null" % (V, VM))
+        try:
+            out = p.communicate(timeout=60)[0]
+        except subprocess.TimeoutExpired:       # (its SSH session has nobody at the other end)
+            p.kill()
+            out = p.communicate()[0]
+        on("%s start %s >/dev/null" % (V, VM))
+        if wait(lambda: vm("true", 15)[0] == 0, 300, 3) is None:
+            return check(False, "the VM is back after its power cut", "")
+        dev = drives()[name]["path"]
+        left = vm("blkid -p -o export %s | grep -E '^(TYPE|UUID)='; ls /etc/kiwi-server/disks/; "
+                  "cryptsetup luksDump %s 2>/dev/null | grep -cE '^  [0-9]+: luks2'" % (dev, dev))[1]
+        check(seen == 0 and p.returncode != 0 and ".making" in left, "the VM was killed in the middle of an apply that formats (%s): left on the disk: %s"
+              % (words, " ".join(left.split()) or "nothing"), out[-400:])
+        rc, out = apply()
+        state = vm("cat /run/kiwi-server/data-disks; echo w > %s/proof && sync && cat %s/proof; ls /etc/kiwi-server/disks/" % (at, at))[1]
+        check(rc == 0 and "%s ok %s" % (at, way) in state and "\nw" in "\n" + state and ".making" not in state,
+              "the next apply finishes it: a filesystem, mounted at its place (cut: %s)" % words, out[-700:] + "\n" + state)
+        rc, out = apply()
+        check(rc == 0 and vm("cat %s/proof" % at)[1] == "w", "and the apply after that formats nothing: a file on it is still there", out[-400:])
+
+
+# (the magic alone, read past nothing: a blkid in a loop took all the operations a slow disk has)
+FS_THERE = "[ \"$(head -c 4 $dev | tr -d '\\0')\" = XFSB ]"
+LUKS_THERE = "[ \"$(head -c 4 $dev | tr -d '\\0')\" = LUKS ]"
+INNER_THERE = "[ -e /dev/mapper/$name ] && [ \"$(head -c 4 /dev/mapper/$name | tr -d '\\0')\" = XFSB ]"
+
+
+@step
+def formatting():
+    """The power cut while an apply makes the filesystem, on a machine whose data disks are not encrypted."""
+    format_cuts("KIWIDATA4", "vdg", "plain", [("xfs begun", FS_THERE)])
+
+
 @step
 def swap():
     """Another disk under the same name between the look and the click."""
@@ -627,6 +688,7 @@ def facts_of():
 def boot():
     """A restart; and a data disk that is not there."""
     took = restart()
+    wait(lambda: vm("systemctl is-active kiwi-data-disks.service")[1] == "active", 120, 3)       # (it starts after the network is up)
     rc, out = vm("cat /run/kiwi-server/data-disks; systemctl is-active kiwi-data-disks.service")
     places = [m.split()[1] for m in mounts()]
     check(took is not None and all("%s ok " % vm("realpath -m %s" % p)[1] in out for p in places) and out.endswith("active"),
@@ -715,12 +777,19 @@ def key():
           "the machine's LUKS password opens it too: two key slots, no Tang binding", (out[-300:], slots(dev)))
     vm("echo kept > %s/proof; sync" % at)
     took = restart()
-    kept = vm("cat %s/proof" % at)[1]                       # (systemd opens it with its key file before anything of ours runs)
     said = wait(lambda: " ok file" in vm("cat /run/kiwi-server/data-disks")[1], 180, 5)
+    kept = vm("cat %s/proof" % at)[1]           # (SSH answers before systemd has opened the disk: its lines say nofail)
     check(took is not None and kept == "kept" and said is not None,
           "a restart: opened with its key file and mounted (%s s)" % took, vm("cat /run/kiwi-server/data-disks; journalctl -b -u kiwi-data-disks --no-pager | tail -n 5")[1])
     rc, out = apply()
     check(rc == 0 and "key of its data disk" not in out and "LUKS password opens it now" not in out, "a second apply changes nothing on it", out[-500:])
+    left = as_installed_anew([at])[1]
+    rc, out = apply()
+    said = vm("cat %s/proof; cat /run/kiwi-server/data-disks" % at)[1]
+    check("kiwi-data" not in left and rc == 0 and said.startswith("kept") and " ok file" in said,
+          "the system installed anew: the first apply brings the key again, opens the disk and keeps what is on it", (left, out[-500:], said))
+    format_cuts("KIWIDATA4", "vdg", "file", [("the LUKS header begun", LUKS_THERE), ("the filesystem in it begun", INNER_THERE)])
+    free_disks("KIWIDATA4")
 
 
 def tang_tree():
@@ -800,6 +869,15 @@ def tang():
     check(took is not None and opened is not None and vm("cat %s/proof" % at)[1] == "kept" and "noauto" in vm("grep %s /etc/fstab" % at)[1],
           "a restart: opened by the Tang server after the network is up, and mounted (%s s after it answered SSH)" % opened,
           vm("cat /run/kiwi-server/data-disks; journalctl -b -u kiwi-data-disks --no-pager | tail -n 8")[1])
+    places = [ln.split()[0] for ln in vm("cat /run/kiwi-server/data-disks")[1].splitlines() if " ok tang" in ln]
+    left = as_installed_anew(places)[1]
+    rc, out = apply()
+    said = vm("cat %s/proof; cat /run/kiwi-server/data-disks; ls /etc/kiwi-server/disks/" % at)[1]
+    check("kiwi-data" not in left and rc == 0 and said.startswith("kept") and said.count(" ok tang\n") == len(places) and ".key" not in said,
+          "the system installed anew: at the first apply the Tang server opens the disks, what is on them is kept, no key file is made",
+          (left, out[-500:], said))
+    format_cuts("KIWISCSI1", "sda", "tang-file", [("the LUKS header begun", LUKS_THERE)])
+    free_disks("KIWISCSI1")
     # the Tang server answers late
     tang_stop()
     restart()
@@ -807,6 +885,21 @@ def tang():
     said = facts_of().get("data_disks") or []
     check(locked is not None and not vm("findmnt -rn %s" % at)[1] and any(d["state"] == "locked" for d in said),
           "a restart while the Tang server is off: the machine starts, the disk stays locked, nothing is mounted at its place, the report says locked", said)
+    # a person's step meanwhile: the second key slot, by the LUKS password kiwi-server has on record
+    control()                           # (writes the kiwi-server that reaches the machine at its address)
+    had = slots(dev)
+    e = dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0")
+    e.pop("SSH_AUTH_SOCK", None)
+    r = subprocess.run([os.path.join(S, "kiwi-at"), "unlock", FLEET, HOST, "--data"], capture_output=True, text=True, env=e,
+                       stdin=subprocess.DEVNULL, timeout=300)
+    state = vm("cat /run/kiwi-server/data-disks; ls -A /etc/kiwi-server/disks/; ls -d /run/kiwi-luks.* 2>/dev/null")[1]
+    check(r.returncode == 0 and "%s ok tang" % at in state and vm("cat %s/proof" % at)[1] == "kept" and slots(dev) == had,
+          "the Tang server still off: `unlock MACHINE --data` opens it with the machine's LUKS password and mounts it; its key slots are as before",
+          (r.stdout + r.stderr)[-600:] + state)
+    check(".key" not in state and "kiwi-luks" not in state, "no key of it is on the machine's disk or in /run afterwards", state)
+    restart()
+    locked = wait(lambda: "%s locked tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 120, 5)
+    check(locked is not None, "a restart afterwards, the Tang server still off: locked again", vm("cat /run/kiwi-server/data-disks")[1])
     tang_stop(False)
     opened = wait(lambda: "%s ok tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 300, 5)
     check(opened is not None and vm("cat %s/proof" % at)[1] == "kept", "the Tang server is back: the disk opens and is mounted within %s s, nobody asked" % opened,
@@ -849,7 +942,10 @@ if __name__ == "__main__":
     elif what == "all":
         for name, f in STEPS.items():
             say("---- %s" % name)
-            f()
+            try:
+                f()
+            except Exception as e:      # noqa: BLE001     (one step that broke off: the ones after it still run)
+                check(False, "%s broke off" % name, repr(e))
     elif what in STEPS:
         STEPS[what]()
     else:

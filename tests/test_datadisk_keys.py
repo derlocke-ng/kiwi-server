@@ -25,7 +25,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "systemctl", "udevadm")
+TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -252,6 +252,23 @@ class TestTheKeySlots(OnTheMachine):
         self.assertEqual(len(bound), 1)
         self.assertNotIn("192.168.1.99", json.dumps(bound))
         self.assertTrue(self.opens("a", PW))
+
+    def test_a_binding_goes_only_when_the_new_tang_servers_gave_the_key(self):
+        """Clevis binds with the advertisement it is handed and asks no Tang server: the disk lost the binding that
+        opened it to one that never had."""
+        at = self.p("data")
+        old = {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://192.168.1.9:7500"}]}}', "key": "the-old-binding"}
+        self.put(tang=False, a={"slots": [PW, "the-old-binding"], "clevis": {"1": old}, "fs": "xfs"})
+        self.table((at, "uuid-a", "tang"))
+        for _run in (1, 2):             # (and no binding more with each run)
+            said = self.run_slots([(at, "tang", "-")])
+            self.assertIn("waits", said[at][-1])
+            self.assertEqual(self.disk("a")["clevis"], {"1": old})
+            self.assertEqual(len(self.disk("a")["slots"]), 2)
+        self.put(tang=True)
+        self.assertEqual(self.run_slots([(at, "tang", "-")])[at], ["bound now", "bound"])
+        self.assertIn(URL, json.dumps(self.disk("a")["clevis"]))
+        self.assertNotIn("192.168.1.9", json.dumps(self.disk("a")["clevis"]))
 
     def test_a_machine_with_a_key_file_gets_its_luks_password_too(self):
         self.put(a={"slots": ["key-from-the-seed"]})
@@ -480,6 +497,54 @@ class TestTheRole(OnTheMachine):
         self.assertEqual(util.read_bytes(kf), key)
         self.assertEqual(len([c for c in self.calls("cryptsetup") if "luksFormat" in c]), 1)
 
+    def cut_at(self, what):
+        path = self.env["FAKE_LUKS"]
+        s = json.loads(util.read_text(path))
+        s["cut"] = what
+        write(path, json.dumps(s))
+
+    def test_a_power_cut_while_a_disk_is_formatted_is_made_good_by_the_next_apply(self):
+        """A LUKS header without a key slot, or a filesystem that does not mount, passed for data: every apply after it
+        ended there, and no surface offers to erase a disk that has its line (tests/drills/data-disk-vm.py)."""
+        at = os.path.join(self.t, "mnt", "data")
+        for cut, way in (("luks", "tang"), ("fs", "tang"), ("fs", ""), ("luks", "file")):
+            with self.subTest(cut=cut, way=way):
+                shutil.rmtree(os.path.join(self.t, "mapper"))
+                os.mkdir(os.path.join(self.t, "mapper"))
+                for f in os.listdir(os.path.join(self.t, "keys")):
+                    os.remove(os.path.join(self.t, "keys", f))
+                self.put(a={})
+                if way == "file":
+                    self.key_file(at, "key-from-the-seed")
+                row = [(self.dev("a"), at, "xfs", bool(way))], ({at: way} if way else {})
+                self.cut_at(cut)
+                self.assertNotEqual(self.run_role(*row).returncode, 0)
+                self.assertFalse(self.disk("a").get("mounted"))
+                r = self.run_role(*row)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("made again", r.stdout)
+                d = self.disk("a")
+                self.assertEqual((d["fs"], d["broken"], d["mounted"], len(d["slots"])), ("xfs", False, at, 1 if way else 0))
+                self.assertEqual([f for f in os.listdir(os.path.join(self.t, "keys")) if "making" in f], [])
+
+    def test_only_what_was_being_made_here_is_made_again(self):
+        """The note of a formatting that was cut off, and a disk that is not the half-made one: nothing is formatted."""
+        at = os.path.join(self.t, "mnt", "data")
+        note = os.path.join(self.t, "keys", unlock.data_name(at) + ".making")
+        for words, said, disk in (
+                ("another filesystem that does not mount", "fs 0000-1", {"fs": "xfs", "fs_uuid": "0000-2", "broken": True}),
+                ("the same one, finished", "fs 0000-1", {"fs": "xfs", "fs_uuid": "0000-1"}),
+                ("another disk in LUKS without a key slot", "luks 0000-1", {"luks": True, "slots": [], "uuid": "0000-2"}),
+                ("the same LUKS with a key slot, that does not open", "luks 0000-1", {"slots": ["another key"], "uuid": "0000-1", "fs": "xfs"})):
+            with self.subTest(words):
+                way = "tang" if "LUKS" in words else ""
+                self.put(tang=False, a=disk)
+                write(note, said + "\n")
+                before = len([c for c in self.calls() if c.startswith("mkfs") or "luksFormat" in c])
+                r = self.run_role([(self.dev("a"), at, "xfs", bool(way))], {at: way} if way else {})
+                self.assertEqual(r.returncode == 0, "finished" in words, r.stdout + r.stderr)
+                self.assertEqual(len([c for c in self.calls() if c.startswith("mkfs") or "luksFormat" in c]), before, r.stdout)
+
     def test_a_bound_disk_is_opened_by_its_tang_servers(self):
         at = os.path.join(self.t, "mnt", "data")
         self.put(a={"slots": [PW], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
@@ -560,6 +625,60 @@ class TestTheRole(OnTheMachine):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("kiwi-server", self.etc("fstab") + self.etc("crypttab"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "table")) or os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
+
+
+class TestAPersonOpensThem(OnTheMachine):
+    """unlock.OPEN_DATA_SCRIPT and open_data: a running machine whose Tang servers are away (`unlock MACHINE --data`)."""
+
+    def run_open(self, pw=PW, old=()):
+        script = self.here(unlock.OPEN_DATA_SCRIPT).replace("/run/kiwi-server/data-disks", os.path.join(self.t, "run", "data-disks"))
+        return subprocess.run(["sh", "-c", script], input="\n".join([pw, str(len(old))] + list(old)) + "\n", env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def opener(self):
+        path = os.path.join(self.t, "sbin", "none")
+        write(path, self.here(rolesmod.DATA_OPENER_SH))
+        os.chmod(path, 0o755)
+        self.env.update(KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"), KIWI_DATA_KEYS=os.path.join(self.t, "keys"))
+
+    def test_the_luks_password_opens_a_locked_disk_and_changes_none_of_its_key_slots(self):
+        self.opener()
+        a, b, c = self.p("data"), self.p("data2"), self.p("data3")
+        bound = {"1": {"cfg": "{}", "key": "k"}}
+        self.put(tang=False, a={"slots": [PW], "fs": "xfs", "at": a, "clevis": dict(bound)},
+                 b={"slots": [OLD], "fs": "xfs", "at": b, "clevis": dict(bound)}, c={"slots": ["another"], "fs": "xfs", "at": c})
+        self.table((a, "uuid-a", "tang"), (b, "uuid-b", "tang"), (c, "uuid-c", "tang"))
+        before = [self.disk(x)["slots"] for x in "abc"]
+        r = self.run_open(old=[OLD])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["data %s opened" % a, "data %s opened" % b, "data %s refused" % c,
+                                                 "now %s ok tang" % a, "now %s ok tang" % b, "now %s locked tang" % c])
+        self.assertEqual([self.disk(x)["mounted"] for x in "abc"], [a, b, None])
+        self.assertEqual([self.disk(x)["slots"] for x in "abc"], before)
+        self.assertEqual(os.listdir(os.path.join(self.t, "keys")), ["table"])       # no key stays on the machine
+        self.assertFalse([x for x in os.listdir(os.path.join(self.t, "run")) if x.startswith("kiwi-luks")])
+        self.assertNotIn(PW, "".join(self.calls()))                                 # nor in a command line
+        r = self.run_open()
+        self.assertNotIn("data %s " % a, r.stdout)                                  # an open one is left alone
+
+    def test_what_a_person_is_told(self):
+        host = mock.Mock()
+        host.name = "x"
+        with mock.patch.object(luks, "current_key", return_value=PW), mock.patch.object(luks, "earlier_keys", return_value=[OLD]), \
+                mock.patch.object(remote, "run") as run, mock.patch.object(util, "say") as say:
+            run.return_value = b"data /mnt/data opened\nnow /mnt/data ok tang\n"
+            self.assertEqual(unlock.open_data(host, "core@x"), 1)
+            self.assertEqual(run.call_args[0][2].decode(), "%s\n1\n%s\n" % (PW, OLD))
+            self.assertNotIn(PW, run.call_args[0][1])
+            self.assertIn("/mnt/data is open", say.call_args[0][0])
+            run.return_value = b"data /mnt/data refused\nnow /mnt/data locked tang\n"
+            with self.assertRaisesRegex(KiwiError, "at /mnt/data does not open with its LUKS password"):
+                unlock.open_data(host, "core@x")
+            run.return_value = b""
+            self.assertEqual(unlock.open_data(host, "core@x"), 0)
+            self.assertIn("none of its data disks is locked", say.call_args[0][0])
+        with mock.patch.object(luks, "current_key", return_value=""), self.assertRaisesRegex(KiwiError, "not on record"):
+            unlock.open_data(host, "core@x")
 
 
 class TestTheOpener(OnTheMachine):

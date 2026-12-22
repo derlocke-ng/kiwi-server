@@ -64,12 +64,17 @@ def free_slot(d):
 def cryptsetup(args, s):
     flags(args, "--batch-mode", "-q")
     opt(args, "--type")
+    uuid = opt(args, "--uuid")
     kf = opt(args, "--key-file")
     test = flags(args, "--test-passphrase")
     cmd = args.pop(0)
     if cmd == "luksFormat":
         d = disk(s, args[0])
-        d.update(luks=True, slots={"0": sum_of(kf)}, clevis={}, fs="", uuid=d.get("uuid") or "luks-" + hashlib.sha256(args[0].encode()).hexdigest()[:8])
+        if s.get("cut") == "luks":                      # (the power goes: a header, no key slot yet)
+            d.update(luks=True, slots={}, clevis={}, fs="", uuid=uuid)
+            s["cut"] = ""
+            return 1
+        d.update(luks=True, slots={"0": sum_of(kf)}, clevis={}, fs="", uuid=uuid or d.get("uuid") or "luks-" + hashlib.sha256(args[0].encode()).hexdigest()[:8])
         return 0
     if cmd == "open":
         d = disk(s, args[0])
@@ -103,6 +108,7 @@ def cryptsetup(args, s):
     if cmd == "luksDump":
         d = disk(s, args[0])
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
+        print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
         return 0
     return 1
 
@@ -173,14 +179,14 @@ def blkid(args, s):
     dev = args[-1]
     inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
     if inner is not None:           # the opened volume: what is in it
-        if want == "TYPE" and inner.get("fs"):
-            print(inner["fs"])
+        if want in ("TYPE", "UUID") and inner.get("fs"):
+            print(inner["fs"] if want == "TYPE" else inner.get("fs_uuid") or "")
         return 0
     d = disk(s, dev)
     if want == "TYPE":
         value = "crypto_LUKS" if d.get("luks") else d.get("fs") or ""
     else:
-        value = d.get("uuid") or ""
+        value = (d.get("uuid") if d.get("luks") else d.get("fs_uuid") or d.get("uuid")) or ""
     if value:
         print(value)
     return 0 if value else 2
@@ -211,13 +217,24 @@ def main():
     elif tool.startswith("mkfs."):
         dev = args[-1]
         inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
-        (inner if inner is not None else disk(s, dev))["fs"] = tool.split(".", 1)[1]
-        rc = 0
+        d = inner if inner is not None else disk(s, dev)
+        if d.get("fs") and not flags(args, "-f", "-F"):
+            rc = 1                          # (mkfs.xfs: it appears to contain an existing filesystem)
+        else:
+            cut, s["cut"] = s.get("cut") == "fs", ""
+            d.update(fs=tool.split(".", 1)[1], fs_uuid=(opt(args, "-m") or opt(args, "-U") or "").replace("uuid=", ""), broken=cut, files=False)
+            rc = int(cut)                   # (the power goes: a filesystem that does not mount)
     elif tool == "findmnt":
         at = args[-1]
         rc = 0 if any(d.get("mounted") == at for d in s["disks"].values()) else 1
+    elif tool == "umount":
+        rc = 0
     elif tool == "mount":
-        if len(args) == 1:          # by its fstab line: the disk whose place this is, when it can be mounted now
+        look = opt(args, "-o")
+        if look:                    # a look, read-only
+            d = next((x for x in s["disks"].values() if x.get("open") and args[0].endswith("/" + x["open"])), None) or disk(s, args[0])
+            rc = 32 if d.get("broken") else 0
+        elif len(args) == 1:          # by its fstab line: the disk whose place this is, when it can be mounted now
             d = next((x for x in s["disks"].values() if x.get("at") == args[0]), None)
             rc = 0 if d is not None and not d.get("gone") and (not d.get("luks") or d.get("open")) else 32
             if rc == 0:
@@ -225,8 +242,9 @@ def main():
         else:
             src, at = args
             d = next((x for x in s["disks"].values() if x.get("open") and src.endswith("/" + x["open"])), None) or disk(s, src)
-            d["mounted"] = at
-            rc = 0
+            rc = 32 if d.get("broken") else 0
+            if rc == 0:
+                d["mounted"] = at
     else:                           # systemctl, udevadm: nothing to do
         rc = 0
     save(s)

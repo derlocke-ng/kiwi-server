@@ -1151,13 +1151,13 @@ class Store:
         data, pairs = self._decrypt(identity), answers.Answers(self)
         had = pairs.held()
         self._open(data)
-        pairs.opened(identity, had)
         self._remember_file()
         if os.path.islink(self.link):
             os.remove(self.link)
         elif os.path.exists(self.link):
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
+        pairs.opened(identity, had)             # (they lie behind the link)
 
     def sync(self):
         """Encrypt what changed. Needs only the public keys, so it works from any command.

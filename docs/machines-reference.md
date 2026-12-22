@@ -906,7 +906,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   before the release's signature is checked. Then kiwi-updater installs the kill switch from its
   signed release, and root's timer keeps both up to date. When a step fails, the agent tries again
   (10 minutes later when it could not fetch kiwi-updater, else after an hour), and the desktop's
-  page gives the reason. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
+  page gives the reason. An install that a restart or a power cut ended is run again after it. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
   VPN. Machine agent 45 or later. On a person's own desktop,
   they install it: `kiwi install kiwi-killswitch`.
 - On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are

@@ -1900,16 +1900,30 @@ class TestTheAgent(Harness):
         self.assertIn("systemctl unmask -q tailscaled.service", self.read("systemctl"))
 
 
+# (T/cut: "N fails" or "N cut": the installer ends with an error after its Nth file, or takes the agent with it, as a power cut does)
+CUT = """n=0
+step() { n=$((n + 1)); [ -e T/cut ] && read -r at how < T/cut && [ "$n" = "$at" ] || return 0
+    [ "$how" = cut ] && { kill -9 $PPID; exit 1; }; echo "error: disk full" >&2; exit 1; }
+"""
 KIWI_INSTALL = """#!/bin/bash
 echo "install.sh $*" >> T/installer
+""" + CUT + """
 [ -e T/installer-fails ] && { echo ":: installing root's part of kiwi"; echo "error: the new kiwi-system does not start" >&2; exit 1; }
-mkdir -p T/root-bin && cp T/kiwi-root T/root-bin/kiwi && chmod 755 T/root-bin/kiwi
+mkdir -p T/root-bin T/units && cp T/kiwi-root T/root-bin/kiwi && chmod 755 T/root-bin/kiwi; step
+touch T/kiwi-lists; step
+touch T/units/kiwi-updater-root.timer; step
+touch T/kiwi-timer-on
 """
 KIWI_ROOT = """#!/bin/bash
 echo "kiwi $*" >> T/kiwi-ran
+""" + CUT + """
 [ -f T/sys/kiwi-killswitch/gui-for-all ] && echo "for everybody" >> T/gui-ran
 [ -e T/kiwi-fails ] && { echo "warning: kiwi-killswitch: v0.4.5 is signed by SHA256:x, not by the key root trusts for it" >&2; exit 1; }
-case $1 in install|update) printf '#!/bin/bash\\nexit 0\\n' > T/bin/kiwi-killswitchd; chmod 755 T/bin/kiwi-killswitchd ;; esac
+[ "$1" = install ] || { echo "skipping (not installed)"; exit 0; }
+printf '#!/bin/bash\\nexit 0\\n' > T/bin/kiwi-killswitchd; chmod 755 T/bin/kiwi-killswitchd; step
+touch T/ks-units; step
+[ -e T/ks-answers ] && cp T/ks-answers T/ks-status; step
+touch T/ks-app; step
 """
 KS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOgQc/J6GUopStnNbqhY0QM/k5krVteKyWj4e6qyZX+r"
 
@@ -1989,14 +2003,14 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertEqual([x for x in os.listdir(os.path.join(self.t, "state")) if x.startswith("kiwi-updater.")], [])     # its copy is gone
         logged = self.read("logged")
         self.assertIn("kiwi (kiwi-updater) is installed for root, with root's own update timer", logged)
-        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release (kiwi install)", logged)
+        self.assertIn("kiwi-killswitch 0.5.0 is on this computer, from its signed release", logged)
         # once more: kiwi is there, a key root pinned is left as it is, and the kill switch is only updated
         self.w("sys/kiwi-updater/signers/kiwi-killswitch", "another key\n")
         self.w("git", "")
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual((self.read("git"), self.read("installer").count("install.sh")), ("", 1))
         self.assertEqual(self.read("sys/kiwi-updater/signers/kiwi-killswitch"), "another key\n")
-        self.assertEqual(self.read("kiwi-ran").splitlines()[-1], "kiwi update --system --signed-only kiwi-killswitch")
+        self.assertEqual(self.read("kiwi-ran").splitlines()[-1], "kiwi install --system --signed-only kiwi-killswitch")
 
     def test_a_copy_in_the_os_image_asks_no_network(self):
         """kiwi-updater 3.3.0's docs/install.md, "From a copy, without a network": a git clone under /usr/share/kiwi-updater."""
@@ -2042,6 +2056,67 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertLessEqual(len(words[2]), 140)
         os.remove(os.path.join(self.t, "kiwi-fails"))
         self.assertEqual((self.install().returncode, self.said()), (0, None))   # and it says nothing of it once it worked
+
+    def test_an_install_that_failed_or_was_cut_after_any_file_is_done_again(self):
+        """The kill switch's installer copies its program first, kiwi's its command: that they are there says nothing. An installer
+        that ends with an error or is cut after any of its files is run again, and the report says until then that the kill switch
+        is missing (the review of 22 Dec 2026)."""
+        job = "ks-install\n"
+        tried = os.path.join(self.t, "state", "ks.tried")
+        self.w("ks-answers", self.read("ks-status"))
+        for what, files in (("installer", 3), ("kiwi", 4)):
+            for n in range(1, files + 1):
+                for how in ("fails", "cut"):
+                    with self.subTest(what=what, file=n, how=how):
+                        for f in ("root-bin/kiwi", "kiwi-lists", "units/kiwi-updater-root.timer", "kiwi-timer-on", "bin/kiwi-killswitchd", "ks-units",
+                                  "ks-app", "state/ks.ok", "state/ks.why", "state/ks.going", "state/kiwi.going", "state/ks.tried", "cut"):
+                            if self.there(f):
+                                os.remove(os.path.join(self.t, f))
+                        self.w("ks-status", "")
+                        self.w("boot_id", "boot-a\n")
+                        if what == "kiwi":                                      # (kiwi itself is there already)
+                            self.w("cut", "")
+                            subprocess.run(["bash", os.path.join(self.t, "kiwi-install.sh")], check=True, capture_output=True)
+                        self.w("cut", "%d %s\n" % (n, how))
+                        self.w("systemd-run", "")
+                        self.run_agent()
+                        self.assertEqual(self.read("systemd-run").count(job), 1)
+                        self.assertNotEqual(self.install().returncode, 0)
+                        os.remove(os.path.join(self.t, "cut"))
+                        self.run_agent()
+                        self.assertTrue((self.said() or "").startswith("missing"), self.said())
+                        self.assertEqual(self.read("systemd-run").count(job), 1)            # (not at once)
+                        if how == "cut":
+                            self.w("boot_id", "boot-b\n")                       # a restart: at once
+                        else:
+                            then = os.stat(tried).st_mtime - 61 * 60
+                            os.utime(tried, (then, then))
+                        self.run_agent()
+                        self.assertEqual(self.read("systemd-run").count(job), 2)
+                        self.assertEqual(self.install().returncode, 0)
+                        for f in ("kiwi-lists", "units/kiwi-updater-root.timer", "kiwi-timer-on", "ks-units", "ks-app"):
+                            self.assertTrue(self.there(f), f)
+                        then = os.stat(tried).st_mtime - 61 * 60
+                        os.utime(tried, (then, then))
+                        self.run_agent()
+                        self.assertEqual((self.said(), self.read("systemd-run").count(job)), (None, 2))     # done: nothing more
+        # root's panic afterwards stops the service: its way out, not an install to repeat
+        self.w("ks-status", "")
+        os.remove(os.path.join(self.t, "enabled.kiwi-killswitchd.service"))
+        self.run_agent()
+        self.assertEqual((self.said(), self.read("systemd-run").count(job)), ("stopped", 2))
+
+    def test_the_file_for_everybody_an_admin_made_stays(self):
+        """Any admin may make gui-for-all on a computer (kiwi-killswitch's docs/install.md): only the agent's own goes."""
+        mark = os.path.join(self.t, "sys/kiwi-killswitch/gui-for-all")
+        self.w("sys/kiwi-killswitch/gui-for-all", "")
+        os.remove(os.path.join(self.t, "state", "kind"))
+        self.apply(fresh=True)                                                  # a person's own computer, a new profile
+        self.assertTrue(os.path.exists(mark))
+        self.w("state/kind", "managed\n")
+        self.assertEqual(self.install().returncode, 0)                          # managed for a while: there already
+        self.leave()
+        self.assertTrue(os.path.exists(mark))
 
     def test_its_app_and_switch_are_for_everybody_on_it(self):
         """The settings app and the Quick Settings switch once, under /usr/local: a managed desktop's people run no scripts
@@ -2090,7 +2165,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertIn("it needs 0.5.0 or later", self.read("logged"))
         r = self.install()
         self.assertEqual(r.returncode, 1)
-        self.assertEqual(self.read("kiwi-ran"), "kiwi update --system --signed-only kiwi-killswitch\n")
+        self.assertEqual(self.read("kiwi-ran"), "kiwi install --system --signed-only kiwi-killswitch\n")
         self.assertEqual(self.said(), "old: its newest release, 0.4.6, is older than %s" % clientagent.KS_MANAGED)
         words = clientagent.killswitch_words({"facts": {"killswitch": self.said()}, "kind": "managed"})
         self.assertEqual((words[0], words[1]), ("Kill switch too old: its newest release, 0.4.6, is older than 0.5.0", "warn"))

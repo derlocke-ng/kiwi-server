@@ -186,7 +186,7 @@ class CrawlTest(WebBase):
                     if word:
                         self.assertEqual(got is not None, may.allows(role, word), (path, do, role))
         lime = acts("olgas-phone", "/hosts/lime")
-        self.assertEqual((lime["machine:reboot:lime"]["type"], lime["machine:remove:lime"], lime["machine:luks-new:lime"]), ("job", None, None))
+        self.assertEqual((lime["machine:reboot:lime"]["type"], lime["machine:remove:lime"], lime["machine:rebuild:lime"]), ("job", None, None))
         self.assertIsNone(acts("viks-phone", "/hosts/lime")["machine:reboot:lime"])
         self.assertIsNotNone(acts("annas-laptop", "/hosts/lime")["machine:remove:lime"])
 

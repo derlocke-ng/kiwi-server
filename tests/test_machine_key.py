@@ -260,6 +260,21 @@ class MachineKeyTest(Case):
         self.assertEqual(self.rotate("deb"), [])
         self.assertDone("deb")
 
+    def test_an_apply_between_the_window_and_the_control_nodes_look(self):
+        """It ends the first master's part (cmd_apply: heard): the control node goes on with the second one all the same."""
+        self.w.held = True
+        self.assertEqual(self.rotate("deb"), ["deb"])
+        self.w.held = False                                                         # its maintenance window came
+        self.assertEqual(self.w.apply("deb"), 0)
+        self.assertEqual(machinekey.heard(self.f, ["deb"], keep=self.w.keep), [])
+        state = rotate.load(self.f)
+        self.assertEqual(state["machine_key"]["pending"]["deb"]["at"], {})
+        own = "kiwi-engine own " + " ".join(wgeasy.config_public(t) for (n, _m), t in self.w.runs.items() if n == "deb") + "\n"
+        self.assertEqual(machinekey.answered(self.f, state, {"deb": own}), ["deb"])
+        self.assertEqual(self.rotate("deb"), [])
+        self.assertDone("deb")
+        self.assertNobodyOut()
+
     def test_all_of_them_and_one_that_is_off_waits(self):
         self.w.away.add("sky")
         self.assertEqual(self.rotate(), ["sky"])
@@ -527,6 +542,10 @@ class TextTest(unittest.TestCase):
         reports = {"deb": "kiwi-engine own A=\n", "sky": "kiwi-engine own C=\n"}
         self.assertEqual(machinekey.answered(f, state, reports), ["deb"])
         self.assertEqual(machinekey.answered(f, state, {"deb": "kiwi-engine own Z=\n"}), [])
+        state["machine_key"]["pending"]["deb"] = {"at": {}, "done": ["gate"]}      # the next master's turn
+        self.assertEqual(machinekey.answered(f, state, reports), ["deb"])
+        state["machine_key"]["pending"]["deb"]["done"] = []                         # asked for, nothing begun
+        self.assertEqual(machinekey.answered(f, state, reports), [])
 
 
 class VendoredTest(unittest.TestCase):

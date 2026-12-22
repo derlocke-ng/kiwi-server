@@ -402,11 +402,13 @@ def told_own(text):
 
 
 def answered(fleet, state, machines):
-    """The machines under way whose agents say that a next key works: what the control node ends by itself."""
+    """The machines the control node goes on with: their agents say that a next key works, or one master is done (an apply
+    ended its part, `heard`) and the next one not begun."""
     out = []
     for n in pending(fleet, state):
-        new = [e["new"] for e in under_way(state)[n]["at"].values() if e.get("given")]
-        if new and set(new) & set(told_own(machines.get(n))):
+        entry = under_way(state)[n]
+        new = {e["new"] for e in entry["at"].values() if e.get("given")}
+        if new & set(told_own(machines.get(n))) or (entry.get("done") and not entry["at"] and machines.get(n)):
             out.append(n)
     return out
 

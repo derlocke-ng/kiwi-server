@@ -1,0 +1,79 @@
+"""What a network backup lacks is said, and a restore that was cut off goes on (the outside review of 20 Dec 2026, C2)."""
+import os
+import time
+import unittest
+from unittest import mock
+
+from kiwiserver import backup, config, copylogin, recovery, util, web
+from kiwiserver.util import KiwiError
+from test_kiwiserver import StoreBase, have
+
+AGE = have("age") and have("age-keygen")
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestNetworkBackup(StoreBase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        with open(os.path.join(os.path.dirname(self.f.path), "notes.txt"), "w") as f:
+            f.write("mine\n")
+
+    def fleet_with(self, *extra):
+        fleet = config.Fleet.load(self.f.path)
+        fleet.defaults.setdefault("backup", {})["extra"] = list(extra)
+        return fleet
+
+    def test_what_is_named_and_not_there_is_said_in_it_and_beside_it(self):
+        fleet = self.fleet_with("notes.txt", "usb/keys.kdbx")
+        self.assertEqual(backup.missing(fleet), ["usb/keys.kdbx"])
+        data = backup.create_copy(fleet)
+        manifest, files = backup.read_copy(data)
+        self.assertEqual(manifest["without"], ["usb/keys.kdbx"])
+        self.assertIn("notes.txt.age", files)
+        self.assertEqual(backup.shortfalls(fleet, data), ["it is without usb/keys.kdbx: named in backup.extra, and not there"])
+        state = {"copy": {"hosts": {}, "fetched": int(time.time())}}
+        c = recovery.copy_check(fleet, state, [], "f", time.time())
+        self.assertIs(c["ok"], False)
+        self.assertIn("without usb/keys.kdbx", c["text"])
+        whole = self.fleet_with("notes.txt")
+        self.assertNotIn("without", backup.read_copy(backup.create_copy(whole))[0])
+        self.assertIs(recovery.copy_check(whole, state, [], "f", time.time())["ok"], True)
+
+    def test_one_too_large_for_the_page_is_said(self):
+        self.assertEqual(backup.COPY_MOST, web.COPY_MAX)
+        self.assertEqual(backup.COPY_MOST, copylogin.COPY_MAX)
+        said = backup.shortfalls(self.fleet_with(), b"x" * (backup.COPY_MOST + 1))
+        self.assertEqual(len(said), 1)
+        self.assertIn("more than the 64 MB the control page takes", said[0])
+
+    def test_a_restore_cut_off_goes_on_and_another_network_is_never_touched(self):
+        data = backup.create_copy(self.fleet_with("notes.txt"))
+        _m, files = backup.read_copy(data)
+        plain = {n[:-4]: ("plain of " + n).encode() for n in files if n.endswith(".age") and n != backup.storemod.FILE}
+        kept = {n: b for n, b in files.items() if n in (backup.storemod.FILE, backup.storemod.RECIPIENTS)}
+        into = os.path.join(self.tmp, "back")
+        real, done = util.write_bytes, []
+
+        def full_disk(path, blob, mode=0o644):
+            if len(done) == 3:
+                raise OSError(28, "No space left on device")
+            done.append(path)
+            real(path, blob, mode)
+        with mock.patch.object(backup, "open_copy", lambda *a, **k: ("fleet.yaml", plain, kept)):
+            with mock.patch.object(util, "write_bytes", full_disk), self.assertRaises(OSError):
+                backup.restore_copy(data, "key", into)
+            self.assertEqual(len(done), 3)
+            name, wrote = backup.restore_copy(data, "key", into)                 # room again: the same command
+            self.assertEqual(name, "fleet.yaml")
+            for n, b in dict(plain, **kept).items():
+                self.assertEqual(util.read_bytes(os.path.join(into, n)), b)
+            with open(os.path.join(into, "fleet.yaml"), "wb") as f:              # it is somebody's network now
+                f.write(b"changed since\n")
+            with self.assertRaisesRegex(KiwiError, "holds a network already"):
+                backup.restore_copy(data, "key", into)
+            self.assertEqual(util.read_bytes(os.path.join(into, "fleet.yaml")), b"changed since\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

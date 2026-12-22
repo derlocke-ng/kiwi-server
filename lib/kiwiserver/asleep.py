@@ -8,7 +8,7 @@ earlier. While asleep `status` says so instead of counting it as gone, so no mes
 import datetime
 import re
 
-from . import remote, unitsh, util
+from . import remote, unitsh, util, windows
 from .util import KiwiError
 
 TIME = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -88,12 +88,12 @@ def problems(cfg):
 
 
 def now_asleep(host, now=None):
-    """Is it inside its sleep window now (this computer's clock, the machine's time zone assumed
-    the same)? Then not answering is what it should do."""
+    """Is it inside its sleep window now, by the machine's own time zone (the control node's container runs in UTC: an hour
+    or two off, it told of a machine that slept)? Then not answering is what it should do."""
     w = window(host)
     if not w or not all(TIME.match(x) for x in w):
         return False
-    now = now or datetime.datetime.now()
+    now = now or datetime.datetime.now(windows._zone(host.cfg.get("timezone")))
     t = now.hour * 60 + now.minute
     f, u = [int(x[:2]) * 60 + int(x[3:]) for x in w]
     return f <= t < u if f < u else (t >= f or t < u)

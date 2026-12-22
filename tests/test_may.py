@@ -1044,6 +1044,16 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(switch("fig", True), (200, {"on": True}))
         self.assertEqual(self.roles_of("pixel", "fig"), ["operator", "admin"])
 
+    def test_a_restored_network_with_the_roles_off_says_so(self):
+        """The switch is the restored network's own: Home says it is off, until an admin turns it on."""
+        said = lambda: "every controller is an admin" in self.get("/", {"Cookie": self.admin}, raw=True)      # noqa: E731
+        self.read()
+        self.assertFalse(said())
+        util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
+        self.assertTrue(said())
+        self.c.set_person("lime", "anna")
+        self.assertFalse(said())
+
     def test_a_person_without_the_accounts_app_takes_nobodys_role(self):
         self.c.has_accounts = lambda: False
         self.c.set_person("pixel", "anna")
@@ -1076,7 +1086,7 @@ class WhoHasWhichRoleTest(WebBase):
             self.assertEqual(self.roles_of("pixel", "lime"), ["operator", "admin"])
             self.c.role_note("bert", "operators", True)                 # (what is learned of one says nothing of the others)
             hours(0.2)
-            self.assertEqual(self.roles_of("pixel", "lime"), ["", "admin"])        # an admin's stays: somebody has to mend it
+            self.assertEqual(self.roles_of("pixel", "lime"), ["", "admin"])        # an admin's longer: somebody has to mend it
             self.assertEqual(self.c.account_role("bert"), "operator")
             again = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram2"), clock=self.c.clock)
             self.assertEqual([again.account_role(n) for n in ("olga", "anna", "bert")], ["", "admin", "operator"])      # (a restart changes nothing)
@@ -1085,6 +1095,11 @@ class WhoHasWhichRoleTest(WebBase):
             with self.assertRaises(controlmod.KiwiError):
                 self.c.roles_tick()
             self.assertEqual(down.call_count, 1)
+            hours(7 * 24 - 13.2)
+            self.assertEqual((self.roles_of("lime"), self.c.admin_accounts()), (["admin"], ["anna"]))
+            hours(0.2)                                                  # seven days: the network password is the way in
+            self.assertEqual((self.roles_of("lime"), self.c.admin_accounts(), self.c.role_of("account:anna")), ([""], [], ""))
+            self.assertEqual((self.c.role_of("admin"), self.roles_of("control", "recovery")), ("admin", ["admin"] * 2))
         with mock.patch.object(self.c, "accounts_read", lambda *a: PEOPLE):
             hours(1)
             self.c.roles_tick()

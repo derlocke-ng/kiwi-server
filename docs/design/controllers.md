@@ -162,7 +162,7 @@ order without a rule, and for a rule without a route.
   them on when it would be no admin itself then (it would lock itself out): that is done on the control page. A
   network without the accounts app has nothing that gives a role: a person set there is for the audit log only.
 - The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
-  restart; a viewer's and an operator's for twelve hours, an admin's until they answer. Read anew every ten minutes
+  restart; a viewer's and an operator's for twelve hours, an admin's for seven days. Read anew every ten minutes
   while a person is at work, every hour else, and at once after a change made here. Twelve hours, and no rule that
   keeps an operator from the accounts' machine: there are many ways to cut it off (its router, a master, its power),
   and an operator who may restart everything else is who mends it at night.
@@ -187,10 +187,11 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
   apps' admin pages too. Those ask for their own logins, which an operator or viewer is not shown.
 - A job's log is what the machine printed. An app that prints a password into its log shows it to who reads logs.
 - A role changed at the accounts app directly counts up to ten minutes late while that person is at work, up to an
-  hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most.
-- Open question: an account taken out of `admins` while the accounts do not answer stays an admin here until they
-  answer. An age for that role too would leave a network whose accounts are down for longer with the network password
-  and the recovery key only.
+  hour late when nobody was; while the accounts do not answer, a viewer or operator keeps it twelve hours at most
+  and an admin seven days. After that the network password and the recovery key are the way in.
+- The switch for the roles is part of the network's data. A network restored from a network backup made before the first
+  person was set has the roles off, so every controller is an admin. The control page and the audit log say so after
+  the restore.
 - Kiwi v0.1.407 or newer on every phone before roles are turned on: an older one takes a refusal by role for an ended
   login and locks itself.
 

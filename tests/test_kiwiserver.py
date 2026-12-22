@@ -13528,7 +13528,8 @@ class TestEraseCommand(Base):
 
     ANSWER = (b"KIWI-PART accounts\nKIWI-LIST [{\"name\": [\"dora\"]}]\nKIWI-END\nKIWI-RC 0\n"
               b"KIWI-PART signup\nKIWI-NONE\nKIWI-RC 0\n"
-              b"KIWI-PART cloud\nKIWI {\"user_id\": \"dora\", \"backend\": \"user_oidc\"}\nKIWI-RC 0\n"
+              b"KIWI-PART cloud\nKIWI-USER 7c9e6679-7425-40de-944b-e07fc1f90ae7 {\"user_id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\", "
+              b"\"backend\": \"user_oidc\"}\nKIWI-END\nKIWI-RC 0\n"
               b"KIWI-PART paperless\nKIWI {\"id\": 4, \"theirs\": true, \"documents\": 2}\nKIWI-RC 0\n"
               b"KIWI-PART git\nKIWI-USER dora dora@id.lychee.kiwi\nKIWI-END\nKIWI-RC 0\n")
 
@@ -13550,6 +13551,8 @@ class TestEraseCommand(Base):
         sent = []
 
         def run(tgt, script, *a, **kw):
+            if "KIWI-EARLIER" in script:                                    # her id, which Nextcloud goes by
+                return b'KIWI-LIST [{"name": ["dora"], "uuid": ["7c9e6679-7425-40de-944b-e07fc1f90ae7"]}]\nKIWI-END\nKIWI-EARLIER {"earlier": []}\n'
             sent.append((tgt, script))
             return self.ANSWER if "KIWI-PART" in script else b""
         with mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
@@ -13574,9 +13577,10 @@ class TestEraseCommand(Base):
             self.assertEqual(done, {"erase": "dora", "erased": ["cloud@lychee", "git@lychee", "accounts@lychee"],
                                     "kept": ["paperless@lychee"], "failed": [], "by_hand": []})
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
-            self.assertIn("occ user:delete dora", erased[0])
+            self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
             self.assertIn("forgejo admin user delete --username dora --purge", erased[1])
             self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
+            self.assertIn('sh "$S" forget "$name"', erased[3])              # nothing kept of them any more: the name is free
             sent.clear()
             rc, out, err = self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "paperless@lychee")
             self.assertEqual(rc, 0, err)
@@ -13585,6 +13589,26 @@ class TestEraseCommand(Base):
             self.assertEqual(len(erased), 2)
             self.assertNotEqual(self.run_cli("accounts", f.path, "erase", "dora", "--yes", "--only", "cloud")[0], 0)
             self.assertNotEqual(self.run_cli("accounts", f.path, "where", "Dora!")[0], 0)
+
+    def test_create_says_that_a_deleted_account_had_the_name(self):
+        """Forgejo and Immich keep the name and the address for the earlier person (tried on 22 Dec 2026)."""
+        def network(*more):
+            return self.fleet({"defaults": self.base_defaults(), "hosts": {
+                "lychee": {"role": "node", "network": {"dhcp": False, "gateway": "192.168.1.1", "address": "192.168.1.30/24"},
+                           "node": dict({"modules": ["reverse-proxy", "accounts"] + list(more), "vpn": False},
+                                        **{m: {"admin_password": "a"} for m in more})}}})
+        answer = b'{"name": "dora", "link": "https://id.lychee.kiwi/ui/reset?token=t", "used": "2026-12-22"}\n'
+        csv = os.path.join(self.tmp, "people.csv")
+        write(csv, "name\ndora\n")
+        with mock.patch.object(remote, "run", lambda *a, **kw: answer), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            for more, day in ((("git",), "2026-12-22"), (("cloud",), "")):        # (Nextcloud goes by the account's id)
+                f = network(*more)
+                rc, out, err = self.run_cli("accounts", f.path, "create", "dora")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(json.loads(out.strip().splitlines()[-1])["used"], day)
+                self.assertEqual("dora: In use before, until 2026-12-22." in out, bool(day))
+                rc, out, err = self.run_cli("accounts", f.path, "import", csv)
+                self.assertEqual(json.loads(out.strip().splitlines()[-1])["people"][0].get("used"), day)
 
 
 class TestExportCommand(Base):
@@ -20664,7 +20688,7 @@ if args[0] == "enroll":
             if w == "invite":
                 return {"code": "CODE-OF-THE-TEST"}
             if w in ("create", "link"):
-                return {"name": argv[1], "link": "https://id.home/reset/LINK-OF-THE-TEST"}
+                return dict({"name": argv[1], "link": "https://id.home/reset/LINK-OF-THE-TEST"}, **({"used": "2026-12-22"} if argv[1] == "dora" else {}))
             if w == "import":                           # the CSV as a file of the control node's own, gone afterwards
                 kept.append((argv[1], open(argv[1]).read(), oct(os.stat(argv[1]).st_mode & 0o777)))
                 return {"people": [{"name": "zoe", "groups": ["computers"], "link": "https://id.home/reset/Z"},
@@ -20688,6 +20712,9 @@ if args[0] == "enroll":
             self.assertIn((("accept", "r1"), "phone"), asked)
             code, out = api("POST", "/api/accounts", "tok", {"op": "link", "name": "Anna"})
             self.assertEqual(out["shown"]["value"], "https://id.home/reset/LINK-OF-THE-TEST")
+            self.assertNotIn("In use before", out["shown"]["note"])
+            code, out = api("POST", "/api/accounts", "tok", {"op": "create", "name": "Dora"})           # a deleted account had the name
+            self.assertIn("In use before, until 2026-12-22.", out["shown"]["note"])
             code, out = api("POST", "/api/accounts", "tok", {"op": "import", "csv": "name,groups\nzoe,computers\nanna,\n"})
             self.assertEqual((code, [p["name"] for p in out["people"]], out["people"][0]["link"]), (200, ["zoe", "anna"], "https://id.home/reset/Z"))
             self.assertEqual(kept[0][1:], ("name,groups\nzoe,computers\nanna,\n", "0o600"))

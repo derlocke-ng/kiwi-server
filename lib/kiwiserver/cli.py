@@ -6442,7 +6442,11 @@ def cmd_accounts(args):
         with open(rest[0], encoding="utf-8-sig") as f:
             people = import_rows(f.read())
         out = remote.run(remote.reach(h, args.ssh), import_script(people), timeout=60 + 5 * len(people)).decode(errors="replace")
-        print(json.dumps({"people": import_answer(people, out)}))
+        people = import_answer(people, out)
+        for p in people:
+            if "used" in p:
+                p["used"] = used_before(fleet, p)
+        print(json.dumps({"people": people}))
         return
     if args.jabber:
         if what not in ACCOUNT_PAGE_OPS:
@@ -6513,7 +6517,19 @@ def cmd_accounts(args):
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export")))
     out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if what == "create":
+        from . import ui
+        made = json.loads(out.splitlines()[-1])
+        made["used"] = used_before(fleet, made)
+        if made["used"]:
+            util.say("%s: %s" % (made["name"], ui.used_text(made["used"])))
+        out = json.dumps(made)
     print(out)
+
+
+def used_before(fleet, made):
+    """Until which day a deleted account had this name, "": nobody, or neither Forgejo nor Immich here, which keep it for them."""
+    return str(made.get("used") or "") if any({"git", "immich"} & set(x.modules or []) for x in fleet.hosts.values()) else ""
 
 
 IMPORT_MOST = 150             # (one run of about 5 s each: within the control node's 15 minutes)
@@ -6596,6 +6612,8 @@ def import_answer(people, out):
             who["groups"] = [g for g in who["groups"] if g != x["group"]]
         elif x.get("link"):
             who["link"] = x["link"]
+            if x.get("used"):
+                who["used"] = x["used"]
         elif x.get("exists"):
             who["exists"] = True
         elif x.get("error"):
@@ -6701,7 +6719,8 @@ def cmd_signup(args):
         args.id_onion = args.id_onion or c.get("id_onion", "")
     s = signupmod.Signup(args.state, kanidm=args.kanidm or "", token_file=args.token_file or "", id_host=args.id_host or "",
                          ejabberd=ejabberd, invites="invites" in ways, requests="requests" in ways, captcha="captcha" in ways,
-                         id_onion=args.id_onion or "", kanidm_cert=getattr(args, "kanidm_cert", "") or "")
+                         id_onion=args.id_onion or "", kanidm_cert=getattr(args, "kanidm_cert", "") or "",
+                         name_client=os.environ.get("KIWI_NAME_CLIENT", "") if not ejabberd else "")
     if what == "serve":
         import uvicorn
         host, _, port = args.listen.rpartition(":")

@@ -158,7 +158,7 @@ WORDS = (
     (r"accounts: (?:XMPP )?update", "Account changed", "{name}"), (r"accounts: (?:XMPP )?disable", "Account disabled", "{name}"),
     (r"accounts: (?:XMPP )?enable", "Account enabled", "{name}"), (r"accounts: (?:XMPP )?(?:member|group)", "Account groups changed", "{name}"),
     (r"accounts: (?:XMPP )?jabber", "XMPP account changed", "{name}"), (r"accounts: (?:XMPP )?desktop", "Desktop login changed", "{name}"),
-    (r"accounts: (?:XMPP )?connect", "Single sign-on set", "{name}"),
+    (r"accounts: (?:XMPP )?connect", "Single sign-on set", "{name}"), (r"accounts: a name in use before", "Account name reused", "{name}"),
     # a person who managed the network leaves (offboard.py)
     (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),
     (r"offboarding: retry (.+)", "Offboarding step retried", "{name}: {0}"),

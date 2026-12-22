@@ -334,8 +334,8 @@ strangers should sign up.
 - **The network's admins**: *Admin* at an account on the control page (Kiwi Server:
   the *Admin* switch under Accounts; a terminal: `kiwi-server accounts <fleet>
   member admins NAME on`). From the person's next login, Forgejo and Nextcloud make
-  them an admin and Immich too. When the right is revoked, Forgejo and Nextcloud follow at
-  the next login; Immich keeps it until it is revoked in Immich. Paperless and Vaultwarden
+  them an admin and Immich too. When the right is revoked, all three follow at the next
+  login; an open session keeps it until then. Paperless and Vaultwarden
   keep their own admins. Kanidm's own `admin` and `idm_admin` are not for logging in:
   kiwi-server takes control of them afresh for each change and keeps no password of theirs.
 - **Over Tor** a person sets a password at the accounts' page; a passkey belongs to
@@ -349,7 +349,7 @@ strangers should sign up.
   and Forgejo stays. *Erase everywhere* takes that too
   ([control.md](control-reference.md#erase-a-person-everywhere)).
 - On the machine, `sudo sh ~/docker/kiwi/accounts.sh` makes accounts and their
-  reset links (`create`, `reset`, `list`, `delete`, `jabber NAME on|off`). The sign-up
+  reset links (`create`, `reset`, `list`, `delete`, `forget`, `jabber NAME on|off`). The sign-up
   page does it with a token of its own, which may make people and nothing else.
 - The terms on the sign-up page are `accounts: { terms: "…" }`, a paragraph a
   line.

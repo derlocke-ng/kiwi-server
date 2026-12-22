@@ -6,6 +6,10 @@ name, and what it keeps of them. Then `erase`: the chosen parts delete what they
 the accounts part deletes the account. The account goes last, and only when no part failed:
 an erase that stopped half way is run again for the same name.
 
+Nextcloud knows people by their account's id, so the accounts are asked for it first. They note the
+name and the id of a deleted account: its files are found by the id afterwards too, and Forgejo and
+Immich refuse whoever has the name next. The note goes when none of the three keeps anything of it.
+
 Not chosen by themselves:
 - a part with documents under a legal duty to keep them (Art. 17(3)(b)): Paperless always,
   Nextcloud when its company settings are on. The list says "kept: retention duty";
@@ -35,7 +39,9 @@ PAGES = {"signup": "Sign-up page", "xmpp-join": "XMPP's sign-up page"}
 PARTS = ("cloud", "paperless", "immich", "git", "xmpp", "vault")       # the parts that keep a person's data
 OWN = ("xmpp", "xmpp-join")             # kept apart from the accounts: one not asked keeps no account back
 KEEP = {"daily": 7, "weekly": 4, "monthly": 6}                         # backup-server's defaults (backup.KEEP)
-WHY = {"retention": "retention duty", "own": "a user of its own with the same name",
+HELD = ("cloud", "git", "immich")      # what is found by the note of a deleted account, or refuses the next one of that name
+UID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+WHY = {"retention": "retention duty", "own": "a user of its own with the same name", "earlier": "an earlier account of that name",
        "orgs": "owns organisations alone: hand them over in Forgejo, or tick it to purge them too"}
 
 # the sign-up pages (kiwi-server signup) keep each request with its name and the person's words:
@@ -170,6 +176,55 @@ def _mail(name, m):
     return "%s@%s" % (name, m.get("id_host") or "")
 
 
+def ids_script(m, name):
+    return find_script("accounts", m, name) + 'e=$(sh "$S" earlier "$name") || exit 1\nprintf "KIWI-EARLIER %s\\n" "$e"\n'
+
+
+def ids(accounts, name, run, reach, ssh=None):
+    """The ids of the accounts that have or had this name: [{id, until}], the one that is there now first (until "")."""
+    out = run(reach(accounts["host"], ssh), ids_script(accounts, name), timeout=240).decode(errors="replace")
+    people, before = _payload(out, "KIWI-LIST "), _payload(out, "KIWI-EARLIER ")
+    if not people or before is None:            # (accounts.sh says [] when Kanidm's list fails too)
+        raise KiwiError("the accounts did not say the person's id")
+    got = []
+    for p in people:
+        p = p.get("attrs") if isinstance(p.get("attrs"), dict) else p
+        if name in (p.get("name") or []):
+            got += [{"id": str(x), "until": ""} for x in p.get("uuid") or []]
+            if not got:
+                raise KiwiError("the accounts did not say the person's id")
+    got += [{"id": str(x.get("id")), "until": str(x.get("until") or "")} for x in reversed(before.get("earlier") or [])]
+    if any(not UID.match(x["id"]) for x in got):
+        raise KiwiError("the accounts gave an id that is none")
+    return got
+
+
+def with_ids(machines, accounts, name, run, reach, ssh=None):
+    """The machines, those with Nextcloud with the person's ids (`ids`), or why they are not known (`ids_error`)."""
+    if not any("cloud" in (m["host"].modules or []) for m in machines):
+        return machines
+    try:
+        if accounts is None:
+            raise KiwiError("no accounts app to ask for the person's id")
+        more = {"ids": ids(accounts, name, run, reach, ssh)}
+    except KiwiError as e:
+        more = {"ids": [], "ids_error": str(e)}
+    return [dict(m, **more) if "cloud" in (m["host"].modules or []) else m for m in machines]
+
+
+def cloud_users(out, m, name):
+    """The Nextcloud users find_script's answer names: [{info, until}], `until` None: one of Nextcloud's own with that name."""
+    if "KIWI-END" not in out.splitlines():
+        raise KiwiError("Nextcloud did not answer")
+    said = {}
+    for x in out.splitlines():
+        if x.startswith("KIWI-USER "):
+            uid, info = x[len("KIWI-USER "):].split(" ", 1)
+            said[uid] = _payload("KIWI " + info)
+    return [{"info": said[x["id"]], "until": x["until"]} for x in m.get("ids") or [] if x["id"] in said] + \
+        ([{"info": said[name], "until": None}] if name in said else [])
+
+
 def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
@@ -194,13 +249,18 @@ def find_script(part, m, name):
             'elif $rt container inspect "$c" >/dev/null 2>&1; then echo KIWI-DOWN\n'
             'else echo KIWI-NONE; fi\n' % (SIGNUP_OF[part], shlex.quote(SIGNUP_PY)))
     if part == "cloud":
-        # occ's own words for a name it does not know; any other failure is a failure
+        # each by the account's id, then one of Nextcloud's own by the name. occ's own words for one it does not know; any
+        # other failure is a failure
+        if m.get("ids_error"):
+            raise KiwiError(m["ids_error"])
         return h + (
             'up nextcloud-aio-nextcloud || { echo KIWI-DOWN; exit 0; }\n'
-            'if out=$($rt exec --user 33 nextcloud-aio-nextcloud php /var/www/html/occ user:info --output=json "$name" 2>&1); then\n'
-            '    printf "KIWI %s\\n" "$(printf "%s" "$out" | tr -d "\\n")"\n'
-            'elif printf "%s\\n" "$out" | grep -qx "user not found"; then echo "KIWI {}"\n'
-            'else printf "%s\\n" "$out" | tail -1 >&2; exit 1; fi\n')
+            'for u in %s "$name"; do\n'
+            '    if out=$($rt exec --user 33 nextcloud-aio-nextcloud php /var/www/html/occ user:info --output=json "$u" 2>&1); then\n'
+            '        printf "KIWI-USER %%s %%s\\n" "$u" "$(printf "%%s" "$out" | tr -d "\\n")"\n'
+            '    elif printf "%%s\\n" "$out" | grep -qx "user not found"; then :\n'
+            '    else printf "%%s\\n" "$out" | tail -1 >&2; exit 1; fi\n'
+            'done\necho KIWI-END\n' % " ".join(x["id"] for x in m["ids"]))
     if part == "paperless":
         return h + (
             'up "$p-paperless" || { echo KIWI-DOWN; exit 0; }\n'
@@ -275,16 +335,18 @@ def read_answer(part, out, name, m):
                 else "a request for an XMPP address, with the words given")
         return [{"found": n > 0, "what": what if n else "", "ref": {"signup": n}, "theirs": part == "signup"}]
     if part == "cloud":
-        info = _payload(out)
-        if info is None:
-            raise KiwiError("Nextcloud did not answer")
-        if not info:
-            return [{"found": False}]
-        used = (info.get("storage") or {}).get("used") if isinstance(info.get("storage"), dict) else None
-        what = "their user, files, calendars and contacts" + (" (%s)" % _size(used) if used else "")
-        # made by the accounts (user_oidc): else a user of Nextcloud's own that only has the same name
-        theirs = "oidc" in str(info.get("backend") or "").lower()
-        return [{"found": True, "what": what, "ref": str(info.get("user_id") or name), "theirs": theirs}]
+        rows, here = [], any(not x["until"] for x in m.get("ids") or [])
+        for u in cloud_users(out, m, name):
+            info, until = u["info"], u["until"]
+            used = (info.get("storage") or {}).get("used") if isinstance(info.get("storage"), dict) else None
+            row = {"found": True, "what": "their user, files, calendars and contacts" + (" (%s)" % _size(used) if used else ""),
+                   "ref": str(info.get("user_id") or name), "theirs": until is not None}
+            if until:                   # a deleted account's: chosen by itself only when nobody has the name now
+                row.update(sub=row["ref"][:8], label="%s, account until %s" % (label(part), until), **({"why": "earlier"} if here else {}))
+            elif until is None and rows:
+                row.update(sub="own")
+            rows.append(row)
+        return rows or [{"found": False}]
     if part == "paperless":
         got = _payload(out)
         if got is None:
@@ -342,19 +404,23 @@ def read_answer(part, out, name, m):
     raise KiwiError("%s is not asked" % part)
 
 
+def _accounts_sh(m, name, op):
+    return "set -e\n" + _head(m, name) + (
+        'S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)\nsh "$S" %s "$name"\n' % op)
+
+
 def erase_script(part, m, name, ref):
     h = "set -e\n" + _head(m, name)         # a step that fails stops it, and says so
     if part == "accounts":
         if not ref.get("account"):
             return h
-        return h + ('S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1)\n'
-                    'sh "$S" delete "$name"\n')
+        return _accounts_sh(m, name, "delete")
     if part in SIGNUP_OF:
         # stopped: its file is not to be touched behind it, and the request is not gone
         return h + ('c="%s"\nup "$c" || { echo "the sign-up page does not run: the request is not forgotten" >&2; exit 1; }\n'
                     '$rt exec -e KIWI_NAME="$name" "$c" python3 -c %s forget\n' % (SIGNUP_OF[part], shlex.quote(SIGNUP_PY)))
     if part == "cloud":
-        if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", ref):
+        if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", ref) or ref.startswith("-"):
             raise KiwiError("not a Nextcloud user: %r" % ref)
         return h + '$rt exec --user 33 nextcloud-aio-nextcloud php /var/www/html/occ user:delete %s\n' % shlex.quote(ref)
     if part == "paperless":
@@ -464,7 +530,7 @@ def _row(part, m, got):
 
 
 def _ask(m, parts, name, run, reach, ssh):
-    rows, asked = [], [p for p in parts if p != "vault"]
+    rows, asked = [], [p for p in parts if p != "vault" and not (p == "cloud" and m.get("ids_error"))]
     answers, down = {}, None
     if asked:
         try:
@@ -479,8 +545,8 @@ def _ask(m, parts, name, run, reach, ssh):
                          "found": None, "what": "its admin page shows their user and deletes it", "tick": False, "why": "by hand"})
             continue
         try:
-            if down:
-                raise KiwiError(down)
+            if down or part == "cloud" and m.get("ids_error"):
+                raise KiwiError(down or m["ids_error"])
             rc, out, err = answers.get(part) or (None, "", "")
             if rc != 0:
                 raise KiwiError(err or ("%s did not answer" % label(part)))
@@ -514,14 +580,14 @@ def backups(hosts, found_on):
 
 
 def where(machines, accounts, name, run=None, reach=None, ssh=None):
-    """Where the person with this account name has data: every part on every machine asked, at the
-    same time. `machines`: machine() of each; `accounts`: the one with the accounts part.
+    """Where the person with this account name has data: the accounts asked for their id, then every part on every
+    machine at the same time. `machines`: machine() of each; `accounts`: the one with the accounts part.
     {name, parts: [{part, label, machine, key, found, what, tick, why, error, blocks, ref}], backups}"""
     if not NAME.match(name or ""):
         raise KiwiError("an account's name is 2-32 lowercase letters, digits, - and _")
     run, reach = run or remote.run, reach or remote.reach
     asked = []
-    for m in machines:
+    for m in with_ids(machines, accounts, name, run, reach, ssh):
         mods = m["host"].modules or []
         parts = (["accounts", "signup"] if accounts is not None and m["name"] == accounts["name"] else []) + [
             p for p in PARTS if p in mods] + (["xmpp-join"] if "xmpp" in mods else [])
@@ -551,6 +617,9 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
     by_name = {m["name"]: m for m in machines}
     chosen = set(only) if only is not None else {r["key"] for r in found["parts"] if r.get("tick")}
     done, kept, failed, by_hand = [], [], [], []
+    # nothing chosen but what deleted accounts of that name left: whoever has the name now keeps their account
+    before = {r["key"] for r in found["parts"] if r.get("why") == "earlier"}
+    others = bool(chosen) and chosen <= before
     account = None
     for r in found["parts"]:
         where_ = "%s on %s" % (r["label"], r["machine"])
@@ -584,8 +653,12 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             continue
         done.append(r["key"])
         say("%s: erased (%s)" % (where_, r["what"]))
+    free = not failed and not any(re.split("[:@]", k)[0] in HELD for k in kept)
     if account is None:
         pass                    # no accounts part asked: nothing to delete there
+    elif others:
+        free = False
+        say("the account %s stays: only data of an earlier account of that name was chosen" % name)
     elif not account.get("found"):
         say("%s on %s: no account %s (deleted before)" % (label("accounts"), account["machine"], name))
     elif failed:
@@ -598,7 +671,14 @@ def erase(machines, accounts, name, only=None, run=None, reach=None, ssh=None, s
             say("%s on %s: erased (%s)" % (label("accounts"), account["machine"], account["what"]))
         except KiwiError as e:
             failed.append(account["key"])
+            free = False
             say("%s on %s: not erased: %s" % (label("accounts"), account["machine"], e))
+    if account is not None and free:
+        try:
+            run(reach(accounts["host"], ssh), _accounts_sh(accounts, name, "forget"), timeout=300)
+        except KiwiError as e:
+            failed.append(account["key"])
+            say("%s on %s: the name %s stays noted: %s" % (label("accounts"), account["machine"], name, e))
     if not done and not failed and not kept and not by_hand:
         say("no app knows %s: nothing to erase" % name)
     return {"erase": name, "erased": done, "kept": kept, "failed": failed, "by_hand": by_hand}

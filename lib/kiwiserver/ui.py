@@ -2934,6 +2934,11 @@ def account_import_place(text=""):
                      "hint": "name,display name,groups\nanna,Anna Berg,computers tech", "value": text, "required": True}]}]}
 
 
+def used_text(day):
+    """A new account whose name a deleted one had until `day`: Forgejo and Immich keep its name and address for that person."""
+    return "In use before, until %s. Forgejo and Immich may refuse the new person: erase the account and create it again." % day
+
+
 def account_imported_place(people):
     """What an import made: each new account's reset link, shown this once; the ones there already; what failed."""
     ok, bad = ["emblem-ok-symbolic", "ok", ""], ["dialog-warning-symbolic", "bad", ""]
@@ -2943,9 +2948,12 @@ def account_imported_place(people):
     there = [row(p["name"], "Groups: %s" % (", ".join(p["groups"]) or "none"), icon=ok) for p in people if p.get("exists")]
     failed = [row(p["name"], "Not made" if p.get("error") else "Groups not set: %s" % ", ".join(p["failed"]), icon=bad)
               for p in people if p.get("error") or p.get("failed")]
+    used = [row(p["name"], used_text(p["used"]), icon=bad, lines=0) for p in made if p.get("used")]
     parts = []
     if rows:
         parts.append(group("Reset links", rows, desc="Shown once. One per person, valid for a day.", where="page", once=True))
+    if used:
+        parts.append(group("Names in use before", used))
     if failed:
         parts.append(group("Failed", failed))
     if there:

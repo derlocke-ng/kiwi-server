@@ -1092,7 +1092,11 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 ```
 
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
-them; without it, the ticked ones. The account is always erased.
+them; without it, the ticked ones. The account is erased too, unless you name only files of an
+earlier account (`cloud:1a2b3c4d@papaya`). The accounts keep the
+name and the id of a deleted account noted: Nextcloud's files are found by the id, and
+Forgejo and Immich may refuse whoever has the name next. The note goes when those three
+keep nothing of the person.
 
 Status: to try out. The tests run it against stand-ins of the apps; it has not
 run on a real machine yet. Known gaps:

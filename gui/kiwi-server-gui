@@ -3586,6 +3586,8 @@ class AccountsDialog(Area):
             except (ValueError, IndexError):
                 answer = {}
             title, key, note = show
+            if answer.get("used"):
+                note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
         self.win.toast(done_text)
         self.load()
@@ -4007,6 +4009,7 @@ class EraseDialog(Adw.Dialog):
                                                  "Tick it to erase them anyway."),
            "own": ("kept: its own user", "Not made by the accounts, only the same name: it may be someone else. "
                                          "Tick it if it is them."),
+           "earlier": ("kept: earlier account", "A deleted account had this name. Tick only this to erase its files and keep the account of today."),
            "orgs": ("kept: owns organisations", "Erasing them in Forgejo deletes the organisations they own alone, with all "
                                                 "their repositories. Hand them over to someone else in Forgejo first, or "
                                                 "tick it to delete them too.")}

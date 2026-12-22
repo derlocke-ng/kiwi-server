@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 from kiwiserver import export as exportmod          # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
-from test_erase import ACCOUNTS_SH, FAKE_RT         # noqa: E402
+from test_erase import ACCOUNTS_SH, DORA, FAKE_RT         # noqa: E402
 
 try:
     import pyzipper
@@ -49,7 +49,7 @@ class ExportBase(unittest.TestCase):
         # TestImmich's and TestPaperless's)
         self.parts = {"running": ["kn-signup", "nextcloud-aio-nextcloud", "kn-immich-db", "kn-paperless"], "cloud": {}, "paperless": {}, "immich": {}, "git": {},
                       "xmpp": {}}
-        self.people = [{"name": ["dora"], "displayname": ["Dora"], "mail": ["dora@id.lychee.kiwi"],
+        self.people = [{"name": ["dora"], "uuid": [DORA], "displayname": ["Dora"], "mail": ["dora@id.lychee.kiwi"],
                         "memberof": ["admins@id.lychee.kiwi", "idm_all_persons@id.lychee.kiwi", "admins@id.lychee.kiwi"]},
                        {"name": ["emil"], "displayname": ["Emil"], "memberof": ["games@id.lychee.kiwi"]}]
         self.signup = {"kn-signup": [
@@ -162,7 +162,7 @@ class TestCollect(ExportBase):
                           ("account:dora", "login", None)])
         self.assertFalse([x for x in lines if "prev" in x or "mac" in x])          # the chain is the log's, not theirs
         self.assertEqual(got["later"], [])                                         # (no passwords app here)
-        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 5 + ["core@quince"])   # one look per part
+        self.assertEqual([t for t, _s in self.scripts], ["core@lychee"] * 6 + ["core@quince"])   # their id, then one look per part
         self.assertIn("Accounts (Kanidm) on lychee: their account, 2 groups", said)
         self.assertIn("Sign-up page on lychee: 1 request", said)
         self.assertIn("Audit log of the control node on kiwi2: 3 lines", said)
@@ -405,11 +405,12 @@ class TestCloud(ExportBase):
         if self.down:
             return b"KIWI-DOWN\n"
         if "occ user:info" in script:
-            return b'KIWI {"user_id": "dora", "display_name": "Dora", "backend": "OIDC"}\n'
+            return ('KIWI-USER %s {"user_id": "%s", "display_name": "Dora", "backend": "OIDC"}\nKIWI-END\n' % (DORA, DORA)).encode()
         return ("KIWI-DAV %s\n%sKIWI-END\n" % (json.dumps(self.dav), "".join("KIWI-DIR %s %d\n" % kv for kv in self.dirs.items()))).encode()
 
     def part(self, room=10 << 30):
         ms, acc = self.machines()
+        ms[0]["ids"] = [{"id": DORA, "until": ""}]
         return exportmod.cloud_part(ms[0], "dora", self.run_cloud, lambda h, o=None: "core@" + h.name, None, room)
 
     def test_its_details_calendars_contacts_and_files(self):
@@ -432,7 +433,7 @@ class TestCloud(ExportBase):
             files["files.tar"](io.BytesIO())
         tgt, script = streamed[0]
         self.assertEqual(tgt, "core@lychee")
-        self.assertIn("tar -C \"$d/\"dora -cf - files files_versions\n", script)        # its own folders, nothing else
+        self.assertIn("tar -C \"$d/\"%s -cf - files files_versions\n" % DORA, script)        # its own folders, nothing else
 
     def test_a_disk_without_room_is_said_before_anything_is_written(self):
         with self.assertRaisesRegex(KiwiError, "not enough room for their files where the export goes: 2.0 MB needed, 1.0 MB free"):
@@ -441,6 +442,21 @@ class TestCloud(ExportBase):
         got = self.part(room=1 << 20)                                       # no files: nothing to make room for
         self.assertEqual([f for f, _d in got["files"]], ["user.json", "calendar-1.ics", "contacts-1.vcf"])
         self.assertTrue(got["what"].endswith(", no files"))
+
+    def test_whose_files_when_the_name_had_several_accounts(self):
+        ms, _acc = self.machines()
+
+        def of(*ids):
+            m = dict(ms[0], ids=[{"id": i * 8 + "-0000-4000-8000-" + i * 12, "until": u} for i, u in ids])
+            run = lambda tgt, script, **kw: ("".join('KIWI-USER %s {"user_id": "%s"}\n' % (x["id"], x["id"]) for x in m["ids"]) + "KIWI-END\n").encode() \
+                if "occ user:info" in script else self.run_cloud(tgt, script)       # noqa: E731
+            got = exportmod.cloud_part(m, "dora", run, lambda h, o=None: h.name, None, None)
+            return json.loads(dict(got["files"])["user.json"])["user_id"][0] if got["found"] else None
+        self.assertEqual(of(("a", ""), ("b", "2026-11-02")), "a")               # the account of now
+        self.assertEqual(of(("b", "2026-11-02")), "b")                          # deleted: still theirs
+        self.assertIsNone(of())
+        with self.assertRaisesRegex(KiwiError, "2 deleted accounts had the name dora"):
+            of(("b", "2026-11-02"), ("c", "2026-12-20"))
 
     def test_not_running_unknown_and_strange_names(self):
         self.down = True

@@ -4638,9 +4638,12 @@ class Control:
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
                        name=" ".join(words[1:4] if words[0] == "member" else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:
-            return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
             raise KiwiError("the accounts' answer could not be read")
+        if words[:1] == ["create"] and isinstance(got, dict) and got.get("used"):       # (a directory's too: nobody sees its answer)
+            self.audit(user, "accounts: a name in use before", name="%s until %s" % (got.get("name"), got["used"]))
+        return got
 
     def accounts_import(self, text, user="admin"):
         """People from a CSV file (Accounts' Import): made, put in their groups; their links shown once."""

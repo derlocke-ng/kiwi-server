@@ -71,6 +71,7 @@ pages:
   - design/encryption.md: "Design: encrypted disks by default"
   - design/unlock.md: "Design: NBDE"
   - design/unlock-kit.md: "Design: unlock from Kiwi"
+  - design/one-address.md: "Design: one address per machine, and a name while it waits at boot"
   - design/ui.md: "Design: the control page, Kiwi Server and Kiwi as server management"
   - design/scale.md: "Design: many machines, and apps that move"
   - design/authority.md: "Design: one truth, permissions and policy"

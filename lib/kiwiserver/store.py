@@ -29,6 +29,7 @@ from . import util
 from .util import KiwiError
 
 FILE = "secrets.age"
+CHANGING = "secrets.changing"     # there while the list of keys is changed and the store is not encrypted for it yet (Store._finish)
 RECIPIENTS = "secrets.recipients"
 _BREW = "/home/linuxbrew/.linuxbrew/bin"     # not on PATH for a desktop launcher or a timer
 _KEYRING = ("service", "kiwi-server", "store")
@@ -517,9 +518,11 @@ class Store:
             before = util.read_text(self.recipients)
         except OSError:
             before = None
+        util.write_text(self.changing, "", 0o600)
         self._write_ways(ways, store_id)
         try:
             self._reencrypt()
+            os.remove(self.changing)
         except KiwiError as e:
             if before is not None:
                 tmp = util.tmp_name(self.recipients)
@@ -527,10 +530,21 @@ class Store:
                     f.write(before)
                 os.chmod(tmp, 0o644)
                 util.settle(tmp, self.recipients)
+                os.remove(self.changing)
             if "incompatible recipients" in str(e):
                 raise KiwiError("this secret store's keys and the new one are of two kinds (hybrid and classic), and age "
                                 "does not encrypt for both at once: nothing was changed")
             raise
+
+    @property
+    def changing(self):
+        return os.path.join(self.dir, CHANGING)
+
+    def _finish(self):
+        """The power went between the list of keys and the store: it is encrypted for the listed ones now that it is open."""
+        if os.path.exists(self.changing):
+            self._reencrypt()
+            os.remove(self.changing)
 
     @staticmethod
     def _ways_text(ways, store_id):
@@ -1000,6 +1014,10 @@ class Store:
             "it is undone, and the secret store keeps its classic keys"))
         return "finished" if done else "undone"
 
+    def replace(self, name, public):
+        """Another key for one of its names (or its first), in one step."""
+        self._set_ways([(n, k) for n, k in self.ways() if n != name] + [(name, public)], self.store_id())
+
     def remove(self, name):
         ways = self.ways()
         keep = [(n, k) for n, k in ways if n != name]
@@ -1192,6 +1210,11 @@ class Store:
         elif os.path.exists(self.link):
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
+        if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
+            try:
+                self._finish()
+            except (KiwiError, OSError) as e:       # (a full disk: open all the same, the next time does it)
+                util.warn("the secret store is not encrypted for its new keys yet: %s" % e)
 
     def sync(self):
         """Encrypt what changed. Needs only the public keys, so it works from any command.
@@ -1202,6 +1225,7 @@ class Store:
         if not self.is_open():
             return False
         with util.dir_lock(self.runtime()):
+            self._finish()
             data = snapshot(self._tree())
             digest = hashlib.sha256(data).hexdigest()
             with open(self._digest_file()) as f:

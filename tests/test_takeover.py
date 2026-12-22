@@ -448,7 +448,8 @@ class TestEveryFile(unittest.TestCase):
     GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
-            "pieces", "offboard.json", "roles.json"}
+             "pieces", "offboard.json", "roles.json", "keys-change",
+             "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod
     def written():

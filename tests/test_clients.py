@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+import desktop_keys  # noqa: E402
 from kiwiserver import clientagent, machineagent  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -52,6 +53,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w = w
         w("agent/conf", "URL=https://control.test\nNAME=desk\n")
         w("agent/key", KEY, 0o600)
+        w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "s\n")
         w("agent/ca.pem", "")
         w("agent/facts.sh", "echo os Test\n")
@@ -129,7 +131,10 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("anchors/kiwi-home.pem").strip(), self.ca)        # the CA, trusted by the system
         self.assertIn("updated", self.read("trust"))
-        self.assertEqual(self.read("imported"), self.conf)                           # the VPN, imported as kiwi-home
+        # the VPN, imported as kiwi-home: its connection is the agent's (agent 39), which lets the Internet into it or not
+        # (never-default), and its master is kept answering (the keepalive)
+        self.assertEqual(self.read("imported"), self.conf.replace("AllowedIPs = 10.9.0.0/16\n",
+                                                                  "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\nPersistentKeepalive = 25\n"))
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
         self.assertIn("connection up kiwi-home", nm)
@@ -220,32 +225,32 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("profile", newer.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", newer))
         self.answer("profile " + hashlib.sha256(newer).hexdigest())
-        installer = "cat > %s/run/installed-with-key\n" % self.t
+        installer = "echo \"installed $(cat)\" > %s/run/installed\n" % self.t
         self.w("agent.new", installer)
         self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
         curl = self.read("bin/curl").replace("case $u in */api/client/profile)",
                                               'case $u in */api/client/agent) cp %(t)s/agent.new "$o"; printf "X-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/agent.sign)" > "$h"; printf 200 ;;\n  */api/client/profile)' % {"t": self.t})
         self.w("bin/curl", curl, 0o755)
         self.run_agent()
-        self.assertEqual(self.read("run/installed-with-key"), KEY)          # the installer ran, the key on its stdin
+        self.assertEqual(self.read("run/installed"), "installed \n")         # the installer ran, and brings no key: it has its own
         self.assertIn("its agent is version %d now" % (clientagent.VERSION + 1), self.read("logged"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "state", "profile.sum")))   # the new one applies it once more
         # a fetch that failed is asked for again with the next report, though the profile stays the same
         self.w("state/profile.sum", hashlib.sha256(newer).hexdigest() + "\n")
         self.w("agent.sign", "not-its-signature")
-        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        os.remove(os.path.join(self.t, "run", "installed"))
         self.run_agent()
-        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.w("agent.sign", clientagent.agent_signature(KEY, "desk", installer.encode()))
         self.run_agent()
-        self.assertEqual(self.read("run/installed-with-key"), KEY)
+        self.assertEqual(self.read("run/installed"), "installed \n")
         # one not signed by the control node is left
-        os.remove(os.path.join(self.t, "run", "installed-with-key"))
+        os.remove(os.path.join(self.t, "run", "installed"))
         if os.path.exists(os.path.join(self.t, "state", "profile.sum")):
             os.remove(os.path.join(self.t, "state", "profile.sum"))
         self.w("agent.sign", clientagent.agent_signature("other", "desk", installer.encode()))
         self.run_agent()
-        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed-with-key")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "run", "installed")))
         self.assertIn("its new agent is not signed by the control node", self.read("logged"))
 
     def test_a_named_master_is_asked_for_before_the_connection_is_made(self):
@@ -289,64 +294,6 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
         self.assertIn("connection delete kiwi-home-b", self.read("nm"))
-
-    def test_two_masters_the_internet_goes_through_the_one_that_answers(self):
-        """docs/design/two-masters.md: everything through the VPN, two masters. The second connection can carry the
-        Internet but does not (never-default); when the first master does not answer through its own connection and
-        the second does, the agent moves the Internet there, and back when the first answers again."""
-        import base64
-        import hashlib
-        conf_a = self.conf.replace("AllowedIPs = 10.9.0.0/16", "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0")
-        conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
-        body = self.profile.decode().replace(base64.b64encode(self.conf.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
-            .replace("vpn_mode split", "vpn_mode full\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
-        self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
-        self.answer("profile " + hashlib.sha256(body).hexdigest())
-        self.w("bin/ip", 'case "$*" in *"dev kiwi-home-b"*) echo "10.10.0.0/16 proto static scope link metric 50" ;;'
-                         ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static scope link metric 50"; echo "default proto static" ;; esac\n', 0o755)
-        self.w("bin/ping", 'for a; do last=$prev; prev=$a; done\ngrep -qx "$last $prev" %s/answering\n' % self.t, 0o755)
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")
-        self.run_agent()
-        self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0", self.read("imported"))      # B can carry it
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", self.read("nm"))   # but does not
-        self.assertIn("connection modify kiwi-home ipv4.never-default no", self.read("nm"))
-        self.assertEqual(self.read("state/exit"), "")
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")                                    # A is gone
-        self.w("nm", "")
-        self.run_agent()
-        nm = self.read("nm")
-        self.assertIn("connection modify kiwi-home ipv4.never-default yes\nnmcli connection modify kiwi-home-b ipv4.never-default no", nm)
-        self.assertNotIn("device reapply", nm)                                 # it drops the preshared key
-        self.assertEqual(self.read("state/exit"), "b\n")
-        self.assertIn("its first master (10.9.0.1) does not answer: its Internet goes through the second (10.10.0.1) now",
-                      self.read("logged"))
-        self.w("nm", "")
-        self.run_agent()                                                                  # still gone: nothing anew
-        self.assertNotIn("never-default", self.read("nm"))
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")               # A is back
-        self.run_agent()
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes\nnmcli connection modify kiwi-home ipv4.never-default no",
-                      self.read("nm"))
-        self.assertEqual(self.read("state/exit"), "")
-        self.assertIn("its first master (10.9.0.1) answers again", self.read("logged"))
-        # its group's exit becomes B while A does not answer: the profile flips its connections, and the Internet
-        # goes through the new first one (B) at once, not through the second (A, gone) until the next watch (agent 18)
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")
-        self.run_agent()
-        self.assertEqual(self.read("state/exit"), "b\n")
-        flipped = body.decode().replace(base64.b64encode(conf_a.encode()).decode(), "A-CONF") \
-            .replace(base64.b64encode(conf_b.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
-            .replace("A-CONF", base64.b64encode(conf_b.replace("10.10.0.0/16", "10.10.0.0/16, 0.0.0.0/0").encode()).decode()).encode()
-        self.w("profile", flipped.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", flipped))
-        self.answer("profile " + hashlib.sha256(flipped).hexdigest())
-        self.w("nm", "")
-        self.run_agent()
-        self.assertEqual(self.read("state/exit"), "")
-        nm = self.read("nm")
-        self.assertIn("connection modify kiwi-home ipv4.never-default no", nm)
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", nm)
 
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
@@ -445,6 +392,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def with_disk_password(self, key):
         import hashlib
+        self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
@@ -452,7 +400,8 @@ class TestClientProfileAndOrders(unittest.TestCase):
 
     def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
         """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
-        its disk has, checks it, and takes the old one off; its Clevis key stays. Its report says which one it has."""
+        its disk has, checks it, and takes the old one off once a report that names the new one was taken; its Clevis key
+        stays."""
         self.clevis_stub()
         self.cryptsetup_stub("old-password-23", "clevis-key")
         self.w("state/disk.key", "old-password-23")
@@ -842,56 +791,46 @@ class TestClientProfileAndOrders(unittest.TestCase):
             with self.assertRaises(KiwiError):
                 clientagent.dconf_files(bad)
 
-    def test_the_kill_switch_policy(self):
-        conf = "[Interface]\nAddress = 10.9.0.40/32\nDNS = 10.9.0.1\n[Peer]\nAllowedIPs = 10.9.0.0/16, 10.20.0.0/16\n"
-        gws = [{"name": "lime or papaya", "ip": "192.168.2.69", "macs": ["aa:bb:cc:dd:ee:01"]}]
-        p = clientagent.killswitch_policy("home", "kiwi-home", {}, conf, gws, ["home"])
-        self.assertEqual(p, {"version": 1, "network": "home", "vpn": "kiwi-home", "modes": ["full", "network", "off"],
-                             "default": "network", "locked": False, "gateways": gws, "dns": ["10.9.0.1"],
-                             "mesh": ["10.9.0.0/16", "10.20.0.0/16"], "domains": ["home"]})
-        full = conf.replace("10.9.0.0/16, 10.20.0.0/16", "0.0.0.0/0")
-        self.assertEqual(clientagent.killswitch_policy("h", "k", {}, full, [], [])["default"], "full")      # added with --full
-        m = clientagent.killswitch_policy("home", "kiwi-home", {"kind": "managed"}, full, [], ["home"])
-        self.assertEqual((m["modes"], m["default"], m["locked"], m["mesh"]), (["full"], "full", True, ["10.9.0.0/16"]))
-        # a managed one runs with the mode the network sets, locked; its people change nothing
-        m = clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "network"}, conf, [], [])
-        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
-        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
-            clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "split"}, conf, [], [])
-        # a person's own computer is theirs: what an older file says to limit it is not read
-        got = clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, conf, [], [])
-        self.assertEqual((got["modes"], got["default"], got["locked"]), (["full", "network", "off"], "network", False))
-        self.assertIsNone(clientagent.killswitch_policy("h", "k", {}, "", [], []))
-
     def test_the_networks_gateways_with_every_mac_of_the_moving_address(self):
         hosts = [("papaya", ["gateway", "vip"], "192.168.2.30", "192.168.2.69"), ("lime", ["gateway", "vip"], "192.168.2.64", "192.168.2.69"),
                  ("quince", ["gateway"], "192.168.2.62", ""), ("sorbet", ["vpn-server"], "", ""), ("medlar", ["gateway"], "192.168.2.63", "")]
         macs = {"papaya": "AA:00:00:00:00:30", "lime": "aa:00:00:00:00:64", "quince": "aa:00:00:00:00:62", "medlar": "nonsense"}
         got = clientagent.gateways_of(hosts, macs.get)
         self.assertEqual(got[-1], {"name": "lime or papaya", "ip": "192.168.2.69",
-                                   "macs": ["aa:00:00:00:00:30", "aa:00:00:00:00:64"]})
-        self.assertIn({"name": "quince", "ip": "192.168.2.62", "macs": ["aa:00:00:00:00:62"]}, got)
+                                   "macs": ["aa:00:00:00:00:30", "aa:00:00:00:00:64"], "pages": []})
+        self.assertIn({"name": "quince", "ip": "192.168.2.62", "macs": ["aa:00:00:00:00:62"], "pages": []}, got)
+        # (one with a reverse proxy answers there with its own name: the agent's second place to check, gateway_checks)
+        self.assertEqual(clientagent.gateways_of([("quince", ["gateway", "reverse-proxy"], "192.168.2.62", "")], macs.get)[0]["pages"], ["quince"])
         self.assertFalse(any(set(g["name"]) & set("'<>&`") for g in got))      # kiwi-killswitch refuses those
         self.assertNotIn("medlar", str(got))                               # no MAC known: not trusted
 
-    def test_the_agent_writes_the_kill_switchs_policy_and_leaves_it_the_routing(self):
+    def test_the_agent_writes_the_kill_switchs_file_and_keeps_the_routing_itself(self):
+        """kiwi-killswitch's network file version 2: it changes none of the masters' connections (agent 39; the agent's
+        looks: tests/test_auto_connect.py)."""
         import base64
         import hashlib
         import json
-        policy = {"version": 1, "network": "home", "vpn": "kiwi-home", "modes": ["full", "network"], "default": "network"}
-        body = self.profile.decode().replace("network home", "network home\nkillswitch " +
+        policy = {"version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "network", "locked": False,
+                  "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.9.0.0/16"], "dns": ["10.9.0.1"], "domains": []}],
+                  "prefer": "crumble", "gateways": []}
+        body = self.profile.decode().replace("network home", "network home\nmaster a crumble 10.9.0.1 home\nkillswitch " +
                                               base64.b64encode(json.dumps(policy).encode()).decode(), 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         os.makedirs(os.path.join(self.t, "sys"), exist_ok=True)
-        self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)               # installed: it owns the routing
+        self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)
+        self.w("bin/kiwi-killswitch", "echo 'version = 0.4.5'; echo 'network_mode = network'; echo 'network_gateway = '; echo 'vpn = '\n", 0o755)
+        self.w("bin/systemctl", "exit 0\n", 0o755)
         self.run_agent()
         self.assertEqual(json.loads(self.read("sys/kiwi-killswitch/network.json")), policy)
         self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
-        self.assertNotIn("ipv4.never-default", self.read("nm"))            # the agent leaves the routing to it
-        self.assertIn("connection up kiwi-home", self.read("nm"))
-        self.assertIn("AllowedIPs = 0.0.0.0/0\n", self.read("imported"))  # the tunnel takes all; its modes pick
+        nm = self.read("nm")
+        self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+        self.assertNotIn("ipv4.never-default no", nm)                      # the kill switch says network: never the Internet
+        self.assertIn("connection up kiwi-home", nm)
+        self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\n", self.read("imported"))
 
     def test_a_note_on_the_way_leaves_the_json_clean(self):
         import contextlib
@@ -1034,6 +973,7 @@ class TestClientAgent(unittest.TestCase):
             os.chmod(os.path.join(self.t, p), mode)
         w("agent/conf", "URL=https://control.test\nNAME=pentest-1\n")
         w("agent/key", KEY, 0o600)
+        w("agent/sign.pem", desktop_keys.pair()[0], 0o600)
         w("agent/salt", "the-salt\n")
         w("agent/ca.pem", "")
         w("agent/facts.sh", clientagent.FACTS % {"version": clientagent.VERSION})
@@ -1086,9 +1026,15 @@ class TestClientAgent(unittest.TestCase):
     def test_it_reports_signed_with_its_own_key(self):
         head, body = self.run_agent()
         self.assertEqual(head["X-Kiwi-Client"], "pentest-1")
-        self.assertIsNone(clientagent.check(KEY, "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body))
-        self.assertEqual(clientagent.check("another key", "pentest-1", head["X-Kiwi-Time"], head["X-Kiwi-Sign"], body),
-                         "the signature is not this client's")
+        public, held = desktop_keys.pair()[1], clientagent.held_sum(KEY)
+
+        def check(public=public, what="report", name="pentest-1", held=held, body=body):
+            return clientagent.check(public, what, name, head["X-Kiwi-Time"], held, head["X-Kiwi-Sign"], body)
+        self.assertEqual(head["X-Kiwi-Answers"], held)
+        self.assertIsNone(check())
+        for other in ({"public": desktop_keys.pair("other")[1]}, {"public": ""}, {"what": "profile"}, {"name": "pentest-2"},
+                      {"held": "0" * 16}, {"body": body + b"x"}, {"body": None}):
+            self.assertEqual(check(**other), "the signature is not this client's", other)
         with open(os.path.join(self.t, "run", "logged")) as f:
             self.assertIn("report to https://control.test: 200", f.read())    # said once, when it changes
         facts = clientagent.parse(body.decode())
@@ -1117,17 +1063,29 @@ class TestClientAgent(unittest.TestCase):
         self.assertIsNone(said())                                       # one master
         self.assertEqual(said(vpn_mode="full\n", **{"vpn-b_sum": "x\n"}), "a")
         self.assertEqual(said(exit="b\n"), "b")
-        self.assertIsNone(said(vpn_mode="split\n"))                     # only the network through the VPN
+        self.assertIsNone(said(exit="none\n"))                          # only the network through the VPN: no master carries it
         self.assertEqual(clientagent.parse("exit c\nexit a\n").get("exit"), "a")      # nothing else is taken
 
-    def test_a_clients_report_never_passes_for_a_machines(self):
-        """The same key, the same body: a client's signature is not a machine's, nor the other way round."""
-        when, body = str(int(time.time())), b"facts\n"
-        machine = machineagent.signature(KEY, "pentest-1", when, "", body)
-        self.assertNotEqual(machine, clientagent.signature(KEY, "pentest-1", when, body))
-        self.assertEqual(clientagent.check(KEY, "pentest-1", when, machine, body), "the signature is not this client's")
-        self.assertIn("apart", clientagent.check(KEY, "pentest-1", str(int(time.time()) - 3600),
-                                                 clientagent.signature(KEY, "pentest-1", str(int(time.time()) - 3600), body), body))
+    def test_a_request_is_checked_before_its_signature_is(self):
+        when, body = int(time.time()), b"facts\n"
+        public, pem = desktop_keys.pair()[1], os.path.join(self.t, "agent", "sign.pem")
+
+        def check(when, body, sign=None):
+            sign = sign or desktop_keys.headers(pem, "report", "pentest-1", when, KEY, body)["X-Kiwi-Sign"]
+            return clientagent.check(public, "report", "pentest-1", when, clientagent.held_sum(KEY), sign, body)
+        self.assertIsNone(check(when, body))
+        self.assertIn("apart", check(when - 3600, body))
+        self.assertEqual(check(when, b"x" * (clientagent.LIMIT + 1)), "too big")
+        for bad in ("0" * 64, "not base64 at all", machineagent.signature(KEY, "pentest-1", when, "", body)):
+            self.assertEqual(check(when, body, bad), "the signature is not this client's")
+
+    def test_only_a_p256_public_key_is_a_signing_key(self):
+        import base64
+        public = desktop_keys.pair()[1]
+        self.assertEqual(clientagent.public_key(public.encode() + b"\n"), public)
+        other = base64.b64encode(desktop_keys.openssl("pkey", "-pubout", "-outform", "DER", data=desktop_keys.openssl("genpkey", "-algorithm", "ed25519")))
+        for text in ("", "hello", public[:-8], public + public, other, base64.b64encode(b"\0" * 91), b"\xff\xfe"):
+            self.assertIsNone(clientagent.public_key(text), text)
 
     def test_the_box_is_a_salted_sum_of_the_boards_id(self):
         """The same board gives the same sum in this network and another in the next: the sum alone
@@ -1148,7 +1106,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertIn('URL=https://control.papaya.home\nNAME=pentest-1\nAT=""\n', s)            # (no control node here)
         self.assertIn(clientagent.salt(f), s)
         self.assertIn("-----END CERTIFICATE-----\nKIWI_EOF", s)
-        self.assertNotIn(clientagent.key(f, "pentest-1"), s)           # the key comes on stdin
+        self.assertNotIn(clientagent.answers_key(f, "pentest-1"), s)   # what an enrolment brings comes on stdin
         self.assertIn("key=$(cat)", s)
         for text in (s, clientagent.SCRIPT % {"dir": "/etc/kiwi-client", "version": 1, "cil": clientagent.CIL}, clientagent.FACTS % {"version": 1}):
             r = subprocess.run(["bash", "-n"], input=text, capture_output=True, text=True)
@@ -1158,8 +1116,8 @@ class TestClientAgent(unittest.TestCase):
 
     def test_the_join_script_carries_the_key_and_the_command_the_ca(self):
         f = FakeFleet({"kali": {}})
-        s = clientagent.join_script(f, "kali", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")
-        self.assertIn("key='%s'\n" % clientagent.key(f, "kali"), s)
+        s = clientagent.join_script(f, "kali", "https://control.papaya.home", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----", "0ne")
+        self.assertIn("key='0ne %s'\n" % clientagent.answers_key(f, "kali"), s)
         self.assertNotIn("key=$(cat)", s)
         self.assertEqual(subprocess.run(["bash", "-n"], input=s, text=True, capture_output=True).returncode, 0)
         c = clientagent.join_command("https://control.papaya.home", "abc_DEF-123", "QUJD")

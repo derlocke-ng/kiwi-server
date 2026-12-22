@@ -134,6 +134,12 @@ class TestNeighbours(Base):
             self.assertEqual(got["guest"], want, reach)
             self.assertEqual("guest" in got["lime"], "lime" in want, reach)      # the same from the other side
             self.assertEqual(got["nashi"], [n for n in everyone["nashi"] if n != "guest" or "nashi" in want], reach)
+        # a port the master would have refused is never reached around it: a group given one port of a machine has no direct
+        # connection to it, so everything it sends still passes the master's firewall
+        self.assertEqual(pairs(f, {"guests": {"subnet": "10.8.1.0/24", "reach": ["lime:22"]}})["guest"], [])
+        self.assertNotIn("guest", pairs(f, {"guests": {"subnet": "10.8.1.0/24", "reach": ["lime:22"]}})["lime"])
+        # a group that may not reach other peers: the master drops its pings, so nothing of it goes around the master
+        self.assertEqual(pairs(f, {"guests": {"subnet": "10.8.1.0/24", "reach": ["all"], "peers": False}})["guest"], [])
         # a group of the local network: by the LAN address a machine reports
         got = pairs(f, None, {"iot": {"subnet": "192.168.20.0/24", "reach": ["cloud.lime"]}})
         self.assertEqual(got["kumquat"], [])

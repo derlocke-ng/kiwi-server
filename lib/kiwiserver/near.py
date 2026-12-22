@@ -16,7 +16,9 @@ Who is a neighbour of whom:
 - both see the same router (facts' `place`), or one is the other's router (`here`): machtable.where's rule;
 - neither is a master or a standby master: a master is reached at its own address through its own tunnel;
 - the access rules let each reach all of the other: a pair one of whose groups (VPN or LAN) is given less than the whole
-  machine gets no direct connection, because the masters' rules would not see it.
+  machine, or may not reach other peers (`peers: false`), gets no direct connection. What a group may reach by port is
+  the master's firewall alone; a direct connection passes only the node's own rules, so it exists only where the master
+  lets everything of the pair through.
 A wrong LAN address does no harm: WireGuard answers nobody without the key.
 """
 import ipaddress
@@ -114,8 +116,11 @@ def identity(fleet, host):
 
 
 def _whole(group, other):
-    """Does this group's reach give all of the machine `other`? (access.py's words: all, nodes, its name.)"""
+    """Does the master let everything of this group through to the machine `other`? Its reach gives all of it (access.py's
+    words: all, nodes, its name), and the group may reach other peers: without `peers` the master drops its pings."""
     reach = [str(e).lower() for e in ((group or {}).get("reach", ["all"]) or [])]
+    if not (group or {}).get("peers", True):
+        return False
     return "all" in reach or "nodes" in reach or other.name.lower() in reach or other.hostname.lower() in reach
 
 

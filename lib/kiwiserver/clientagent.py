@@ -69,7 +69,7 @@ fi
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
 # second), and where that connection asks its master for names, which is the master itself (its first DNS server):
-# which master is first goes by its group's exit, so only the address names it (agent 18; 42: no longer the first
+# which master is first goes by its group's exit, so only the address names it (agent 18; 46: no longer the first
 # address of a route, which is the desktop's own group's with one address on both masters)
 # With Auto-connect under the kill switch's file version 2 as well (agent 32): there gw is the network's gateway on a LAN
 # the agent checked (exit_gateway, its name), none no master (split tunnel, or the kill switch's own or off)

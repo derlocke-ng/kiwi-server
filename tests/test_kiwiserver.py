@@ -2963,7 +2963,7 @@ class TestModules(Base):
 
     def test_loader_and_resolution(self):
         ms = self.ms
-        self.assertEqual(len(ms.names()), 37)
+        self.assertEqual(len(ms.names()), 38)
         self.assertEqual(ms.resolve(["cloud"]), ["vpn-client", "reverse-proxy", "cloud"])
         self.assertEqual(ms.resolve(["dhcp-relay"]), ["dns", "dhcp-relay"])
         with self.assertRaises(KiwiError):
@@ -4363,7 +4363,7 @@ class TestRouter(Base):
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
             script = fh.read()
         self.assertIn("KS_STACK=0", script)
-        self.assertNotIn("KS_FILES[stack/docker-compose.yml]=", script)   # no compose file, no wg-easy password on the media
+        self.assertNotRegex(script, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")   # no compose file, no wg-easy password on the media
         self.assertNotIn("KS_FILES[kiwi-stack]=", script)
         self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup", "-o", out]), 0)
         with open(os.path.join(out, "gate", "gate.role.sh")) as fh:
@@ -7027,7 +7027,7 @@ class TestOnion(Base):
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/jabber", torrc)
         tor = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "xmpp")[1])
         at = nginx.index("server_name %s;" % tor)
-        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:at + 900])
+        self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:].split("server {", 1)[0])
         # https at the addresses: Tor hands 443 over, the proxy has one certificate of the fleet's CA for them
         self.assertRegex(torrc, r"HiddenServicePort 443 [0-9.]+:8044")
         self.assertIn("listen 8044 ssl;", nginx)
@@ -15688,7 +15688,7 @@ class TestCli(Base):
         self.assertEqual(data["base"], json.loads(json.dumps(formmod.BASE_GROUPS)))
         self.assertEqual(data["base"][0][1][0]["path"], ["hostname"])
         rc, out, _ = self.run_cli("modules", "--porcelain")
-        self.assertEqual(len(json.loads(out)["modules"]), 37)
+        self.assertEqual(len(json.loads(out)["modules"]), 38)
         rc, out, _ = self.run_cli("targets", "--porcelain")
         self.assertEqual(set(json.loads(out)["targets"]), {"coreos", "ucore", "debian", "armbian", "coreos-ram"})
 
@@ -15944,7 +15944,7 @@ class TestCli(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("#!/usr/bin/env bash\n"), out[:80])   # the note went to stderr
         self.assertIn("KS_STACK=0", out)
-        self.assertNotIn("KS_FILES[stack/docker-compose.yml]=", out)
+        self.assertNotRegex(out, r"(?m)^KS_FILES\[stack/docker-compose\.yml\]=")      # (kiwi-stack's lib names it in a function)
         self.assertIn("bare media", err)
         rc, out, err = self.run_cli("script", f.path, "gate", "--offline")
         self.assertEqual(rc, 0, err)

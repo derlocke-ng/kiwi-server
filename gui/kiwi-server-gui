@@ -9828,7 +9828,7 @@ class Window(Adw.ApplicationWindow):
             self.mark_dirty()
         # its tunnel: the network's on a managed desktop only, its person's own on any other
         if block.get("kind") == "managed":
-            tunnel, choice = clientagent.tunnel_of(block)
+            tunnel, choice = clientagent.tunnel_shown(block)
             k = Adw.PreferencesGroup(title="Tunnel", description="The kill switch keeps to it")
             words = list(machtable.TUNNELS)
             runs = Adw.ComboRow(title="Traffic", model=Gtk.StringList.new([uimod.TUNNEL_WORDS[w] for w in words]))

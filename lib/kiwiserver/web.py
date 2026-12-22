@@ -5309,7 +5309,7 @@ def make_app(control: Control):
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
-                    desk_tunnel=clientagentmod.tunnel_of(block) or ("", False),
+                    desk_tunnel=clientagentmod.tunnel_shown(block) or ("", False),
                     ks_added=machtable.added_mode(conf),
                     rings=rings_here, desk_rings=[str(r) for r in un.get("rings") or []],
                     said=kw.pop("said", None) or ("Saved. Apply profile brings it to the desktop." if request.query_params.get("saved") else None),

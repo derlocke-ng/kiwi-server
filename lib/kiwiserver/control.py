@@ -6927,7 +6927,7 @@ class Control:
         block = raw[name] if isinstance(raw[name], dict) else {}
         managed = block.get("kind") == "managed"
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
-        tunnel, choice = clientagent.tunnel_of(block) or ("", False)
+        tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
         return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],
                              "auto_connect": clientagent.auto_connect(block)},

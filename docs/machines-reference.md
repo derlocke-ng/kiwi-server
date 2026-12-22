@@ -903,7 +903,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   before the release's signature is checked. Then kiwi-updater installs the kill switch from its
   signed release, and root's timer keeps both up to date. When a step fails, the agent tries again
   (10 minutes later when it could not fetch kiwi-updater, else after an hour), and the desktop's
-  page gives the reason. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
+  page gives the reason. An install that a restart or a power cut ended is run again after it. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
   VPN. Machine agent 45 or later. On a person's own desktop,
   they install it: `kiwi install kiwi-killswitch`.
 - On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are
@@ -945,9 +945,10 @@ clients:
     tunnel_choice: true    # its person may change it between full and split (default: false)
 ```
 
-- **Full tunnel**: all its traffic leaves through the network's masters, so everyone has their
-  addresses. On the LAN of one of the network's gateway nodes that the machine agent checked, the
-  gateway carries the Internet instead, and the address is that site's.
+- **Full tunnel**: its Internet leaves through one of the network's masters, with that master's
+  address. On the LAN of one of the network's gateway nodes that the machine agent checked, the
+  gateway carries it instead, with that site's address. Where a partner lets one address in, allow the
+  masters' and the sites' addresses.
 - **Split tunnel**: only the network goes through the VPN.
 - **Off**: no VPN and no kill switch. An admin can set it in *Settings* only, and nobody can choose
   it on the desktop.
@@ -962,7 +963,8 @@ allowed again, the desktop returns to that pick at once, so a desktop on a full 
 The kill switch forgets the pick when the desktop no longer gets the network's file.
 
 The desktop's page shows the tunnel in force and whether its person may change it, from its last
-report (machine agent 46 or later). A changed setting reaches the desktop with *Apply profile*.
+report (machine agent 46 or later). It also says when the tunnel in force is not the one set here:
+after `kiwi-killswitch panic` on the desktop, or before a changed setting got there. A changed setting reaches the desktop with *Apply profile*.
 
 On a person's own desktop the kill switch is theirs: full tunnel, split tunnel or off. Full or split
 is only the default its config is made with (`client add --vpn --tunnel full`; split when not said).

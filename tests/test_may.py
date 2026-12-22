@@ -356,7 +356,7 @@ class RoutesTest(WebBase):
                     log = self.call("GET", "/api/jobs/%s/log" % JOB)
                     text = self.call("GET", "/api/jobs/%s/log?text=1" % JOB)
                 self.assertEqual((state[0], state[1]["state"], page[0]), (200, "ok", 200), role)
-                self.assertEqual("/log" in page[1], role != "viewer", role)         # (a viewer's page does not ask for it)
+                self.assertEqual("/log?" in page[1], role != "viewer", role)         # (a viewer's page does not ask for it)
                 self.assertNotIn("the machine said so", page[1])
                 if role == "viewer":
                     self.refused(log, "operator")
@@ -411,11 +411,11 @@ class RoutesTest(WebBase):
         self.assertEqual(sorted(said()), [("other", "VPN configuration shown")] + [("pixel", "VPN configuration shown")] * 2)
 
     def test_a_secret_shown_only_when_asked_for(self):
-        shown = lambda: [e["what"] for e in self.c.audit_tail(3) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
+        shown = lambda: [e["what"] for e in self.c.audit_tail(4) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
         with mock.patch.object(self.c, "machine_password", lambda name: "luks-of-" + name), \
                 mock.patch.object(self.c, "vps_server", lambda name: {"rescue_password": True, "snapshots": []}), \
                 mock.patch.object(self.c, "rescue_password", lambda name: "rescue-of-" + name), \
-                mock.patch.object(self.c, "device_info", lambda name: {"name": name, "config": "[Interface]", "vpn_next": None}), \
+                mock.patch.object(self.c, "device_info", lambda name: {"name": name, "config": "[Interface]", "vpn_next": None, "sum": "1"}), \
                 mock.patch.object(self.c, "note_phone", lambda *a: None):
             for role in ("operator", "viewer"):
                 with self.as_role(role):
@@ -456,7 +456,7 @@ class RoutesTest(WebBase):
                 self.assertIn("rescue-of-", self.ask("/hosts/%s/server?show=rescue" % self.machine)[1])
                 self.assertEqual(self.call("GET", "/api/devices/annas-phone")[0], 200)
                 self.assertEqual(self.call("GET", "/api/fleet")[0], 200)
-            self.assertEqual(sorted(shown()), ["LUKS password shown", "fetched the fleet", "rescue password shown"])
+            self.assertEqual(sorted(shown()), ["LUKS password shown", "VPN configuration shown", "fetched the fleet", "rescue password shown"])
 
     def test_a_desktops_page_without_its_luks_password(self):
         """A desktop's page has its LUKS password in its Overview, in both looks: only for who may see secrets."""
@@ -519,7 +519,7 @@ class RoutesTest(WebBase):
                         name = "office-pc" if "desktops" in path else "partner" if "federation" in path else "papaya"
                         url = re.sub(r"\{[^}]+\}", lambda m: JOB if m.group(0) == "{jid}" else name, path)
                         more = ["?show=luks", "?show=rescue", "?tab=services", "?tab=backups", "?tab=history", "?tab=settings", "?info=1"] \
-                            if "{name}" in path and role != "admin" else []
+                            if "{name}" in path and role != "admin" else ["?show=luks"] if path == "/desktops/{name}" else []
                         for q in [""] + more:
                             ways = [(token, "")] if path.startswith("/api/") else [({"Cookie": self.cookie}, "look=shared"), (token, "")]
                             if not path.startswith("/api/") and not q:

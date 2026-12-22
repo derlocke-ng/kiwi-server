@@ -44,3 +44,4 @@ KS_STACK_IMAGES=('docker.io/library/nginx:1-alpine' 'docker.io/qmcgaw/gluetun:v3
 KS_STACK_DNS_IP=''
 KS_STACK_AUTO_UPDATE='registry'
 KS_SEED_ID='956141ccd4bc'
+KS_STACK_APPS=('vpn-client|kn-vpn-client|kn-vpn-client/post-rules.txt kn-vpn-client/wg0.conf|' 'reverse-proxy|kn-nginx|kn-nginx/nginx.conf kn-nginx/fullchain.pem kn-nginx/privkey.pem|')

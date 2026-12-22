@@ -99,6 +99,76 @@ it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person wh
 controller that is removed loses its person: another one that gets the name is asked about anew.
 Still to build in Kiwi: `person` of a job instead of its `user`.
 
+## Roles (22 December 2026)
+
+Backlog 184, step 2. The owner: admin accounts for logins and logging, several in a bigger company; an operator
+starts jobs and updates, changes no settings and no accounts, sees no secrets; a viewer reads only, no secrets.
+
+**What a role may do** is a list of words, said once in `may.py` (`MAY`). Each role has all of the one before.
+
+| Word | What it is | viewer | operator | admin |
+|---|---|---|---|---|
+| `read` | See the network: machines, services, devices, jobs and how they ended, the audit log, backups, access rules, what a machine's settings make (secrets masked) | yes | yes | yes |
+| `jobs` | Start, stop and retry jobs that change no setting, and read their logs: check, preview, apply, restart, power off, wake, unlock disk, back up now, a container's restart and log, acknowledge an emergency | | yes | yes |
+| `updates` | Update machines, firmware and the control node; a container back to the image before an update | | yes | yes |
+| `settings` | Change the network's data: settings, machines (add, rebuild, remove, restore, move apps), devices and desktops, access rules, linked networks, module sources, Tang servers | | | yes |
+| `accounts` | The people: accounts, groups, invites, sign-ups, SCIM, erase. Reading them too (names, addresses, password links) | | | yes |
+| `controllers` | Who manages the network: controllers and their persons, admins, the network password, the secret store, key rotation, the SSH CA | | | yes |
+| `secrets` | See or take out a secret: LUKS and rescue passwords, logins, the network's data, the network backup, the unlock kit, install media, a device's VPN configuration, an SSH certificate | | | yes |
+
+**Where each route falls** is one table, `may.ROUTES`: (method, path) to one of those words, or to `open` (the route
+checks for itself: a machine's signature, a setup code, an invite, the SCIM token; or it is for everyone), `self`
+(log out), `watch` (the watch token's controller may read), `job` or `order`. A job takes what its action takes
+(`may.JOBS`, by its `at` for a container), its Stop and Retry the same; an order for an agent likewise
+(`may.ORDERS`). A restore is `settings`: it brings older data back over what is there, the accounts of a day when
+one was an admin too. An apply over an address the asker names is `settings`: a job goes where the network's data
+says a machine is. A job's log is `jobs`: it is what a machine printed; its state and summary are `read`. A route that shows a secret only when asked (`?show=luks`, install media as a file) asks for
+`secrets` there.
+
+**The gate** is one dependency of the control page before every route (`web.py`, `gate`). It only refuses: a
+request nobody is logged in for gets the route's own answer. It asks on every request, so a role that changed
+counts at once. A request logged in two ways (the page's login and a controller's token) counts as the lesser
+role. `tests/test_may.py` walks every route as every role in both directions, fails for a route, a job or an
+order without a rule, and for a rule without a route.
+
+**Who has which role.**
+
+- The network password's login, and a network brought back with its recovery key: admin.
+- An account: by its groups at the accounts app, the highest of `admins`, `operators`, `viewers`. In none of
+  them, or disabled: no login.
+- A controller: its person's role. An account without a role: none.
+- A shared controller: the role of the account it names, operator at most. What it names is its own word
+  (`X-Kiwi-Person`), so nobody becomes an admin at a shared computer by naming one. Admin work there: the control
+  page, with one's own login.
+- A controller without a person (not set, or nobody): admin while no controller of the network has a person, as
+  before. Once one has: no role, until an admin sets its person. A controller without a person cannot set the
+  first one (it would lock itself out): that is done on the control page.
+- The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
+  restart. Read anew every ten minutes while a person is at work, and at once after a change made here.
+- The last admin: the network password logs in as an admin whenever no admin account could (none in `admins`,
+  or the accounts do not answer), also with "emergency only" on.
+
+**For Kiwi and Kiwi Server** (agreed with Kiwi's session): `GET /api/me` answers `{"role", "may": [words]}`, all
+that this person can do; an app hides by `may` and keeps no table. A refusal is 403 `{"error": "role", "needs":
+the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts` that the role may not do are null.
+
+**Limits.**
+
+- Kiwi Server on a computer holds the network's data, the secret store's key and the SSH key. A role limits what
+  it asks of the control node, not what that computer does with its copy. Operators and viewers use the control
+  page or Kiwi.
+- Every controller's key opens the secret store. The control node refuses an operator's or viewer's controller the
+  files; one that gets them another way (a backup, a synced folder) reads them. A list of keys that prove a
+  controller and open nothing is not built.
+- A controller reaches the control page from a VPN group that opens the admin pages, so it reaches the other
+  apps' admin pages too. Those ask for their own logins, which an operator or viewer is not shown.
+- A job's log is what the machine printed. An app that prints a password into its log shows it to who reads logs.
+- A role changed at the accounts app directly counts up to ten minutes late; while the accounts do not answer,
+  until they do.
+
+Built: the table, the gate and its test; every login is an admin's until the roles of the accounts' groups
+follow. To build: those roles, `/api/me`, the hiding on the page and in the apps, the audit log for every secret.
+
 ## Sync
 
 The main control node holds the truth. A controller talks to its API over the VPN and

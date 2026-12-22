@@ -219,6 +219,18 @@ class TestTakingOver(Two):
         got = spare.received(self.old)
         self.assertEqual((got["control"], got["number"], got["wrong"]), ("quince", 1, ""))
 
+    def test_a_replaced_one_knows_where_to_go_on_also_without_its_note(self):
+        """The note of its spare is damaged, or this is a copy that was restored: the network file names the spare."""
+        from kiwiserver import spareweb
+        self.sent()
+        both = ("https://control.kiwi", "https://control-spare.kiwi")
+        write(os.path.join(self.old, charge.HOLDERS), "{")
+        self.assertEqual((charge.pages(self.old), self.c.pages()), (("", ""), both))
+        with mock.patch.object(self.c, "start_anew", lambda: None):
+            self.c.stand_down({"role": charge.ACTING, "number": 1, "name": "quince"})
+        self.assertTrue(self.c.locked())
+        self.assertEqual(spareweb.pages(self.old), both)
+
     def test_where_its_page_answers_until_the_names_follow(self):
         """GET /api/charge's `url`: the spare's name until every master that answers leads the page's name here."""
         from kiwiserver import names
@@ -1173,10 +1185,13 @@ class TestTheSparesPage(unittest.TestCase):
 
     def test_whatever_reads_or_changes_the_network_is_refused_by_name(self):
         said = {"error": "not-in-charge", "charge": "papaya", "url": "https://control.kiwi"}
-        for method, path in (("GET", "/api/status"), ("POST", "/api/settings"), ("POST", "/api/v1/jobs"), ("PUT", "/api/fleet"), ("POST", "/api/controller/hello"),
+        for method, path in (("GET", "/?format=json"), ("GET", "/machines?format=json"), ("GET", "/api/status"), ("POST", "/api/settings"), ("POST", "/api/v1/jobs"), ("PUT", "/api/fleet"), ("POST", "/api/controller/hello"),
                              ("POST", "/api/client/invite"), ("GET", "/api/v1/events"), ("GET", "/scim/v2/Users"), ("PATCH", "/scim/v2/Users/x")):
             status, text = self.ask(method, path, "{}", head={"Host": "control-spare.kiwi"})
             self.assertEqual((status, json.loads(text)), (409, said), path)
+        status, text = self.ask("GET", "/", head={"Host": "control-spare.kiwi", "Accept": "application/json"})       # (where Kiwi begins)
+        self.assertEqual((status, json.loads(text)), (409, said))
+        self.assertIn("Take over", self.ask("GET", "/", head={"Accept": "text/html"})[1])
         # just replaced, and the name still leads here: the one in charge answers at the other name
         charge.write(self.tmp, charge.SPARE, 1, "quince")
         self.assertEqual(json.loads(self.ask("GET", "/api/status", head={"Host": "control.kiwi"})[1]),
@@ -1185,6 +1200,15 @@ class TestTheSparesPage(unittest.TestCase):
         self.assertEqual((got["role"], got["acts"], got["url"]), (charge.SPARE, False, "https://control-spare.kiwi"))
         for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/v1/client/report"), ("GET", "/api/client/ca")):
             self.assertEqual(self.ask(method, path)[0], 421, path)          # an agent goes on to its next address
+
+    def test_an_address_that_nobody_told_it_is_left_out(self):
+        """Replaced with a damaged note, before a first word of the one that took over."""
+        self.got = None
+        charge.write(self.tmp, charge.SPARE, 1, "quince")
+        for path in ("/", "/api/status"):
+            status, text = self.ask("GET", path, head={"Host": "control.kiwi", "Accept": "application/json"})
+            self.assertEqual((status, json.loads(text)), (409, {"error": "not-in-charge", "charge": "quince"}))
+        self.assertNotIn("url", json.loads(self.ask("GET", "/api/charge", head={"Host": "control.kiwi"})[1]))
 
     def test_on_the_page(self):
         form = "application/x-www-form-urlencoded"
@@ -1293,6 +1317,14 @@ class TestAReplacedControlNode(Two):
         self.assertIn("quince is the control node now", text)
         self.assertIn("Other is off", text)
         self.assertEqual(self.ask("POST", "/login", "password=x", "", **form)[0], 200)      # (the login page: a wrong password)
+
+    def test_a_program_without_a_login_is_told_so(self):
+        """A page's path with a token that ended led to the login page, 303; the API says 401."""
+        for path in ("/", "/machines", "/controllers", "/hosts/gate", "/api/status"):
+            for token, head in (("ended", {}), ("ended", {"Accept": "application/json"}), ("", {"Accept": "application/json"})):
+                self.assertEqual(self.ask("GET", path, "", token, **head), (401, '{"error":"log in"}'), (path, token, head))
+        self.assertEqual(self.ask("GET", "/machines", token="", Accept="text/html")[0], 303)             # a browser: to the login page
+        self.assertEqual(self.ask("GET", "/machines", Accept="application/json")[0], 200)
 
     def test_a_person_can_still_say_that_the_other_one_is_gone(self):
         self.replaced()

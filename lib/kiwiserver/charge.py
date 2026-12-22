@@ -132,14 +132,20 @@ AGENTS = re.compile(r"/api/(report|machines/report|client-report|client/report|d
 def refusal(name, known, host):
     """What a machine that is not in charge answers a person's program, with status 409. `name`: the one that is; `known`:
     pages(); `host`: the name it was asked at. Of the two names one leads to each machine, and both change in the same
-    moment (the network's zone): so the one in charge answers at the other name than this one was asked at."""
-    return {"error": "not-in-charge", "charge": name, "url": other(known, host)}
+    moment (the network's zone): so the one in charge answers at the other name than this one was asked at. No `url`
+    where nobody here knows it."""
+    return with_url({"error": "not-in-charge", "charge": name}, other(known, host))
+
+
+def with_url(said, url):
+    return dict(said, url=url) if url else said
 
 
 def other(known, host):
+    """"" where it is not known: never the name that this machine was asked at."""
     page, spare = known
     asked = urllib.parse.urlsplit("//" + (host or "")).hostname
-    return spare if spare and page and asked == urllib.parse.urlsplit(page).hostname else page
+    return spare if page and asked == urllib.parse.urlsplit(page).hostname else page
 
 
 def ask(urls, at, ca_file, timeout=8):

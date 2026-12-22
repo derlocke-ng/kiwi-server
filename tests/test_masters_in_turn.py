@@ -107,6 +107,13 @@ class TestAMasterIsBack(unittest.TestCase):
                          ["its Pi-hole does not run"])
         self.assertEqual(c.slept, [])
 
+    def test_a_master_without_a_pihole_is_back_without_one(self):
+        c, m = Clock(), host("gate", role="master")
+        m.modules = ["vpn-server"]
+        self.assertEqual(careful.master_back(m, "t", ("one", []), run=answers("bad dns:down\nstarted two\nshook 0\n"), **c.kw()), [])
+        self.assertEqual(careful.master_back(m, "t", ("one", []), run=answers("bad vpn-server:down dns:down\nstarted\nshook 0\n"), wait=0, **c.kw()),
+                         ["its VPN server is not up"])
+
     def test_its_report_at_the_control_node(self):
         d = tempfile.mkdtemp()
         path = os.path.join(d, "gate.txt")

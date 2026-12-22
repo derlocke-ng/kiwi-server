@@ -166,6 +166,25 @@ Zincati's settings) and the script that reboots it are written anew, and the
 timer is off while updates are. An older machine gets the current reboot rules
 below on its next apply.
 
+**The apps' images** are updated once a week by a timer of their own
+(`kiwi-stack update`: pull, restart what changed, prune). Its usual time is Sunday
+00:00, each machine at its own fixed time within the two hours after.
+
+- Where the network file sets a maintenance window (`updates.days` or
+  `updates.time`, in Defaults or for the machine), the image update runs inside
+  that window: on its first day, from its start, and so that 30 minutes are left
+  when it starts last. A window for every day gives Sunday.
+- Where nobody set a window, the time stays Sunday 00:00.
+- `weekly_update` in the role's settings (**Weekly image update**) is kept
+  exactly: another time, or empty for never.
+- Two masters in use do not start their image updates at the same time. When
+  their times meet, the first master has the first half and the second master the
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
+  minutes at least before the other one starts; an update that takes longer than
+  its half can still meet the other one's.
+- A machine whose time changes does not catch up on a run it "missed" under the
+  new time: its next image update is the next time in the window.
+
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them
 off install unattended-upgrades and write its settings
@@ -394,6 +413,14 @@ machine waits until it is back: answering with a new boot, its disk unlocked by 
 servers, the Tang servers it runs answering, its services and containers healthy. A machine not
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
 **Update network** on the control page runs `apply --update --careful --reboot` over every machine.
+
+With two masters in use, a careful apply never takes both away at once. The second master's turn
+comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
+that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+one that has left by then is not waited for), and it has reported to the control node. If it is
+not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back: it carries the network alone. The control node updates it once both answer again and
+the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
@@ -679,7 +706,7 @@ next.
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like
-`control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
+`control.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
 app on the desktop (*Enrol…*; any case, with or without the dashes). The control page proves
 itself with the code: it sends the network's CA certificate with a sum that only the control
 page and the holder of the code can make, and only then Kiwi Agent fetches the machine agent
@@ -894,7 +921,7 @@ kiwi-killswitch changes none of them: it only blocks what must not leave the des
 *Auto-connect* is the setting that lets the machine agent do this within seconds. It is on
 unless you turn it off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch
 in its *Settings*, or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. Machine
-agent 37 or later does it with one master as with two.
+agent 39 or later does it with one master as with two.
 
 With Auto-connect on, the machine agent runs a second service, `kiwi-client-watch`, as root. It
 looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
@@ -922,7 +949,7 @@ does not run, and the machine agent looks once a minute, with its report.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 39 or later needs kiwi-killswitch 0.4.5 or later, and
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
   reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
@@ -932,7 +959,7 @@ does not run, and the machine agent looks once a minute, with its report.
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
   desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
   *Kill switch refused the network's file* with the kill switch's reason, and *Kill switch too
-  old*. Machine agent 38 or later reports the first two.
+  old*. Machine agent 40 or later reports the first two.
 - **The kill switch's limits.** kiwi-killswitch 0.4.5 takes 8 masters in the file, 64 ranges and
   8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
   gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it

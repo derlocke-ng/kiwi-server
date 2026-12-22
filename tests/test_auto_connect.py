@@ -2070,7 +2070,7 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.w("boot_id", "boot-3\n")
         self.run_agent()
         self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
-        self.apply()                                                            # managed no more: its person's again
+        self.apply(fresh=True)                                                  # managed no more: its person's again
         self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
 
     def test_one_that_stays_too_old_says_so(self):

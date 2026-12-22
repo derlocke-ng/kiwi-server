@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.412.0 — Who unlocks, and one switch for each
 
 - **A machine nobody opens is not restarted:** the control node sends LUKS passwords on its own LAN only. A machine behind another router counted as one it opens, so its maintenance window and *Update network* could restart it, and it waited for a person. It is asked now whether the control node can reach it at boot.
 - **Times in a job's log** are the network's, not UTC.

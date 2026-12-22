@@ -123,7 +123,7 @@ def _logged(e):
     a = e.get("what") or ""
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
-    who = person(e.get("user"))
+    who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else e["address"]
     what = VERBS.get(a, a)
@@ -137,7 +137,8 @@ def _logged(e):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
-            "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts"))}
+            "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
+            "device": str(e.get("user") or "") if e.get("person") else ""}
 
 
 def _machines(hosts):
@@ -172,7 +173,8 @@ def _job(j):
         a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
-    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": person(j.get("user")),
+    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": str(j.get("person") or "") or person(j.get("user")),
+            "device": str(j.get("user") or "") if j.get("person") else "",
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
             "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}
 

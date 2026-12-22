@@ -654,10 +654,11 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{group}`: its VPN group, as *VPN group…*, *Move* (an address in that group's subnet, the same key, the tunnel as it was). Both given: the group first. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once |
+| `POST /api/invite` | makes a controller invite: `{link, id}`, `id` as `GET /api/invites` lists it |
 | `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add smartphone or PC* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
-| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
+| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel). A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once); `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. An answer with an invite has its `id`, as `GET /api/invites` lists it. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Defaults*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job}`: the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `POST /api/watch` | a watch token for the controller asking (`{token}`, shown once): it reads `GET /api/watch` and nothing else, so an app can keep it outside its lock. One per controller; it ends when the controller is removed or its key changes, and with `DELETE /api/watch` |
@@ -988,7 +989,7 @@ Server follows it: it refreshes at once instead of once a minute.
 The machine agent of every machine reports to the control node once a minute. The control
 node's answer can carry a job for it: restart, start or stop one of the machine's own containers, run
 its OS update now, or restart now what waits for its maintenance window (`held`, the page's
-*Now*). Nothing else: no command, and no container outside the machine's Compose projects.
+*Restart now*). Nothing else: no command, and no container outside the machine's Compose projects.
 The job is signed with the machine's own signing key, which only the machine and the control
 node have; the machine agent runs a job once, refuses one older than fifteen minutes, and says
 what came of it with its next report. So a machine is told without a login, also where no SSH
@@ -1068,15 +1069,15 @@ it is back.
 |---|---|
 | needs no app to restart: a name, an address, a certificate | at once |
 | a person made to that machine's own settings | at once, restarts too |
-| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Now* |
+| restarts an app as an effect of something else: another machine's change, a certificate issued anew | in the machine's maintenance window, or at once with *Restart now* |
 | is the machine's first | at once |
 
 The machine's page says how it stands: it runs what the network says for it, it is fetching
-what changed, what restarts in its maintenance window (with *Now*), or what did not apply and
-why. The bundles carry the machine's whole role, not only its apps: a change to the machine's
-own operating system (its time zone, its users, its firewall, its update policy) runs its role
-from the bundles, and kiwi-stack and the machine agent itself come along with every release. A
-change to one app alone runs only its Compose project.
+what changed, what restarts in its maintenance window (with *Restart now*), or what did not
+apply and why. The bundles carry the machine's whole role, not only its apps: a change to the
+machine's own operating system (its time zone, its users, its firewall, its update policy) runs
+its role from the bundles, and kiwi-stack and the machine agent itself come along with every
+release. A change to one app alone runs only its Compose project.
 
 An apply that fails leaves the machine on what it ran before, and after three tries it waits
 for new bundles; *Try again* on its page has it try once more. Such a machine is not listed

@@ -8761,9 +8761,10 @@ def make_app(control: Control):
 
     @app.get("/api/charge")
     def api_charge():
-        """Public: {role, number, name} of this machine (charge.py). Its spare asks before anything acts there again."""
+        """Public: {role, number, name, acts} of this machine (charge.py). Its spare asks before anything acts there again.
+        `acts`: automatic jobs run here now."""
         charge = control.charge.now()
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "unsent": []}
+        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(), "unsent": []}
 
     @app.post("/controllers/act-again")
     def act_again(request: Request, csrf: str = Form("")):

@@ -12,7 +12,7 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_kiwiserver import ROOT, have, _have_web, write  # noqa: E402
+from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
 from kiwiserver import charge, control as controlmod, controlsync, fleetstate, modules as modmod, spare, store as storemod, takeover, util  # noqa: E402
@@ -519,7 +519,7 @@ class TestAController(Net):
         """The connection that breaks while it takes over is no success."""
         from kiwiserver import cli
         args = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), force=False)
-        said = {"role": charge.SPARE, "number": 0, "name": "quince", "unsent": []}
+        said = {"role": charge.SPARE, "number": 0, "name": "quince", "acts": False, "unsent": []}
         clock = iter(range(0, 100000, 50))
         env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
         with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False, readline=lambda: "x\n")), \
@@ -528,8 +528,160 @@ class TestAController(Net):
                 mock.patch.object(cli.time, "monotonic", lambda: next(clock)), mock.patch.object(charge, "ask", lambda *a, **k: said):
             with self.assertRaisesRegex(util.KiwiError, "quince does not say that it is the control node"):
                 cli.control_take_over(args, self.tmp, None)
-            said = {"role": charge.ACTING, "number": 1, "name": "quince", "unsent": []}
+            said = {"role": charge.ACTING, "number": 1, "name": "quince", "acts": False, "unsent": []}
             cli.control_take_over(args, self.tmp, None)
+
+
+class TestTheDrill(unittest.TestCase):
+    """tests/drills/control-takeover.py against two made-up machines: it passes when one acts, and sees when both do."""
+
+    def drill(self, both=False, lost=False):
+        import importlib.util
+        sys.path.insert(0, os.path.join(ROOT, "tests", "drills"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "tests", "drills"))
+        at = importlib.util.spec_from_file_location("control_takeover", os.path.join(ROOT, "tests", "drills", "control-takeover.py"))
+        mod = importlib.util.module_from_spec(at)
+        at.loader.exec_module(mod)
+        says = {"papaya": {"role": charge.ACTING, "number": 0, "name": "papaya", "acts": True},
+                "quince": {"role": charge.SPARE, "number": 0, "name": "papaya", "acts": False}}
+        done = []
+
+        def take(self_):
+            says["quince"] = {"role": charge.ACTING, "number": 1, "name": "quince", "acts": True}
+            if not both:
+                says["papaya"] = {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False}
+            return mock.Mock(wait=lambda *a: 0)
+
+        def kiwi(*args, **_k):
+            done.append(args)
+            return (0, [json.dumps({"machine": "quince", "level": "ok"})]) if args[1] == "spare" else (1 if lost else 0, [])
+        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": [], "papaya": [], "quince": []})
+        d.ask = says.get
+        with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", take), \
+                mock.patch.object(mod, "wait", lambda check, limit, every=5: 1 if check() else None), mock.patch.object(mod.time, "sleep"):
+            d.run()
+        return d.fails, done
+
+    def test_it_passes_and_fails(self):
+        fails, done = self.drill()
+        self.assertEqual(fails, 0)
+        self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), done)
+        self.assertGreaterEqual(self.drill(both=True)[0], 3)
+        self.assertEqual(self.drill(lost=True)[0], 2)
+
+
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
+class TestTheSparesPage(unittest.TestCase):
+    """Take over on the spare's own page and over its API (what the phone app calls)."""
+
+    def setUp(self):
+        import tempfile
+        from kiwiserver import spareweb
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.taken, self.raises = [], None
+
+        def start(password, address, anyway=False):
+            if self.raises:
+                raise self.raises
+            self.taken.append((password, anyway))
+        self.taker = mock.Mock(start=start, state=lambda: {"taking": bool(self.taken), "step": "Asking papaya", "error": "", "busy": ""})
+        self.enterContext(mock.patch.dict(os.environ, {"KIWI_CONTROLLER_LANS": ""}))
+        self.make = lambda: serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), taker=self.taker), log_level="error")[1]
+        self.port = self.make()
+
+    def ask(self, method, path, body=None, kind="application/json"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        c.request(method, path, body, {"Content-Type": kind})
+        r = c.getresponse()
+        return r.status, r.read().decode()
+
+    def test_over_the_api(self):
+        for wrong in ("x", "[]", "{}", json.dumps({"password": 5})):
+            self.assertEqual(self.ask("POST", "/api/spare/take", wrong)[0], 400, wrong)
+        for name, status in (("wrong-password", 403), ("too-many-tries", 429), ("taking-over", 409)):
+            self.raises = util.NamedError(name, "no: " + name)
+            code, text = self.ask("POST", "/api/spare/take", json.dumps({"password": "x"}))
+            self.assertEqual((code, json.loads(text)["error"]), (status, "no: " + name))
+        self.raises = util.KiwiError("no network data came here yet")
+        self.assertEqual(self.ask("POST", "/api/v1/spare/take", json.dumps({"password": "x"}))[0], 409)
+        self.assertEqual(self.taken, [])
+        self.raises = None
+        self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "pw", "anyway": "yes"}))[0], 202)
+        self.assertEqual(self.taken, [("pw", False)])                       # (only true is true)
+        got = json.loads(self.ask("GET", "/api/spare")[1])
+        self.assertEqual((got["taking"], got["step"]), (True, "Asking papaya"))
+
+    def test_on_the_page(self):
+        form = "application/x-www-form-urlencoded"
+        self.raises = util.NamedError("wrong-password", "wrong password")
+        status, text = self.ask("POST", "/take", "password=x", form)
+        self.assertEqual(status, 403)
+        self.assertIn("Wrong password", text)
+        self.raises = None
+        self.assertEqual(self.ask("POST", "/take", "password=pw&anyway=1", form)[0], 303)
+        self.assertEqual(self.taken, [("pw", True)])
+        self.assertIn("Taking over: Asking papaya", self.ask("GET", "/")[1])
+
+    def test_no_password_from_the_lan(self):
+        """As on the control page: the page and its password on the VPN only. How it is may be read (a controller asks)."""
+        with mock.patch.dict(os.environ, {"KIWI_CONTROLLER_LANS": "127.0.0.0/8"}):
+            self.port = self.make()
+        self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "pw"}))[0], 403)
+        self.assertEqual(self.ask("POST", "/take", "password=pw", "application/x-www-form-urlencoded")[0], 403)
+        self.assertEqual(self.ask("GET", "/")[0], 403)
+        self.assertEqual(self.ask("POST", "/api/report", "x")[0], 421)      # (an agent goes on to its next address)
+        self.assertEqual([self.ask("GET", x)[0] for x in ("/api/charge", "/api/spare", "/healthz")], [200, 200, 200])
+        self.assertEqual(self.taken, [])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestAReplacedControlNode(Two):
+    """The control page of papaya, from the moment it knows that quince took over."""
+
+    def setUp(self):
+        super().setUp()
+        from kiwiserver import web
+        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+        self.enterContext(mock.patch.object(self.c, "report", lambda *a: ""))
+        self.enterContext(mock.patch.object(self.c, "client_report", lambda *a: ""))
+        _server, self.port = serve_app(self, web.make_app(self.c), log_level="error")
+
+    def ask(self, method, path, body="", token="tok"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(c.close)
+        c.request(method, path, body, {"Authorization": "Bearer " + token} if token else {})
+        r = c.getresponse()
+        return r.status, r.read().decode()
+
+    def test_it_tells_nobody_anything_and_starts_nothing(self):
+        said = json.loads(self.ask("GET", "/api/charge", token="")[1])
+        self.assertEqual((said["role"], said["acts"]), (charge.ACTING, True))
+        self.c.charge.over = (1, "quince")
+        self.assertFalse(json.loads(self.ask("GET", "/api/charge", token="")[1])["acts"])
+        for path in ("/api/report", "/api/client-report"):
+            status, text = self.ask("POST", path)
+            self.assertEqual(status, 421, path)
+            self.assertIn("quince is the control node now", text)
+        with self.assertRaisesRegex(util.KiwiError, "quince is the control node now"):
+            self.c.start("apply", ["gate"], user="admin")
+
+    def test_while_nobody_confirms_it_a_person_still_can(self):
+        """The spare does not answer and a master neither: what starts by itself waits, what a person starts runs."""
+        charge.note_holder(self.old, "quince", ["https://control-spare.kiwi"], ["10.8.0.40"])
+        self.assertIn("quince, the other control node, does not answer", self.c.charge.holds())
+        self.assertEqual(self.ask("POST", "/api/report"), (200, ""))        # taken, and nothing told to do
+        with self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            self.c.start("apply", ["gate"], user="certificate")
+        with mock.patch.object(self.c, "_run", create=True), mock.patch("threading.Thread"):
+            self.assertTrue(self.c.start("status", [], user="admin"))
+        self.assertEqual(self.ask("POST", "/api/charge/again", token="")[0], 401)
+        self.assertEqual(json.loads(self.ask("POST", "/api/charge/again")[1]), {"again": True})
+        self.assertEqual(self.c.charge.holds(), "")
+        self.assertEqual(json.loads(self.ask("POST", "/api/charge/again")[1]), {"again": False})
 
 
 class TestUnpack(unittest.TestCase):

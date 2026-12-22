@@ -117,14 +117,14 @@ def forget_holder(fleet_dir, name):
 
 def ask(urls, at, ca_file, timeout=8):
     """What the machine at `at` says of itself (GET /api/charge), over HTTPS with the network's CA: {role, number, name,
-    unsent}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have."""
+    acts, unsent}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have."""
     for url in urls:
         for address in list(at) or [None]:
             try:
                 status, got = controlsync.Api(url, ca_file if ca_file and os.path.isfile(ca_file) else None, address).call(
                     "GET", "/api/charge", timeout=timeout)
                 if status == 200 and got.get("role") in (ACTING, SPARE) and NUMBER.fullmatch("%d %s" % (got["number"], got["name"])):
-                    return {"role": got["role"], "number": int(got["number"]), "name": got["name"],
+                    return {"role": got["role"], "number": int(got["number"]), "name": got["name"], "acts": got.get("acts") is True,
                             "unsent": [int(x) for x in got.get("unsent") or []][:20]}
             except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue

@@ -94,9 +94,9 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.get("/api/charge")
     @app.get("/api/v1/charge")
     def api_charge():
-        """Public: {role, number, name, unsent}, for the control node, which asks each minute (charge.ask)."""
+        """Public: {role, number, name, acts, unsent}, for the control node, which asks each minute (charge.ask)."""
         charge = chargemod.read(fleet_dir)
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "unsent": takeover.unsent(fleet_dir)}
+        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False, "unsent": takeover.unsent(fleet_dir)}
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)

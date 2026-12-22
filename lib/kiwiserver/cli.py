@@ -11510,7 +11510,8 @@ def build_parser():
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
-                        "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node")
+                        "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
+                        "take-over: that machine becomes the control node now (asks for the control page's password)")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "

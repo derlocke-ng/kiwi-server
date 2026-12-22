@@ -683,6 +683,9 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
 | `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a token: `{spare: true, machine, control, url, at, heard, old, wrong, ready}` |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}`, the control page's password. 202 and it takes over; `GET /api/spare` there says `taking`, `step` and `error`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `GET /api/charge` | no login: `{role, number, name, acts, unsent}`: `acting` or `spare`, and whether automatic jobs run there |
+| `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
 | `GET /api/hosts/{name}/snapshots` | the snapshots of a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these snapshots by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
@@ -874,6 +877,40 @@ Then the app *Spare control node* (`control-spare`) runs there. A network has on
 - **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
 - **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
   is damaged. *Controllers* shows the same, and why when it does not get the data.
+
+### Take over
+
+When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the control page's password and
+press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
+
+```bash
+kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the control page's password
+kiwi-server control take-over ~/kiwi/fleet.yaml --force    # without the newest changes, when it does not hand over
+```
+
+1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
+   control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.
+2. The spare becomes the control node. Its page answers at the same address a minute later.
+3. **Apply** what the page then shows as changed: both machines and the masters. The name `control.<domain>` leads to the new
+   control node only after that; until then use `control-spare.<domain>`. Machines and Kiwi Server find it without the name.
+
+If the old control node did not answer, automatic jobs (certificates, backups, repairs, updates) start six minutes later, when every master
+answers: it may still run somewhere. *Other is off…* under *Controllers* skips the wait, or `kiwi-server control spare NETWORK --gone`. Only say so
+when you know that the machine is off.
+
+**When the old one comes back** it learns that it was replaced and runs as the spare. If it had changes that never reached the
+spare, *Controllers* shows their date and
+
+```bash
+kiwi-server control diff ~/kiwi/fleet.yaml --unsent
+```
+
+lists them. They are not merged: make those you still need again.
+
+The history of status checks and finished jobs stays on the old machine. A disk that is unlocked by a Tang server on the old
+control node waits for its LUKS password until that machine is back, unless it has a second Tang server.
+
+### Who has the data
 
 Whoever has the spare's disk can try passwords against the encrypted secret store, as with the control node's disk. Encrypt
 that disk, and use a long password for the control page.

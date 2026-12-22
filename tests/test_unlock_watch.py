@@ -39,15 +39,15 @@ class WatchTest(WebBase):
             watch = got["token"]
             self.assertNotIn(watch, open(os.path.join(self.c.dir, "watch.json")).read())     # only its sum is kept
             status, got = self.call("GET", "/api/watch", watch)
-            self.assertEqual((status, got), (200, {"waiting": [], "down": [], "emergencies": [], "odd": []}))
+            self.assertEqual((status, got), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": []}))
             # ?device=NAME: that device's next master key too, noted as told (backlog 213); no such device: left out
             told = []
             nxt = [{"master": "a", "address": "203.0.113.7", "old": "OLD=", "new": "NEW="}]
             with mock.patch.object(self.c, "device_info", lambda n: {"name": n, "vpn_next": nxt} if n == "pixel" else None), \
                     mock.patch.object(self.c, "note_phone", lambda n, v: told.append((n, v))):
-                self.assertEqual(self.call("GET", "/api/watch?device=Pixel", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "vpn_next": nxt}))
+                self.assertEqual(self.call("GET", "/api/watch?device=Pixel", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "vpn_next": nxt}))
                 self.assertEqual(told, [("pixel", nxt)])
-                self.assertEqual(self.call("GET", "/api/watch?device=nobody", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": []}))
+                self.assertEqual(self.call("GET", "/api/watch?device=nobody", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": []}))
             # the watch token reads the list, and nothing else: it is no controller's token
             self.assertEqual(self.call("POST", "/api/watch", watch, {})[0], 401)
             self.assertEqual(self.call("GET", "/api/accounts", watch)[0], 401)

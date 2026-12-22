@@ -9121,6 +9121,9 @@ def make_app(control: Control):
         if not name:
             await asyncio.sleep(1)
             return JSONResponse({"error": "refused"}, status_code=403)
+        fp = control.waiting_fingerprint(name)
+        if fp:                  # on hold until a device that is in says yes (docs/design/controllers.md)
+            return {"name": name, "waits": True, "fingerprint": fp}
         return {"name": name}
 
     hellos = {}                 # address -> its hellos being answered now
@@ -9144,9 +9147,13 @@ def make_app(control: Control):
                 await asyncio.sleep(0.1)
             finally:
                 waiting_hellos[0] -= 1
+        asked = str(body.get("name") or "") if isinstance(body, dict) else ""
+        state = control.join_state(asked)          # a joining device asks until a controller answered its request
+        if state is not None:
+            return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
         hellos[who] = hellos.get(who, 0) + 1
         try:
-            blob = await run_in_threadpool(control.challenge, str(body.get("name") or "") if isinstance(body, dict) else "")
+            blob = await run_in_threadpool(control.challenge, asked)
         finally:
             hellos[who] -= 1
             if not hellos[who]:
@@ -9158,6 +9165,31 @@ def make_app(control: Control):
     def bearer(request):
         auth = request.headers.get("authorization") or ""
         return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+
+    @app.get("/api/controllers/waiting")
+    async def api_joining(request: Request):
+        """The devices that asked to manage the network and wait for a yes: [{name, fingerprint, invite, since, from,
+        again}] (docs/design/controllers.md, "A device that is in says yes")."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"waiting": control.joining()}
+
+    @app.post("/api/controllers/waiting/{name}")
+    async def api_answer_join(request: Request, name: str):
+        """{"allow": true|false}: a controller's yes or no to a device that asked to manage the network."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("allow"), bool):
+            return JSONResponse({"error": 'a JSON object: {"allow": true or false}'}, status_code=400)
+        try:
+            done = await run_in_threadpool(control.answer_join, name, body["allow"], who)
+        except storemod.KindError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 400)
+        return {"name": done, "allowed": body["allow"]}
 
     def waiting_now():
         """The machines that wait for their unlock now, with since when (control.waiting_since)."""
@@ -9209,7 +9241,9 @@ def make_app(control: Control):
         bare = lambda t: re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}\b", "…", str(t))[:200]     # noqa: E731
         out = {"waiting": waiting, "down": control.down(),
                "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
-               "odd": await run_in_threadpool(control.odd, who)}
+               "odd": await run_in_threadpool(control.odd, who),
+               # a device that asks to manage the network: somebody must say yes within fifteen minutes (read only here)
+               "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in control.joining()]}
         # ?device=NAME: that device's vpn_next too (a master's next WireGuard key: addresses and public keys, as GET
         # /api/devices/NAME gives it), so Kiwi follows a key rotation while it is closed; noted like a fetch of it, so
         # a master's switch knows the phone was told (backlog 213, the Kiwi session's idea, 18 Dec 2026)

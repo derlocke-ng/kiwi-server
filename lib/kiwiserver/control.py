@@ -447,6 +447,11 @@ class Control:
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
+        # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
+        # understands `waits` is out; then on for every join
+        self.join_approval = os.environ.get("KIWI_JOIN_APPROVAL") == "1"
+        self._waiting = {}                    # name -> its join request: {key, fingerprint, invite, since, from, again, code, expires, meta, client}
+        self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
         self._sweeping = threading.Lock()     # one sweep of the one-time places at a time (sweep_soon)
@@ -2653,7 +2658,7 @@ class Control:
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
-        if not self._joins or self.locked():
+        if not (self._joins or (self.join_approval and self._waiting)) or self.locked():
             return None
         tried = self._join_tries.get(address)
         if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
@@ -2661,6 +2666,15 @@ class Control:
             return None
         h = hashlib.sha256((code or "").strip().encode()).hexdigest()
         hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
+        if hit is None and self.join_approval:
+            # the same code a second time while its first join waits: a second request beside it, both marked (the
+            # one clear sign of a code somebody else has)
+            self._waiting_sweep()
+            same = [w for w in self._waiting.values() if hmac.compare_digest(w["code"], h)]
+            if same:
+                if not storemod.is_public(key) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,27}", name or same[0]["meta"].get("as") or ""):
+                    return None
+                return self._join_wait(same[0], h, name or same[0]["meta"].get("as") or "", key, address, client, same)
         if hit is None:
             n = (tried or {}).get("n", 0) + 1
             self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
@@ -2677,6 +2691,11 @@ class Control:
         taken = dict(self.controllers())
         if key in taken.values():
             return None
+        if self.join_approval:
+            invite = self._joins.pop(hit)       # used: a second try with it waits beside this one
+            self._join_tries.pop(address, None)
+            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta}, h, name, key,
+                                   address, client)
         base, n = name, 2
         while name in taken:
             name, n = "%s-%d" % (base, n), n + 1
@@ -2691,6 +2710,91 @@ class Control:
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
+        return name
+
+    # ---- a new controller waits for a yes (docs/design/controllers.md, "A device that is in says yes") -------------
+    def _join_wait(self, first, code, name, key, address, client, same=()):
+        """A join request on hold: its name (numbered where taken or waiting). `first`: the invite's {invite, expires,
+        meta}, or the waiting request whose code this is again (`same`: all of those)."""
+        if key in dict(self.controllers()).values() or any(w["key"] == key for w in self._waiting.values()):
+            return None
+        taken = set(dict(self.controllers())) | set(self._waiting)
+        base, n = name, 2
+        while name in taken:
+            name, n = "%s-%d" % (base, n), n + 1
+        now = self.clock()
+        fp = storemod.fingerprint(key)
+        self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
+                               "from": address, "again": bool(same), "code": code, "expires": first["expires"],
+                               "meta": dict(first.get("meta") or {}), "client": client}
+        for w in same:
+            w["again"] = True
+        self.audit("?", "asks to manage the network%s" % (", with a controller invite that was used already" if same else ""),
+                   host=name, hosts=[name] + [w["name"] for w in same], address=address, fingerprint=fp)
+        return name
+
+    def _waiting_sweep(self):
+        """Requests nobody answered within their invite's time: gone, and said ("odd")."""
+        now = self.clock()
+        for name, w in list(self._waiting.items()):
+            if w["expires"] < now:
+                self._waiting.pop(name, None)
+                self._refused[name] = now + 900
+                self.audit("control", "join request not answered", host=name, hosts=[name], fingerprint=w["fingerprint"])
+        self._refused = {n: t for n, t in self._refused.items() if t >= now}
+
+    def join_state(self, name):
+        """For the joining device's poll (hello): ("waits", fingerprint), ("refused", None), or None (allowed, or unknown)."""
+        self._waiting_sweep()
+        w = self._waiting.get(name or "")
+        if w is not None:
+            return "waits", w["fingerprint"]
+        if (name or "") in self._refused:
+            return "refused", None
+        return None
+
+    def waiting_fingerprint(self, name):
+        w = self._waiting.get(name or "")
+        return w["fingerprint"] if w else None
+
+    def joining(self):
+        """[{name, fingerprint, invite, since, from, again}]: the requests that wait for a yes, oldest first."""
+        self._waiting_sweep()
+        return [{k: w[k] for k in ("name", "fingerprint", "invite", "since", "from", "again")}
+                for w in sorted(self._waiting.values(), key=lambda w: w["since"])]
+
+    def answer_join(self, name, allow, user="admin"):
+        """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
+        requests with the same code are refused. Returns the name."""
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        self._waiting_sweep()
+        w = self._waiting.pop(name or "", None)
+        if w is None:
+            raise KiwiError("nobody asks as %s now" % name)
+        if not allow:
+            self._refused[name] = self.clock() + 900
+            self.audit(user, "refused %s, who asked to manage the network" % name, host=name, fingerprint=w["fingerprint"])
+            if w["meta"].get("bootstrap") and not any(o["code"] == w["code"] for o in self._waiting.values()):
+                self._phone_code_put(w["meta"]["bootstrap"], until=self.clock())        # its one-time VPN key ends
+            return name
+        other = storemod.kind_error(w["key"], self.store.pq())
+        if other:
+            raise storemod.KindError(other)
+        with self.lock:
+            self.store.add(name, w["key"])
+            self._for_the_keys_now()
+            self.note_kind(name, "phone" if w["meta"].get("bootstrap") or w["client"] == "kiwi-app" else
+                           "computer" if w["client"] == "kiwi-server" else "")
+        self.audit(user, "allowed %s to manage the network" % name, host=name, fingerprint=w["fingerprint"])
+        self.audit(name, "joined as controller with a controller invite", address=w["from"])
+        if w["meta"].get("bootstrap"):          # a phone: its one-time VPN key goes an hour from now
+            self._phone_code_put(w["meta"]["bootstrap"], until=self.clock() + 3600, joined=name)
+        for o in [o for o in self._waiting.values() if o["code"] == w["code"]]:
+            self._waiting.pop(o["name"], None)
+            self._refused[o["name"]] = self.clock() + 900
+            self.audit(user, "refused %s: another request with the same controller invite was allowed" % o["name"],
+                       host=o["name"], fingerprint=o["fingerprint"])
         return name
 
     def remove(self, name, user="admin"):
@@ -7159,7 +7263,9 @@ class Control:
            "install file refused to another device": "Another device asked for %s's install file and was refused",
            "install media used again": "Somebody used %s's install media again after it was set up",
            "old install media used": "Somebody used old install media of %s",
-           "install media used while it ran": "Install media of %s were used while it was running"}
+           "install media used while it ran": "Install media of %s were used while it was running",
+           "join request not answered": "Nobody answered %s's request to manage the network",
+           "asks to manage the network, with a controller invite that was used already": "A controller invite was used a second time (%s)"}
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 

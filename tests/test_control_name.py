@@ -347,6 +347,24 @@ class TestPage(WebBase):
         self.assertEqual(self.raw("/login/account", "control.evil.example")[1], "https://control.a.kiwi/login/account")
         self.assertIn("control.a.kiwi", self.raw("/login/account", "evil.example")[1])
 
+    def test_the_account_login_is_registered_for_the_second_name_once(self):
+        client, ran, now = {"client": "control-page-a"}, [], [1e6]
+        self.c.admin_client, self.c.clock = (lambda: client), (lambda: now[0])
+        self.c.accounts = lambda *a, **k: ran.append(a)
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}), mock.patch.object(agent, "url", lambda f, ms: "https://control.kiwi"), \
+                mock.patch.object(agent, "also", lambda f, ms: ["https://control.a.kiwi"]):
+            self.c._answers_at = lambda url: False
+            self.c.admin_names_tick()
+            self.assertEqual(ran, [])                                      # not before the page answers there
+            self.c._answers_at = lambda url: True
+            for _ in range(3):
+                self.c.admin_names_tick()
+            self.assertEqual(ran, [("connect", "a", "control-page")])      # (it did not take: again after a day)
+            now[0] += 86401
+            client["backs"] = ["https://control.a.kiwi/login/back", "https://control.kiwi/login/back"]
+            self.c.admin_names_tick()
+            self.assertEqual(len(ran), 1)
+
     def test_the_page_names_itself_anew_once_it_answers_there(self):
         now = [1000.0]
         self.c.clock = lambda: now[0]

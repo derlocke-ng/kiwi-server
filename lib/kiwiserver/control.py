@@ -478,6 +478,7 @@ class Control:
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._answers = {}                    # an address of this page -> (does the web server answer there, when it was asked)
+        self._names_tried = -1e9              # when its client at the accounts was registered for its second name (admin_names_tick)
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
         self._admins_looked = 0
@@ -4490,6 +4491,18 @@ class Control:
         os.remove(pending)
         self.audit("control", "first admin account", name=name)
 
+    def admin_names_tick(self):
+        """The control page's client at the accounts was registered while the page had one name: registered for its second
+        one too, once the page answers there, so that a login by account can begin at either. Tried again after a day."""
+        client, now = self.admin_client(), self.clock()
+        if not client or client.get("backs") or now - self._names_tried < 86400:
+            return
+        from . import config, machineagent as agent
+        fleet = config.Fleet.load(self.fleet_path)
+        if agent.also(fleet, self._modules()) and self._answers_at(agent.url(fleet, self._modules())):
+            self._names_tried = now
+            self.accounts("connect", os.environ.get("KIWI_CONTROL_HOST") or "", "control-page", user="control")
+
     def last_logins(self, lines=5000):
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
         out = {}
@@ -8144,6 +8157,10 @@ class Control:
                     self.first_admin_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the first admin account: %s" % e)
+                try:                            # the account login at the page's second name
+                    self.admin_names_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the account login at the page's second name: %s" % e)
                 try:                            # the one-time VPN key of install media that nobody used
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

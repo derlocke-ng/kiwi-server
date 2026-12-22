@@ -23,7 +23,8 @@ from .util import KiwiError
 
 FOLDER = "linked"           # in the CA's folder: linked/<network>/<machine>.pem, what this network's CA signed for it
 MACHINES = 1000             # of a linked network's machines, at most
-ROOM = 60000                # characters of requests, and of certificates, said at a time: a report holds 300000 of all (facts.py)
+ROOM = 60000                # characters of requests, and of certificates, said at a time
+ALL = 220000                # characters said in all: as base64 a report holds 300000 (facts.py)
 OTHER = "%s has another CA, and the one known here did not sign its cross certificate: take its link file again"
 SERVES = re.compile(r"^alias_cert=([0-9a-f]{64})$", re.M)       # a machine's report: the certificate its nginx has for the linked name
 LINE = "link_info="         # a master's report: link_info=NETWORK BASE64, or "-" where it said too much for a report
@@ -139,9 +140,9 @@ def _serves(fleet, name):
     return out
 
 
-def _fit(rows):
-    """As many rows of {machine: text} as are said at a time."""
-    out, room = {}, ROOM
+def _fit(rows, said):
+    """As many rows of {machine: text} as are said at a time, beside what is `said` already."""
+    out, room = {}, min(ROOM, ALL - len(json.dumps(said)))
     for m, text in sorted(rows.items()):
         room -= len(json.dumps(text)) + len(m) + 6
         if room < 0:
@@ -161,14 +162,15 @@ def tell(fleet, name, entry):
             out["cross"] = util.read_text(cross)
     if (entry.get("seen_as") or {}).get("domain"):      # one domain on both sides: each signs what it calls the other's machines
         out["machines"] = sorted(_machines(fleet))
-        out["requests"] = _fit(_missing(fleet, name, entry))
         out["has"] = {m: _whole(c) for m, c in held(fleet, name).items()}
         out["serves"] = _serves(fleet, name)
+        out["requests"] = _fit(_missing(fleet, name, entry), out)
         if os.path.isfile(pem):
             reports = os.environ.get("KIWI_AGENT_REPORTS")
             has = ((heard(os.path.join(os.path.dirname(reports), "links"), name) if reports else None) or {}).get("has") or {}
             out["chain"] = certs.chain(ca)
-            out["signed"] = _fit({m: c for m, c in signed(fleet, name).items() if has.get(m) != _whole(certs.first_cert(c) + out["chain"])})
+            out["signed"] = _fit({m: c for m, c in signed(fleet, name).items()
+                                  if has.get(m) != _whole(certs.first_cert(c) + out["chain"])}, out)
     return out
 
 
@@ -395,7 +397,7 @@ def waits(fleet, folder):
         if got is None:
             out.append((name, "a linked network that has not answered over the link since the control node started"))
         elif not got:
-            out.append((name, "a linked network that says more than a report holds: send it a new link file"))
+            out.append((name, "a linked network that says more than a report holds: give it a new link file, then skip it"))
         elif got["trusts"] and got["trusts"] != new:
             out.append((name, "a linked network that does not know the new CA yet"))
         elif (entry.get("seen_as") or {}).get("domain"):

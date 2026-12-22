@@ -267,7 +267,7 @@ class TestLinkedCa(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "not finished: it waits for corp .a linked network that has not answered"):
             self.rotate(one, finish=True, waits=linkinfo.waits(one.fleet, one.heard))
         linkinfo.keep(one.heard, "corp", None, 1)
-        self.assertIn("send it a new link file", one.waits()["corp"])   # too long for a report: not taken for a yes
+        self.assertIn("give it a new link file, then skip it", one.waits()["corp"])   # too long for a report: not taken for a yes
         federation.set_ca(corp.dir, "one", "", None)                    # it never had this network's CA: nothing to lose
         one.hears(corp)
         self.assertNotIn("corp", one.waits())
@@ -318,6 +318,21 @@ class TestLinkedCa(unittest.TestCase):
                     self.assertTrue(certs.signed_by(two.text("hosts", m + ".home", "alias-one.pem"), now), m)
                 self.assertEqual((two.tells()["one"]["requests"], one.tells()["two"]["signed"]), ({}, {}))     # nothing left to say
         self.assertEqual(linkinfo.heard(one.heard, "two")["machines"], ["db", "mail", "web", "wiki"])
+
+    def test_what_a_thousand_machines_say_fits_into_a_report(self):
+        """RSA-4096 on both sides, every machine missing its certificate: the marks of all, and as many certificates as there is room for."""
+        one = self.one
+        names = ["machine-%03d" % i for i in range(linkinfo.MACHINES)]
+        pem = "-----BEGIN CERTIFICATE-----\n" + "A" * 2400 + "\n-----END CERTIFICATE-----\n"
+        texts = dict.fromkeys(names, pem)
+        with mock.patch.object(linkinfo, "_machines", lambda fleet: dict.fromkeys(names)), \
+                mock.patch.object(linkinfo, "_missing", lambda *a: texts), mock.patch.object(linkinfo, "held", lambda *a: texts), \
+                mock.patch.object(linkinfo, "signed", lambda *a: texts), \
+                mock.patch.object(linkinfo, "_serves", lambda *a: {n: "0" * 16 for n in names}):
+            said = linkinfo.tell(one.fleet, "two", federation.partners(one.dir)["two"])
+        self.assertLessEqual(len(base64.b64encode(json.dumps(said).encode())), 300000)
+        self.assertEqual((len(said["machines"]), len(said["has"]), len(said["serves"])), (1000, 1000, 1000))
+        self.assertTrue(said["requests"] and said["signed"])
 
     # ---- what is not taken ----
     def test_only_a_ca_the_known_one_vouches_for_is_taken(self):

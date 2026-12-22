@@ -11994,7 +11994,7 @@ class TestManage(Base):
         b = r.bundle(h, r.prepare(h))
         got = h.module_settings["gateway"]["lan_groups"]
         for rule in ("192.168.20.0/24 to 10.8.0.25 tcp:443,tcp:80,tcp:22", "192.168.20.0/24 to 10.8.0.1 tcp:53",
-                     "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.8.0.2 any"):
+                     "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.8.0.3 any"):
             self.assertIn(rule, got)
         self.assertNotIn("10.9.", " ".join(got))            # the second master's range for phones is nothing a LAN is sent to
         self.assertEqual(got[-1], "192.168.40.0/24 drop")

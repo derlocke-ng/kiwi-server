@@ -99,7 +99,7 @@ ACTIONS = {
         "invites": ("", "the controller invites that are out (--withdraw ID: void one)",
                     "--withdraw --identity --porcelain"),
         "controllers": ("", "the controllers the control node knows (--remove NAME: remove one there)",
-                        "--remove --identity --porcelain"),
+                        "--remove --person --identity --porcelain"),
         "admins": ("", "the control page's admins, and whether the network password is for emergencies only",
                    "--emergency --identity --porcelain"),
         "scim": ("[new|withdraw]", "the SCIM token for Entra ID and Okta: its state, a new one (shown once), none",

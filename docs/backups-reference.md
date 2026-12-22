@@ -433,7 +433,9 @@ kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --yes    # do it
 An app (a module running on a machine) moves with its data, its secrets and its web
 address:
 
-1. It stops on the machine it leaves, and that machine makes one last backup.
+1. It stops on the machine it leaves, and that machine makes one last backup. When a backup
+   or a restore runs on one of the two machines, the move waits for it before anything stops,
+   up to 15 minutes.
 2. Its generated secrets are kept for the new machine (`secrets/pins.json`): a database
    password stays what the data was made with. A password you keep in the secret store
    yourself (`kiwi-server secrets keep <fleet>`, such as Vaultwarden's admin token) and the app's

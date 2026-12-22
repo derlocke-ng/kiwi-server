@@ -256,6 +256,8 @@ class Api:
             headers["Content-Type"] = "application/json"
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+            if logged_in():             # (read there only when this controller is shared: Control.person_of)
+                headers["X-Kiwi-Person"] = logged_in()
         conn = self._connection(timeout) if timeout else self._connection()
         try:
             conn.request(method, (self.u.path or "") + path, body=data, headers=headers)
@@ -528,12 +530,25 @@ def invites_api(fleet_dir, withdraw=None, key=None):
     return out.get("invites") or []
 
 
-def controllers_api(fleet_dir, remove=None, key=None):
-    """The controllers the control node knows, [{name, words, me, removable}] (GET /api/controllers, as its page lists
-    them); with `remove` that one is removed first (DELETE /api/controllers/NAME: never the controller asking, the
-    control node's own key or the recovery key)."""
+def logged_in():
+    """The account that is logged in at this computer, for a shared controller's lines in the audit log; "" when it has no
+    plain name (a domain after an @ is left out)."""
+    import getpass
+    try:
+        name = (os.environ.get("SUDO_USER") or getpass.getuser()).split("@")[0].lower()
+    except (OSError, KeyError):
+        return ""
+    return name if name != "root" and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name) else ""
+
+
+def controllers_api(fleet_dir, remove=None, key=None, person=None):
+    """The controllers the control node knows, [{name, words, me, removable, person}] (GET /api/controllers, as its page
+    lists them); with `remove` that one is removed first (DELETE /api/controllers/NAME: never the controller asking, the
+    control node's own key or the recovery key); with `person` (NAME, ACCOUNT) it is that account's from now on."""
     api, _key = api_for(fleet_dir, key)
-    if remove:
+    if person:
+        status, out = api.call("POST", "/api/controllers/%s/person" % urllib.parse.quote(str(person[0]), safe=""), {"person": person[1]})
+    elif remove:
         status, out = api.call("DELETE", "/api/controllers/%s" % urllib.parse.quote(str(remove), safe=""))
     else:
         status, out = api.call("GET", "/api/controllers")

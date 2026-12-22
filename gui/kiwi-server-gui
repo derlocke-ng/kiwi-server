@@ -6389,8 +6389,9 @@ class ControlSetupDialog(Adw.Dialog):
     def finish(self, ok, why, host, recovery):
         self.set_can_close(True)
         name = (self.win.status.get(host) or {}).get("hostname") or host
-        text = ("Done. From a device on your VPN, open https://control.%s and log in with the password.\n"
-                "After a reboot of %s its secret store opens by itself if you chose that; otherwise log in there once." % (name, host)) if ok else (
+        page = (self.win.status.get(host) or {}).get("control_url") or "https://control." + name
+        text = ("Done. From a device on your VPN, open %s and log in with the password.\n"
+                "After a reboot of %s its secret store opens by itself if you chose that; otherwise log in there once." % (page, host)) if ok else (
             "It stopped here: %s\nNothing is broken; fix that and start again: Controllers, Control node." % why)
         if recovery:
             text += ("\n\nWrite this recovery key down now, on paper or in a password manager. It is shown only "

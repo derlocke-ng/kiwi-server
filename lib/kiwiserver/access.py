@@ -516,14 +516,15 @@ def gateway_lan(lan, machines):
     return out
 
 
-def node_rules(groups, name, hostname, admin=()):
+def node_rules(groups, name, hostname, admin=(), second=None):
     """reverse-proxy's `access` for one node: which client ranges it refuses where. names:
     site -> the ranges refused there; others: the ranges refused at every site not listed.
     Two reasons to refuse. A group that reaches the node for some services only is refused
     the others. And an admin page (`admin`: their full names) is refused to every group
     that has not the admin switch, whatever else it reaches here, unless the page is named
     for it. A page at a name that is not under the machine's (portainer.home, `names: service`) is refused the same way:
-    no rule can name it. Empty when nothing is refused."""
+    no rule can name it, unless it is another name of one under the machine's (`second`: {that name: the one under it}).
+    Empty when nothing is refused."""
     limited, plain = {}, []     # range -> the services of this node it has; ranges without the admin pages
     named = {}                  # range -> the sites of this node named for it
     for g in (groups or {}).values():
@@ -549,7 +550,9 @@ def node_rules(groups, name, hostname, admin=()):
         refused = set(r for r in plain if s not in named.get(r, ())) | set(r for r, has in limited.items() if s not in has)
         names["%s.%s" % (s, hostname)] = sorted(refused)
     for page in sorted(n for n in admin if not n.endswith(tail)) if (plain or limited) else []:
-        names[page] = sorted(set(plain) | set(limited))
+        first = (second or {}).get(page) or ""
+        s = first[:-len(tail)] if first.endswith(tail) else None
+        names[page] = sorted(r for r in set(plain) | set(limited) if s is None or s not in named[r])
     if not limited and not any(names.values()):
         return {}
     return {"names": names, "others": sorted(limited)}

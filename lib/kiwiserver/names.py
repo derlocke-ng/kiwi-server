@@ -14,8 +14,9 @@ from .util import KiwiError
 
 KINDS = ("machine", "service")
 # these keep their machine's name: computers that joined point at the control page's, and the
-# backups at the backup server's
+# backups at the backup server's. The control page answers at one more name (control_name)
 STAY = ("control", "backup-server")
+CONTROL_NAME = "second_hostname"        # the control module's setting that holds it (kiwi-modules 0.220)
 
 
 def kind(host):
@@ -79,6 +80,35 @@ def plan(fleet, ms):
     return out
 
 
+def _taken(fleet, ms):
+    """Every name something else answers to: the machines, the parts named by hand, dns.extra_records."""
+    out = set()
+    for h in fleet.hosts.values():
+        out.add(h.hostname)
+        for module in _listed(h):
+            nb = _named(ms, module)
+            if nb is not None and _by_hand(h, module, nb):
+                out.add(_bare(_by_hand(h, module, nb)))
+        extra = ((h.role_settings_raw or {}).get("dns") or {}).get("extra_records")
+        out.update(str(n).strip().rstrip(".").lower() for n in (extra if isinstance(extra, dict) else {}))
+    return out
+
+
+def control_name(fleet, ms):
+    """The control page's name without its machine, control.<domain>: it stays when the control node moves to another
+    machine (docs/design/control-twice.md), and the one after its machine goes on answering. "" where there is none: no
+    control node (or more than one), modules that do not know the setting, a name set by hand (which stays too), or one
+    something else in the network answers to (a machine called control)."""
+    if ms is None or "control" not in ms.modules or not any(s.key == CONTROL_NAME for s in ms.get("control").settings):
+        return ""
+    hosts = [h for h in fleet.hosts.values() if "control" in _listed(h)]
+    domain = hosts[0].domain if len(hosts) == 1 else ""
+    if not domain or _by_hand(hosts[0], "control", _named(ms, "control")):
+        return ""
+    name = "control." + domain
+    return "" if name in _taken(fleet, ms) else name
+
+
 def errors(fleet, ms):
     """What is wrong with the names: an unknown kind, or one name for two parts."""
     errs = ["%s: names: %r is not one of %s" % (h.name, h.cfg.get("names"), ", ".join(KINDS))
@@ -113,4 +143,10 @@ def assign(fleet, ms):
         if not isinstance(raw, dict):
             continue
         raw[nb["setting"]] = ("https://" + name) if nb["url"] else name
+    second = control_name(fleet, ms)
+    if second:
+        h = next(h for h in fleet.hosts.values() if "control" in _listed(h))
+        raw = h.role_settings_raw.setdefault("control", {})
+        if isinstance(raw, dict):
+            raw[CONTROL_NAME] = second
     return given

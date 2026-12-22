@@ -24361,7 +24361,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(agent.lan_at(None, H("dhcp", dhcp=True), where), "control.damson.internal:443:192.168.2.71")  # same site
             self.assertEqual(agent.lan_at(None, H("away", dhcp=True, site="hoster"), where), "")
             self.assertEqual(agent.lan_at(None, control, where), "")                               # itself
-        self.assertIn('lan_opt=(--resolve "$LAN_AT")', agent.SCRIPT)
+        self.assertIn('lan_opt=(--resolve "$n:${LAN_AT##*:}")', agent.SCRIPT)
         self.assertIn("LAN_AT=%(lan)s", agent.INSTALL)
 
     def test_an_order_reaches_a_machines_agent_with_its_reports_answer(self):

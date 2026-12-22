@@ -679,7 +679,7 @@ next.
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like
-`control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
+`control.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
 app on the desktop (*Enrol…*; any case, with or without the dashes). The control page proves
 itself with the code: it sends the network's CA certificate with a sum that only the control
 page and the holder of the code can make, and only then Kiwi Agent fetches the machine agent

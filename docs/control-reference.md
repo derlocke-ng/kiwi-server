@@ -5,8 +5,11 @@ For developers, and for programs that use its API. How to use the control page: 
 The control node is one node at home that runs kiwi-server unattended, so the network
 needs no always-on controller. (A controller is a computer with Kiwi Server, the
 desktop app, or a phone with Kiwi, the Android app, that has its own controller key and may
-manage the network.) The control node serves the control page, `https://control.<host>`,
-open to the VPN only.
+manage the network.) The control node serves the control page, `https://control.<domain>`,
+open to the VPN only. It answers at `https://control.<host>` too. The first name stays when the
+control node moves to another machine; machines, desktops, controllers and Kiwi use it, and the
+other one when they get no answer. There is only the second name when something else in the network
+is called `control.<domain>`, or when you set the control page's name yourself (`control_hostname`).
 
 It runs a status check of every machine every ten minutes and applies each RAM master
 that booted. An app is what runs on a machine (Nextcloud, Immich, Pi-hole, the VPN server, a
@@ -87,7 +90,7 @@ kiwi-server apply ~/kiwi/fleet.yaml papaya            # the module
 kiwi-server control push ~/kiwi/fleet.yaml            # the fleet, encrypted, to the node
 ```
 
-Then, from a device on the VPN: `https://control.papaya.<domain>`. The first
+Then, from a device on the VPN: `https://control.<domain>`. The first
 login opens the secret store (the network's secrets, encrypted) and the fleet file.
 
 ## Start a network from the page

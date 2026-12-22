@@ -995,7 +995,8 @@ class Renderer:
         if role.node_type != "master" and "reverse-proxy" in host.modules:
             # a VPN group that reaches this node for some services only: refused at its other names
             pages = self._admin.get(host.hostname) or []
-            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages)
+            second = str((host.module_settings.get("control") or {}).get(namesmod.CONTROL_NAME) or "")
+            rules = accessmod.node_rules(everyone, host.name, host.hostname, pages, {second: "control." + host.hostname} if second else None)
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{
                     k: v for k, v in (host.module_settings["reverse-proxy"].get("access") or {}).items() if k == "admin"})
@@ -1968,6 +1969,8 @@ def cmd_list(args):
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
                      "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up
                      "vpn_ip": mesh_ip,
+                     # the control page's address, on the machine that runs it
+                     "control_url": agentmod.url(fleet, ms) if "control" in h.modules else "",
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),
                      # its sites, the public names too (those are not in the network's own DNS, 2.202.0)
@@ -2210,8 +2213,8 @@ def cmd_next(args):
             tgt = adoptmod.run_coreos(h, "core@127.0.0.1", script, key=STARTER_KEY)
             os.environ["KIWI_CONTROL_HOST"] = h.name
             run("apply", path, h.name, "--ssh", tgt)
-            util.say("%s: this page moves. When the machine is set up, open https://control.%s from a device on your VPN "
-                     "and log in again" % (h.name, h.hostname))
+            util.say("%s: this page moves. When the machine is set up, open %s from a device on your VPN "
+                     "and log in again" % (h.name, agentmod.url(fleet, ms)))
         return
     # phase == "install": the media exist. Is the machine there already? A machine nobody has
     # met is not looked for by its name (that resolves on the VPN only): its fixed address at
@@ -5838,8 +5841,8 @@ def cmd_control(args):
     tgt = remote.reach(h, args.ssh)
     if args.action == "push":
         n = controlsync.push(fleet, h, tgt, args.force, identity=key, keep=getattr(args, "keep", None))
-        controlsync.remember(fleet_dir, h, key)
-        util.say("%s holds the network data now (%d files): https://control.%s" % (h.name, n, h.hostname))
+        controlsync.remember(fleet_dir, h, key, agentmod.url(fleet, ms))
+        util.say("%s holds the network data now (%d files): %s" % (h.name, n, agentmod.url(fleet, ms)))
     else:
         n = controlsync.pull(fleet, h, tgt, args.force, key, keep=getattr(args, "keep", None))
         util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the control node's now" % (n, h.name))
@@ -6067,13 +6070,19 @@ def cmd_accounts(args):
             label, callbacks, pkce, group = declared["label"], declared["callbacks"], declared["pkce"], declared["group"] or None
         client = "%s-%s" % (module, target.name)
         words = [client, "%s on %s" % (label, target.name), "https://" + name]
-        words += ["https://" + name + c for c in ((callbacks,) if isinstance(callbacks, str) else callbacks)]
+        names = [name]
+        if module == "control-page":        # the page answers at control.<domain> too (names.control_name)
+            names += [n for n in [(target.module_settings.get(real) or {}).get(namesmod.CONTROL_NAME)] if n and n != name]
+        backs = ["https://" + n + c for n in names for c in ((callbacks,) if isinstance(callbacks, str) else callbacks)]
+        words += backs
         words += ["--pkce"] if pkce else []
         if group:
             words += ["--group", group]
         cmd = ("S=$(ls /home/*/docker/kiwi/accounts.sh /var/home/*/docker/kiwi/accounts.sh 2>/dev/null | head -1); sudo sh \"$S\" oauth %s"
                % " ".join(shlex.quote(x) for x in words))
         answer = json.loads(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip().splitlines()[-1])
+        if len(names) > 1:
+            answer["backs"] = backs         # (Control.admin_back_at: the names a login may start at)
         path = accounts_file(fleet, target.name, module)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         util.write_text(path, json.dumps(answer) + "\n", 0o600)
@@ -7379,7 +7388,7 @@ def cmd_client(args):
         if bool(args.here) == bool(args.ssh):
             raise KiwiError("where? --here for this computer, or --ssh USER@ADDRESS for another")
         ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")) if os.path.isfile(fleet.resolve_path("secrets/ca/kiwiCA.pem")) else ""
-        script = clientagent.install_script(fleet, name, agentmod.url(fleet, ms), ca)
+        script = clientagent.install_script(fleet, name, agentmod.url(fleet, ms), ca, agentmod.also(fleet, ms))
         key = clientagent.key(fleet, name).encode()
         if args.here:       # sudo asks for this computer's password on the terminal, if it does
             r = subprocess.run(["sudo", "sh", "-c", script], input=key)

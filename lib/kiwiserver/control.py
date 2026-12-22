@@ -19,6 +19,7 @@ import contextlib
 import datetime
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import tempfile
 import sys
 import threading
 import time
+import urllib.parse
 import yaml
 
 from . import VERSION, iso as isomod, partmove, selfupdate, store as storemod, thin, util
@@ -469,6 +471,7 @@ class Control:
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
+        self._answers = {}                    # an address of this page -> (does the web server answer there, when it was asked)
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
         self._admins_looked = 0
@@ -4363,6 +4366,12 @@ class Control:
         hn = next((h.get("hostname") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == me), "")
         return "https://control.%s/login/back" % hn if hn else ""
 
+    def admin_back_at(self, host):
+        """The same for a login that starts at the page's name `host`: that name, when the page's client at the accounts is
+        registered for it (accounts connect since the page has two names); else admin_back's, where it has to start then."""
+        backs = (self.admin_client() or {}).get("backs") or []
+        return next((b for b in backs if isinstance(b, str) and urllib.parse.urlsplit(b).hostname == host), None) or self.admin_back()
+
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
         whether account login is on, and whether the network password is for emergencies only."""
@@ -4615,14 +4624,46 @@ class Control:
         network.address), for a controller's second way when the VPN is away."""
         from . import config, machineagent as agent
         fleet = config.Fleet.load(self.fleet_path)
-        url = agent.url(fleet, None) or ""
-        name = url.split("://", 1)[-1].split("/", 1)[0]
+        name = (self.page_url(fleet) or "").split("://", 1)[-1].split("/", 1)[0]
         me = fleet.hosts.get(os.environ.get("KIWI_CONTROL_HOST") or "") or agent.control_host(fleet)
         net = (me.cfg.get("network") or {}) if me is not None else {}
         lan = []
         if not net.get("dhcp", True) and net.get("address"):
             lan.append(str(net["address"]).split("/")[0])
         return {"name": name, "lan": lan}
+
+    def page_url(self, fleet=None):
+        """The control page's address for people and their programs: its name without the machine (names.control_name) once
+        it answers there, else the one after its machine. The web server in front gets the name with this machine's apply,
+        the masters' DNS servers with theirs or with the next zone; an update may start this process before that."""
+        from . import config, machineagent as agent
+        fleet = fleet or config.Fleet.load(self.fleet_path)
+        url, more = agent.url(fleet, self._modules()), agent.also(fleet, self._modules())
+        return url if not more or self._answers_at(url) else more[0]
+
+    def _answers_at(self, url):
+        """Does this page answer at `url`: has the web server in front a certificate for the name, and does every DNS server
+        of the network that says something know it? A yes is kept, a no asked again after a minute."""
+        got, now = self._answers.get(url), self.clock()
+        if got and (got[0] or now - got[1] < 60):
+            return got[0]
+        self._answers[url] = (self._ask_at(url), now)
+        return self._answers[url][0]
+
+    def _ask_at(self, url):
+        from . import controlsync, zone
+        proxy, ca = os.environ.get("KIWI_PROXY") or "", os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.pem")
+        if not proxy or not os.path.isfile(ca):
+            return False
+        try:                # (403 too: its rules let the VPN in, not this container)
+            if controlsync.Api(url, ca, proxy).call("GET", "/healthz", timeout=3)[0] not in (200, 403):
+                return False
+        except (KiwiError, OSError, ValueError, http.client.HTTPException):
+            return False
+        name = urllib.parse.urlsplit(url).hostname
+        said = [zone.answers(h["vpn_ip"], name) for h in (self.fleet_info() or {}).get("hosts") or []
+                if "dns" in (h.get("modules") or []) and h.get("vpn_ip") and not h.get("standby_of")]
+        return True in said and False not in said
 
     def boot_key(self, name):
         """The key a machine's boot system shows when it is not on record: {address, port, key, fingerprint}, {} when
@@ -6051,8 +6092,9 @@ class Control:
         if why:
             return None, why
         fleet = config.Fleet.load(self.fleet_path)
-        body = clientagent.install_script(fleet, name, machineagent.url(fleet, self._modules()),
-                                          util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))).encode()
+        ms = self._modules()
+        body = clientagent.install_script(fleet, name, machineagent.url(fleet, ms),
+                                          util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")), machineagent.also(fleet, ms)).encode()
         return body, clientagent.agent_signature(key, name, body)
 
     def client_answer(self, name, body):
@@ -6170,7 +6212,7 @@ class Control:
         if name not in self._client_keys():
             raise KiwiError("no desktop called %s" % name)
         fleet = config.Fleet.load(self.fleet_path)
-        url = machineagent.url(fleet, self._modules())
+        url = self.page_url(fleet) if machineagent.control_host(fleet) is not None else None
         ca = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         if not url or not os.path.isfile(ca):
             raise KiwiError("the network has no control page address or no CA yet")
@@ -6253,8 +6295,9 @@ class Control:
                 self.audit("control", "the install media of the desktop %s removed: their code is used up" % name)
             except OSError:
                 pass
-        return clientagent.join_script(fleet, name, machineagent.url(fleet, self._modules()),
-                                       util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")))
+        ms = self._modules()
+        return clientagent.join_script(fleet, name, machineagent.url(fleet, ms),
+                                       util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")), machineagent.also(fleet, ms))
 
     def _last_fact(self, host, key):
         """One fact of a machine's last report, however old ("" when it never said it)."""

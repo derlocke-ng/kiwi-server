@@ -482,7 +482,7 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make its install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
-{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = "https://control." ~ m.hostname %}
+{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = control_at(m) %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
@@ -491,9 +491,9 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 {% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>{% endif %}
 <p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
-<code>https://control.{{ m.hostname }}</code>: put the phone or PC you hold on the VPN first
+<code>{{ control_at(m) }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, "https://control." ~ m.hostname) }}{% else %}Set up {{ m.name }} now? The control page moves to https://control.{{ m.hostname }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, control_at(m)) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ control_at(m) }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
@@ -4214,9 +4214,13 @@ def make_app(control: Control):
     def login_account(request: Request):
         """An admin logs in with their own account at the network's accounts (and its second factor there): the audit
         log names them (docs/design/compliance.md, proposal 2). Only with the store open: it opens with the password."""
-        c, back = control.admin_client(), control.admin_back()
+        here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname or ""
+        c, back = control.admin_client(), control.admin_back_at(here)
         if not c or not back:
             return RedirectResponse("/login", status_code=303)
+        to = urllib.parse.urlsplit(back).hostname
+        if to != here and here.startswith("control."):     # the state's cookie and the way back are of one name: begin there
+            return RedirectResponse("https://%s/login/account" % to, status_code=303)
         try:
             where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), back)
         except KiwiError as e:
@@ -4227,7 +4231,7 @@ def make_app(control: Control):
 
     @app.get("/login/back")
     def login_account_back(request: Request, code: str = "", state: str = "", error: str = ""):
-        c, back = control.admin_client(), control.admin_back()
+        c, back = control.admin_client(), control.admin_back_at(urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname or "")
         if not c or not back:
             return RedirectResponse("/login", status_code=303)
         verifier = playmod.verifier_of(control._session_key, request.cookies.get(ACCOUNT_STATE), state)
@@ -6660,20 +6664,24 @@ def make_app(control: Control):
                "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
         return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
 
+    def control_at(m):
+        """Where the control page is once this machine runs it."""
+        return m.get("control_url") or "https://control.%s" % m["hostname"]
+
     def moving_words(m):
         """(title, text, stopped) of the first machine's card while it sets itself up and this page is about to move."""
         why = next((x.get("text") or "" for x in m["problems"] if x.get("key") == "role-failed"), "")
         if why:
             return "Its set-up stopped.", why, True
         return ("It sets itself up now. That takes about five minutes.",
-                "Then this page moves to https://control.%s. Open it there with the VPN on, and log in again." % m["hostname"], False)
+                "Then this page moves to %s. Open it there with the VPN on, and log in again." % control_at(m), False)
 
     def adopt_href(m):
         """Add machine's form for a machine that runs Debian, with this one's name and address filled in."""
         return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
                                                           "name": m["name"]})
 
-    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words, control_at=control_at,
                        over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -6694,7 +6702,7 @@ def make_app(control: Control):
         more = {}
         if m.get("moving"):
             title, text, stopped = moving_words(m)
-            more["moves_to"] = "https://control.%s" % m["hostname"]
+            more["moves_to"] = control_at(m)
             acts = [{"label": "Try again", "job": job("apply")}] if stopped else []
         elif ph == "invalid":
             title, text, acts = "Its settings are not complete", m["next"], [settings]
@@ -6723,7 +6731,7 @@ def make_app(control: Control):
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
-            more["moves_to"] = to = "https://control.%s" % m["hostname"]
+            more["moves_to"] = to = control_at(m)
             title = "It is the machine this page runs on: nothing is installed again."
             text = ("Setting it up takes a few minutes; it downloads what it runs.\nThe control page moves then. Like every service of "
                     "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "

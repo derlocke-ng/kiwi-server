@@ -468,22 +468,56 @@ def api_for(fleet_dir, key=None, timeout=None):
     try:
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
     except KiwiError as e:
-        # a computer at home that is not on the VPN: the name does not open, the machine's address at
-        # home does. Its certificate is still checked against the fleet's CA, for the same name
-        home = None if r.get("address") or not util.named(e, "control-node-silent", "does not answer") \
-            else home_address(fleet_dir, r["url"])
-        if not home:
+        if not util.named(e, "control-node-silent", "does not answer"):
             raise
-        api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
-        api.timeout = timeout or api.timeout
-        api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-        util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % home)
+        api = _elsewhere(fleet_dir, r, key, ca if os.path.isfile(ca) else None, timeout)
+        if api is None:
+            raise
     return api, key
 
 
+def _elsewhere(fleet_dir, r, key, ca, timeout=None):
+    """The control node, logged in, when it gives no answer at the address this copy knows; None when it gives none at all.
+    A computer at home that is not on the VPN: the name does not open, the machine's address at home does. Then the page's
+    other names (machineagent.url, also): the control node may be another machine by now, and that name is kept. The
+    certificate is checked each time against the network's CA, for the name asked."""
+    ways = [] if r.get("address") else [(r["url"], home_address(fleet_dir, r["url"]))]
+    ways = [w for w in ways if w[1]]
+    for url in other_urls(fleet_dir, r["url"]):
+        ways += [(url, a) for a in dict.fromkeys([r.get("address"), None if r.get("address") else home_address(fleet_dir, url)])]
+    for url, address in ways:
+        api = Api(url, ca, address)
+        api.timeout = timeout or api.timeout
+        try:
+            api.login(r["name"], key, os.path.join(fleet_dir, "control"))
+        except KiwiError:
+            continue
+        if address and not r.get("address"):
+            util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % address)
+        if url != r["url"]:
+            util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(dict(r, url=url)) + "\n", 0o600)
+            util.note("the control node answers at %s now" % url)
+        return api
+    return None
+
+
+def other_urls(fleet_dir, url):
+    """The control page's addresses as the fleet file here has them, without `url`: its name without the machine first."""
+    from . import config, machineagent, modules as modmod
+    fleet = next((os.path.join(fleet_dir, f) for f in ("fleet.yaml", "fleet.yml") if os.path.isfile(os.path.join(fleet_dir, f))), None)
+    try:
+        fleet = config.Fleet.load(fleet) if fleet else None
+        ms = modmod.discover() if fleet else None
+        found = [machineagent.url(fleet, ms)] + machineagent.also(fleet, ms) if fleet else []
+    except (KiwiError, OSError):
+        return []
+    return [u for u in found if u and u != url.rstrip("/")]
+
+
 def home_address(fleet_dir, url):
-    """The control node's fixed address at home, from the fleet file here: the machine whose
-    name the control page's address carries (control.<machine>.<domain>). None when it has none."""
+    """The control node's fixed address at home, from the fleet file here: the machine whose name the control page's
+    address carries (control.<machine>.<domain>), or the one that runs it for the name without one (control.<domain>).
+    None when it has none."""
     import yaml
     try:
         fleet = next(os.path.join(fleet_dir, f) for f in ("fleet.yaml", "fleet.yml") if os.path.isfile(os.path.join(fleet_dir, f)))
@@ -491,9 +525,15 @@ def home_address(fleet_dir, url):
     except (StopIteration, OSError, yaml.YAMLError):
         return None
     name = (urllib.parse.urlsplit(url).hostname or "").split(".")
+    defaults = data.get("defaults") or {}
     for host, cfg in (data.get("hosts") or {}).items():
-        if host in name[1:2] and isinstance(cfg, dict):
-            net = dict((data.get("defaults") or {}).get("network") or {}, **(cfg.get("network") or {}))
+        if not isinstance(cfg, dict):
+            continue
+        block = cfg.get(str(cfg.get("role") or defaults.get("role") or "")) or {}
+        runs = "control" in ((block.get("modules") if isinstance(block, dict) else None) or [])
+        domain = str(cfg.get("hostname") or "").partition(".")[2] or str(cfg.get("domain") or defaults.get("domain") or "home")
+        if host in name[1:2] or (runs and name[1:] == domain.split(".")):
+            net = dict(defaults.get("network") or {}, **(cfg.get("network") or {}))
             if net.get("address") and not net.get("dhcp", False):
                 return str(net["address"]).split("/")[0]
     return None
@@ -764,7 +804,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     return got["name"]
 
 
-def remember(fleet_dir, host, key=None):
+def remember(fleet_dir, host, key=None, url=None):
     """The first computer pushed over SSH: from now on it can sync through the control node's
     page like every other one, as the store's way whose key it holds (its keyring's, or `key`).
     Not always `desktop`: a computer that joined another way holds that way's key, and as
@@ -785,7 +825,7 @@ def remember(fleet_dir, host, key=None):
         return
     util.write_text(os.path.join(fleet_dir, CA), util.read_text(ca), 0o644)
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(
-        {"url": "https://control.%s" % host.hostname, "name": name, "store": st.store_id()}) + "\n", 0o600)
+        {"url": url or "https://control.%s" % host.hostname, "name": name, "store": st.store_id()}) + "\n", 0o600)
 
 
 def _blobs(fleet_dir, fleet_name, st):

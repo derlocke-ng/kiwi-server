@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import time
 
 from . import modules as modmod, pieces as piecesmod, reach as reachmod, roles as rolesmod, util
@@ -201,6 +202,24 @@ def kept(r, host, records, own_ip):
         if name:
             names.add(name)
     return names
+
+
+def answers(server, name, timeout=2, port=53):
+    """Does the DNS server at `server` have an address for `name`? None when it does not answer."""
+    asked = os.urandom(2)
+    question = asked + b"\x01\x00\x00\x01" + bytes(6) + b"".join(
+        bytes([len(x)]) + x.encode() for x in name.strip(".").split(".")) + b"\x00\x00\x01\x00\x01"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout)
+            s.connect((server, port))
+            s.send(question)
+            got = s.recv(1500)
+    except OSError:
+        return None
+    if len(got) < 12 or got[:2] != asked:
+        return None
+    return got[3] & 15 == 0 and int.from_bytes(got[6:8], "big") > 0
 
 
 def _served_dir():

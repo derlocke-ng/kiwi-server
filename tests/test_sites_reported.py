@@ -132,12 +132,20 @@ class WhereKeptTest(Base):
         self.assertTrue(c.note_sites(said))
         self.assertNotIn("reported", fleetstate.read(c.fleet_dir))
         # after a look, the listing says it (`list`'s reported)
-        with mock.patch.object(c, "note_sites", return_value=True) as noted, \
+        with mock.patch.object(c, "note_sites", return_value=True) as noted, mock.patch.object(c, "publish") as published, \
                 mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "fleet_info") as info:
             c.kiwi = [sys.executable, "-c", "print('{\"host\": \"papaya\", \"ok\": true, \"facts\": {}}')"]
+            c._pieces_stamp = "as before the move"
             c.refresh_status()
-        self.assertTrue(noted.called)
-        self.assertIn(mock.call(fresh=True), info.call_args_list)
+            self.assertTrue(noted.called)
+            self.assertIn(mock.call(fresh=True), info.call_args_list)
+            # ...and the machines' pieces are made again: which Tang server's address, which resolver follow the site (backlog 195)
+            self.assertIsNone(c._pieces_stamp)
+            published.assert_called_once_with()
+            noted.return_value, c._pieces_stamp = False, "nobody moved"
+            c.refresh_status()
+            self.assertEqual(c._pieces_stamp, "nobody moved")
+            published.assert_called_once_with()
 
 
 class ListedTest(Base):

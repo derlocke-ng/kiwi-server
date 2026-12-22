@@ -211,6 +211,31 @@ advertisement.
 - **A second range for the plain app through master B**: a second address per device.
 - **Direct connections between sites over IPv6.** Later, after one-address.md's step 2.
 
+## Until it is built: IPv6 at a site with a gateway
+
+A site's router that has IPv6 advertises itself on the LAN. The gateway carries IPv4 only, so IPv6
+goes by the router, beside the VPN (measured, "A device at a site today"). Device by device:
+
+| At the site | Its IPv6 today | Closed |
+|---|---|---|
+| A machine of the network, the gateway too | takes anybody's router advertisement: its own IPv6 leaves by that router, and any device on the LAN can be that router | kiwi-stack#130: a machine takes none |
+| A desktop with kiwi-killswitch, `full` | 0.4.4 lets IPv6 out only through a router with the gateway's MAC address and refuses the rest at once (`daemon/kiwi-killswitchd:2355-2376`; read). Up to 0.4.3 everything on that card was let out (its changelog) | kiwi-killswitch 0.4.4 |
+| A desktop with kiwi-killswitch, `network` | by the site's router; its IPv4 goes through the gateway. In this mode the Internet is the place's own line | no: the mode says so |
+| A desktop with the network's connection and no kill switch, everything through the VPN | beside the tunnel, at every place that has IPv6 (`ipv6.method disabled`; measured with the same routes) | no: to try with NetworkManager on a desktop |
+| A phone with everything through the VPN | routed into the tunnel, which carries none: nothing leaves beside it (read, not tried) | nothing to close |
+| A phone or computer with only the network through the VPN | by the site's router; its IPv4 goes through the gateway | no |
+| A device without a VPN | by the site's router, with the site's own prefix, while its IPv4 goes through the master (measured). The router's name server answers it too, past Pi-hole (not tried) | no: step 4 |
+
+Until step 4 the site's router has to stop advertising IPv6, or the line has to have none. The
+gateway's page says so while the gateway hears a router advertise (the rule of kiwi-stack#130 can
+count who sends; the report is not built):
+
+| | Text |
+|---|---|
+| Title | IPv6 bypasses VPN |
+| Line | The site's router advertises IPv6 |
+| ⓘ | Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router advertisement on that router. |
+
 ## Order
 
 | Step | What is built | Size |

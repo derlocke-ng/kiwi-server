@@ -435,7 +435,7 @@ def mount_lines(mounts, ways=None):
             "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new $etc/kiwi-server/disks/table.kiwi-new 2>/dev/null",
             "    while read -r _ _ at _; do      # a disk that is no data disk any more: its place is an ordinary folder again",
             "        [[ -z $at ]] || grep -q \"^[^ ]* [^ ]* $at \" $etc/kiwi-server/disks/table.kiwi-new || ks_place -i \"$at\"",
-            "    done < <(cat $etc/kiwi-server/disks/table 2>/dev/null)",
+            "    done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
             "    mv -f $etc/crypttab.kiwi-new $etc/crypttab && mv -f $etc/fstab.kiwi-new $etc/fstab \\",
             "        && mv -f $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/table"]
     out += _opener_lines()
@@ -464,7 +464,7 @@ def no_mount_lines():
             "ks_mounts() {"] + PLACE_LINES + [
             "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service",
             "    [[ -e $etc/kiwi-server/disks/table || -e $unit ]] || return 0",
-            "    while read -r _ _ f _; do [[ -z $f ]] || ks_place -i \"$f\"; done < <(cat $etc/kiwi-server/disks/table 2>/dev/null)",
+            "    while read -r _ _ f _; do [[ -z $f ]] || ks_place -i \"$f\"; done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
             "    for f in $etc/fstab $etc/crypttab; do",
             "        grep -qs '^# kiwi-server mounts: begin' \"$f\" || continue",
             "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' \"$f\" > \"$f.kiwi-new\" && chmod --reference=\"$f\" \"$f.kiwi-new\" \\",

@@ -482,12 +482,16 @@ class TestTheRole(OnTheMachine):
 
     def run_role(self, rows, ways, bundle=None):
         lines = "\n".join(rolesmod.mount_lines(rows, ways))
-        script = ("set -euo pipefail\nks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
+        # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
+        script = ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
                   + "\nks_mounts\n")
         env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
         write(os.path.join(self.t, "role.sh"), script)
-        return subprocess.run(["bash", os.path.join(self.t, "role.sh")], env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["bash", os.path.join(self.t, "role.sh")], env=env, capture_output=True, text=True, timeout=60)
+        if r.returncode == 0:
+            self.assertFalse(os.path.exists(os.path.join(self.t, "stopped")) and util.read_text(os.path.join(self.t, "stopped")), r.stdout)
+        return r
 
     def etc(self, name):
         return util.read_text(os.path.join(self.t, "etc", name))

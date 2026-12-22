@@ -133,8 +133,26 @@ that was not there may still have it; every later run of `unlock.data_disks` rep
 file goes when no disk is left.
 
 **Not covered:** a machine whose Tang servers are forwarded to its boot system keeps the key
-file. A machine installed anew opens a bound data disk with its Tang servers; the LUKS password
-of the old installation is not on record any more then (`luks.swap` replaces it).
+file.
+
+**Installed anew.** The data disk has the machine's LUKS password, so for the script that replaces the
+one-time password of the install media it looks like the system disk, and before the first role no table
+says otherwise. The script (`luks.SWAP_SCRIPT`) looks for the one-time password on every disk first, and
+for the password on record only on the disk `/` is on. The password of the installation before stays on
+record (`NAME.before`) until the data disks have the new one. The role installs Clevis where a bound disk
+needs it: on a new Debian it comes with the binding of the system disk, which is after the role.
+
+**The install media** know the data disks (`datadisk.media_sh`): `auto` leaves them out; the installer
+stops when the disk it would take is one of them, or when one is not found and the system disk is `auto`
+or has a name that changes. `build` refuses when `disk:` is a data disk's own name.
+
+**A disk that cannot be read** is not an empty one. blkid and wipefs print nothing for both, so the role
+reads the disk's first 8 MB and last 4 MB past the cache first (`ks_readable`); on an error it stops and
+changes nothing. The report says `unreadable`, and such a disk is not offered.
+
+**Apps while the disk is away.** The folder below the mount is immutable (`ks_place`), so nothing can
+write to the system disk in the data disk's place: docker cannot make an app's missing folder there, and
+podman's units require the mount. When the disk opens late, its service starts the apps.
 
 ## Open while building
 

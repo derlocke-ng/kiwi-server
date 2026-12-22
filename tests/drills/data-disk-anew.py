@@ -6,15 +6,15 @@ the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
     tests/drills/data-disk-anew.py down                  the VM and its disks are gone
 
   install  install media made by `build` (disk: auto): the installer takes the system disk, never the data disk. The
-           system disk is encrypted with the media's one-time password; the first apply replaces it, encrypts the data
-           disk, and starts an app whose folder is on it
+           system disk is encrypted with the media's one-time password; at its first start the machine encrypts the data disk
+  first    the first apply: the one-time password is replaced, the data disk bound, and an app whose folder is on it starts
   late     a restart while the Tang server is off: the app does not start and nothing is written at the disk's place;
            the Tang server comes back: the disk opens and the app runs, nobody asked
   wrong    the disks change places, and media that name the system disk as it was called before: the installer stops,
            says why, and the data disk is byte for byte as it was
-  anew     media made again (disk: auto): installed on the system disk. The data disk is listed first now and opens with
-           the password on record: the one-time password goes from the system disk all the same. The role brings Clevis,
-           which a new installation has not. The app has its file
+  anew     media made again (disk: auto): installed on the system disk. The role brings Clevis, which a new installation has
+           not. The data disk is listed first now and opens with the password on record: the one-time password goes from the
+           system disk all the same. The app has its file
   away     installed anew once more with the Tang server off: the apply stops and says so, `unlock --data` opens the
            disk with the LUKS password of the installation before, and the apply goes through
   error    a disk that gives read errors where its filesystem lies: the apply stops, nothing is written to it
@@ -72,6 +72,7 @@ def network(release):
 def media():
     """The machine's install media, made anew by `build`, onto the VM host."""
     out = os.path.join(os.environ.get("KIWI_DRILL_DISK") or os.path.expanduser("~/kiwi-dev/hdisk"), "media")
+    d.fleet_edit(lambda h, _d: h.__setitem__("network", {"dhcp": True}))
     subprocess.run(["rm", "-rf", out])
     os.makedirs(out, mode=0o700)
     rc, said = kiwi("build", FLEET, HOST, "--output-dir", out)
@@ -131,6 +132,13 @@ def boot():
     raise SystemExit("the machine does not start: " + console())
 
 
+def first_start():
+    """A Debian runs its role at its first start, before any apply: what it said, once it is done."""
+    log = "cat /var/log/kiwi-server-role.log 2>/dev/null"
+    wait(lambda: "log: /var/log/kiwi-server-role.log" in vm(log)[1] or vm("ls /var/lib/kiwi-server/role.failed")[0] == 0, 600, 5)
+    return vm(log)[1]
+
+
 def installed(disks, what):
     """An unattended installation from the media: it ends with the VM switched off."""
     new_keys()
@@ -182,6 +190,9 @@ def states():
 
 
 def apply():
+    """(The app's address is one of the VM's own, 10.77.0.1: the NAT network is shared with other VMs, so no fixed address is taken
+    in it. The media are made with DHCP.)"""
+    d.fleet_edit(lambda h, _d: h.__setitem__("network", {"dhcp": False, "address": TANG + "/24", "gateway": "10.77.0.254"}))
     return kiwi("apply", FLEET, HOST, "--ssh", d.ssh_target(), "--new-host-key")
 
 
@@ -203,8 +214,12 @@ def install():
     on("cd %s && rm -f system.qcow2 data.qcow2 && qemu-img create -q -f qcow2 system.qcow2 14G && qemu-img create -q -f qcow2 data.qcow2 10G" % D)
     media()
     installed([("system", "KIWISYSTEM"), ("data", "KIWIDATA1")], "a new machine (disk: auto, two empty disks)")
-    check(part("KIWISYSTEM") and not part("KIWIDATA1") and "crypt" in vm("lsblk -rnso TYPE $(findmnt -nro SOURCE /)")[1],
-          "the installer took the system disk and encrypted it; the data disk is as it was", vm("lsblk -f")[1])
+    check(part("KIWISYSTEM") and "crypt" in vm("lsblk -rnso TYPE $(findmnt -nro SOURCE /)")[1], "the installer took the system disk and encrypted it", vm("lsblk -f")[1])
+    ran = first_start()
+    check(" ok tang-file" in states() and not vm("ls /var/lib/kiwi-server/role.failed 2>/dev/null")[1], "the role ran at the first start and set the data disk up", ran)
+
+
+def first():
     once = secret("once")
     tree = tang()
     rc, out = apply()
@@ -264,7 +279,9 @@ def again(what):
     installed(SWAPPED, what)
     names = vm("blkid -c /dev/null -t TYPE=crypto_LUKS -o device")[1].split()
     check(names and names[0] == part("KIWIDATA1"), "the data disk is listed before the system disk (%s)" % " ".join(names), names)
-    check(vm("command -v clevis")[0] != 0, "the new installation has no Clevis", "")
+    ran = first_start()
+    check("installing Clevis" in ran, "the new installation had no Clevis: the role brought it at the first start", ran[-1500:])
+    check("do not give its key from here now" in ran and part("KIWIDATA1"), "the Tang server is not there yet: the role leaves the data disk as it is and says why", ran[-1500:])
     return secret("once"), secret("key")
 
 
@@ -279,8 +296,7 @@ def anew():
     once, before = again("installed anew (disk: auto, the data disk first)")
     tree = tang()
     rc, out = apply()
-    after(once, before, out, rc, "the first apply (Clevis brought by the role: %s)" % ("yes" if "installing Clevis" in out else "no"))
-    check("installing Clevis" in out, "the role brought Clevis", out[-800:])
+    after(once, before, out, rc, "the first apply")
     got = d.data_disks(tree)
     data = part("KIWIDATA1")
     check("bound" in got.values() and d.opens(data, secret("key")) and not d.opens(data, before), "the data disk has the new LUKS password in place of the old one", got)
@@ -322,7 +338,7 @@ def error():
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    steps = [install, late, wrong, anew, away, error]
+    steps = [install, first, late, wrong, anew, away, error]
     if what == "down":
         d.down()
         on("rm -f %s/anew.iso %s/data.qcow2 %s/data-before.qcow2" % (D, D, D))
@@ -334,6 +350,8 @@ if __name__ == "__main__":
             if os.path.exists(KEYS):
                 os.remove(KEYS)
             network(what)
+        elif "install" not in only:
+            boot()
         for f in steps:
             if only and f.__name__ not in only:
                 continue

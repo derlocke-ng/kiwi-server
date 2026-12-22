@@ -65,7 +65,8 @@ The installation takes one disk, the system disk. A second disk can be a data di
 
 The page says before you confirm whether the disk will be encrypted. The apps do not move their data to a data disk yet.
 
-When you install the machine anew, only the system disk is erased. The first apply mounts the data disk again with everything on it. A data
+When you install the machine anew, only the system disk is erased. Make the install media again first: they name the data disks, and the
+installer stops when the disk it would take is one of them. The first apply mounts the data disk again with everything on it. A data
 disk is not a backup: when the disk fails, what was on it is lost. [Data disks in detail](machines-reference.md#a-second-disk-for-the-data)
 
 ## Restart, rebuild, remove

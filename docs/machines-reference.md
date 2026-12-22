@@ -142,7 +142,8 @@ three cases.
 
 The system disk, USB drives and disks that are data disks already are not
 offered. A disk with a partition table and nothing else counts as one that has
-data. Apply the machine afterwards: the apply makes the filesystem and mounts
+data. A disk that gives read errors is shown as *cannot be read* and is not
+offered; an apply that comes upon one leaves it as it is, stops and says so. Apply the machine afterwards: the apply makes the filesystem and mounts
 the disk.
 
 ```bash
@@ -237,6 +238,10 @@ a Tang server that answers late still opens the disk. While a data disk is
 locked or missing, nothing is mounted at its place, and the machine's report
 says which disk it is.
 
+An app whose folder is on that disk does not start then, and nothing can write
+into the empty folder below the disk: it is made immutable (`chattr +i`). When
+the disk opens later, by its Tang servers or by you, the apps start.
+
 While the Tang servers are away, you can open the disk yourself. This opens the
 locked data disks of a running machine with its LUKS password from the
 network's secrets, and mounts them:
@@ -263,9 +268,24 @@ The installation erases the system disk. The data disk is not touched, and its
 line stays in the fleet file. The first apply finds the disk, opens it and
 mounts it with everything on it; it formats only a disk with nothing on it.
 
+Make the install media anew before you install: `kiwi-server build` puts the
+names of the machine's data disks on them. The installer looks at the disks
+before it erases one:
+
+- With `disk: auto` it leaves the data disks out and takes the one disk that is
+  left.
+- When the disk named in `disk:` is a data disk, it stops and says so. `/dev/sda`
+  can be another disk today, so name the system disk by its `/dev/disk/by-id/…`
+  path.
+- When a data disk is not found and the system disk has a name that can change,
+  or is `auto`, it stops as well: it cannot tell which disk is which.
+
 - With Tang servers, they open the disk at that apply. They have to answer from
-  the machine. The new installation has a new LUKS password, which kiwi-server
-  adds to the disk then.
+  the machine. The new installation has a new LUKS password, which replaces the
+  old one on the disk then. When they do not answer, the apply stops. The LUKS
+  password of the installation before is kept until the disk has the new one, so
+  `kiwi-server unlock <network> <machine> --data` opens the disk; then apply
+  again.
 - With a key file, the apply brings the same key again. It comes from the
   network's seed, so the network's secrets have to be the same ones.
 - A data disk that is not encrypted is mounted as it is.
@@ -273,8 +293,9 @@ mounts it with everything on it; it formats only a disk with nothing on it.
 A data disk is not a backup. What is on it is lost with the disk, so back up
 the apps that keep data there.
 
-`tests/drills/data-disk-vm.py` tries all of this on a virtual machine with real
-disks.
+Two drills try this on a virtual machine: `tests/drills/data-disk-vm.py` for a
+running machine, `tests/drills/data-disk-anew.py` for an installation from its
+own install media.
 
 ## Updates
 

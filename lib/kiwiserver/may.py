@@ -136,10 +136,11 @@ ROUTES.update(_routes(
     # which machine is the control node: its spare asks before anything acts there again (charge.py)
     "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
+    # (client/first-key: a desktop's first contact, signed with the one-time key its enrolment code brought)
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
-    "GET:/api/client/profile",
+    "GET:/api/client/profile POST:/api/client/first-key",
     # a controller that joins or proves its key
     "POST:/api/controller/hello POST:/api/join POST:/api/controller/join",
     # the game page: its own login and group

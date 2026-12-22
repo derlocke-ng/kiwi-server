@@ -405,9 +405,15 @@ class Control:
         self.dir = os.path.join(self.fleet_dir, "control")          # on disk: the salt, the audit log, the sync stamp
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
-        self.run = run_dir or os.path.join(base, "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12])
+        mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
+        self.run = run_dir or os.path.join(base, mine)
         self.jobs_dir = os.path.join(self.run, "jobs")
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
+        # a job's log: in the machine's own memory where the container has it bound (KIWI_STORE_RAM, as the open store),
+        # so that it outlives a restart of the control service, which ends every update of the network (22 Dec 2026).
+        # Never on a disk: it can hold what a machine printed
+        keep = os.environ.get("KIWI_STORE_RAM")
+        self.logs_dir = os.path.join(keep, mine, "logs") if keep else self.jobs_dir
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
@@ -2045,7 +2051,7 @@ class Control:
         after the line: read whole, a line at a time.)"""
         found = ""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+            with open(self._log_path(meta["id"]), errors="replace") as fh:
                 for line in fh:
                     if line.startswith(start):
                         found = line
@@ -3509,12 +3515,15 @@ class Control:
             if meta["action"] in self.GOING and not refuse:
                 for h in meta["hosts"]:
                     self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
-            log = os.path.join(self.jobs_dir, meta["id"] + ".log")
+            log = self._log_path(meta["id"])
             env = self._env()
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
-                with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh:
+                for d in (os.path.dirname(self.logs_dir), self.logs_dir):
+                    os.makedirs(d, mode=0o700, exist_ok=True)
+                # (appended to: a log that runs away is cut while its job writes it, _cut_log)
+                with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w") as fh:
                     try:
                         if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
@@ -3601,6 +3610,8 @@ class Control:
         kept = {}
         with contextlib.suppress(OSError, ValueError):  # (the job's result and why, beyond a restart of this node)
             kept = self._keep(meta)
+        if self._cut_log(meta["id"], self.LOG_KEPT):    # (after its summary was taken from all of it: that one stays)
+            self._write(dict(meta, **({"summary": kept["summary"]} if kept.get("summary") else {})))
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -3639,7 +3650,7 @@ class Control:
         """What an erase did, from its last words (`accounts erase` prints them as JSON): the account's
         name and the parts by name, erased, kept, failed and left to their admin page. {} without."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
         except OSError:
             return {}
@@ -3657,7 +3668,7 @@ class Control:
         """What an export took, from its last words (`accounts export` prints them as JSON): the account's name and
         the parts by name, taken, empty, failed and left out. Never the file's name, never the password. {} without."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 lines = fh.read()[-20000:].splitlines()
         except OSError:
             return {}
@@ -3682,7 +3693,7 @@ class Control:
     def _failed_hosts(self, meta):
         """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log")) as fh:
+            with open(self._log_path(meta["id"])) as fh:
                 tail = fh.read()[-2000:]
         except OSError:
             return None
@@ -5253,7 +5264,7 @@ class Control:
         path = os.path.join(self.jobs_dir, jid + ".json")
         if os.path.isfile(path):
             meta = json.loads(util.read_text(path))
-            if meta.get("action") in self.SUMMED:
+            if meta.get("action") in self.SUMMED and not (meta.get("ended") and meta.get("summary")):   # (kept: its log was cut)
                 meta["summary"] = self.summary(meta)
             return meta
         kept = os.path.join(self.dir, "jobs", jid + ".json")
@@ -5276,10 +5287,11 @@ class Control:
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
-                        if meta.get("action") in self.SUMMED and os.path.isfile(os.path.join(self.jobs_dir, meta["id"] + ".log")):
+                        if meta.get("action") in self.SUMMED and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
+                    self._cut_log(meta["id"], self.LOG_KEPT)    # (its end never came: cut to size now)
 
     def _say_cut(self):
         """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines
@@ -5303,13 +5315,15 @@ class Control:
         """The job's exit code. One that said nothing for QUIET_LIMIT seconds hangs (the research of 13 Dec 2026: a hung
         job held every other one, the look and the RAM masters' watch, and only a console ended it): it is stopped as
         Stop stops it, by the control node, and the next job goes on."""
-        if meta["action"] in self.QUIET_FREE:
-            return proc.wait()
         while True:
             try:
                 return proc.wait(timeout=self.QUIET_TICK)
             except subprocess.TimeoutExpired:
                 pass
+            if self._cut_log(meta["id"], self.LOG_MOST, self.LOG_KEPT):     # (a log that runs away: the machine's memory is not its)
+                continue
+            if meta["action"] in self.QUIET_FREE:
+                continue
             try:
                 quiet = time.time() - os.stat(log).st_mtime
             except OSError:
@@ -5402,7 +5416,7 @@ class Control:
     def summary(self, meta):
         from . import jobsummary
         try:
-            with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+            with open(self._log_path(meta["id"]), errors="replace") as fh:
                 lines = fh.read().splitlines()
         except OSError:
             lines = []
@@ -5420,15 +5434,49 @@ class Control:
                 os.remove(os.path.join(d, old))
         return kept
 
+    def _log_path(self, jid):
+        return os.path.join(self.logs_dir, jid + ".log")
+
+    LOG_KEPT = 2 << 20      # bytes of an ended job's log that stay: its start and its end (an update of 60 machines fits whole)
+    LOG_MOST = 16 << 20     # ...and what a running job's may grow to before it is cut to that (looked at every QUIET_TICK)
+
+    def _cut_log(self, jid, most, to=None):
+        """A job's log beyond `most` bytes cut to `to` (`most`): a quarter from its start, the rest from its end, whole lines,
+        and a line between that says how much is gone. In its place: a job that still runs writes on at its end. The logs
+        share the machine's memory with the open store; one that ran away would take it. True when it was cut."""
+        path, to = self._log_path(jid), to or most
+        said = b"[... %d kB of this log were cut here: it was kept by its start and its end ...]\n"
+        try:
+            size = os.path.getsize(path)
+            if size <= most:
+                return False
+            with open(path, "rb") as fh:
+                head = fh.read(to // 4)
+                fh.seek(size - max(0, to - to // 4 - len(said) - 16))       # (with the line between: `to` at most)
+                tail = fh.read()
+            head = head[:head.rfind(b"\n") + 1]
+            tail = tail[tail.find(b"\n") + 1:]
+            with open(os.open(path, os.O_WRONLY | os.O_APPEND), "wb") as fh:
+                fh.truncate(0)
+                fh.write(head + said % ((size - len(head) - len(tail)) // 1024) + tail)
+        except OSError:
+            return False
+        return True
+
     def log(self, jid, offset=0):
-        path = os.path.join(self.jobs_dir, jid + ".log")
+        path = self._log_path(jid)
         job = self.job(jid)
         if not job or not os.path.isfile(path):
-            # a job's log is in memory only (it can hold what a machine printed) and goes with a restart of this node: the
-            # page showed nothing then (the owner, 20 Dec 2026), now what is kept of it
+            # a job's log is in memory only (it can hold what a machine printed) and goes with a restart of this node's
+            # machine, or of its service where the machine's memory is not bound in: the page showed nothing then (the owner,
+            # 20 Dec 2026), now what is kept of it
             text = self._log_gone(job) if job and not offset and job.get("ended") else ""
             return text, offset + len(text.encode())
         with open(path, "rb") as fh:
+            if offset > os.fstat(fh.fileno()).st_size:      # cut since this reader's last piece (_cut_log): a running job's
+                if job.get("ended"):                        # from its start again, an ended one's has nothing new
+                    return "", offset
+                offset = 0
             fh.seek(offset)
             data = fh.read()
         return data.decode(errors="replace"), offset + len(data)
@@ -5468,9 +5516,24 @@ class Control:
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue
-            for ext in (".json", ".log"):
+            for path in (os.path.join(self.jobs_dir, jid + ".json"), self._log_path(jid)):
                 with contextlib.suppress(OSError):
-                    os.remove(os.path.join(self.jobs_dir, jid + ext))
+                    os.remove(path)
+        if self.logs_dir == self.jobs_dir:
+            return
+        # the logs in the machine's own memory outlive this folder (a restart of the control service): one goes with its
+        # job's entry, here or among the ended ones kept on the disk (_keep)
+        try:
+            logs = [f for f in os.listdir(self.logs_dir) if f.endswith(".log")]     # (first: a job has its entry before its log)
+            kept = os.path.join(self.dir, "jobs")
+            known = set(self._unwritten) | set(self._procs) | {
+                f[:-5] for d in (self.jobs_dir, kept) if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".json")}
+        except OSError:
+            return
+        for f in logs:
+            if f[:-4] not in known:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.logs_dir, f))
 
     def not_taken_in(self):
         """The machines whose last task was to take them in from the starter stick, and it failed: they wait for that again, not
@@ -5558,7 +5621,7 @@ class Control:
         the job are in it. A try this node made by itself counts; the last one gives up. The control
         node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
-        with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
+        with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
         away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
@@ -7051,7 +7114,7 @@ class Control:
                 if meta.get("ended") and not meta.get(key):
                     util.write_text(p, json.dumps(dict(meta, **{key: value})), 0o600)
                     new = True
-        log = os.path.join(self.jobs_dir, jid + ".log")
+        log = self._log_path(jid)
         if new and os.path.isfile(log):
             with contextlib.suppress(OSError), open(log, "a") as fh:
                 fh.write("%s  %s\n" % (self._clock(at), line))

@@ -26269,18 +26269,28 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("<h1>Recovery</h1>", body)
         self.assertIn('<span class="dot warn"></span>No network backup has been made yet', body)
-        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")     # the node of a new network
+        self.assertIn("are not installed yet: checked once they are", body)
+        # its node has no backup in the plan: said before the first apply, with the way there, and as no gap yet
+        self.assertIn('<span class="dot "></span>%s will keep data, and no other machine is set to back it up' % self.node(), body)
+        self.assertIn("Give it the backup app and a backup server before the first apply.", body)
+        self.assertNotIn("and has no backup", body)
         self.assertIn("Only the control node opens the secret store, besides the recovery key", body)
         self.assertIn('<span class="dot "></span>Recovery key unverified', body)     # grey: cannot tell
         node, master = self.node(), next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
-        for link in ("/backups/network.tar", "/devices", "/controllers", "/hosts/%s#rebuild" % node,
-                     "/hosts/%s#rebuild" % master):
+        for link in ("/backups/network.tar", "/devices", "/controllers"):
             self.assertIn('href="%s"' % link, body)
+        self.assertNotIn("#rebuild", body)                          # (nothing to rebuild before the first apply)
         self.assertNotIn("In a terminal", body)                     # buttons and the app, never a command (7 Dec 2026)
         self.assertNotRegex(body, r"kiwi-server (?!app\b)[a-z-]+ ")
         self.assertIn("<em>Restore network…</em>", body)  # what only the app does: named
         self.assertIn('href="/recovery"', self.ask("/", cookie=cookie)[1])       # a tile on Home
         self.assertIn('href="/recovery"', self.ask("/help", cookie=cookie)[1])
+        cli.record_applied(config.Fleet.load(self.c.fleet_path), node, master)      # both there: each has its rebuild, and its gap
+        self.c._reads.clear()                                       # (as the job that applies them does at its end)
+        body = self.ask("/recovery", cookie=cookie)[1]
+        for name in (node, master):
+            self.assertIn('href="/hosts/%s#rebuild"' % name, body)
+        self.assertRegex(body, r"keeps data \([a-z, -]+\) and has no backup")
         # what it can tell from the last look: how old a machine's backup is
         self.c.kiwi = [sys.executable, "-c", "import sys; print(sys.argv[1:])"]
         with self.assertRaises(KiwiError):
@@ -27507,15 +27517,26 @@ class TestRecovery(Base):
         self.assertEqual((checks["new"]["ok"], checks["new"]["title"]), (None, "Not installed yet"))
         for n in ("papaya", "lychee", "quince", "sorbet"):
             self.assertIn(n, checks["new"]["text"])
+        # what the settings leave open for their data is known before the first apply: said, with the way there
+        self.assertEqual((checks["plan"]["ok"], checks["plan"]["title"], checks["plan"]["line"]), (None, "No backup planned", "lychee, quince"))
+        self.assertEqual(checks["plan"]["do"], [{"label": "Machines", "do": "/machines?q=state:new"}])
         cli.record_applied(f, "sorbet", "papaya")                           # (lychee runs the Tang server of papaya)
         rep, checks = self.report(f)
         self.assertEqual({k.split(":")[1] for k in checks if ":" in k} - {"sorbet", "papaya"}, set())
         self.assertEqual(checks["unlock:papaya"]["line"], "Automatic once lychee is installed")
+        cli.record_applied(f, "lychee")
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["do"], [{"label": "Apps…", "do": "/hosts/quince?tab=settings&section=parts"}])     # one left: right there
+        cli.change_state(f, lambda state: state["applied"].pop("lychee"))
         rows = {r["name"]: r for r in unlock.picture(f, self.roles, self.ms, new=cli.not_installed(f))}
         self.assertEqual((rows["lychee"]["line"], rows["papaya"]["line"]), ("Not installed yet", "Manual until lychee is installed"))
         self.assertFalse(rows["lychee"].get("serves"))
         # it answered a status check: it is there, whoever applied it
         self.assertEqual(cli.not_installed(f, {"hosts": [{"host": "quince", "ok": True}, {"host": "lychee", "ok": False}]}), ["lychee"])
+        cli.record_applied(f, "quince")                                     # there, and still without one: a gap of its own now
+        _r, checks = self.report(f)
+        self.assertEqual(checks["plan"]["line"], "lychee")
+        self.assertIs(checks["data:quince"]["ok"], False)
 
     def test_the_command_says_it_short_and_as_json(self):
         f = self.network()

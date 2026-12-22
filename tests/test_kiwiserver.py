@@ -16198,6 +16198,30 @@ class TestLogins(Base):
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("not enrolled yet", err)
 
+    def test_a_public_apps_second_name_is_no_service_of_its_own(self):
+        """kiwi-modules' `vpn_name`: a public app answers at a name on the VPN as well (paste-public.papaya.home). In the
+        records, so it opens; no row, no title and nothing to watch: the app is one."""
+        from kiwimodules import modules as modmod
+        f = self.network()
+        real = modmod.Renderer.nginx_blocks
+
+        def both(this, *a, **kw):
+            up, servers = real(this, *a, **kw)
+            return up, servers + [dict(s, server_name="vault-public.sh3.kiwi", alias="", same_as=s["server_name"])
+                                  for s in servers if s["server_name"] == "vault.sh3.kiwi"]
+        with mock.patch.object(modmod.Renderer, "nginx_blocks", both):
+            rc, out, err = self.run_cli("list", f.path, "--porcelain")
+            fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+            r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "second-name"), None, ms)
+            r.scan()
+            self.assertNotIn("vault-public", cli.site_names(ms, fleet.hosts["sh3"], roles[fleet.hosts["sh3"].role]))   # no rule names it
+        self.assertEqual(rc, 0, err)
+        h = {x["name"]: x for x in json.loads(out)["hosts"]}["sh3"]
+        self.assertIn("vault.sh3.kiwi", h["sites"])
+        self.assertNotIn("vault-public.sh3.kiwi", h["sites"])
+        self.assertNotIn("vault-public.sh3.kiwi", h["site_labels"])
+        self.assertIn("vault-public.sh3.kiwi", [n for _ip, n in r._records])
+
     def test_list_and_the_schema_carry_them_without_a_password(self):
         f = self.network()
         secrets = self.settings(f.path, "sh3")

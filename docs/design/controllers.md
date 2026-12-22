@@ -32,10 +32,35 @@ step, a pull) far too much:
    minutes and take the code. Such an invite is refused (found in a review, 9 December 2026).
 
 The controller invite is the owner's yes: it was made by someone logged in. There is no waiting
-list. A phone gets its controller invite and its VPN in one QR code (8 December 2026,
+list (until the decision below is built). A phone gets its controller invite and its VPN in one QR code (8 December 2026,
 [phone-vpn.md](phone-vpn.md#one-qr-code)); several invites can be out at once.
 **Remove** takes the controller key out again, re-encrypts the secret store and the fleet
 file, and (later) opens a rotation (below) for what that controller could read.
+
+### A device that is in says yes (decided 20 December 2026, not built)
+
+The security scan of 20 December 2026: whoever gets a phone's code first joins as a controller, and
+nobody sees it before it reads the network data. Another app on the phone can register `kiwi://` and
+take *Open in Kiwi*; a QR code on a screen can be photographed. The owner's word: the phone makes its
+keys, and a device that is in says yes. As short as the owner wants joining to be (2.62.0):
+
+1. Unchanged: the code, the CA in it, the phone's own controller key, the one-time VPN key in
+   `kiwi-join` that reaches the control page only.
+2. The join puts the new controller on hold, for the invite's fifteen minutes. It is no recipient of
+   the secret store yet and reads nothing. Its answer: `{"name", "waits": true, "fingerprint"}`.
+3. Both screens show the fingerprint of the new controller's key: the joining device, and the device
+   that showed the code (the page or Kiwi, where the QR code was, replaced by the request). Every
+   controller's page and Kiwi list it too (`GET /api/controllers/waiting`).
+4. One tap, **Allow** or **Refuse** (`POST /api/controllers/waiting/NAME`), by any controller that is
+   logged in. Allow adds the key to the store as today; the joining device, which asks every few
+   seconds, goes on by itself. Refuse, or fifteen minutes without an answer: it is gone, and its
+   one-time VPN key with it.
+5. In the audit log: who asked, from where, the fingerprint, who allowed or refused it. A request that
+   nobody allowed is "odd" for a closed Kiwi.
+
+The fingerprint: the first 80 bits of the SHA-256 of the public key, in base32 as four groups of four
+characters (`K7QD-2M4X-…`), the same on every screen. Kiwi Server's own **Join as controller** waits
+the same way. A network with no controller left uses its recovery key, as now.
 
 The controller keys are the secret store's recipients (`secrets.recipients`), so the list of
 controllers travels with the network data and every change of it is in the audit log. Scopes will

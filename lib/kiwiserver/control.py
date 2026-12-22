@@ -6123,7 +6123,10 @@ class Control:
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
-            if got:         # it is in now: a second code of it, on a stick say, would only let somebody else in
+            if got and got.get("until", 0) >= self.clock():
+                # it is in now: a second code of it, on a stick say, would only let somebody else in. (Only a code that
+                # is still good spends the others: an old one spent the good code on the stick with it, the outside
+                # review of 20 Dec 2026, L3)
                 held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         if not got or got.get("until", 0) < self.clock():

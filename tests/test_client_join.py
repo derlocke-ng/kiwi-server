@@ -1,0 +1,50 @@
+"""A desktop's join codes (Control.client_join): a code that is too old spends nothing but itself. Before, it spent the
+other code of the same desktop, the one on its install stick (the outside review of 20 Dec 2026, L3)."""
+import hashlib
+import json
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+from kiwiserver import clientagent, control as controlmod, util
+from test_kiwiserver import StoreBase, have
+
+AGE = have("age") and have("age-keygen")
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestClientJoin(StoreBase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "print('{}')"], run_dir=os.path.join(self.tmp, "ram"))
+        self.enterContext(mock.patch.object(clientagent, "names", lambda fleet: {"desk1": {}}))
+        self.enterContext(mock.patch.object(clientagent, "join_script", lambda *a, **k: "the install script"))
+        self.enterContext(mock.patch.object(self.c, "media", lambda name: None))
+        ca = os.path.join(os.path.dirname(self.f.path), "secrets", "ca", "kiwiCA.pem")
+        os.makedirs(os.path.dirname(ca), exist_ok=True)
+        util.write_text(ca, "a CA\n")
+
+    def codes(self, **kinds):
+        held = {hashlib.sha256(code.encode()).hexdigest(): {"name": "desk1", "until": int(time.time()) + left,
+                                                              **({"media": True} if kind == "stick" else {})}
+                for kind, (code, left) in kinds.items()}
+        os.makedirs(os.path.dirname(self.c._invites_path()), exist_ok=True)
+        util.write_text(self.c._invites_path(), json.dumps(held) + "\n", 0o600)
+
+    def test_an_old_code_spends_only_itself(self):
+        self.codes(hand=("old-code-typed-by-hand", -60), stick=("the-code-on-the-stick", 86400))
+        self.assertIsNone(self.c.client_join("old-code-typed-by-hand"))
+        self.assertEqual(self.c.client_join("the-code-on-the-stick"), "the install script")
+
+    def test_a_good_code_spends_the_other_one(self):
+        self.codes(hand=("typed-by-hand", 3600), stick=("the-code-on-the-stick", 86400))
+        self.assertEqual(self.c.client_join("typed-by-hand"), "the install script")
+        self.assertIsNone(self.c.client_join("the-code-on-the-stick"))
+        self.assertIsNone(self.c.client_join("typed-by-hand"))                  # once
+
+
+if __name__ == "__main__":
+    unittest.main()

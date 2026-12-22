@@ -33,7 +33,7 @@ PAIRS = ('[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env\n'
 
 
 def _now():
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
 # ---- what the network's data says -----------------------------------------------------------------

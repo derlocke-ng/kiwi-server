@@ -393,6 +393,7 @@ class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
         self.fleet_dir = os.path.dirname(self.fleet_path)
+        util.network_zone(self.fleet_path)      # every time it shows (util.at)
         self.dir = os.path.join(self.fleet_dir, "control")          # on disk: the salt, the audit log, the sync stamp
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         # the shape of what this folder keeps (shape.py): this release's from now on. A later one: a newer release wrote
@@ -1144,7 +1145,7 @@ class Control:
         net = str((self.fleet_info() or {}).get("domain") or "")
         text = incident.report(lines, since, until, lang, network=net)
         self.audit(user, "wrote an incident report", lang=lang)
-        return "incident-%s.md" % time.strftime("%Y%m%d-%H%M", time.localtime(until)), text
+        return "incident-%s.md" % util.at(until, "%Y%m%d-%H%M"), text
 
     def compliance_checks(self):
         """{checks, score}: each measure the rules ask for, checked against this node's copy of the fleet
@@ -1947,15 +1948,8 @@ class Control:
             self._note_seen([n for n, t in list(machines.items()) + list(desktops.items()) if t is not None])
         mem, out = self._rotation_memory(), {}
 
-        def when(t):                    # as the page says it: in the network's time zone
-            if t is None:
-                return ""
-            try:
-                import datetime
-                from zoneinfo import ZoneInfo
-                return datetime.datetime.fromtimestamp(t, ZoneInfo(str(fleet.defaults.get("timezone") or "UTC"))).strftime("%Y-%m-%d %H:%M")
-            except Exception:           # noqa: BLE001 -- a zone the system does not know: its own time
-                return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+        def when(t):
+            return "" if t is None else util.at(t, "%Y-%m-%d %H:%M")
 
         def ready(key, mark, waits):
             m = mem.get(key) if isinstance(mem.get(key), dict) and mem[key].get("mark") == mark else {"mark": mark}
@@ -5054,15 +5048,12 @@ class Control:
 
     def last_logins(self, lines=5000):
         """{account name: "17 Dec 14:02"}: each admin's last login by account, from the audit log."""
+        from . import timeline
         out = {}
         for e in self.audit_tail(lines)[::-1]:
             who = str(e.get("user") or "")
             if e.get("what") == "login" and who.startswith("account:"):
-                t = str(e.get("time") or "")
-                try:
-                    out[who[8:]] = time.strftime("%d %b %H:%M", time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))
-                except ValueError:
-                    out[who[8:]] = t[:16]
+                out[who[8:]] = timeline.said_at(e.get("time"), "%d %b %H:%M")
         return out
 
     def accounts_answer(self):
@@ -5941,8 +5932,9 @@ class Control:
             return None
         ask, said = job.get("ask") or {}, ""
         if action == "restore":
+            from . import timeline
             said = "Restore %s on %s to %s? What it has now is replaced." % (
-                ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest backup")
+                ask.get("module") or "everything", hosts[0] if hosts else "?", timeline.said_at(ask["at"]) if ask.get("at") else "the newest backup")
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
@@ -6096,16 +6088,7 @@ class Control:
         return data.decode(errors="replace"), offset + len(data)
 
     def _clock(self, t):
-        """HH:MM:SS as the clocks on the network's machines say it (defaults.timezone): the control node's container runs in UTC,
-        and a restart of 09:32 stood at 08:32 in its own job (20 Dec 2026)."""
-        import datetime
-        import zoneinfo
-        try:
-            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
-            zone = zoneinfo.ZoneInfo(str((data.get("defaults") or {}).get("timezone") or ""))
-        except (OSError, ValueError, AttributeError, yaml.YAMLError, zoneinfo.ZoneInfoNotFoundError):
-            zone = None
-        return datetime.datetime.fromtimestamp(t, zone).strftime("%H:%M:%S")
+        return util.at(t, "%H:%M:%S")
 
     def _log_gone(self, job):
         clock = self._clock
@@ -6435,7 +6418,7 @@ class Control:
                 # one that has not reported for a while follows only once it is back (the research of 13 Dec 2026:
                 # "it follows within a minute" stood for ever under a machine that was off, asleep or refused)
                 if st["state"] == "follows" and self.clock() - came > self.ENGINE_AWAY:
-                    st["away"] = time.strftime("%H:%M" if self.clock() - came < 86400 else "%d %b %H:%M", time.localtime(came))
+                    st["away"] = util.at(came, "%H:%M" if self.clock() - came < 86400 else "%d %b %H:%M")
                 out[name] = st
         return out
 

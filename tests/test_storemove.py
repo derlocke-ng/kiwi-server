@@ -1102,7 +1102,8 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         body = self.ask("/controllers")[1]
         self.assertIn("<b>Controller keys</b><small>Hybrid: classical and post-quantum combined</small>", body)
         self.assertIn("<b>Secret store before the rekey</b>", body)
-        self.assertEqual(self.ask("/controllers/delete-old", {"csrf": tok}), (303, "/controllers"))
+        status, where = self.ask("/controllers/delete-old", {"csrf": tok})
+        self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertEqual(st.old_files(), [])
         self.assertNotIn("Pre-rekey store", self.ask("/controllers")[1])
 

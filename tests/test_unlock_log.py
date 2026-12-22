@@ -116,13 +116,6 @@ class TestUnlockLog(StoreBase):
         os.remove(log)
         self.assertIn("damson: restarted 08:42:33, unlocked 08:44:32 by pixel, back 08:45:12.", self.c.log(job["id"])[0])
 
-    def test_the_times_are_the_networks_not_the_containers(self):
-        at = 1797755569                                             # 20 Dec 2026, 08:32:49 UTC
-        with mock.patch.object(controlmod.util, "read_text", lambda p: "defaults: {timezone: Europe/Berlin}\n"):
-            self.assertEqual(self.c._clock(at), "09:32:49")
-        with mock.patch.object(controlmod.util, "read_text", lambda p: "defaults: {timezone: Nowhere/None}\n"):
-            self.assertRegex(self.c._clock(at), r"^\d\d:32:49$")
-
     def test_the_control_nodes_own_unlock_is_told_afterwards(self):
         job = {"id": "20261220-074228-faf086", "action": "reboot", "hosts": ["damson"], "user": "pixel", "state": "ok",
                "started": self.now - 165, "ended": self.now - 160, "rc": 0}

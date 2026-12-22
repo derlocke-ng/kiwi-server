@@ -7063,10 +7063,11 @@ class Control:
     # ---- a person's computer joins by a one-time command (docs/design/clients.md) -------------
     INVITE_HOURS = 24
 
-    def add_computer(self, name, vpn=False, group="", full=False, user="admin", managed=False):
+    def add_computer(self, name, vpn=False, group="", full=False, user="admin", managed=False, tunnel_choice=False):
         """A person's computer as a client (`kiwi-server client add`), with a place on the VPN when
         asked, and the command that puts its agent on it. Returns that command. `managed`: a managed
-        desktop (a company's computer: its people log in with the network's accounts)."""
+        desktop (a company's computer: its people log in with the network's accounts), `full` its tunnel,
+        `tunnel_choice` whether its person may change it."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
@@ -7074,8 +7075,8 @@ class Control:
         if name.endswith("-join"):
             raise KiwiError("a name ending in -join is a phone's one-time VPN key: give the desktop another name")
         argv = list(self.kiwi) + ["client", "add", self.fleet_path, name] + (["--vpn"] if vpn else []) + \
-            (["--group", group] if vpn and group else []) + (["--full"] if vpn and full else []) + \
-            (["--managed"] if managed else [])
+            (["--group", group] if vpn and group else []) + (["--tunnel", "full" if full else "split"] if vpn or managed else []) + \
+            (["--managed"] if managed else []) + (["--tunnel-choice", "on"] if managed and tunnel_choice else [])
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             if not self._pushed():
@@ -7109,7 +7110,7 @@ class Control:
         self.set_computer(name, user=user, managed=managed)
 
     def set_computer(self, name, user="admin", **changes):
-        """A desktop's settings (machtable.desk_settings: managed, mode, rings, apps, auto), checked, into the
+        """A desktop's settings (machtable.desk_settings: managed, tunnel, choice, rings, apps, auto), checked, into the
         network's file. Its next profile brings them."""
         from . import fleettext, machtable
         import yaml
@@ -7132,8 +7133,8 @@ class Control:
         self.audit(user, "changed the settings of the desktop %s" % name)
 
     def desk_settings_now(self, name):
-        """A desktop's settings as its Settings show them: {managed, killswitch_mode, rings, apps, auto_connect} (`killswitch_mode`
-        "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
+        """A desktop's settings as its Settings show them: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}
+        (`tunnel` "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
         from . import clientagent, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
@@ -7143,7 +7144,8 @@ class Control:
         block = raw[name] if isinstance(raw[name], dict) else {}
         managed = block.get("kind") == "managed"
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
-        return {"settings": {"managed": managed, "killswitch_mode": str(block.get("killswitch_mode") or "full") if managed else "",
+        tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
+        return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],
                              "auto_connect": clientagent.auto_connect(block)},
                 "rings": machtable.rings_of(data)}
@@ -9088,15 +9090,16 @@ class Control:
                 self._sweeping.release()
         threading.Thread(target=run, daemon=True).start()
 
-    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True):
+    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True, tunnel_choice=False):
         """Add a phone or computer (addone.py), the page's, the app's and the API's one way:
         phone   with `manage` (a controller): phone_code; without: its VPN config.
         vpn     a PC or laptop with only its VPN config; with `manage` also an invite link for Kiwi Server.
         desktop a person's computer with the network's agent (its join code; `vpn`: a place on the VPN),
                 with `manage` also an invite link.
-        managed the same as a managed desktop (a company's computer).
-        `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a phone and only its
-        VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
+        managed the same as a managed desktop (a company's computer): `traffic` is its tunnel, which the network sets;
+                `tunnel_choice`: its person may change it.
+        `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a managed desktop, a phone
+        and only its VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
         pages, and whether it does must be known (fail closed).
         Returns {kind, name, ...}: link and until (a controller phone), config (phone, vpn), join_code
         (desktop, managed), invite (manage on vpn and desktop). KiwiError says why not."""
@@ -9121,7 +9124,7 @@ class Control:
             out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}
         else:
             _command, _link, code = self.add_computer(name, vpn=vpn, group=group, full=not split, user=user,
-                                                      managed=kind == "managed")
+                                                      managed=kind == "managed", tunnel_choice=tunnel_choice)
             out = {"kind": kind, "name": name, "join_code": code}
         if manage:
             out["invite"] = self.new_invite(base_url, user, meta={"as": name})

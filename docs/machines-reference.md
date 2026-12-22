@@ -731,8 +731,8 @@ kiwi-server control push fleet.yaml
 kiwi-server client install fleet.yaml desk --here
 ```
 
-`--vpn` puts it on the VPN (`--group` its group; `--full` makes it a full tunnel: everything
-through the VPN, not only the network). With a control node, `client add` adds it there and
+`--vpn` puts it on the VPN (`--group` its group; `--tunnel full` or `--tunnel split`: everything
+through the VPN, or only the network; see [The tunnel](#the-tunnel)). With a control node, `client add` adds it there and
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
 instead of the command. `install --here` enrols the computer you run it on and puts the machine
 agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
@@ -743,12 +743,13 @@ of the fleet file and off the VPN.
 `client set` changes what the desktop's *Settings* tab changes, with the same checks:
 
 ```bash
-kiwi-server client set fleet.yaml office-1 managed=yes killswitch_mode=network rings=home
+kiwi-server client set fleet.yaml office-1 managed=yes tunnel=split tunnel_choice=yes rings=home
 kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
 ```
 
-The settings are `managed` (`yes` or `no`), `killswitch_mode` (`full`, `network` or `off`, on a
-managed desktop only), `rings` (its Tang servers, separated by commas; empty for none), `apps`
+The settings are `managed` (`yes` or `no`), `tunnel` (`full`, `split` or `off`) and
+`tunnel_choice` (`yes` or `no`), both on a managed desktop only (`--tunnel full|split` and
+`--tunnel-choice on|off` are the same), `rings` (its Tang servers, separated by commas; empty for none), `apps`
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
 `auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect) below). How
 it is installed: `system`, `keymap`, `timezone`, `lang`, `disk`, `disk_key` (`network` or
@@ -901,11 +902,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
   (`full` and `network`) every name is asked at the network's DNS server, with its blocklist;
   `off` is the desktop as it was. The machine agent writes `/etc/kiwi-killswitch/network.json`
-  from the profile. On a person's own desktop the kill switch is theirs: every mode, starting
-  with `full` for a desktop added with `--full`, else `network`. On a managed desktop the
-  network sets it: `killswitch_mode` in its block (`full` when not said), and its people cannot
-  change it. The desktop's *Settings* in Kiwi Server and on the control page set it
-  (*Kill switch*).
+  from the profile. Who sets the mode: see [The tunnel](#the-tunnel).
 - On a managed desktop it installs kiwi-killswitch, and updates one that is older than it needs. It
   installs [kiwi-updater](https://github.com/derlocke-ng/kiwi-updater) for root first, from the
   copy in the OS image (`/usr/share/kiwi-updater`) or from its repository, and runs nothing of it
@@ -940,6 +937,43 @@ built yet.
 
 Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
 desktop.
+
+### The tunnel
+
+On a managed desktop an admin sets what goes through the VPN, in its *Settings* (*Tunnel*), on the
+control page and in Kiwi Server, or with `client set`:
+
+```yaml
+clients:
+  office-1:
+    kind: managed
+    tunnel: split          # full (the default), split or off
+    tunnel_choice: true    # its person may change it between full and split (default: false)
+```
+
+- **Full tunnel**: its Internet leaves through one of the network's masters, with that master's
+  address. On the LAN of one of the network's gateway nodes that the machine agent checked, the
+  gateway carries it instead, with that site's address. Where a partner lets one address in, allow the
+  masters' and the sites' addresses.
+- **Split tunnel**: only the network goes through the VPN.
+- **Off**: no VPN and no kill switch. An admin can set it in *Settings* only, and nobody can choose
+  it on the desktop.
+- **User choice**: the person picks full or split tunnel in the kill switch, and nothing else there.
+  This needs kiwi-killswitch 0.5.0 or later. An older one stays locked to the tunnel the admin
+  set.
+
+The person's pick belongs to the person, and the kill switch keeps it. While they may choose, it stays
+also when the admin sets another tunnel. When the admin takes the choice back, the desktop goes to the
+admin's tunnel as soon as it has the new profile, and the pick is kept but not used. When the choice is
+allowed again, the desktop returns to that pick at once, so a desktop on a full tunnel can go to split.
+The kill switch forgets the pick when the desktop no longer gets the network's file.
+
+The desktop's page shows the tunnel in force and whether its person may change it, from its last
+report (machine agent 46 or later). It also says when the tunnel in force is not the one set here:
+after `kiwi-killswitch panic` on the desktop, or before a changed setting got there. A changed setting reaches the desktop with *Apply profile*.
+
+On a person's own desktop the kill switch is theirs: full tunnel, split tunnel or off. Full or split
+is only the default its config is made with (`client add --vpn --tunnel full`; split when not said).
 
 ### Auto-connect
 

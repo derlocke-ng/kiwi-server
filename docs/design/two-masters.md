@@ -330,6 +330,29 @@ kiwi-killswitch, so nothing enforced it.
   default list in dconf's system database.
 - **`leave` removes neither**: the kill switch may be in use with the person's own connection.
 
+### The tunnel on a managed desktop (22 December 2026)
+
+Machine agent 46. An admin sets full or split tunnel for each managed desktop, and whether its person
+may change it (`tunnel`, `tunnel_choice` in its block; before, `killswitch_mode`). The reason for a
+forced full tunnel: everybody leaves through the company's exit.
+
+| `tunnel`, `tunnel_choice` | `modes` | `default` | `choice` |
+|---|---|---|---|
+| `full`, false | `["full"]` | `full` | not there |
+| `split`, false | `["network"]` | `network` | not there |
+| `full` or `split`, true | `["full", "network"]` | the tunnel | `true` |
+| `off` | `["off"]` | `off` | not there |
+
+- **Always `locked: true`.** `choice` opens the pick between the file's modes and nothing else
+  (kiwi-killswitch 0.5.0). It is written whatever the version: an older kill switch takes no notice
+  of it and stays locked to `default`.
+- **`gateways` stay in every case**, also for a forced full tunnel: in the office the trusted gateway
+  carries the Internet, without the way through a master.
+- **The person's pick is the kill switch's**, not in the file. The agent follows `network_mode`, as on
+  any desktop, and reports it with `network_choice`.
+- **Its WireGuard config** names the network's ranges in either tunnel, so changing the tunnel needs
+  no new one.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

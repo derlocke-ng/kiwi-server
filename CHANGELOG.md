@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An apply that changes nothing no longer builds the SELinux policy anew or reloads sshd** on a Fedora CoreOS machine with a moved SSH port. On a small master the build took 16 seconds at every apply, and what the master forwards stalled for a few seconds at its end.
 - **Machines and desktops ask a master whether it is stopping only when it does not answer a ping** (kiwi-stack 0.9.86, kiwi-modules 0.219.0, machine agent 36). With two masters in use every machine asked every 10 seconds, and Pi-hole keeps its log for 91 days: about 48 MB per machine on each master.
 - **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
 

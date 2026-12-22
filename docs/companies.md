@@ -45,7 +45,7 @@ The other fifteen are about people and rooms. Nobody can install them for you:
 
 ## The papers
 
-**Documents for audits**, under *Defaults*, writes drafts in German or English from what your network really does: the technical and organisational
+**Documents for audits**, under *Network settings*, writes drafts in German or English from what your network really does: the technical and organisational
 measures, the record of processing activities, the concepts for encryption and backups, an outline for the tax office, and a sheet for the
 CyberRisikoCheck with all 27 points. What only you can know is left open and marked.
 

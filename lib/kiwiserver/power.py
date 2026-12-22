@@ -49,6 +49,19 @@ def words(action, master=False, control=False, opens="", ssh=False, wol=False, r
     return out
 
 
+# the question before Reboot for several machines: the terminal's, the app's and the page's (its script fills them in)
+ONE = "%s: away for a few minutes."
+EACH = "%s: one after the other, the next when the one before is back."
+WAITS = "LUKS password needed after the reboot: %s."
+CONTROL = "The control page is away for a few minutes at the end."
+
+
+def several(names, waits=(), control=False):
+    """What rebooting these machines means, in a few words. `waits`: those whose disk opens only when someone unlocks it."""
+    return " ".join([(EACH if len(names) > 1 else ONE) % ", ".join(names)]
+                    + ([WAITS % ", ".join(waits)] if waits else []) + ([CONTROL] if control else []))
+
+
 def what(host, roles, action):
     """[sentences]: what switching this machine off or restarting it means."""
     if action not in ACTIONS:

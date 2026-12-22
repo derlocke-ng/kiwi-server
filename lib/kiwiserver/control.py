@@ -1046,6 +1046,7 @@ class Control:
             os.makedirs(staging, mode=0o700)
             made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
             made.set_password(password)     # in place of an older page's password
+            roles = made.roles_on()         # (the restored network's own switch, kept in its secret store)
             if any(name == "desktop" for name, _key in st.ways()):
                 st.remove("desktop")        # a keyring's way: there is no keyring on a node
             st.lock()
@@ -1085,6 +1086,8 @@ class Control:
             finally:
                 os.close(fd)
             os.rmdir(staging)
+        if not roles:                       # (one from before the first person was set, or with the roles turned off)
+            self.audit("admin", "the restored network has the controllers' roles off: every controller is an admin")
 
     @staticmethod
     def _lost(fleet_path, state):
@@ -2808,6 +2811,7 @@ class Control:
     # is kept beside the record of whose it is, and proves it at each login (challenge), which needs no more.
     def _should_open(self, name, whose):
         """Is this controller a recipient of the network's data? None: not known now, it stays what it is."""
+        from . import may
         if name in ("control", "recovery"):
             return True
         if whose is None:
@@ -2819,8 +2823,10 @@ class Control:
             return name in self.admin_here(whose)
         if person in ("", self.NOBODY):
             return False
-        self.role_groups()
-        return self.account_role(person) == "admin" if self._roles_read or person in self._roles_said else None
+        role = may.role_of_groups(self.role_groups().get(person) or [])
+        if role == "admin" and not self.account_role(person):       # (an admin's, too old to count: the accounts do not answer)
+            return None
+        return role == "admin" if self._roles_read or person in self._roles_said else None
 
     def _follow_due(self):
         """([controllers that become recipients], [those that end being one], an interrupted change to finish?)."""
@@ -3391,10 +3397,11 @@ class Control:
     _roles = None           # {account: its groups that give a role}, as last read from the accounts (roles.json)
     _roles_read = 0         # ...and when; 0: never
     _roles_said = {}        # {account: when its groups were learned beside that (its login, a change made here)}
-    # hours the roles as last read count for viewers and operators while the accounts do not answer; an admin's stay, or
-    # nobody could mend the accounts but with the network password. An operator can stop the machine the accounts run on,
-    # or the way to it, so a role that was taken away there must not last as long as they do not answer.
+    # hours the roles as last read count while the accounts do not answer: an operator can stop the machine the accounts
+    # run on, or the way to it, so a role that was taken away there must not last as long as they do not answer. An
+    # admin's lasts longer: somebody has to mend the accounts. After it: the network password, the recovery key.
     ROLES_KEPT_HOURS = 12
+    ADMIN_KEPT_HOURS = 7 * 24
     _roles_looked = 0       # when the accounts were last asked for them (roles_tick)
     _at_work = 0            # when a controller with a person last asked
     _roles_lock = threading.Lock()
@@ -3463,13 +3470,14 @@ class Control:
             self.sessions_end(name, "no role any more" if group is not None else "deleted or disabled")
 
     def account_role(self, name):
-        """An account's role, by its groups as last read: admin, operator, viewer or "" (none). A viewer's or operator's
-        that was learned more than ROLES_KEPT_HOURS ago does not count any more (the accounts do not answer)."""
+        """An account's role, by its groups as last read: admin, operator, viewer or "" (none). One that was learned more
+        than ROLES_KEPT_HOURS ago (an admin's: ADMIN_KEPT_HOURS) does not count any more (the accounts do not answer)."""
         from . import may
         name = str(name or "")
         role = may.role_of_groups(self.role_groups().get(name) or [])
         learned = max(self._roles_read, self._roles_said.get(name, 0))
-        return role if role == "admin" or abs(self.clock() - learned) <= self.ROLES_KEPT_HOURS * 3600 else ""
+        kept = self.ADMIN_KEPT_HOURS if role == "admin" else self.ROLES_KEPT_HOURS
+        return role if abs(self.clock() - learned) <= kept * 3600 else ""
 
     def admin_accounts(self):
         return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")

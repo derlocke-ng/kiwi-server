@@ -273,6 +273,17 @@ def capital(text):
     return text[:1].upper() + text[1:]
 
 
+def job_ended(what, ok, said=""):
+    """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
+    `error:` or else its last line."""
+    what = str(what or "").rstrip("…. ") or "The job"
+    if ok:
+        return what + ": done"
+    lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
+    why = next((x[7:] for x in reversed(lines) if x.startswith("error: ")), lines[-1] if lines else "")
+    return what + ": failed" + (": " + why if why else "")
+
+
 def settings_problem(name):
     """A machine whose settings the network's file does not take: what is wrong stands at the setting itself."""
     return {"level": "bad", "key": "settings", "title": "Settings incomplete", "line": "It takes no changes until they are",
@@ -2778,7 +2789,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
                                     lines=0, buttons=[button("Apply" if len(apply) == 1 else "Apply %s" % m, "apply:" + m, "suggested")
                                                       for m in apply])], where="page"))
     if error:
-        parts.append(group("", [failed("Not saved", error)]))
+        parts.append(group("", [failed("Not read", error)]))
     if not partners:
         parts.append({"kind": "status", "icon": "network-workgroup-symbolic", "title": "No linked networks",
                       "desc": "Each reaches only what you share with it; one can be the other's exit.",
@@ -3928,17 +3939,13 @@ def page_warning(listed, installed=True):
     return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
-def settings_saved(host, saved, running, error="", warning=""):
+def settings_saved(host, saved, running, warning=""):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
     and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
     warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
     restarts, say)."""
-    if error:
-        return [group("", [failed("Not saved", error)], where="page")]
-    if warning and saved not in ("0", "1"):
+    if warning and saved != "1":
         return [group("", [dict(failed("Check its settings", warning), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
-    if saved == "0":
-        return [group("", [row("Nothing was changed.", icon=["dialog-information-symbolic", "dim", ""])], where="page")]
     if saved != "1":
         return []
     ok = ["emblem-ok-symbolic", "ok", ""]

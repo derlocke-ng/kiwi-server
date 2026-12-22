@@ -880,6 +880,7 @@ def tang():
     check(took is not None and opened is not None and vm("cat %s/proof" % at)[1] == "kept" and "noauto" in vm("grep %s /etc/fstab" % at)[1],
           "a restart: opened by the Tang server after the network is up, and mounted (%s s after it answered SSH)" % opened,
           vm("cat /run/kiwi-server/data-disks; journalctl -b -u kiwi-data-disks --no-pager | tail -n 8")[1])
+    wait(lambda: " locked " not in vm("cat /run/kiwi-server/data-disks")[1], 120, 5)      # (each disk opens when its turn comes)
     places = [ln.split()[0] for ln in vm("cat /run/kiwi-server/data-disks")[1].splitlines() if " ok tang" in ln]
     left = as_installed_anew(places)[1]
     rc, out = apply()

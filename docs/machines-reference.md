@@ -166,6 +166,25 @@ Zincati's settings) and the script that reboots it are written anew, and the
 timer is off while updates are. An older machine gets the current reboot rules
 below on its next apply.
 
+**The apps' images** are updated once a week by a timer of their own
+(`kiwi-stack update`: pull, restart what changed, prune). Its usual time is Sunday
+00:00, each machine at its own fixed time within the two hours after.
+
+- Where the network file sets a maintenance window (`updates.days` or
+  `updates.time`, in Defaults or for the machine), the image update runs inside
+  that window: on its first day, from its start, and so that 30 minutes are left
+  when it starts last. A window for every day gives Sunday.
+- Where nobody set a window, the time stays Sunday 00:00.
+- `weekly_update` in the role's settings (**Weekly image update**) is kept
+  exactly: another time, or empty for never.
+- Two masters in use do not start their image updates at the same time. When
+  their times meet, the first master has the first half and the second master the
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
+  minutes at least before the other one starts; an update that takes longer than
+  its half can still meet the other one's.
+- A machine whose time changes does not catch up on a run it "missed" under the
+  new time: its next image update is the next time in the window.
+
 Every apply also brings `updates.enabled` itself, as an install would have
 set it. On Debian and Armbian, updates switched on after an install with them
 off install unattended-upgrades and write its settings
@@ -394,6 +413,14 @@ machine waits until it is back: answering with a new boot, its disk unlocked by 
 servers, the Tang servers it runs answering, its services and containers healthy. A machine not
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
 **Update network** on the control page runs `apply --update --careful --reboot` over every machine.
+
+With two masters in use, a careful apply never takes both away at once. The second master's turn
+comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
+that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+one that has left by then is not waited for), and it has reported to the control node. If it is
+not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back: it carries the network alone. The control node updates it once both answer again and
+the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same
@@ -679,7 +706,7 @@ next.
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like
-`control.papaya.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
+`control.home/7K2QX-M0PD9-RTA4H-PCW3N-B5E8G`: type or paste it into Kiwi Agent, the
 app on the desktop (*Enrol…*; any case, with or without the dashes). The control page proves
 itself with the code: it sends the network's CA certificate with a sum that only the control
 page and the holder of the code can make, and only then Kiwi Agent fetches the machine agent
@@ -857,7 +884,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
   The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
   has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
-  beside the tunnel (machine agent 40 or later).
+  beside the tunnel (machine agent 42 or later).
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
   or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
@@ -874,7 +901,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
 - On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
   Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall
   allows it. When the desktop is no longer managed, the agent takes the mask off and does not
-  start the service. Machine agent 42 or later.
+  start the service. Machine agent 44 or later.
 - It takes three jobs: *Update OS* (rpm-ostree or apt), *Restart* (a managed desktop's; a person who is logged in
   is told and has five minutes) and *Apply profile*, buttons in the
   Devices area, or `kiwi-server control order fleet.yaml NAME update`. Nothing else, never a
@@ -904,7 +931,7 @@ answer, and to the network's gateway on a LAN that the agent checked. It is on u
 off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch in its *Settings*,
 or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
 first master carries the Internet and answers every name on every LAN, and no LAN is checked.
-Everything else below stays the same. Machine agent 37 or later does it with one master as with
+Everything else below stays the same. Machine agent 39 or later does it with one master as with
 two.
 
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
@@ -912,7 +939,7 @@ off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cab
 sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts), and
 every 15 seconds otherwise (every 20 seconds on a LAN it checked). With two masters and
 Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. Before machine
-agent 42 this service did not run with Auto-connect off.
+agent 44 this service did not run with Auto-connect off.
 
 - **The kill switch's mode.** In `full` and `network` the agent keeps the masters' connections
   up, and in `network` none of them is the default route. When the kill switch is set to `own`
@@ -936,7 +963,7 @@ agent 42 this service did not run with Auto-connect off.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 39 or later needs kiwi-killswitch 0.4.5 or later, and
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
   reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
@@ -947,17 +974,17 @@ agent 42 this service did not run with Auto-connect off.
 - **A VPN connection that is gone or changed.** The agent keeps what makes its VPN connections
   from its last profile in `/var/lib/kiwi-client/vpn.profile`, readable by root only. When
   NetworkManager no longer has one of them, the agent makes it again at its next look, without
-  the control node. Machine agent 42 or later does the same with a connection whose file in
+  the control node. Machine agent 44 or later does the same with a connection whose file in
   NetworkManager names another server, other WireGuard keys, other ranges or another firewall
   mark than the agent wrote. It also turns NetworkManager's `autoconnect` back on.
 - **A kill switch that does not run.** When `kiwi-killswitchd.service` is stopped, its firewall
   rules stay loaded, and systemd does not start it again. The agent's report says so, and on a
   managed desktop the agent starts the service with its next report, a minute later. On a
-  person's own desktop it only reports it. Machine agent 42 or later.
+  person's own desktop it only reports it. Machine agent 44 or later.
 - **A kill switch that is set aside.** `kiwi-killswitch panic`, as root, is the way out of a
   network file that locks a desktop out. It removes the protection until the network's file
   changes. The agent reports it and does not undo it: it leaves the file as it is until the
-  network sends changed kill switch settings. Machine agent 42 or later.
+  network sends changed kill switch settings. Machine agent 44 or later.
 - **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
   address while the kill switch trusts the network's gateway and the control node is on the
   desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are
@@ -966,8 +993,8 @@ agent 42 this service did not run with Auto-connect off.
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
   desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
   *Kill switch refused the network's file* with the kill switch's reason, *Kill switch too old*,
-  *Kill switch not running* and *Kill switch set aside*. Machine agent 38 or later reports the
-  first two, 42 or later the last two.
+  *Kill switch not running* and *Kill switch set aside*. Machine agent 40 or later reports the
+  first two, 44 or later the last two.
 - **The kill switch's limits.** kiwi-killswitch 0.4.5 takes 8 masters in the file, 64 ranges and
   8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
   gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it

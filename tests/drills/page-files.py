@@ -43,10 +43,21 @@ else:
 '''
 
 
+def made_up_settings(self, host=None):
+    """Settings of the made-up network's fleet file (madeup.fleet_yaml), as shared-ui-files.py has them."""
+    from kiwiserver import form as formmod
+    schema = self.schema()
+    doc = formmod.Doc.parse(madeup.fleet_yaml())
+    doc.block(host)
+    return {"host": host, "groups": formmod.groups(schema, schema.get("targets") or {}, doc, host)}
+
+
 def main():
     os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
     os.makedirs(out, exist_ok=True)
+    from kiwiserver import control as controlmod
+    controlmod.Control.settings = made_up_settings
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()
@@ -57,6 +68,8 @@ def main():
     case.c.kiwi = [sys.executable, stand_in]
     case.ask("/login", {"password": case.PW})
     case.c.refresh_status()
+    if os.environ.get("KIWI_SHOTS_HELD"):                   # (lychee: a restart that waits for its maintenance window)
+        case.c.engine = lambda: {"lychee": {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}}
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
         json.dump(madeup.health(time.time()), fh)
     for n, path in enumerate(paths, 1):

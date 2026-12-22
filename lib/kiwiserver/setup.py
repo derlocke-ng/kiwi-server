@@ -170,7 +170,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             server = backup_server_of(data) or (name if "backup-server" in modules else "")
             if not server and as_is:        # (installed later: its settings can name one until then; its card says so)
                 raise KiwiError("Backups need a backup server, and this network has none yet. Add the app Backup server to this "
-                                "machine or to another one first, or leave the app Backup out for now.")
+                                "machine or to another one first, or leave the app Backup client out for now.")
             if server:
                 more.insert(0, "      backup: { servers: [\"https://backup.%s.%s\"], restore_test: weekly }"
                             % (server, (data.get("defaults") or {}).get("domain") or "home"))      # (under its `node:`)
@@ -216,7 +216,7 @@ def add_standby(path, address, name=""):
 
 
 def back_up_to(fleet, host, server):
-    """`host` backs up to `server` from now on, beside where it does already: the app Backup for the one and Backup
+    """`host` backs up to `server` from now on, beside where it does already: the app Backup client for the one and Backup
     server for the other, where they lack it, and the server's address among the machine's backup servers. What a person
     typed in two machines' settings (the first-use walk, 15 Dec 2026, backlog 114). Returns the machines changed, the
     server first; none: it does so already."""

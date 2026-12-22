@@ -6592,6 +6592,12 @@ class TestAccess(Base):
                          ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24"])                      # ops has it by name
         self.assertEqual(rules["names"]["cloud.papaya.home"], [])
         self.assertEqual(rules["others"], ["10.8.6.0/24"])                       # only work is limited to names
+        # a page named for itself (`names: service`): closed to every group without the switch, too (22 Dec 2026: it was open)
+        rules = accessmod.node_rules(groups, "papaya", "papaya.home", ["portainer.home"])
+        self.assertEqual(rules["names"]["portainer.home"],
+                         ["10.8.1.0/24", "10.8.4.0/24", "10.8.5.0/24", "10.8.6.0/24", "10.8.7.0/24"])
+        self.assertEqual(accessmod.node_rules({"routers": groups["routers"]}, "papaya", "papaya.home", ["portainer.home"]),
+                         {"names": {"portainer.home": ["10.8.4.0/24"]}, "others": []})
         # a node with no admin page and no limited group: nothing to refuse
         self.assertEqual(accessmod.node_rules(groups, "lychee", "lychee.home", []), {})
         self.assertEqual(accessmod.node_rules({"devices": groups["devices"]}, "papaya", "papaya.home", pages), {})

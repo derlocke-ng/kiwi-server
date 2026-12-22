@@ -245,9 +245,84 @@ switch's version no longer holds:
 - **`link_losses` in the agent's record.** `verified` carries the sum of `carrier_down_count` of
   the network card and of the cards directly under it (`lower_*`), a JSON number. The agent reads
   it before it checks the certificate and writes that value. It is part of what the agent keeps
-  of its check, so a lost link makes the agent check again.
-- **The check is repeated** every 60 seconds while the record stands. When it fails twice in a
-  row, the agent drops the record.
+  of its check, so a lost link makes the agent check again. Why: NetworkManager keeps an
+  activation when a cable is out for a few seconds, so a check of one LAN still counted after
+  the desktop was plugged into another (kiwi-killswitch 0.4.5's changelog).
+- **The check is repeated** while the record stands (every 60 seconds in agent 39, every 20
+  seconds since agent 41, below). Why: a LAN swapped behind a switch leaves the card's link up,
+  and the other router can have the gateway's address and MAC address. Only the certificate
+  tells the two apart.
+
+### The kill switch's drills (22 December 2026)
+
+Machine agent 41, after kiwi-killswitch's own drills against agent 37:
+
+- **The kill switch's file is compared itself.** The agent compared what it wanted with a
+  checksum it kept of its last write, and only looked whether the file was empty. Another valid
+  file in its place, and a symbolic link, stayed. Now `ks_put` compares the file (content, owner,
+  mode) with every report and every whole look, removes a link, and writes the file by a rename.
+- **A VPN connection that NetworkManager lost** was made again only with a profile, which the
+  agent fetches through the VPN. The agent keeps the profile's lines that make the connections
+  (`vpn.profile` in its state folder, mode 0600: the same WireGuard keys NetworkManager keeps in
+  its connection files) and makes a missing connection again at the next look (`conns_again`).
+  A master that is named is made again at the address it last had when its name has none.
+- **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
+  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
+  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  from when the look before began. Three in a row without an answer, and the other master takes
+  over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
+  for an answer. A master that answers no echo is asked at a whole look whether it stops in a
+  moment (`_kiwi-leaving`), and then left at once.
+- **The check of a LAN is repeated every 20 seconds** while its record stands, and the watch's
+  whole look comes every 20 seconds then. `gw_answers` tells three results apart: the network's
+  certificate, no answer at all (the record ends the second time in a row), and an answer
+  without the network's certificate (the record ends at once).
+
+### The full test on a managed desktop (22 December 2026)
+
+Machine agent 42, after every way to break the kill switch was tried on a managed desktop with two
+masters. What the sections above say about Auto-connect off no longer holds:
+
+- **The watch always runs.** Auto-connect only decides whether the VPN is moved, to the other
+  master or to the network's gateway. Off, the first master carries the Internet on every LAN and
+  no LAN is checked. The kill switch's mode is followed at once in both cases.
+- **A connection that is not as its profile made it** is made again at the next whole look. The
+  agent keeps a checksum of what makes the connection the profile's (`vpn.made`, `vpn-b.made`:
+  the keys, the master's server, the ranges, the pre-shared key, the kill switch's mark) and
+  compares NetworkManager's file with it. Why: with the server set to another address, WireGuard
+  packets went there, and the kill switch, which reads the server from the connection, said
+  `protected`. `autoconnect` is read from the file as well, not from what the agent set last.
+- **In `off` every master's connection goes down.** The kill switch's status names the first
+  master's connection as `vpn` in `off` too, and the agent took it for the one its person protects.
+- **A panic is root's way out and stays.** `kiwi-killswitch panic` sets the network's file aside by
+  the SHA-256 of its bytes (`network_aside` in the status), so any write ends it, also one that
+  changes only the agent's own part (`prefer`, `verified`). While it is set aside, the agent keeps
+  the file byte for byte until the network's part of it changes, and reports `killswitch aside
+  SINCE`. A file that somebody else changed is still put back.
+- **A stopped `kiwi-killswitchd`** is reported (`killswitch stopped`) and, on a managed desktop,
+  started with the report after that. Not at once: `panic` stops the service before it removes the
+  rules. A panic that cannot be saved on a full or read-only disk leaves the service stopped, and
+  there the agent's own note, without which it starts nothing, cannot be kept either.
+- **Neither master answers:** the count of missed echoes starts again. It ran on while the network
+  card was off, and the first master was left 1.4 s after the link was back.
+- **Tailscale** is stopped and masked on a managed desktop. `tailscaled` was what sent traffic
+  from the LAN address whenever the firewall was open.
+
+### A managed desktop's kill switch is installed by its agent (22 December 2026)
+
+Machine agent 43. A freshly installed managed desktop had the network's locked file and no
+kiwi-killswitch, so nothing enforced it.
+
+- **`kiwi-client-agent ks-install`**, as root, on a managed desktop only. The minute's report
+  starts it through `systemd-run` while the kill switch is missing or older than the agent needs
+  (`ks_job`), so a download holds up neither the report nor the VPN.
+- **kiwi-updater comes first**, for root and in its timer mode: nothing that a user's process
+  starts makes root run it. The agent takes the copy in the OS image, or clones the repository and
+  checks the newest release's tag against the release key that the agent carries.
+- **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
+  install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
+- **It arms itself** from the network's file, which is there before it.
+- **`leave` removes neither**: the kill switch may be in use with the person's own connection.
 
 ### The exit per group (8 December 2026)
 

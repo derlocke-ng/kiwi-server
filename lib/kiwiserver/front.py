@@ -278,7 +278,7 @@ READS = {
     "secrets": lambda g, d: g[:1] in (["show"], ["status"]),            # prints a password, the store's state
     "vps": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
     "desktop": lambda g, d: g[:1] == ["list"],
-    "device": lambda g, d: g[:1] == ["seen"],       # its last handshake
+    "device": lambda g, d: g[:1] in (["seen"], ["list"]),           # its last handshake; the devices' list
     "container": lambda g, d: g[-1:] == ["logs"],   # a container's log
     "ai": lambda g, d: g[:1] in (["key"], ["models"]) or (g[:1] == ["connect"] and "apply" not in d),
     "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),

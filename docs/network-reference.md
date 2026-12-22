@@ -20,6 +20,7 @@ kiwi-server enroll fleet.yaml phone --group devices --qr   # a device: secrets/d
 kiwi-server enroll fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
 kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router — see routers.md
 kiwi-server enroll fleet.yaml papaya --existing          # the config of a client that exists, again
+kiwi-server device list fleet.yaml                       # the devices: VPN group, VPN address, split or full tunnel
 ```
 
 - `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a

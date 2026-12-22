@@ -11040,6 +11040,38 @@ def cmd_network(args):
         print("no default: name the network in each command, or kiwi-server network use <fleet file>")
 
 
+def device_list(args):
+    """`device list`: the devices on the VPN as the control page's Devices table and Kiwi Server read them
+    (machtable.device_rows): name, VPN group, VPN address, split or full tunnel. From their WireGuard configs in
+    secrets/devices; no key is read out."""
+    import contextlib
+    import io
+    from . import machtable
+    fleet, _roles, _ms = load(args)
+    listed, out, quiet = build_parser().parse_args(["list", args.fleet, "--porcelain"]), io.StringIO(), util.QUIET
+    listed.output_dir = args.output_dir         # (-o, as `list` takes it)
+    util.QUIET = True                           # (a line it says on the way is no JSON)
+    try:
+        with contextlib.redirect_stdout(out):
+            cmd_list(listed)
+    finally:
+        util.QUIET = quiet
+    folder = fleet.resolve_path("secrets/devices")
+    rows = machtable.device_rows(folder, machtable.device_names(folder), json.loads(out.getvalue()))
+    if args.porcelain:
+        print(json.dumps({"devices": rows}))
+        return
+    if not rows:
+        util.say("no device yet: kiwi-server device add %s <name>" % typed_path(args.fleet))
+        return
+    width = max(len(r["name"]) for r in rows)
+    for r in rows:
+        places = ", ".join("%s %s" % (p.get("address") or "-", p.get("master") or "") for p in r["places"])
+        print("%s  %-12s %-18s %s%s" % (r["name"].ljust(width), r["group"] or "-", places or r["address"] or "-",
+                                        "split tunnel" if r["split"] else "full tunnel",
+                                        ", exit %s" % r["internet"] if r["internet"] else ""))
+
+
 def cmd_device(args):
     """`device add|remove NETWORK NAME`, `device seen NETWORK NAME` and `device qr FILE`: the word list's names
     (8 Dec 2026) for `enroll`, `enroll --remove` and `qr`, which keep working."""
@@ -11060,6 +11092,8 @@ def cmd_device(args):
     if args.action == "qr":
         args.file, args.fleet = args.fleet, None        # no fleet: nothing for save_store to write
         return cmd_qr(args)
+    if args.action == "list":
+        return device_list(args)
     if not args.name:
         raise KiwiError("which device? kiwi-server device %s <network> <name>" % args.action)
     args.remove = args.action == "remove"
@@ -11127,6 +11161,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server device add|remove <network> <name> [--group G] [--split] [--public-key KEY] [--qr]
                                                 a device (a phone, tablet, laptop or router) on the VPN, through the
                                                 master's wg-easy; a node's config goes to secrets/ (old name: enroll)
+  kiwi-server device list <network>             the devices on the VPN: VPN group, VPN address, split or full tunnel
   kiwi-server device seen <network> <name>      when a device last shook hands with each master's VPN server
   kiwi-server device qr <file> [--png|--svg]    a device's WireGuard config as a QR code, for the Kiwi app or the
                                                 WireGuard app (old name: qr)
@@ -11272,7 +11307,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle check connect list move mtu netboot next old-data onion openwrt preview "
+    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "build desktop netboot render",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
@@ -11659,8 +11694,9 @@ def build_parser():
                        help="print the WireGuard config as a QR code, for the Kiwi app (or the WireGuard app on a device without it)")
 
     s = sub("device", cmd_device)
-    s.add_argument("action", choices=["add", "remove", "qr", "seen"],
-                   help="add, remove: a device on the VPN (old name: enroll, enroll --remove); qr: a WireGuard config as a QR code (old name: qr); "
+    s.add_argument("action", choices=["add", "remove", "list", "qr", "seen"],
+                   help="add, remove: a device on the VPN (old name: enroll, enroll --remove); list: the devices on the VPN; "
+                        "qr: a WireGuard config as a QR code (old name: qr); "
                         "seen: when it last shook hands with each master's VPN server")
     s.add_argument("fleet", metavar="network", help="the fleet file; qr: the device's WireGuard config")
     s.add_argument("name", nargs="?", help="add, remove: a machine of the network, or a device's name")

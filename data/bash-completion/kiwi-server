@@ -27,7 +27,7 @@ _kiwi_server_verbs() {
         network) echo "use list backup restore recovery renumber" ;;
         app) echo "move switchover warm-standby list" ;;
         disk) echo "list unlock" ;;
-        device) echo "add remove qr seen" ;;
+        device) echo "add remove list qr seen" ;;
     esac
 }
 _kiwi_server_old() {

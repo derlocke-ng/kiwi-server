@@ -11115,7 +11115,7 @@ def build_parser():
             return words if name in COMMON[dest] else argparse.SUPPRESS
         s.add_argument("-o", "--output-dir", metavar="DIR",
                        help=text("output_dir", "rendered files and install media into DIR (default: output/ beside the fleet "
-                                               "file; rendered files into memory while the secret store is open)"))
+                                               "file; rendered files in memory while the secret store is open)"))
         s.add_argument("--cache", metavar="DIR",
                        help=text("cache", "where downloaded install images are kept (default: ~/.cache/kiwi-server)"))
         s.add_argument("--toolchain", choices=("auto", "native", "container"), default="auto",

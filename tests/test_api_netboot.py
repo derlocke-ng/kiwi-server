@@ -197,7 +197,7 @@ class TestNetbootApi(StoreBase):
         st, got = self.call("GET", "/api/machines/fig/netboot")
         self.assertEqual(st, 200, got)
         self.assertEqual(got, {"state": "none", "until": None, "node": "lime", "mac": MAC, "why": None, "at": None, "job": None,
-                               "can": True, "cant_why": None})
+                               "can": True, "cant_why": None, "cant_line": None})
         self.assertEqual(self.call("GET", "/api/hosts/fig/netboot")[1], got)                    # the old name too
         for name, why in (("kiwi", "its MAC address is not known"), ("plum", "no machine at its site (office)"),
                           ("lime", "lime runs the netboot app itself"), ("ctl", "ctl runs this control node")):

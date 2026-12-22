@@ -3384,7 +3384,7 @@ class ActivityDialog(Area):
              "update": "Updated the network", "rotate": "Rotated the SSH keys", "setup": "Set up",
              "build": "Made the install media of", "restore": "Restored on", "unlock": "Unlocked", "remove": "Removed",
              "rotate-seed": "Rotated the service secrets", "tell-test": "Sent a test notification",
-             "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old backups on",
+             "start-new": "Backed up without restoring", "start-anyway": "Started without all of its data on", "backup-to": "Set where backups go:", "prune": "Removed old backups on",
              "doctor": "Checked the build tools of the control node", "adopt": "Adopted",
              "service": "Restarted, stopped or started a container, or chose its image, on", "reboot": "Rebooted", "poweroff": "Powered off", "wake": "Powered on",
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
@@ -4325,7 +4325,10 @@ class LockDialog(Adw.Dialog):
             def work():
                 rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=given, timeout=300)
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
-                GLib.idle_add(lambda: (self.win.toast(said[:160]), self.win.poll(), False)[-1])
+                # (a dialog that stays: two keys to keep, or a key written down that opens nothing)
+                GLib.idle_add(lambda: (self.win.toast(said[:160]) if rc == 0 else self.win.alert(
+                    "Keep both keys" if told(err, err, "recovery-not-sent", "keep both recovery keys") else "Recovery key not replaced",
+                    said[:1].upper() + said[1:]), self.win.poll(), False)[-1])
             threading.Thread(target=work, daemon=True).start()
         dlg.connect("response", answer)
         dlg.present(self)
@@ -6696,6 +6699,9 @@ class DeviceDialog(Area):
         clock = clientagent.clock_words(report)
         if clock:
             parts.append(clock[0][0].lower() + clock[0][1:])
+        ks = clientagent.killswitch_words(report)       # (missing on a managed desktop, a file it refused, too old)
+        if ks:
+            parts.append(ks[0][0].lower() + ks[0][1:])
         if report.get("box_of"):
             parts.append("VM host %s" % report["box_of"])
         if f.get("os"):
@@ -9842,6 +9848,13 @@ class Window(Adw.ApplicationWindow):
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         info(s, "On the VPN", ("yes, as %s" % name) if os.path.isfile(conf) else
              ("its report shows the tunnel %s" % links) if links else "none")
+        # Auto-connect, as the shared look has it (kiwiserver.ui.desktop_settings): with a place on the VPN, or while it is off
+        auto_on = block.get("auto_connect", True) is not False
+        if os.path.isfile(conf) or not auto_on:
+            auto = Adw.SwitchRow(title="Auto-connect", active=auto_on, subtitle="Its VPN follows where it is")
+            auto.add_suffix(info_button(uimod.AUTO_CONNECT_INFO))
+            auto.connect("notify::active", lambda r, _p: change(auto=r.get_active()))
+            s.add(auto)
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
 
         def change(**what):     # one setting changed: checked as on the page (machtable.desk_settings), into the file
@@ -11416,6 +11429,10 @@ class Window(Adw.ApplicationWindow):
             "ring": lambda: self.ring(rest.split(":")[0], host),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
+            "restore-app": lambda: self.spawn(["backups", path, host, rest.split(":")[0], "--restore"],
+                                              "Restoring %s on %s…" % (rest.split(":")[0], host)),
+            "start-anyway": lambda: self.spawn(["backups", path, host, rest.split(":")[0], "--start-anyway"],
+                                               "Starting %s on %s…" % (rest.split(":")[0], host)),
             "backup-to": lambda: self.spawn(["backups", path, host, "--to", rest.split(":")[0]],
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),

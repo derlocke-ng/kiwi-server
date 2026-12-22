@@ -206,7 +206,7 @@ class TestSteps(WebBase):
         with mock.patch.object(self.c, "media_outdated", lambda name: name == "sorbet"):
             steps, _order, home = self.steps(FIRST)
         self.assertEqual(steps["sorbet"]["title"], "Its install media are outdated: they were made before its keys were rotated.")
-        self.assertEqual([a["label"] for a in steps["sorbet"]["actions"]], ["Set it up", "Make the install media again"])
+        self.assertEqual([a["label"] for a in steps["sorbet"]["actions"]], ["Set up", "Make install media"])
         self.assertEqual((steps["sorbet"]["media"]["state"], steps["sorbet"]["media"]["outdated"]), ("ready", True))
         self.same_as_the_page(steps, home)
 

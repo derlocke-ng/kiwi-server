@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
+from kiwiserver import backup, clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
 
 JOB = "20261222-101010-abcdef"          # a job's id, as Control.start makes it
 MADE_UP = {"jid": JOB, "rest:path": "Users", "mac": "aa-bb-cc-dd-ee-ff", "kind": "role"}
@@ -1110,15 +1110,48 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(switch("fig", True), (200, {"on": True}))
         self.assertEqual(self.roles_of("pixel", "fig"), ["operator", "admin"])
 
+    def home(self):
+        with mock.patch.dict(os.environ, KIWI_UI="shared"), urllib.request.urlopen(urllib.request.Request(self.url + "/", headers={"Cookie": self.admin}), timeout=20) as r:
+            return r.read().decode()
+
     def test_a_restored_network_with_the_roles_off_says_so(self):
-        """The switch is the restored network's own: Home says it is off, until an admin turns it on."""
-        said = lambda: "every controller is an admin" in self.get("/", {"Cookie": self.admin}, raw=True)      # noqa: E731
+        """An admin had turned them off: that is the restored network's own switch, and Home says it."""
         self.read()
-        self.assertFalse(said())
-        util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
-        self.assertTrue(said())
         self.c.set_person("lime", "anna")
-        self.assertFalse(said())
+        self.c.set_roles(False)
+        self.assertNotIn("every controller is an admin", self.home())
+        util.write_text(os.path.join(self.c.dir, "restored.json"), '{"at": 1765300000}')
+        self.assertIn("every controller is an admin", self.home())
+        self.c.set_roles(True)
+        self.assertNotIn("every controller is an admin", self.home())
+
+    def test_a_network_backup_from_before_the_first_person_makes_nobody_an_admin(self):
+        """Restored, it has no record of the persons: the roles count, no controller has one, Home says it until one is set."""
+        self.read()
+        self.afresh()
+        os.remove(self.c._whose_file())
+        os.remove(self.c._persons_file())
+        self.assertEqual(self.roles_of("lime"), ["admin"])              # (a network where nobody was asked yet)
+        self.assertNotIn("No controller has a person", self.home())
+        with mock.patch.object(backup, "_with_accounts", lambda path: False):
+            self.assertIs(backup.roles_restored(self.f.path, self.c.store), False)
+        self.assertFalse(os.path.exists(self.c._whose_file()))
+        with mock.patch.object(backup, "_with_accounts", lambda path: True):
+            self.assertEqual(backup.roles_restored(self.f.path, self.c.store), "again")
+            self.assertIs(backup.roles_restored(self.f.path, self.c.store), True)          # (its own switch from now on)
+        self.assertEqual(self.roles_of("lime", "pixel", "fig"), ["", "", ""])
+        self.assertEqual((self.c.role_of("admin"), self.roles_of("control", "recovery")), ("admin", ["admin"] * 2))
+        self.assertIn("No controller has a person", self.home())
+        self.c.lock_store()                                              # (it is in the store, not only in memory)
+        self.assertEqual(self.roles_of("lime"), [""])
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.c.set_person("lime", "anna")
+        self.assertEqual(self.roles_of("lime", "pixel"), ["admin", ""])
+        self.assertNotIn("No controller has a person", self.home())
+        # a record that cannot be read gives nobody a role either, and is not written over by a restore
+        util.write_text(self.c._whose_file(), "{", 0o600)
+        self.assertEqual(backup.roles_restored(self.f.path, self.c.store), "again")
+        self.assertEqual(self.roles_of("lime"), [""])
 
     def test_a_person_without_the_accounts_app_takes_nobodys_role(self):
         self.c.has_accounts = lambda: False
@@ -1162,7 +1195,7 @@ class WhoHasWhichRoleTest(WebBase):
                 self.c.roles_tick()
             self.assertEqual(down.call_count, 1)
             hours(7 * 24 - 13.2)
-            self.assertEqual((self.roles_of("lime"), self.c.admin_accounts()), (["admin"], ["anna"]))
+            self.assertEqual((self.roles_of("lime"), self.c.admin_accounts()), (["admin"], ["anna", "carl"]))
             hours(0.2)                                                  # seven days: the network password is the way in
             self.assertEqual((self.roles_of("lime"), self.c.admin_accounts(), self.c.role_of("account:anna")), ([""], [], ""))
             self.assertEqual((self.c.role_of("admin"), self.roles_of("control", "recovery")), ("admin", ["admin"] * 2))

@@ -93,6 +93,7 @@ WORDS = (
     (r"settings changed", "Settings changed", "{host}"),
     (r"stopped a job", "Job stopped", "{host}"),
     (r"install media fetched", "Install media downloaded", "{host}"), (r"install media removed", "Install media removed", "{host}"),
+    (r"disk erased for data: (.+)", "Disk erased", "{0} on {host}, for data"),
     (r"install media used again", "Install media reused", "{host} is installed already"),
     (r"old install media used", "Old media used", "Install media of {host}, made earlier"),
     (r"install media used while it ran", "Install media used", "{host} was running meanwhile"),

@@ -20,7 +20,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import areas, cli, machineagent, masking, pieces, store, ui, uihtml, util  # noqa: E402
+from kiwiserver import areas, cli, machineagent, masking, pieces, store, ui, uihtml, unlock, util  # noqa: E402
 from kiwiserver import control as controlmod  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 import test_ui  # noqa: E402
@@ -50,7 +50,7 @@ def network(test):
                   "post_script": "curl -fsS -H 'Authorization: Bearer %s' https://x.example/ping\nmysql -p%s -e 'select 1'\n"
                                  % (PLANTED["bearer"], PLANTED["mysql"]),
                   "node-cloud": test.node_cloud(**node_more(PLANTED["umlaut"]))},
-            "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True},
+            "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "mounts": ["LABEL=more /mnt/data xfs"],
                      "master": test.master(**{"vpn-client": {"wireguard_private_key": WRITTEN["master_wg"],
                                                              "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
                                               "vpn-server": {"wg_host": "vpn.example.org", "wg_password": WRITTEN["easy"]},
@@ -202,8 +202,10 @@ class TestMasking(Base):
         self.assertTrue(said["stack/kn-nginx/privkey.pem"].startswith("••••"))
         self.assertTrue(said["ca_cert"].startswith("…"))                 # (a certificate is public)
         # a data disk's key is not in its role script at all: how it is kept is (roles.mount_lines)
-        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 1 (file|tang)$")
-        self.assertNotIn("disk key /mnt/data", script)
+        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 0 -$")          # (its system disk is not encrypted: no key)
+        self.assertRegex(shown[("gate", ())], r"(?m)^LABEL=more /mnt/data xfs 1 file$")
+        self.assertNotIn(unlock.data_key(f.hosts["gate"], "/mnt/data"), shown[("gate", ())])
+        self.assertNotIn("disk key /mnt/data", script + shown[("gate", ())])
         # its Compose file: each secret by the name of its setting
         self.assertIn("ADMIN_PASSWORD=••••(cloud.admin_password)", compose)
         self.assertRegex(compose, r"POSTGRES_PASSWORD=••••\(cloud\.[a-z_]+\)")

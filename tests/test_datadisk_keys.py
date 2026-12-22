@@ -25,7 +25,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PW, OLD = "the-machines-password", "the-password-before"
-TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm")
+TOOLS = ("cryptsetup", "clevis", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "udevadm", "curl")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
 
@@ -269,6 +269,23 @@ class TestTheKeySlots(OnTheMachine):
         self.assertEqual(self.run_slots([(at, "tang", "-")])[at], ["bound now", "bound"])
         self.assertIn(URL, json.dumps(self.disk("a")["clevis"]))
         self.assertNotIn("192.168.1.9", json.dumps(self.disk("a")["clevis"]))
+
+    def test_a_binding_to_tang_keys_that_are_gone_is_made_anew(self):
+        """A data disk that was not plugged in while its Tang server's keys were rotated: the same URL, so it counted as
+        bound, and it stayed locked at each start for good."""
+        at = self.p("data")
+        old = {"cfg": '{"t":1,"pins":{"tang":[{"url":"%s"}]}}' % URL, "key": "the-old-binding", "old_keys": True}
+        self.put(tang=False, a={"slots": [PW, "the-old-binding"], "clevis": {"1": old}, "fs": "xfs"})
+        self.table((at, "uuid-a", "tang"))
+        self.assertEqual(self.run_slots([(at, "tang", "-")])[at], ["waits its Tang servers do not give its key from this machine now"])
+        self.assertEqual(self.disk("a")["clevis"], {"1": old})                  # (none answers: nothing is written to its header)
+        self.assertFalse([c for c in self.calls("clevis") if "luks bind" in c])
+        self.put(tang=True)
+        self.assertEqual(self.run_slots([(at, "tang", "-")])[at], ["bound now", "bound"])
+        bound = self.disk("a")["clevis"]
+        self.assertEqual([c.get("old_keys") for c in bound.values()], [None])
+        self.assertFalse(self.opens("a", "the-old-binding"))
+        self.assertTrue(self.opens("a", PW))
 
     def test_a_machine_with_a_key_file_gets_its_luks_password_too(self):
         self.put(a={"slots": ["key-from-the-seed"]})

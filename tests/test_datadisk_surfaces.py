@@ -237,7 +237,7 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.assertEqual(self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": WD, "erase": True})[0], 400)
 
     def erases(self):
-        return [w for _u, w in self.audit(6) if w == "disk erased for data"]
+        return [w for _u, w in self.audit(6) if w.startswith("disk erased for data: ")]
 
     def test_the_api_erases_only_with_the_name_typed_and_the_mark_shown(self):
         for body in ({"disk": SSD, "how": "use"}, {"disk": SSD, "how": "erase"}, {"disk": SSD, "how": "erase", "name": SSD},
@@ -253,7 +253,7 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         st, out = self.call("POST", "/api/machines/%s/disks" % self.host, {"disk": SSD, "how": "erase", "name": SSD, "mark": shown["mark"]})
         self.assertEqual(st, 200, out)
         self.assertEqual(self.lines(), ["/dev/disk/by-id/%s /mnt/data xfs" % SSD])      # an empty disk's line
-        self.assertEqual(self.erases(), ["disk erased for data"])               # the one act, in the audit log
+        self.assertEqual(len(self.erases()), 1)               # the one act, in the audit log
 
     def test_what_was_shown_is_what_is_erased(self):
         """The page showed two partitions; by the click the disk under that name holds one with photos. The mark the
@@ -326,7 +326,7 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.assertEqual(st, 303)
         self.assertIn("/hosts/%s/disks?added=" % self.host, to)
         self.assertEqual(self.lines(), ["/dev/disk/by-id/%s /mnt/data xfs" % SSD])
-        self.assertEqual(self.erases(), ["disk erased for data"])
+        self.assertEqual(len(self.erases()), 1)
         st, text, to = self.page("/hosts/%s/disks/use?disk=%s" % (self.host, "nvme-Samsung_SSD_980_250GB_S64DNX0R"))
         self.assertEqual(st, 303)                                               # the system disk: no such page
 

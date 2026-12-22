@@ -1467,7 +1467,7 @@ def put_data_keys(host, tgt):
 # Every step is made with something that opens the disk now, and the new way in is tried before an old one goes, so a
 # run that is cut off leaves a disk that opens, and the next run goes on. In order:
 #   1. the LUKS password: in place of an earlier one, or added (opened with the key file or the Tang binding);
-#   2. tang: bound to the tree when it is bound otherwise; then, only when the Tang servers gave the key from this
+#   2. tang: bound to the tree when it is bound otherwise, or to Tang keys that are gone; then, only when the Tang servers gave the key from this
 #      machine just now and the LUKS password opens it, the key file's slot and the key file go;
 #      file: the key file opens it (a new key from a new seed is added, the file changed, the old key's slot removed),
 #      and no Tang binding stays on it.
@@ -1528,7 +1528,15 @@ while read -r at way key <&3; do
         slots=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
         have_t=$(printf '%%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
         have_u=$(printf '%%s\n' "$listing" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | LC_ALL=C sort -u | tr '\n' ' ')
-        if [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then
+        stale=
+        if [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        elif ! by_tang; then
+            # the same Tang servers and no key: away, or its binding is to Tang keys that are gone (the disk was not
+            # plugged in while they were rotated). When one answers, it is bound anew to the keys they have now
+            for u in $want_u; do timeout 15 curl -sf "$u/adv" >/dev/null 2>&1 && stale=1 && break; done
+            [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
+        fi
+        if [ -n "$stale" ]; then
             clevis luks bind -y -k "$auth" -d "$dev" sss "$tree" >/dev/null 2>"$d/err" \
                 || { echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue; }
             # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again

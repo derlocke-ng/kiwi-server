@@ -57,8 +57,16 @@ Some PCs also offer new firmware (BIOS). Then the machine's page has **Install f
 
 ## More disks
 
-The installation takes one disk. To use a second one for your files, open *Settings*, *Data disks*, and press **Use it as a data disk** at the
-disk in the list.
+The installation takes one disk, the system disk. A second disk can be a data disk. It holds files and no part of the system.
+
+1. Open the machine's page. **Disks** lists each disk with its model, its size and what is on it.
+2. Press **Use for data…** at the disk. An empty disk gets a filesystem. A disk with data is kept as it is, or erased after you type its name.
+3. Press **Apply**. The disk is mounted at `/mnt/data`.
+
+The page says before you confirm whether the disk will be encrypted. The apps do not move their data to a data disk yet.
+
+When you install the machine anew, only the system disk is erased. The first apply mounts the data disk again with everything on it. A data
+disk is not a backup: when the disk fails, what was on it is lost. [Data disks in detail](machines-reference.md#a-second-disk-for-the-data)
 
 ## Restart, rebuild, remove
 

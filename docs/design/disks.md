@@ -105,6 +105,10 @@ travels in a bundle), and it must be able to set a disk up alone, at a first sta
    Clevis binds without asking a Tang server, so a binding alone proves nothing. For the same
    reason a binding to other Tang servers goes only after the new ones gave the key.
 
+A data disk that was not plugged in while the Tang keys were rotated is bound to keys that are gone,
+under the same URL. So each run asks for the disk's key; when the Tang servers answer and give
+none, the disk is bound anew.
+
 Each step is made with something that opens the disk at that moment, and a new way in is tried
 before an old one goes. A run that is cut off leaves a disk that opens, and the next run goes on.
 

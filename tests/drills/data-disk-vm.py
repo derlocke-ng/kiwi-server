@@ -560,7 +560,8 @@ def cut():
 def as_installed_anew(places):
     """The system disk as a machine installed anew has it, for its data disks: closed, and nothing of them on it (no
     key file, no table, no line in fstab or crypttab, no unit). The data disks are not touched."""
-    return vm("systemctl disable -q --now kiwi-data-disks.service 2>/dev/null; for at in %s; do umount $at; cryptsetup close kiwi-data$(echo $at | tr / -); done; "
+    return vm("systemctl disable -q --now kiwi-data-disks.service 2>/dev/null; for at in %s; do umount $at; "
+              "n=0; until cryptsetup close kiwi-data$(echo $at | tr / -) 2>/dev/null; do n=$((n + 1)); [ $n -lt 15 ] || { grep -l \" $at \" /proc/[0-9]*/mountinfo; break; }; sleep 1; done; done; "
               "sed -i '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' /etc/fstab /etc/crypttab; "
               "rm -rf /etc/kiwi-server/disks /run/kiwi-server/data-disks /etc/systemd/system/kiwi-data-disks.service /usr/local/sbin/kiwi-data-disks; "
               "systemctl daemon-reload; ls /dev/mapper" % " ".join(places))
@@ -810,6 +811,16 @@ def tang_tree():
     return url, {"t": 1, "pins": {"tang": [{"url": url, "adv": json.loads(adv[0])}]}}
 
 
+def tang_new_keys():
+    """New keys for the drill's Tang server, the old ones gone (the end of `rotate ring`). The tree with them."""
+    if T["system"] == "coreos":
+        vm("rm -f /var/lib/drill-tang/*.jwk /var/lib/drill-tang/.*.jwk; systemctl stop drill-tang.service")
+    else:
+        vm("rm -f /var/lib/tang/*.jwk /var/lib/tang/.*.jwk; $(command -v tangd-keygen || ls /usr/libexec/tangd-keygen /usr/lib/*/tangd-keygen 2>/dev/null | head -n 1) /var/lib/tang; "
+           "chown -R --reference=/var/lib/tang /var/lib/tang/")
+    return tang_tree()[1]
+
+
 def tang_stop(stop=True):
     unit = "drill-tang.service" if T["system"] == "coreos" else "tangd.socket"
     vm("systemctl %s -q %s %s" % ("disable" if stop else "enable", "--now" if not stop or T["system"] == "coreos" else "", unit))
@@ -878,6 +889,16 @@ def tang():
           (left, out[-500:], said))
     format_cuts("KIWISCSI1", "sda", "tang-file", [("the LUKS header begun", LUKS_THERE)])
     free_disks("KIWISCSI1")
+    # its Tang server has new keys and the old ones are gone, and the disk was not there for the rotation
+    tree = tang_new_keys()
+    before = vm("clevis luks list -d %s; cryptsetup luksDump %s | sha256sum" % (dev, dev))[1]
+    got = data_disks(tree)
+    vm("umount %s; m=$(lsblk -rno NAME,TYPE %s | awk '$2 == \"crypt\" {print $1}'); n=0; until cryptsetup close $m 2>/dev/null; do n=$((n + 1)); [ $n -lt 15 ] || break; "
+       "sleep 1; done; [ ! -e /dev/mapper/$m ] && /usr/local/sbin/kiwi-data-disks --once" % (at, dev))
+    state = vm("cat /run/kiwi-server/data-disks")[1]
+    check(got.get(at, got.get("/mnt/data2")) == "bound" and "%s ok tang" % at in state and slots(dev) == (2, 1) and opens(dev, PW)
+          and vm("cat %s/proof" % at)[1] == "kept" and vm("clevis luks list -d %s; cryptsetup luksDump %s | sha256sum" % (dev, dev))[1] != before,
+          "the Tang server's keys are new and the old ones gone: the disk is bound anew to them, and opens with them", (got, state, slots(dev)))
     # the Tang server answers late
     tang_stop()
     restart()

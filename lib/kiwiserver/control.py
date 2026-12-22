@@ -5608,7 +5608,7 @@ class Control:
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
                 if r.returncode != 0:
                     raise util.failed(r.stderr, "%s was not erased" % datadisk.title(drive))
-                self.audit(user, "disk erased for data", keys=[name, datadisk.name_of(drive)])
+                self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
             now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
             self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
             return line

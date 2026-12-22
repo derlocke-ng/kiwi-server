@@ -149,7 +149,7 @@ def clevis(args, s):
         d["slots"].pop(slot, None)
         return 0
     if cmd == "pass":
-        if slot not in d["clevis"] or not s.get("tang"):
+        if slot not in d["clevis"] or not s.get("tang") or d["clevis"][slot].get("old_keys"):      # (bound to Tang keys that are gone)
             return 2
         sys.stdout.write(d["clevis"][slot]["key"])
         return 0
@@ -230,6 +230,8 @@ def main():
     elif tool == "findmnt":
         at = args[-1]
         rc = 0 if any(d.get("mounted") == at for d in s["disks"].values()) else 1
+    elif tool == "curl":            # does a Tang server answer
+        rc = 0 if s.get("tang") else 7
     elif tool == "umount":
         rc = 0
     elif tool == "mount":

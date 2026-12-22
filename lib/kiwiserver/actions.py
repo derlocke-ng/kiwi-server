@@ -202,6 +202,7 @@ ACTIONS = {
         "": ("", "what can be rotated, and what is due (--porcelain: as JSON)", "--porcelain"),
         "ssh": ("[machine...]", "the admin SSH key and the SSH CA", "--skip --why"),
         "seed": ("[machine...]", "the service secrets that a restart can change", "--skip --why"),
+        "machine-key": ("[machine...]", "the machines' own WireGuard keys: each new one is made on the machine", "--skip --why"),
         "ring": ("<name>|all [machine...]", "the Tang keys of a Tang server, and every disk bound to it bound again",
                  "--skip --why"),
         "ca": ("", "a new CA beside the old one; both are trusted until --finish",
@@ -239,7 +240,7 @@ ARGUMENTS = {
     "sources": {"fleet": "list add update remove"},
     "container": {"name": "restart stop start logs go-back forget"},
     "sshca": {"key": "sign"},
-    "rotate": {"hosts": "ssh seed ring wireguard vpn-key luks"},
+    "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks"},
     "ring": {"ring": "off on window"},
 }
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word

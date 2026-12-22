@@ -431,6 +431,7 @@ class Control:
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
+        self._links_said, self._links_other = {}, False       # what each one, and each machine's alias_cert, said last; something else since
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
@@ -6888,6 +6889,8 @@ class Control:
     def _links_heard(self, name, body):
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
         from . import linkinfo
+        shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
+        self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
         if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
             return                          # (a master alone has the link: no other machine speaks for a linked network)
@@ -6899,8 +6902,23 @@ class Control:
             if partner in linked:
                 linkinfo.keep(self.links_dir, partner, what, self.clock())
                 self._links_new.add(partner)
+                self._links_hears(("network", partner), hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest())
+
+    def _links_hears(self, who, what):
+        """Something else than before is told to the linked networks after it: what they have is not said again, and the next is."""
+        if self._links_said.get(who) != what:
+            self._links_said[who], self._links_other = what, True
 
     def links_tick(self):
+        """What linked networks said since, taken; and what they are told, made anew after it (the master's pieces)."""
+        changed = self._links_take()
+        if self._links_other and not self._links_new and not self.locked() and self.restored() is None:
+            self._links_other = False
+            self._pieces_stamp = None
+            self.publish()
+        return changed
+
+    def _links_take(self):
         """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
         its machines' requests (linkinfo.take). The networks something changed for."""
         from . import config, linkinfo

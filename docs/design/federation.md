@@ -58,8 +58,12 @@ public: certificates, certificate requests and fingerprints.
 |---|---|
 | `ca`, `cross` | this network's CA, and its cross certificate while a rotation is under way |
 | `trusts` | the fingerprint of the linked network's CA this network knows |
-| `requests` | one domain on both sides: a certificate request per machine here, for the names the other side gives them |
-| `signed`, `chain`, `has` | the certificates this network's CA signed for those requests of the other side; which of the other side's it has |
+| `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
+| `signed`, `chain` | the certificates this network's CA signed for the other side's requests, those it does not have yet |
+| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report) |
+
+A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
+are taken, so a rotation reaches 100 machines within minutes.
 
 Each master asks the others with its report, once a minute (`link_info`, whole when it changed and every
 ten minutes), and the control node takes what is proven:
@@ -81,7 +85,7 @@ ten minutes), and the control node takes what is proven:
 | 2. The master tells the new CA and the cross certificate | nothing is lost: it says so again with every question |
 | 3. The linked network keeps the new CA and, as `ca_was`, the old one | the same: it hears it again within ten minutes |
 | 4. It says which CA it knows; the rotating one signs its machines' names again | the old certificates stay in place until then: the rotating network's devices trust both CAs |
-| 5. The linked network's machines take the new certificates | a machine that is off takes them when it is back |
+| 5. The linked network's machines take the new certificates, and their reports say that they show them | a machine that is off takes them when it is back; until then *Finish* waits for it |
 | 6. *Finish* waits for every linked network (steps 3 and 5), then the old CA goes | finishing again takes the rest; the cross certificate goes last |
 | 7. The linked network hears of no cross certificate: `ca_was` goes | it keeps both until it hears it |
 

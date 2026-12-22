@@ -49,13 +49,39 @@ class Net:
                          "tls": {"ca_key": "ecdsa-p256", "name_constraints": [DOMAIN[name]]}},
             "hosts": {"gate": {"role": "bare"}, "web": {"role": "bare"}}}))
         self.ca = os.path.join(self.dir, "secrets", "ca")
-        self.heard = os.path.join(base, "heard-" + name)
+        self.heard = os.path.join(base, "ram-" + name, "links")
         certs.ensure_ca(self.ca, name_constraints=[DOMAIN[name]], key_type="ecdsa-p256")
         certs.ensure_host_cert(self.ca, "web." + DOMAIN[name])
 
     @property
     def fleet(self):
         return config.Fleet.load(self.path)
+
+    def machines(self, *names):
+        """More machines with a certificate (web's key: making one takes a second each)."""
+        data = yaml.safe_load(util.read_text(self.path))
+        for n in names:
+            data["hosts"][n] = {"role": "bare"}
+            os.makedirs(os.path.join(self.ca, "hosts", n + ".home"))
+            shutil.copy(os.path.join(self.ca, "hosts", "web.home", "privkey.pem"), os.path.join(self.ca, "hosts", n + ".home"))
+            certs.ensure_host_cert(self.ca, n + ".home")
+        write(self.path, yaml.safe_dump(data))
+
+    def reports(self, **shows):
+        """Its control node's reports: each machine's, with the certificate it shows (PEM text; None: it shows none)."""
+        for n, pem in shows.items():
+            write(os.path.join(os.path.dirname(self.heard), "reports", n + ".txt"),
+                  "now=1\n" + ("alias_cert=%s\n" % linkinfo.mark(pem) if pem else ""))
+
+    def tells(self):
+        """linkinfo.told, on its control node when it has reports."""
+        reports = os.path.join(os.path.dirname(self.heard), "reports")
+        if not os.path.isdir(reports):
+            return linkinfo.told(self.fleet)
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}), \
+                mock.patch("kiwiserver.machineagent.control_host", lambda fleet: fleet.hosts["gate"]), \
+                mock.patch("kiwiserver.fleetstate.read", lambda d: {"applied": {n: "x" for n in self.fleet.hosts}}):
+            return linkinfo.told(self.fleet)
 
     def link(self, other):
         same = DOMAIN[self.name] == DOMAIN[other.name]
@@ -72,7 +98,7 @@ class Net:
 
     def hears(self, other):
         """What the other one says now, over the link and in this one's master's report, as its control node keeps it."""
-        said = base64.b64encode(json.dumps(linkinfo.told(other.fleet)[self.name]).encode()).decode()
+        said = base64.b64encode(json.dumps(other.tells()[self.name]).encode()).decode()
         for name, got in linkinfo.said(("now=1\nlink_info=%s %s\nluks=1\n" % (other.name, said)).encode()):
             linkinfo.keep(self.heard, name, got, 1)
         return linkinfo.heard(self.heard, other.name)
@@ -146,7 +172,7 @@ class TestLinkedCa(unittest.TestCase):
     def net(self, name):
         n = Net.__new__(Net)
         n.name, n.dir = name, os.path.join(self.tmp, name)
-        n.path, n.ca, n.heard = os.path.join(n.dir, "fleet.yaml"), os.path.join(n.dir, "secrets", "ca"), os.path.join(self.tmp, "heard-" + name)
+        n.path, n.ca, n.heard = os.path.join(n.dir, "fleet.yaml"), os.path.join(n.dir, "secrets", "ca"), os.path.join(self.tmp, "ram-" + name, "links")
         return n
 
     def settle(self, *pairs):
@@ -246,6 +272,53 @@ class TestLinkedCa(unittest.TestCase):
         one.hears(corp)
         self.assertNotIn("corp", one.waits())
 
+    def test_the_rotation_waits_until_their_machines_show_the_new_certificates(self):
+        """What their control node holds is on no machine yet: the ones that were off, or have not restarted their web server, count
+        as they report."""
+        one, two = self.one, self.two
+        self.settle((one, two), (two, one))
+        old = two.shows(one)
+        two.reports(web=old, gate=None)
+        self.rotate(one)
+        self.settle((one, two), (two, one))
+        self.assertNotEqual(certs.first_cert(two.shows(one)), certs.first_cert(old))       # it is there, and web shows the old one
+        one.hears(two)
+        self.assertEqual(one.waits()["two"], "a linked network whose web has a certificate from the old CA")
+        two.reports(web=two.shows(one))
+        one.hears(two)
+        self.assertNotIn("two", one.waits())
+        os.remove(os.path.join(os.path.dirname(two.heard), "reports", "web.txt"))           # not heard of since their control node's restart
+        one.hears(two)
+        self.assertIn("two", one.waits())
+        two.reports(web=None)                                                               # it shows them none: nothing to lose
+        one.hears(two)
+        self.assertNotIn("two", one.waits())
+        two.reports(web=util.read_text(os.path.join(two.ca, "hosts", "web.home", "cert.pem")))      # another one than is held for them
+        one.hears(two)
+        self.assertIn("two", one.waits())
+
+    def test_many_machines_follow_one_another(self):
+        """More than one report holds: some at a time, the next ones when these are taken."""
+        one, two = self.one, self.two
+        two.machines("db", "mail", "wiki")
+        for n in (one, two):
+            n.reports(gate=None)
+        with mock.patch.object(linkinfo, "ROOM", 4000):                 # (two requests of RSA-4096, or two certificates)
+            for begin in (lambda: None, lambda: self.rotate(one)):
+                begin()
+                said, rounds = [], 0
+                while one.takes(two)[0] or two.takes(one)[0] or not said:
+                    rounds += 1
+                    self.assertLess(rounds, 12)
+                    said.append((len(two.tells()["one"]["requests"]), len(one.tells()["two"]["signed"])))
+                self.assertGreater(rounds, 2)
+                self.assertTrue(all(max(x) <= 3 for x in said), said)
+                now = certs.first_cert(one.text("kiwiCA.pem"))
+                for m in ("web", "db", "mail", "wiki"):
+                    self.assertTrue(certs.signed_by(two.text("hosts", m + ".home", "alias-one.pem"), now), m)
+                self.assertEqual((two.tells()["one"]["requests"], one.tells()["two"]["signed"]), ({}, {}))     # nothing left to say
+        self.assertEqual(linkinfo.heard(one.heard, "two")["machines"], ["db", "mail", "web", "wiki"])
+
     # ---- what is not taken ----
     def test_only_a_ca_the_known_one_vouches_for_is_taken(self):
         one, corp = self.one, self.corp
@@ -281,11 +354,11 @@ class TestLinkedCa(unittest.TestCase):
     def test_what_a_linked_network_says_is_only_certificates(self):
         got = linkinfo._clean({"ca": 7, "cross": "x", "signed": {"web": "-----BEGIN CERTIFICATE-----\n", "../x": "-----BEGIN CERTIFICATE-----",
                                                                 "big": "-----BEGIN CERTIFICATE-----" + "A" * 40000}, "requests": ["web"],
-                               "has": None, "trusts": "a" * 99, "chain": None})
-        self.assertEqual((got["ca"], got["cross"], got["chain"], list(got["signed"]), got["requests"], got["asks"], got["has"], len(got["trusts"])),
-                         ("", "", "", ["web"], {}, False, {}, 64))
+                               "has": None, "serves": {"web": 7}, "machines": {}, "trusts": "a" * 99, "chain": None})
+        self.assertEqual((got["ca"], got["cross"], got["chain"], list(got["signed"]), got["requests"], got["machines"], got["has"], got["serves"], len(got["trusts"])),
+                         ("", "", "", ["web"], {}, None, {}, {"web": "7"}, 64))
         self.assertEqual(linkinfo.said(b"link_info=two !!\nlink_info=two WzFd\nlink_info=two -\nxlink_info=two e30=\n"), [("two", None)])
-        many = linkinfo._clean({"requests": {"m%d" % i: "-----BEGIN CERTIFICATE REQUEST-----" for i in range(999)}})
+        many = linkinfo._clean({"requests": {"m%d" % i: "-----BEGIN CERTIFICATE REQUEST-----" for i in range(1999)}})
         self.assertEqual(len(many["requests"]), linkinfo.MACHINES)
 
     def test_a_certificate_nginx_would_not_start_with_is_not_taken(self):
@@ -312,7 +385,7 @@ class TestLinkedCa(unittest.TestCase):
         self.assertEqual(sorted(certs.cert_names(os.path.join(one.ca, "linked", "two", "web.pem"))), ["*.web.two.home", "web.two.home"])
         self.assertEqual(linkinfo.take(one.fleet, "corp", dict(got, trusts=""))[0], [])     # a network with its own domain: none
         self.assertFalse(os.path.isdir(os.path.join(one.ca, "linked", "corp")))
-        linkinfo.take(one.fleet, "two", dict(got, requests={}))                             # a machine it has no more
+        linkinfo.take(one.fleet, "two", dict(got, requests={}, machines=[]))                # a machine it has no more
         self.assertEqual(os.listdir(os.path.join(one.ca, "linked", "two")), [])
         data = yaml.safe_load(util.read_text(os.path.join(one.dir, "federation.yaml")))
         del data["two"]
@@ -373,6 +446,7 @@ class TestLinkedCa(unittest.TestCase):
                 back()
                 if step == "sign":
                     self.rotate(one)
+                    two.takes(one)                                      # (it asks for certificates from the CA it knows)
                     got = one.hears(two)
                 cut = cut_at(n)
                 with cut:
@@ -480,6 +554,17 @@ class TestTheControlNodeHears(Base):
         self.c.links_tick()
         self.assertFalse(self.c.partner_cas()["one"]["other"])
 
+    def test_the_masters_pieces_are_made_anew_when_something_else_was_heard(self):
+        made = []
+        self.c.publish = lambda *a, **k: made.append(self.c._pieces_stamp)
+        self.c._pieces_stamp = "as it was"
+        for name, body, times in (("gate", b"now=1\n", 0), ("gate", self.body(trusts="a"), 1), ("gate", self.body(trusts="a"), 1),
+                                  ("gate", self.body(trusts="b"), 2), ("ctl", b"alias_cert=" + b"a" * 64 + b"\n", 3),
+                                  ("ctl", b"alias_cert=" + b"a" * 64 + b"\n", 3), ("ctl", b"now=1\n", 4)):
+            self.c._links_heard(name, body)
+            self.c.links_tick()
+            self.assertEqual(made, [None] * times, body)
+
     def test_the_rotation_waits_for_it_on_the_page_and_in_the_command(self):
         rotate.ca(self.f, say=lambda *a: None)
         self.assertIn("one", [w["name"] for w in self.c.rotation_steps()["ca"]["waits"]])
@@ -533,6 +618,21 @@ class TestTheReportCarriesIt(unittest.TestCase):
         os.chmod(os.path.join(self.t, "rt"), 0o755)
         self.script = ("kv() { printf '%%s=%%s\\n' \"$1\" \"$2\"; }\nrt=%s/rt STACK_DIR=%s/stack\n" % (self.t, self.t)
                        + part.replace("/run/kiwi-server/links", self.t + "/links"))
+
+    def test_a_machine_says_which_certificate_its_web_server_has(self):
+        begin = facts.PROBE.index("    # the certificate its nginx shows a linked network's devices")
+        part = facts.PROBE[begin:facts.PROBE.index("    # the local AI", begin)]
+        ca = os.path.join(self.t, "ca")
+        certs.ensure_ca(ca, key_type="ecdsa-p256")
+        write(os.path.join(self.t, "said"), util.read_text(os.path.join(ca, "kiwiCA.pem")))
+        script = ("kv() { printf '%%s=%%s\\n' \"$1\" \"$2\"; }\nrt=%s/rt STACK_DIR=%s/stack STACK_PREFIX=kn\n" % (self.t, self.t)) + part
+        self.assertEqual(subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout, "")        # it has none
+        write(os.path.join(self.t, "stack", "kn-nginx", "alias-fullchain.pem"), "x")
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual((linkinfo.SERVES.findall(r.stdout), r.stderr), ([linkinfo.mark(util.read_text(os.path.join(ca, "kiwiCA.pem")))], ""))
+        write(os.path.join(self.t, "said"), "")                         # the container does not answer: no certificate anybody holds
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(len(linkinfo.SERVES.findall(r.stdout)), 1)
 
     def says(self, *rows):
         write(os.path.join(self.t, "said"), "".join("%s %s\n" % r for r in rows))

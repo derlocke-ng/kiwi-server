@@ -195,6 +195,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         [ -f "$c" ] || continue
         kv certificate "$(basename "$(dirname "$c")") $(date -d "$(openssl x509 -enddate -noout -in "$c" 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)"
     done
+    # the certificate its nginx shows a linked network's devices (linkinfo.py), as the container has it now
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-nginx/alias-fullchain.pem" ]; then
+        ac=$(timeout 8 "$rt" exec "${STACK_PREFIX:-km}-nginx" cat /etc/nginx/alias-fullchain.pem </dev/null 2>/dev/null \
+            | openssl x509 -outform DER 2>/dev/null | sha256sum)
+        kv alias_cert "${ac%% *}"
+    fi
     # the local AI with Unsloth Studio: the models it has, and what its machine's load after a start did, as
     # kn-ai-model.service last asked it (the ai app; backlog 41, 18 Dec 2026). Names only, no key
     if [ -s /run/kiwi-server/ai/models.json ]; then kv ai_models "$(head -c 30000 /run/kiwi-server/ai/models.json | tr -d '\n')"; fi
@@ -562,8 +568,8 @@ def parse(data, local_now=None):
             name, _, what = value.partition(" ")
             words = what.split()
             opened[name] = None if not words else [w for w in words if w != "-"]
-        elif key == "link_info":
-            pass                    # (linkinfo.said: the control node takes it from the report)
+        elif key in ("link_info", "alias_cert"):
+            pass                    # (linkinfo: the control node takes them from the report)
         elif key == "partner_master":
             name, _, master = value.partition(" ")
             if master.strip():

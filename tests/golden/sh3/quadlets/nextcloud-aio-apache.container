@@ -26,6 +26,7 @@ Tmpfs=/run
 Tmpfs=/usr/local/apache2/logs
 Tmpfs=/tmp
 Tmpfs=/home/www-data
+StopTimeout=135
 Environment=NC_DOMAIN=cloud.sh3.home
 Environment=NEXTCLOUD_HOST=nextcloud-aio-nextcloud
 Environment=APACHE_HOST=nextcloud-aio-apache
@@ -47,6 +48,8 @@ AddHost=vault.sh3.home:172.128.0.5
 AddHost=portainer.sh3.home:172.128.0.5
 Volume=nextcloud_aio_nextcloud:/var/www/html:ro
 Volume=nextcloud_aio_apache:/mnt/data:rw
+Volume=/home/user/docker/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z
+Exec=/bin/sh /kiwi-start.sh
 HealthCmd=/healthcheck.sh
 HealthInterval=30s
 HealthTimeout=30s
@@ -58,6 +61,7 @@ LogDriver=journald
 Restart=always
 RestartSec=15
 TimeoutStartSec=900
+TimeoutStopSec=150
 
 [Install]
 WantedBy=kiwi-stack.target

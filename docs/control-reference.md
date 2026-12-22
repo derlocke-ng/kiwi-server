@@ -651,7 +651,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `PUT /api/desktops/{name}/settings` | `{managed, killswitch_mode, rings, apps, auto_connect}` saves them as its Settings do, with the same checks, written in the audit log under the controller asking; gives the same as `GET`. A key left out stays as it is. Only a managed desktop takes a kill switch mode and apps. 400 gives `{error, wrong: {key: why}}`. Kiwi Server's *Save* and `kiwi-server desktop set` send it |
 | `GET /api/clients` | the desktops with their last report: `name`, `kind`, `state` (on, away, never: *Reporting*, *Away*, *Not enrolled*), `seen`, `facts`, `box_of` (its VM host), and `where`, the site the Machines area lists it under, or `elsewhere` when it reports from a place where no machine of the network stands |
 | `DELETE /api/desktops/{name}` | removes a desktop as *Remove…* in its ⋮ does: its reports are refused from now on and it goes off the VPN; written in the audit log under the controller asking. Gives `{removed, desktops}`, `desktops` as `GET /api/clients` lists them. 404: no desktop of that name; 400: what the page says when it cannot |
-| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, control node password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`; and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
+| `GET /api/controllers` | the controllers, as the Controllers area lists them: `name`, `words` (what it is: Kiwi Server, Kiwi app, control node password, recovery key), `kind` (`computer`, `phone`, or empty for a controller that joined before it was noted), `me` (the controller asking), `removable`; and `rotation`, the rotation of the SSH keys, the service secrets and the Tang keys as the page shows it: `pending`, `last`, `seed_pending`, `seed_last`, `seed_desktops` (the desktops that still have a LUKS password from before), `rings` (the Tang servers, each with `name`, `pending`, `under_way`, `last`); and `admins`: `state` (`on`, `off`: account login not set up, `none`: no accounts app, `locked`, `down`), `people` (`name`, `display`, `last` login), `all` (every account), `emergency_only`, `control_host`. No key is in it |
 | `POST /api/controllers/password` | `{emergency_only: true\|false}`: the network password logs in only while the store is closed or the accounts are down, or it is the daily login again. Audited |
 | `POST /api/controllers/roles` | `{on: true\|false}`: do roles count for the controllers (*Controller roles* under Admins)? Off: every controller is an admin. Gives `{on}`. 400: the network has no accounts app; 409: the controller asking would be no admin after it. Audited |
 | `DELETE /api/controllers/{name}` | removes a controller as the page's *Remove* does, written in the audit log under the controller asking. Refused: the controller asking (409), this machine's own controller key and the recovery key (400), a name that is none (404) |
@@ -782,6 +782,12 @@ rotation is under way.
    again. A password that an app keeps itself is changed there first
    when its module knows how (the databases of Immich, Paperless and Nextcloud so far);
    the others keep their value (`secrets/pins.json`) until their module can.
+   Desktops take a new LUKS password, where the network keeps it, while they
+   are on; one that is off takes it when it is back, and the page names it until
+   then. The LUKS keys of the machines' data disks, the game servers' passwords
+   and the onion addresses keep their value
+   ([each secret and what happens to it](design/rotate-seed.md)). Afterwards make
+   a network backup, and make install media you have not used yet again.
 3. **The page's password.** Give the current password and a new one. The old
    one opens nothing any more.
 
@@ -818,7 +824,7 @@ kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes i
 
 How the CA and the WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md).
 Not built yet: new database and admin passwords for the apps, new WireGuard
-keys for the machines themselves, the LUKS passwords of the disks, the passwords
+keys for the machines themselves, new LUKS keys for the data disks, the passwords
 of the machines' backups and the key of the copy at another place (a lost
 controller or a stolen backup server can still read those backups). An SSH key
 of your own in `admin.ssh_keys` is yours to rotate
@@ -1007,8 +1013,9 @@ kiwi-server accounts ~/kiwi/fleet.yaml erase alice --yes
 `--only cloud@papaya,paperless@papaya` names the apps to erase, as `where` lists
 them; without it, the ticked ones. The account is always erased.
 
-Status: to try out. The tests run it against stand-ins of the apps; it has not
-run on a real machine yet. Known gaps:
+Status: to try out. The Immich part ran against a real Immich 4 (a test machine,
+22 December 2026): the person's albums and logins went at once, their photos with Immich's
+nightly cleanup. The tests run the other parts against stand-ins. Known gaps:
 
 - Kanidm keeps a deleted account in its recycle bin for a while before it is
   deleted permanently.
@@ -1062,7 +1069,7 @@ notes who made the file and for which account, never its content.
 
 Status: to try out. The tests run it against stand-ins of the apps. The Nextcloud,
 Immich, Paperless, Forgejo and XMPP parts ran once each against a real Nextcloud
-(AIO), Immich (v3), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
+(AIO), Immich (v3 and v4), Paperless (3.6), Forgejo (17) and ejabberd (26.09) on a test
 network.
 
 ## What the control node did
@@ -1118,11 +1125,36 @@ controller applies itself as before.
 
 ### The control node's own release
 
-The control page comes with kiwi-server, as a container image. An apply from a controller
-brings the control page of that controller's kiwi-server. From the page, **Update network**
-also updates the page itself: the control node pulls the newest release of its container image
-when it updates its own machine (its own machine comes last, and the page is away for a
-moment). `/healthz` on the control page says which release it runs.
+The control page comes with kiwi-server, as a container image. Its unit on the control node
+always names the image of one exact release, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`. An apply from a controller brings the control
+page of that controller's kiwi-server. From the page, **Update network** also updates the page
+itself: when the control node updates its own machine, it asks which release is the newest and
+names that one (its own machine comes last, and the page is away for a moment). When no newer
+release is out, its unit stays as it is and the page is not restarted. `/healthz` on the control
+page says which release it runs.
+
+The control node asks the registry that holds its image (`ghcr.io`) which releases there are,
+and GitHub when the registry gives no answer. It only takes a release of its own major version:
+with 3.0.0 out, a control node on 2.x stays on 2.x, and Home says that the new major release is
+out. When nobody answers the question twice in a row, Home says *Newest release unknown* and
+since when; the control node stays on its release until someone answers again.
+
+When the page does not answer within five minutes after its restart onto another image, the
+control node's machine starts the image it ran before again, for the control page and the public
+page, and their units name that image again. What the page ran is noted on the machine's disk
+before the update, so a machine that lost power in between finishes this after its next start.
+The Audit log says that it happened once a page answers again. It says so too when nothing could go
+back, because the image before is gone from the machine.
+
+One case is left as it is: a release can change what the control node keeps in its folder so
+that the release before cannot read it. The folder carries a number for that (`control/data-shape`),
+which such a release raises, with its own version beside it. The control node's own update never
+goes back to a release that reads less than this number: the page stays on the newer release, and the
+Audit log says why. The same release built anew reads the same folder, so the weekly build always goes
+back. An apply from a controller whose kiwi-server reads less than this number is refused before it
+changes anything, and it names the release you need. If you set an image of your own for the control
+app (its setting `image`, with a tag that is no release version), nothing checks what it reads.
 
 When a newer kiwi-server release is out, **Update network** first updates the control node
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the

@@ -11328,6 +11328,7 @@ class Window(Adw.ApplicationWindow):
             "password-emergency": lambda: (self.spawn(["control", "admins", path, "--emergency", rest],
                                                       "Network password: %s…" % ("emergency only" if rest == "on" else "daily login")),
                                            setattr(self, "_controllers_asked", False)),
+            "controller-roles": lambda: self.controller_roles(rest),
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11420,6 +11421,18 @@ class Window(Adw.ApplicationWindow):
             return then
         return lambda: self.ui_ask(ask, then)
 
+    def controller_roles(self, on):
+        """The controllers' roles on or off (Controllers, Admins): asked first, the model's words; Cancel draws the switch as it is."""
+        _state, admins = getattr(self, "_admins", None) or ("", {})
+        ask = next(r["switch"]["ask"] for r in uimod.admins_group(dict(admins or {}, roles=on == "off"))["rows"]
+                   if (r.get("switch") or {}).get("do") == "controller-roles:%s" % on)
+
+        def go():
+            self.spawn(["control", "admins", self.doc.path, "--roles", on], "Controller roles: %s…" % on)
+            self._controllers_asked = False
+        dlg = self.ui_ask(ask, go)
+        dlg.connect("response", lambda _d, r: r != "go" and self.render_area("controllers"))
+
     def ui_ask(self, ask, then):
         """The model's question ([heading, body, verb]) before `then()`: Cancel, or its verb (red where it removes)."""
         dlg = Adw.AlertDialog(heading=ask[0], body=ask[1])
@@ -11430,6 +11443,7 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
         dlg.connect("response", lambda _d, r: r == "go" and then())
         dlg.present(self)
+        return dlg
 
     def ui_button(self, b):
         then = self.ui_then(b["do"], b["label"], b.get("ask"))
@@ -11555,7 +11569,7 @@ class Window(Adw.ApplicationWindow):
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
             w = Gtk.Switch(active=bool(sw.get("on")), valign=Gtk.Align.CENTER, tooltip_text=sw.get("tip") or None)
-            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")): s.get_active() != on and then())
+            w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")), then=then: s.get_active() != on and then())
             row.add_suffix(w)
         mark = r.get("mark") or (None, None)
         if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)

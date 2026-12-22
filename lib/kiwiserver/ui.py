@@ -3047,13 +3047,14 @@ SSHCA_INFO = ("Host certificates for every machine; signed user keys valid for a
 
 PERSON_INFO = "The audit log names this person, and which controller it was. Older entries stay as they are."
 ADMINS_INFO = "Kanidm group admins: own account and second factor, named in the audit log."
+ROLES_INFO = "On: a controller may do what its person's group allows (admins, operators, viewers). Without a person: nothing."
 PASSWORD_INFO = "On: the network password logs in only while the store is closed or the accounts are down."
 
 
 def admins_group(a):
     """Controllers' Admins (backlog 184, step 1): the people who manage the network, each with their own account; the
     network password as the emergency login. `a`: {state: on|off|none|locked|down, people: [{name, display, last}],
-    emergency_only, why}."""
+    emergency_only, roles (do roles count for the controllers?), why}."""
     a = a or {}
     st, rows = a.get("state"), []
     add = [button("Add admin…", "add-admin", "flat", icon="list-add-symbolic")] if st in ("on", "off") else []
@@ -3079,6 +3080,13 @@ def admins_group(a):
     rows.append(row("Network password", "Emergency only" if a.get("emergency_only") else "Daily login", info=PASSWORD_INFO,
                     switch={"on": bool(a.get("emergency_only")), "do": "password-emergency:%s" % ("off" if a.get("emergency_only") else "on")}
                     if st == "on" else None))
+    if st in ("on", "off", "down") or (a.get("roles") and st != "locked"):
+        on = bool(a.get("roles"))
+        rows.append(row("Controller roles", "By each controller's person" if on else "Off: every controller is an admin", info=ROLES_INFO,
+                        mark=("for", "controller-roles"),
+                        switch={"on": on, "do": "controller-roles:%s" % ("off" if on else "on"), "ask": [
+                            "Turn off controller roles?", "Every controller then manages the network as an admin.", "Turn off"] if on else [
+                            "Turn on controller roles?", "A controller without a person then has no access.", "Turn on"]}))
     return group("Admins", rows, info=ADMINS_INFO, buttons=add)
 
 

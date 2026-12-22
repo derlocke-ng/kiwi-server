@@ -10143,11 +10143,41 @@ def cmd_netboot(args):
     netbootmod.boot_next(host, mac, True, restart=args.restart)
 
 
+def reboot_several(args, fleet, roles, ms, hosts):
+    """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
+    from . import careful as carefulmod, power as powermod
+    if args.action != "restart":
+        raise KiwiError("power off takes one machine at a time")
+    if args.ssh:
+        raise KiwiError("--ssh goes with exactly one machine")
+    check(fleet, roles, ms, hosts)
+    names, me = [h.name for h in hosts], agentmod.control_host(fleet)
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person")],
+                             control=me is not None and me.name in names)
+    if args.porcelain:
+        print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
+        return
+    print(words)
+    sys.stdout.flush()
+    if args.dry_run:
+        return
+    if not args.yes:
+        raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
+    if forward_to_control(fleet, "reboot", names, ""):
+        return
+    r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
+    r.scan()
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"))
+
+
 def cmd_power(args):
-    """Switch a machine off or restart it, after saying what that means for it (power.py)."""
+    """Switch a machine off or restart it, or restart several, after saying what that means (power.py)."""
     from . import power as powermod
     fleet, roles, ms = load(args)
-    host = fleet.select([args.host])[0]
+    hosts = fleet.select(list(dict.fromkeys(args.host)))
+    if len(hosts) > 1:
+        return reboot_several(args, fleet, roles, ms, hosts)
+    host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
     words = powermod.what(host, roles, args.action)
@@ -11572,8 +11602,8 @@ def build_parser():
     s.add_argument("--lan", metavar="SUBNET", help="with --new: a LAN group, this subnet at a site (a guest Wi-Fi, a VLAN)")
     s.add_argument("--exit", metavar="MASTER", help="exit: with two masters in use, the master the group goes out to the Internet through "
                                                    "(without it: the network's first master)")
-    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
-    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot")
+    s = sub("power", cmd_power); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine", nargs="+")
+    s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot (several machines: one after the other)")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means")
     s.add_argument("--ssh", metavar="USER@ADDR")

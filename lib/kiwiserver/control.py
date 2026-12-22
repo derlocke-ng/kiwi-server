@@ -96,7 +96,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-MANY = ("apply", "update", "status", "plan")        # what several machines may be asked for in one job
+MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
@@ -3237,9 +3237,10 @@ class Control:
                 raise KiwiError("this is the machine the control page runs on: it cannot remove itself")
             return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--yes"]
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
-            if len(hosts) != 1:
+            if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["power", self.fleet_path, hosts[0], "off" if action == "poweroff" else "restart", "--yes"]
+            # (several restarted: one after the other, careful.reboot)
+            return list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
         if action in ("firmware", "firmware-now"):  # the page listed the updates and asked first
             from . import firmware as firmwaremod
             if len(hosts) != 1:
@@ -3380,7 +3381,7 @@ class Control:
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
-        if meta["action"] in self.SUMMED and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+        if self._summed(meta) and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
             # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
             # afterwards it says "restarted" (with why), not "no such job" (kiwi2, 13 Dec 2026)
             meta["restarts_control"] = True
@@ -3446,7 +3447,8 @@ class Control:
                 self._working_on(meta):
             meta.update(state="running", started=self.clock())
             self._write(meta)
-            if meta["action"] in self.GOING and not refuse:
+            going = meta["action"] in self.GOING and len(meta["hosts"]) == 1      # (of several each at its turn: _told_down)
+            if going and not refuse:
                 for h in meta["hosts"]:
                     self._goes_down(h, self.GOING[meta["action"]], by=meta["user"], job=meta["id"])
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
@@ -3460,7 +3462,7 @@ class Control:
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                             rc = 1
                         else:
-                            if meta["action"] in self.GOING and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+                            if going and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
@@ -5183,6 +5185,10 @@ class Control:
 
     SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
 
+    def _summed(self, meta):
+        """Does this job's log say how each of its machines went? Also a restart of several."""
+        return meta.get("action") in self.SUMMED or (meta.get("action") == "reboot" and len(meta.get("hosts") or []) > 1)
+
     def job(self, jid):
         """A job, with `summary` (jobsummary.py) for an apply or an update: from its log while it is in RAM, else the
         one kept on disk when it ended (the control node restarted in between: its own apply, an update)."""
@@ -5193,7 +5199,7 @@ class Control:
         path = os.path.join(self.jobs_dir, jid + ".json")
         if os.path.isfile(path):
             meta = json.loads(util.read_text(path))
-            if meta.get("action") in self.SUMMED:
+            if self._summed(meta):
                 meta["summary"] = self.summary(meta)
             return meta
         kept = os.path.join(self.dir, "jobs", jid + ".json")
@@ -5216,7 +5222,7 @@ class Control:
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
-                        if meta.get("action") in self.SUMMED and os.path.isfile(os.path.join(self.jobs_dir, meta["id"] + ".log")):
+                        if self._summed(meta) and os.path.isfile(os.path.join(self.jobs_dir, meta["id"] + ".log")):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
@@ -5245,11 +5251,17 @@ class Control:
         Stop stops it, by the control node, and the next job goes on."""
         if meta["action"] in self.QUIET_FREE:
             return proc.wait()
+        several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
+        told = set()
         while True:
             try:
-                return proc.wait(timeout=self.QUIET_TICK)
+                rc = proc.wait(timeout=self.TOLD_TICK if several else self.QUIET_TICK)
             except subprocess.TimeoutExpired:
-                pass
+                rc = None
+            if several:
+                self._told_down(meta, log, told)
+            if rc is not None:
+                return rc
             try:
                 quiet = time.time() - os.stat(log).st_mtime
             except OSError:
@@ -5283,6 +5295,9 @@ class Control:
                 ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest snapshot")
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
+        elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
+            why = next((s.get("error") for s in steps if s["name"] == hosts[0]), "")
+            said = "Reboot %s now?%s" % (hosts[0], " Last time: %s." % why.rstrip(".") if why else "")
         return {"hosts": hosts, "skip": skip, "ask": said}
 
     def again(self, jid, user="admin", skip=False):
@@ -5353,7 +5368,7 @@ class Control:
         """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""
         d = os.path.join(self.dir, "jobs")
         os.makedirs(d, mode=0o700, exist_ok=True)
-        kept = dict(meta, summary=self.summary(meta)) if meta.get("action") in self.SUMMED else dict(meta)
+        kept = dict(meta, summary=self.summary(meta)) if self._summed(meta) else dict(meta)
         util.write_text(os.path.join(d, meta["id"] + ".json"), json.dumps(kept), 0o600)
         for old in sorted(f for f in os.listdir(d) if f.endswith(".json"))[:-200]:
             with contextlib.suppress(OSError):
@@ -6955,6 +6970,16 @@ class Control:
 
     GOING = {"reboot": "reboot", "poweroff": "poweroff"}    # the jobs that take their machines down on purpose
     TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
+    TOLD_TICK = 2           # seconds between two looks for the machine whose turn it is, when several restart (careful.TOLD waits for it)
+
+    def _told_down(self, meta, log, told):
+        """Several machines restart one after the other: each goes down on purpose from the moment its job says so."""
+        with contextlib.suppress(OSError), open(log, errors="replace") as fh:
+            for line in fh:
+                name = line.strip()[3:-len(": rebooting")] if line.startswith(":: ") and line.rstrip().endswith(": rebooting") else ""
+                if name in meta["hosts"] and name not in told:
+                    told.add(name)
+                    self._goes_down(name, self.GOING[meta["action"]], by=meta["user"])
 
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays

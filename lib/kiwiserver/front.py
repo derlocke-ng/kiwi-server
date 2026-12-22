@@ -41,7 +41,7 @@ NOUNS = {
         ("add", "master|node|bare|standby [name]", "a new machine", "add"),
         ("adopt", "<machine> --as USER@ADDR", "a machine that runs Debian already", "adopt"),
         ("remove", "<machine>", "it leaves the network for good", "remove"),
-        ("restart", "<machine>", "reboot it", "power … restart"),
+        ("restart", "<machine>...", "reboot it, or several one after the other", "power … restart"),
         ("off", "<machine>", "power it off", "power … off"),
         ("wake", "<machine>", "Wake-on-LAN", "wake"),
         ("history", "<machine>", "what it remembers: applies, updates, backups", "history"),
@@ -490,7 +490,7 @@ def rewrite(words, parser):
         pos, _d = scan(old, _subs(parser)[cmd])
         if len(pos) < index:
             raise KiwiError("which machine? kiwi-server %s %s <machine>" % (head, words[1]))
-        old = old[:pos[index - 1] + 1] + [word] + old[pos[index - 1] + 1:]
+        old = old[:pos[-1] + 1] + [word] + old[pos[-1] + 1:]         # (after its machines)
     return old
 
 

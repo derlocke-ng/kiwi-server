@@ -4311,7 +4311,10 @@ class LockDialog(Adw.Dialog):
             def work():
                 rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=key + "\n")
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
-                GLib.idle_add(lambda: (self.win.toast(said[:160]), self.win.poll(), False)[-1])
+                # (a dialog that stays: two keys to keep, or a key written down that opens nothing)
+                GLib.idle_add(lambda: (self.win.toast(said[:160]) if rc == 0 else self.win.alert(
+                    "Keep both keys" if told(err, err, "recovery-not-sent", "keep both recovery keys") else "Recovery key not replaced",
+                    said[:1].upper() + said[1:]), self.win.poll(), False)[-1])
             threading.Thread(target=work, daemon=True).start()
         dlg.connect("response", answer)
         dlg.present(self)

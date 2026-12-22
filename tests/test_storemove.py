@@ -64,6 +64,50 @@ class Moves:
             return self.run_cli(*args)
 
 
+class Cuts:
+    """The power goes at each write of a new recovery key (the test's own thread, `me`; `everywhere`: the control node's too)."""
+
+    @contextlib.contextmanager
+    def cut(self, n, everywhere=False):
+        """A list with how many writes there were; from the n-th on none is made."""
+        seen, replace, me = [0], os.replace, threading.current_thread()
+
+        def moved(a, b):
+            if everywhere or threading.current_thread() is me:
+                seen[0] += 1
+                if seen[0] >= n:
+                    raise KeyboardInterrupt if threading.current_thread() is me else OSError("the power is gone")
+            return replace(a, b)
+        with mock.patch("os.replace", moved), contextlib.suppress(KeyboardInterrupt):
+            yield seen
+
+    @staticmethod
+    def dark(st):
+        """What was in memory is gone."""
+        if os.path.islink(st.link):
+            shutil.rmtree(os.path.realpath(st.link), ignore_errors=True)
+            shutil.rmtree(st.runtime(), ignore_errors=True)
+            os.remove(st.link)
+
+    def one_key_opens_all(self, old, new, when, reset=True):
+        """The control node is back and its password logs in once. Then, the password forgotten: the recovery key that is listed
+        opens the store and the settings and sets a password, the other one opens neither. The one that counts."""
+        self.assertTrue(self.c.login(PW), when)
+        self.c.lock_store()
+        listed = dict(self.c.store.ways())["recovery"]
+        works, gone = (new, old) if listed == store.public_of(new) else (old, new)
+        self.assertEqual(listed, store.public_of(works), when)
+        for name in ("secrets.age", "fleet.yaml.age"):
+            store.decrypt_file(works, os.path.join(self.tmp, name))
+            with self.assertRaises(KiwiError, msg="%s: %s" % (when, name)):
+                store.decrypt_file(gone, os.path.join(self.tmp, name))
+        self.assertFalse(os.path.exists(self.c.store.changing) or os.path.exists(self.c._keys_note), when)
+        if reset:
+            self.assertTrue(self.c.reset_password(works, PW + " again"), when)
+            self.c.change_password(PW + " again", PW)
+        return works
+
+
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
 class TestStoreMove(Moves, StoreBase):
     def copy_key(self, st):
@@ -570,7 +614,7 @@ class TestStoreMove(Moves, StoreBase):
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
-class TestMoveThroughTheNode(Moves, StoreBase):
+class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
     """A computer joined to a control node, against a real one: the node's Control and pages over a socket,
     its files as a node keeps them (fleet.yaml.age), the computer's own folder beside it."""
 
@@ -643,7 +687,54 @@ class TestMoveThroughTheNode(Moves, StoreBase):
         with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):
             rc, out, err = self.cli_in(store.keygen(False)[0] + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
         self.assertEqual(rc, 1)
-        self.assertIn("still opens with the old recovery key, until the next sync (no answer)", out + err)
+        self.assertIn("keep both recovery keys: ", out + err)
+        self.assertIn("still opens with the old one, until a sync with it has gone through (no answer)", out + err)
+
+    def test_the_power_cut_at_every_write_on_the_control_nodes_command_line(self):
+        old, took = self.recovery, set()
+        for n in range(1, 30):
+            new = store.keygen(False)[0]
+            with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "node"}), self.cut(n) as seen:
+                self.cli_in(new + "\n", "secrets", "recovery", self.c.fleet_path, "--key-stdin")
+            self.dark(self.c.store)
+            self.c = self.control()
+            works = self.one_key_opens_all(old, new, "cut at write %d" % n)
+            took.add(works == new)
+            old = works
+            if seen[0] < n:
+                break
+        self.assertGreater(n, 4)
+        self.assertEqual((took, works), ({True, False}, new))
+
+    def test_the_power_cut_at_every_write_on_a_controller(self):
+        """The controller's power, or both: whatever the control node has then, one recovery key opens all of it; and once the
+        controller's secret store is open again and it has synced, the same one counts on both."""
+        old = self.recovery
+        rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet, "--force")
+        self.assertEqual(rc, 0, out + err)
+        for everywhere in (False, True):
+            for n in range(1, 40):
+                new, when = store.keygen(False)[0], "cut at write %d%s" % (n, " on both" if everywhere else "")
+                with self.cut(n, everywhere) as seen:
+                    self.cli_in(new + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+                st = store.Store.for_fleet(self.pc_fleet)
+                self.dark(st)
+                if everywhere:
+                    self.dark(self.c.store)
+                self.one_key_opens_all(old, new, when, reset=False)
+                rc, out, err = self.cli_in("", "secrets", "open", self.pc_fleet)
+                self.assertEqual(rc, 0, when + out + err)
+                rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+                self.assertEqual(rc, 0, when + out + err)
+                old = self.one_key_opens_all(old, new, when + ", after a sync")
+                self.assertEqual(dict(st.ways())["recovery"], store.public_of(old), when)
+                store.decrypt_file(old, st.file)
+                rc, out, err = self.cli_in("", "control", "pull", self.pc_fleet)
+                self.assertEqual(rc, 0, when + out + err)
+                if seen[0] < n:
+                    break
+            self.assertGreater(n, 5)
+            self.assertEqual(old, new)
 
     def test_a_new_recovery_key_made_on_the_control_node_itself(self):
         key = store.keygen(False)[0]
@@ -953,7 +1044,7 @@ class TestMoveThroughTheNode(Moves, StoreBase):
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
-class TestStoreMovePage(Moves, WebBase):
+class TestStoreMovePage(Cuts, Moves, WebBase):
     def api(self, method, path, token=None, body=None):
         headers = {"Authorization": "Bearer " + token} if token else {}
         data = None
@@ -1089,6 +1180,26 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertTrue(self.c.login(self.PW))                                  # (the next login finishes it)
         self.c.lock_store()
         self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_the_power_cut_at_every_write_of_a_new_recovery_key(self):
+        self.encrypted()
+        self.assertTrue(self.c.login(self.PW))
+        old = self.c.recovery_key()
+        self.assertTrue(self.c.recovery_set(self.PW, typed=old[-8:]))
+        took = set()
+        for n in range(1, 30):
+            new = self.c.recovery_key()
+            with self.cut(n) as seen:
+                self.c.recovery_set(self.PW, typed=new[-8:])
+            self.dark(self.c.store)
+            self.c = self.control()
+            works = self.one_key_opens_all(old, new, "cut at write %d" % n)
+            took.add(works == new)
+            old = works
+            if seen[0] < n:
+                break
+        self.assertGreater(n, 5)
+        self.assertEqual((took, works), ({True, False}, new))
 
     def test_a_change_of_the_password_cut_off_leaves_one_that_works(self):
         """The power goes at each write: a password that opens the store logs in again and can be changed. (Between the store's

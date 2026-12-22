@@ -31,7 +31,7 @@ SUMS = "SUMS"
 STATE_FILE = "state.age"
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
-KNOWN = (".kiwi-state.json", ".kiwi-state-times.json")
+KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",

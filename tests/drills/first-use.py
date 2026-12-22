@@ -208,7 +208,7 @@ def network(code):
 
 
 def master():
-    if "Fetch the install media" not in (card("sorbet") or ""):
+    if "Fetch install media" not in (card("sorbet") or ""):
         say("its install media:", job({"action": "build", "hosts": ["sorbet"]}))
     got = on("umask 077; curl -fsSk -H @- -o %s/master.iso https://%s/api/machines/sorbet/media && ls -s %s/master.iso" % (D, T["home"], D),
            stdin="Authorization: Bearer %s\n" % T["token"])
@@ -224,7 +224,7 @@ def master():
     for n in range(1, 9):
         time.sleep(15)
         got = job({"action": "setup", "hosts": ["sorbet"], "only": True})
-        say("Set it up, press %d: %s" % (n, got))
+        say("Set up, press %d: %s" % (n, got))
         if not card("sorbet"):
             break
     say("its card is gone: the master runs" if not card("sorbet") else "its card: %s" % card("sorbet"))
@@ -259,7 +259,7 @@ def home():
     n = T["node"]
     say("its VPN:", job({"action": "setup", "hosts": [n]}))
     say("its card:", card(n))
-    say("Set it up:", job({"action": "setup", "hosts": [n], "only": True}))
+    say("Set up:", job({"action": "setup", "hosts": [n], "only": True}))
     for _ in range(90):
         got = ask("/", "control.%s.home" % n)
         if got[:3] in ("200", "303", "302"):
@@ -523,12 +523,12 @@ def back(code):
 
 
 def place():
-    """The new machine takes the lost one's place: published, then Set it up; its page on the VPN, and the file in Nextcloud."""
+    """The new machine takes the lost one's place: published, then Set up; its page on the VPN, and the file in Nextcloud."""
     n = T["node"]
     say("its card:", card(n))
     say("publish:", call("POST", "/api/restored/publish", {}))
     say("its card:", card(n))
-    say("Set it up:", job({"action": "setup", "hosts": [n], "only": True}))
+    say("Set up:", job({"action": "setup", "hosts": [n], "only": True}))
     began = time.time()
     got = ""
     while time.time() - began < 1500:

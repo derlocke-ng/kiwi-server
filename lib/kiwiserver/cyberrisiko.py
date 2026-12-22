@@ -42,7 +42,7 @@ POINTS = (
      "wann und unter welchen Bedingungen", "when, and under which conditions"),
     (27, "Die Technik ist vor Feuer, Wasser, Hitze und Überspannung geschützt", "Fire, water, heat and surges are planned for", (), "", ""),
 )
-_WORSE = ("ok", "partly", "open")
+_WORSE = ("ok", "partly", "unknown", "open")
 
 
 def answers(checks, lang="en"):

@@ -34,7 +34,8 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "ring-on": "Turned network unlock on:", "ring-window": "Opened an unlock window:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
-         "ai-load": "Loaded a model on"}
+         "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
+         "ssh logins left out": "SSH logins left out"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
 FAILED = {"update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
@@ -71,7 +72,12 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
-           "netboot": "change", "netboot-cancel": "change", "ai-load": "change"}
+           "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
+           "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
+# what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is
+# said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out
+SSH = ("ssh login", "ssh sudo")
+SSH_SAID = SSH + ("ssh logins left out",)
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
 SAME = 900          # seconds: the control node's record and the machine's own of one thing
 
@@ -126,6 +132,29 @@ def person(who):
     return who[8:] if who.startswith("account:") else "network password" if who == "admin" else who
 
 
+def fold(log):
+    """The audit log's lines, the newest first, with the SSH logins folded for a list people read: one line per person,
+    address, machine and hour for the logins and one for the sudo runs, where the newest of them is. It carries `count`
+    (how many) and `parts` (the programs run with sudo, the newest first). `SSH key` is nobody's name: a line per key.
+    The log itself keeps every entry; a line that is folded already stays as it is."""
+    out, lines = [], {}
+    for e in log or []:
+        if e.get("what") not in SSH:
+            out.append(e)
+            continue
+        key = (e["what"], e.get("user"), e.get("person"), e.get("as"), tuple(e.get("hosts") or []), e.get("address"),
+               e.get("key") if e.get("user") == "SSH key" else "", int(_ts(e.get("when") or e.get("time")) // 3600))
+        first = lines.get(key)
+        if first is None:
+            first = lines[key] = dict(e, count=0, parts=[])
+            out.append(first)
+        first["count"] += e.get("count") or 1
+        for x in e.get("parts") or ([e["part"]] if e.get("part") else []):
+            if x not in first["parts"]:
+                first["parts"].append(x)
+    return out
+
+
 def _logged(e):
     """A line of the control node's log: who did what there."""
     a = e.get("what") or ""
@@ -137,9 +166,20 @@ def _logged(e):
     if e.get("address"):
         who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
     said = None if a in VERBS else auditwords.said(e)
-    what = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:])
-    if e.get("part"):
+    what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
+    info = (said or {}).get("info") or ""
+    if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
+        detail = "Key %s" % e["key"]
+        info = detail + "."
+    if a == "ssh sudo" and len(e.get("parts") or []) > 3:
+        detail = "; ".join(x for x in (detail, ", ".join(e["parts"])) if x)
+        info = ("%s Programs: %s." % (info, ", ".join(e["parts"]))).strip()
+    if a == "ssh sudo" and e.get("parts"):
+        what += " · %s%s" % (", ".join(e["parts"][:3]), " +%d" % (len(e["parts"]) - 3) if len(e["parts"]) > 3 else "")
+    elif e.get("part"):
         what += " · %s" % e["part"]
+    if a == "ssh login" and (e.get("count") or 1) > 1:
+        what += " · %d times" % e["count"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened
@@ -153,9 +193,9 @@ def _logged(e):
     if e.get("way"):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
-            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
+            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
-            "line": (said or {}).get("line") or "", "info": (said or {}).get("info") or "", "named": bool(said and said["named"]),
+            "line": (said or {}).get("line") or "", "info": info, "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 
 
@@ -200,7 +240,7 @@ def _job(j):
 def merge(own=None, jobs=(), log=()):
     """One list, newest first: a task and its log line are one entry, and so are the control node's
     apply and the machine's own record of it (who from the one, what exactly from the other)."""
-    items = _one_per_job(log)
+    items = _one_per_job(fold(log))
     for j in (_job(x) for x in jobs or []):
         twin = next((i for i in items if i.get("job") == j["job"] and j["job"]), None) or \
             next((i for i in items if i.get("action") == j["action"] and not i["job"] and i["hosts"] == j["hosts"]

@@ -1861,9 +1861,8 @@ apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
-{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}
-<div class="card list"><div class="li"><span><b>SSH CA</b><small>{% if ca.made %}Fingerprint <code>{{ ca.fingerprint }}</code>{% else %}None yet{% endif %}</small></span>
-<span class="ra">{% if not ca.made %}<form class="inline" method="post" action="/controllers/sshca-init" onsubmit="return confirm('Create the network\'s SSH CA? Each machine takes it at its next apply.')">{{ tok }}<button class="sb">Create…</button></form>{% endif %}<span class="pmgap"></span></span></div></div>
+<div class="card list"><div class="li"><span><b>SSH CA</b><small>Fingerprint <code>{{ ca.fingerprint }}</code></small></span>
+<span class="ra"><span class="pmgap"></span></span></div></div>
 {% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
@@ -7155,7 +7154,7 @@ def make_app(control: Control):
                 error = error or str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error,
-                "waits": waits}
+                "offboarding": control.offboarding().under_way(), "waits": waits}
 
     def accounts_page(request, **kw):
         v = accounts_view()
@@ -7298,6 +7297,90 @@ def make_app(control: Control):
         return {"name": name, "rows": sorted(rows, key=lambda r: r.get("found") is False),     # what knows them first
                 "backups": got.get("backups") or {}, "error": None, "anything": any(r.get("found") or r.get("error") for r in rows),
                 "failing": ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]}
+
+    def offboard_page(request, name, error=""):
+        try:
+            v = control.offboarding().view(name)
+        except KiwiError as e:
+            return accounts_page(request, error=str(e))
+        return shared_place(request, "/accounts", uimod.offboard_place(v), error=error)
+
+    def offboard_begin(name, chosen, who):
+        """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
+        control.offboarding().begin(name, chosen, who)
+        control.offboarding().soon()
+
+    @app.get("/accounts/offboard/{name}")
+    def offboard_get(request: Request, name: str):
+        """A person who managed the network leaves: what ends and what is made new, or how far it is."""
+        if not user(request):
+            return login_page()
+        return offboard_page(request, name)
+
+    @app.post("/accounts/offboard/{name}")
+    async def offboard_post(request: Request, name: str, csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        chosen = [k[7:] for k in (await request.form()) if k.startswith("rotate:")]
+        place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
+        try:
+            await run_in_threadpool(offboard_begin, name, chosen, u)
+        except KiwiError as e:
+            return went(request, place, error=str(e))
+        return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
+
+    @app.post("/accounts/offboard/{name}/{what}")
+    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), csrf: str = Form("")):
+        """Retry or Skip of one rotation, Done of what only a person changes."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        who = name.strip().lower()
+        place = "/accounts/offboard/%s" % urllib.parse.quote(who, safe="")
+        try:
+            rec = control.offboarding().mark(name, key, what, u)
+            control.offboarding().soon()
+        except KiwiError as e:
+            return went(request, place, error=str(e))
+        title = next((x["title"] for x in rec["steps"] + rec["hand"] if x["key"] == key), "")
+        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped"}.get(what, "done"))
+        if not control.offboarding().under_way(who):        # the last line of it: back to the list
+            return went(request, "/accounts", "%s Nothing is left: %s is offboarded." % (said, who))
+        return went(request, place, said)
+
+    @app.get("/api/accounts/offboard")
+    def api_offboarding(request: Request):
+        """{open: [...]}: who is being offboarded, each with its steps and what is left by hand."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"open": control.offboarding().under_way()}
+
+    @app.post("/api/accounts/offboard/{name}")
+    async def api_offboard(request: Request, name: str):
+        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys]} begins it;
+        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)):
+            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...]} or {"key", "what"}'}, status_code=400)
+
+        def do():
+            o = control.offboarding()
+            if "rotate" in body:
+                offboard_begin(name, body["rotate"], who)
+            elif body.get("what"):
+                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
+                o.soon()
+                if not o.under_way(rec["name"]):
+                    return {"name": rec["name"], "record": None, "ended": True}
+            return o.view(name)
+        try:
+            return JSONResponse(await run_in_threadpool(do), headers={"Cache-Control": "no-store"})
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-account") else 400)
 
     @app.post("/accounts/erase/list")
     def accounts_erase_list(request: Request, name: str = Form(""), csrf: str = Form("")):
@@ -8499,7 +8582,7 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200)), show)
+            place = uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside")), show)
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
         show, days = audit_days(show)
@@ -8690,6 +8773,8 @@ def make_app(control: Control):
             if verb == "apply-at":          # over the IP address its form gives (field `at`)
                 return dict(run("apply"), confirm="Apply %s over this IP address now? Apps that changed restart for a "
                                                   "moment." % host)
+            def offboard(what):             # NAME:KEY, one line of an offboarding (ui.offboard_place)
+                return {"post": "/accounts/offboard/%s/%s" % (rest.partition(":")[0], what), "fields": {"key": rest.partition(":")[2]}}
             table = {
                 "check": ({"post": "/run", "fields": {"action": "status", "host": host}} if host
                           else {"post": "/refresh", "fields": {"back": here}}),
@@ -8701,8 +8786,7 @@ def make_app(control: Control):
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "controller-person": {"href": "/controllers/%s/person" % rest},
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
-                "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
-                                                                                   "confirm": "Update every machine now?"},
+                "update-all": {"post": "/run", "fields": {"action": "update"}, "confirm": "Update every machine now?"},
                 "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
@@ -8770,6 +8854,10 @@ def make_app(control: Control):
                 "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
                 "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
+                "account-offboard": {"href": "/accounts/offboard/%s" % host},
+                "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
+                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
+                "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
@@ -8933,7 +9021,6 @@ def make_app(control: Control):
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
         say = ("The password is changed." if kw.get("changed") else
                "The controller invite works once, for 15 minutes." if kw.get("invite") else
-               "The SSH CA is made: apply each machine next." if kw.get("ca_made") else
                "The SSH key opens every machine for %d days." % kw["cert_days"] if kw.get("cert") else "")
         resp = page("ui.html", request, "/controllers", adw=True, place=place, body=body, say=say, error=kw.get("error"),
                     **{k: kw.get(k) for k in ("invite", "invite_qr", "cert")},
@@ -9258,9 +9345,6 @@ def make_app(control: Control):
             if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
                 control.withdraw_invite(name, u)
                 return went(request, "/controllers#invites", "The controller invite is withdrawn.")
-            if what == "sshca-init":
-                control.sshca_init(u)
-                return controllers_page(request, ca_made=True)
             if what == "sshca-sign":
                 cert = control.sshca_sign(key, days, u)
                 return controllers_page(request, cert=cert, cert_days=max(1, min(days, 365)))
@@ -9268,7 +9352,15 @@ def make_app(control: Control):
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
                 control.change_password(old, new, u)
-                return controllers_page(request, changed=True)
+                if u != "admin":
+                    return controllers_page(request, changed=True)
+                # the logins made with the old password ended, this one too: a new one for who changed it, and the
+                # page anew (its forms carry the login's mark)
+                token = control.again_token()
+                r = went(request, "/controllers", "The password is changed.", who=(control.session(token), ""))
+                secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+                r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+                return r
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return went(request, "/controllers", error="Nothing was done: this page has no action of that name.")
@@ -9390,29 +9482,12 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return control.sshca()
 
-    @app.post("/api/sshca")
-    def api_sshca_create(request: Request):
-        """-> {made, fingerprint}: Controllers' SSH CA *Create…* (control.sshca_init), audited under the controller
-        asking. Each machine takes it at its next apply. 409: there is one already, or the store is closed."""
-        who = bearer(request)
-        if not who:
-            return JSONResponse({"error": "who?"}, status_code=401)
-        if control.locked():
-            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
-        if control.sshca()["made"]:
-            return JSONResponse({"error": "the network has an SSH CA already"}, status_code=409)
-        try:
-            control.sshca_init(who)
-        except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        return control.sshca()
-
     @app.post("/api/sshca/sign")
     async def api_sshca_sign(request: Request):
         """{public_key, days} -> {certificate, days}: Controllers' *Sign SSH key* (control.sshca_sign): a certificate
         that lets the SSH key in on every machine as the network's admin user for `days` days (1 to 365, the page's
         30 when left out), audited under the controller asking. 400: not one line of a public SSH key, or `days`
-        outside the form's 1 to 365. 409: no SSH CA yet, or the store is closed."""
+        outside the form's 1 to 365. 409: the store is closed."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -9426,8 +9501,6 @@ def make_app(control: Control):
             return JSONResponse({"error": "days: a whole number from 1 to 365"}, status_code=400)
         if control.locked():
             return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
-        if not control.sshca()["made"]:
-            return JSONResponse({"error": "the network has no SSH CA yet: create it first"}, status_code=409)
         key = body.get("public_key", body.get("key"))       # `key`: the page's field
         try:
             cert = await run_in_threadpool(control.sshca_sign, key if isinstance(key, str) else "", days, who)
@@ -9507,7 +9580,12 @@ def make_app(control: Control):
         # the account logged in there: counts where that controller is shared (Control.person_of), for this request
         said = (request.headers.get("x-kiwi-person") or "").strip().lower()
         SAID_PERSON.set(said if PERSON.fullmatch(said) else "")
-        return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        who = control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        # being offboarded: a shared controller, which names whoever says to be logged in there, is no way in for them.
+        # (Only there: Kiwi Server sends this computer's login name from every controller, and that can be any word.)
+        if who and said and said in control.barred()[1] and control.controller_persons().get(who) == control.SHARED:
+            return None
+        return who
 
     @app.get("/api/controllers/waiting")
     async def api_joining(request: Request):
@@ -9753,7 +9831,7 @@ def make_app(control: Control):
         Activity…): the newest tasks and the log of who did what. Names and times; no output, no secret."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": control.audit_tail(40)}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(control.audit_tail(40, ssh="beside"))}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 
@@ -9761,7 +9839,7 @@ def make_app(control: Control):
     def history_sources(name):
         """What a machine's History tab merges besides what the machine remembers itself: the audit log's lines
         about it and its newest jobs. One for the page and the API."""
-        return ([e for e in control.audit_tail(600) if name in (e.get("hosts") or [])],
+        return ([e for e in control.audit_tail(600, ssh="beside") if name in (e.get("hosts") or [])],
                 [j for j in control.jobs(40) if name in (j.get("hosts") or [])][:10])
 
     def merged_days(show, **sources):
@@ -9771,7 +9849,7 @@ def make_app(control: Control):
 
     def audit_days(show):
         """The Activity page's days: the jobs and the audit log, merged. One for the page and the API."""
-        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200))
+        return merged_days(show, jobs=control.jobs(40), log=control.audit_tail(200, ssh="beside"))
 
     def days_json(show, days):
         """The days as the page draws them: each entry's words, how it ended (`badge`, the page's word or ""), its

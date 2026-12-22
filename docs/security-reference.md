@@ -460,19 +460,65 @@ change them on the machine that runs them.
   address, so there the limit is the service's, three times as high.
   `reverse-proxy: { rate_limit: 50 }` changes it, `0` switches it off. Services on
   the VPN are not limited.
-- **An SSH CA** (`kiwi-server sshca fleet.yaml init`, kept as
-  `secrets/ssh_ca`): every apply then gives the machine a host certificate
-  for its names and addresses, so it is known at a new address without
-  trusting the first host key shown there, and its sshd takes user certificates.
+- **An SSH CA** (made with the network, kept as `secrets/ssh_ca`): every apply
+  gives the machine a host certificate for its names and addresses, so it is known
+  at a new address without trusting the first host key shown there, and its sshd
+  takes user certificates.
   - `sshca fleet.yaml sign ~/.ssh/id_ed25519.pub --days 30` signs an SSH key,
     which then logs in on every machine for that long.
   - `sshca fleet.yaml trust` puts the CA in your `~/.ssh/known_hosts`.
-  - On the control page: **Controllers**, **SSH CA**: **Create SSH CA** makes
-    the CA, and **Sign SSH key** signs a pasted public key; the certificate is
-    shown once, to save next to the key. In Kiwi Server: **Controllers**,
-    **SSH CA**.
+  - On the control page: **Controllers**, **SSH CA**: **Sign SSH key** signs a
+    pasted public key; the certificate is shown once, to save next to the key.
+    In Kiwi Server: **Controllers**, **SSH CA**.
   - `admin.ssh_keys` keep working beside it; unlocking a disk at boot over SSH keeps its
     own SSH key.
+
+### SSH logins in the audit log
+
+Every controller holds the network's SSH key, so a machine's own log says only that this
+key logged in. The network therefore records SSH logins centrally:
+
+- Each machine's agent reads its journal once a minute and tells the control node who
+  logged in by SSH since its last report, and which programs they ran with `sudo` at a
+  terminal. A login counts only when a process of `root` wrote it (sshd, logind), and
+  only for the machine's admin user and `root`. A `sudo` run counts by the session of
+  the login it belongs to. Logins with a forced command (backups, standbys) are left
+  out.
+- The control node writes them into its audit log as *Logged in by SSH* and *Ran with
+  sudo*, with the machine, the address the login came from, and who it was. The same
+  login is one entry per hour, by the time of the login: a machine that could not report
+  for a while brings what happened meanwhile. One machine writes at most 60 entries per
+  hour; then one entry says that more came (*SSH logins left out*). The same entry says
+  when a machine's agent lost its place in the journal and logins may be missing.
+- The *Activity* page shows one row per person, address, machine and hour: *Logged in by
+  SSH · 4 times*, and the programs of that hour in one *Ran with sudo* row. A login by an
+  unknown key has its own row per key, with the key's fingerprint behind the ⓘ. These rows
+  take no place from other entries. The page shows the newest 60 entries of each machine
+  and at most 240 in all; one row says where a machine's older ones are left out. The log
+  itself keeps every entry.
+- **Who it was.** Every network has an SSH CA from its first run. kiwi-server logs in with
+  a certificate that is valid for one day and names the controller and the account logged
+  in at that computer. The audit log then shows the controller's person (Controllers,
+  *Person…*), with the controller behind the ⓘ. Without a certificate it names the SSH
+  key from `admin.ssh_keys` by its name (the last words of its line), unless that is the
+  name of a controller, a device or an account: then it is *SSH key*. For the network's
+  own key it names the device with that address on the VPN, else *network SSH key*. Any
+  other login is *SSH key* or *password*.
+- `kiwi-server ssh <fleet> <machine>` opens a shell with that certificate, so your own
+  logins are named too. Plain `ssh` with the network's key is named by the VPN device it
+  comes from, when the machine sees that address.
+- Left out: the control node's own logins (its jobs and checks), and logins of other
+  users than the machine's admin user and `root`, such as the accounts of an SFTP app.
+
+**Limits.** An entry is the machine's word: nobody else saw the login, and a machine that
+somebody is `root` on reports what they make it report, or nothing. The certificate is
+signed with the network's SSH CA, and every controller holds that CA: it tells people
+apart who use kiwi-server as it is, and it is no proof against an admin who wants to
+hide, because they can sign any name, also the control node's. On a machine with its own
+VPN client container, SSH to its VPN address is forwarded inside that container, so sshd
+sees the container's address for every login that comes through the VPN: there the
+address in the entry says nothing, and a login without a certificate is named by its key
+only.
 
 ## TLS
 

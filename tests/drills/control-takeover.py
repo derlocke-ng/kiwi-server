@@ -6,10 +6,12 @@
     tests/drills/control-takeover.py FLEET CONTROL SPARE --cut 4 --reset CMD      # SPARE loses its power 4 s into it
 
 CMD is a shell command that switches the machine off or on from outside, for a VM for example
-`ssh sh3 sudo virsh destroy NAME`, `… start NAME`, `… reset NAME`. Asks for the control page's password (or reads one line).
+`ssh sh3 sudo virsh destroy NAME`, `… start NAME`, `… reset NAME`. With `… domif-setlink NAME IF down` and `… up` CONTROL runs
+on while nobody reaches it, and comes back believing that it is the control node. Asks for the control page's password (or reads one line).
 Both machines are asked every 2 s which of them is the control node and which one starts automatic jobs: never both, and
 at the end exactly one. A SPARE that lost its power after the deciding step has its store closed: the drill logs in there.
-CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-charge).
+CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-charge), get the network data from SPARE, and have
+started no job since SPARE took over (both machines' own records of their jobs, over SSH).
 Then SPARE, CONTROL and the masters are applied, so that every name leads to the new one.
 `--back` hands over to CONTROL again at the end. One PASS or FAIL line per check.
 """
@@ -17,6 +19,7 @@ import argparse
 import getpass
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -66,11 +69,11 @@ class Watch(threading.Thread):
 
 
 class Drill:
-    def __init__(self, path, old, new, others, password, places):
+    def __init__(self, path, old, new, others, password, places, machines=None):
         self.path, self.old, self.new, self.others, self.password, self.fails = path, old, new, others, password, 0
         self.folder, self.urls = os.path.dirname(os.path.abspath(path)), places["urls"]
         self.ca = os.path.join(self.folder, controlsync.CA)
-        self.places = places
+        self.places, self.machines = places, machines or {}
         self.ask = lambda name: charge.ask(places["urls"], places[name], self.ca, timeout=4)
 
     def check(self, ok, what):
@@ -91,13 +94,14 @@ class Drill:
         say(what)
         return self.check(subprocess.run(command, shell=True, stdout=subprocess.DEVNULL, timeout=300).returncode == 0, "the command for it worked")
 
-    def fresh(self):
+    def fresh(self, name=""):
+        """`name` (SPARE) is the spare and has the newest network data, as the control node says."""
         rc, out = kiwi("control", "spare", self.path, "--porcelain")
         try:
             got = json.loads(next(x for x in out if x.startswith("{"))) if rc == 0 else {}       # (its notes are lines too)
         except (ValueError, StopIteration):
             got = {}
-        return got.get("machine") == self.new and bool(got.get("sent")) and got.get("level") == ""
+        return got.get("machine") == (name or self.new) and bool(got.get("sent")) and got.get("level") == ""
 
     def ended(self, p, limit):
         """The takeover command's exit code; it is ended after `limit` seconds."""
@@ -127,6 +131,41 @@ class Drill:
         return all(any(one(method, path, url, at) for url in self.urls for at in self.places[name])
                    for method, path in (("GET", "/api/status"), ("POST", "/api/jobs")))
 
+    def clock(self, name):
+        """What the clock of the machine `name` is ahead of this computer's, in seconds; None when it does not answer."""
+        said = self.machines[name].out("date +%s", 30).split()[-1:]
+        return int(said[0]) - time.time() if said and said[0].isdigit() else None
+
+    def jobs(self, name):
+        """{id: its record} of the jobs the machine `name` has had, ended (on its disk) or not (in its RAM); None when it does
+        not answer."""
+        rc, out = self.machines[name].run(
+            'for f in %s/control/jobs/*.json /dev/shm/kn-control/jobs/*.json; do [ -f "$f" ] && { cat "$f"; echo; }; done; echo end'
+            % shlex.quote(controlsync.remote_dir(self.machines[name].host)), 60)
+        lines = [x for x in out.splitlines() if x.strip()]
+        if rc or lines[-1:] != ["end"]:
+            return None
+        got = {}
+        for line in lines:
+            try:
+                job = json.loads(line)
+            except ValueError:              # (a note of ssh's)
+                continue
+            if isinstance(job, dict) and job.get("id"):
+                got[job["id"]] = job
+        return got
+
+    def once(self, since, ahead):
+        """Nothing was done twice: `old` started no job after `new` took over (`since`, by this computer's clock), and `new` did
+        the drill's own apply. `ahead`: what the clock of `old` is ahead (clock)."""
+        old, new = self.jobs(self.old), self.jobs(self.new)
+        if not self.check(old is not None and new is not None and ahead is not None, "both machines' records of their jobs can be read"):
+            return
+        late = sorted(j["id"] for j in old.values() if (j.get("started") or 0) - ahead > since)
+        self.check(not late, "%s started no job after that%s" % (self.old, ": " + ", ".join(late[:5]) if late else ""))
+        self.check(any(j.get("action") == "apply" and j.get("state") == "ok" and j["id"] not in old for j in new.values()),
+                   "%s ran the apply, and %s has no record of it" % (self.new, self.old))
+
     def by_name(self):
         """The control page's own name leads to the new one. A computer that does not resolve the name cannot tell."""
         host = urllib.parse.urlsplit(self.urls[0]).hostname if self.urls else ""
@@ -141,6 +180,7 @@ class Drill:
         self.check(self.fresh(), "%s is the spare and has the newest network data" % self.new)
         watch = Watch(self.ask, (self.old, self.new))
         self.check(in_charge(watch.look()) == self.old, "%s is the control node" % self.old)
+        ahead = self.clock(self.old)
         if down:
             self.outside(down, "%s is switched off" % self.old)
             self.check(wait(lambda: self.ask(self.old) is None, 120) is not None, "%s is silent" % self.old)
@@ -163,6 +203,7 @@ class Drill:
         self.check(wait(lambda: in_charge(watch.look()) == self.new, 180) is not None, "%s is the control node after %d s" % (self.new, time.time() - t0))
         self.check(wait(lambda: acting(watch.look()) == [self.new], LONGEST) is not None,
                    "it starts automatic jobs after %d s" % (time.time() - t0))
+        since = time.time()
         if up:
             self.outside(up, "%s is switched on again" % self.old)
         took = wait(lambda: (self.ask(self.old) or {}).get("role") == charge.SPARE, 1200)
@@ -174,6 +215,8 @@ class Drill:
         self.check(rc == 0, "the machines and the masters are applied by %s" % self.new)
         if rc:
             say("  " + "\n  ".join(out[-5:]))
+        self.check(wait(lambda: self.fresh(self.old), 600) is not None, "%s, the spare now, has the newest network data" % self.old)
+        self.once(since, ahead)
         self.by_name()
         time.sleep(4)
         watch.over.set()
@@ -204,7 +247,7 @@ def main():
     places.update({x.name: machineagent.places(x.host) for x in m.values()})
     masters = [h.name for h in fleet.hosts.values() if h.role == "master"]
     password = getpass.getpass("control page's password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
-    d = Drill(args.fleet, args.control, args.spare, masters, password, places)
+    d = Drill(args.fleet, args.control, args.spare, masters, password, places, {x.name: x for x in m.values()})
     d.run(opts.down, opts.up, opts.cut, opts.reset)
     if opts.back and not d.fails:
         say("and back to %s" % args.control)

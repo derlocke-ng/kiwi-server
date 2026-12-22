@@ -8268,7 +8268,8 @@ class Control:
                     self.admins_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
-                try:                            # who is being offboarded: the next rotation
+                try:                            # who is being offboarded: their VPN devices off again, the next rotation
+                    self.offboarding().cut()                # (a VPN server that loaded its file anew has the key back)
                     self.offboarding().tick(wait=False)     # (busy with a removal: its next look)
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the offboarding under way: %s" % e)

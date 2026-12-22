@@ -336,14 +336,9 @@ class Offboarding:
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]
         steps += [dict({"key": s["key"], "title": s["title"], "why": s["why"], "state": "waiting" if s["key"] in chosen else "skipped"},
                        **{k: s[k] for k in ("hosts", "with") if s.get(k)}) for s in v["steps"]]
-        for s in steps:                 # a machine's new LUKS password that waits now is from before (luks.renew, anew)
-            if s["key"] == "luks":
-                s["anew"] = [h for h in s.get("hosts") or []
-                             if os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "luks", "%s.renew" % h))]
         rec = {"name": name, "display": v["display"], "begun": int(self.c.clock()), "by": user, "person": self.c.person_of(user),
                "ended": None, "steps": steps, "hand": [dict(h, done=False) for h in v["hand"]], "also": also,
-               # each rotation as it stands now, under way and finished: what counts later is one that is neither
-               "rotated": {s["key"]: list(self._marks(s["key"])) for s in v["steps"] if s["key"] != "luks"}}
+               "rotated": None}         # (how each rotation stands when they are out: _snapshot, after the write)
         with self.c.offboard_lock:
             if self.under_way(name):
                 raise KiwiError("%s is being offboarded already" % name)
@@ -351,10 +346,44 @@ class Offboarding:
                 raise KiwiError("You are being offboarded yourself.")
             self._write(rec)            # first the record: what a restart cuts, it goes on with
             self.c.audit(user, "offboarding begun", name=name, chosen=chosen)
+            self._snapshot(name)
+            rec = self.under_way(name)
         self.c.sessions_end(name, "offboarded")         # (and the invites it made; both are this process's: no restart keeps them)
         for c in v["controllers"]:
             self.c.withdraw_invites_of(c["name"], name)
         return rec
+
+    def _snapshot(self, name):
+        """How each rotation stands, under way and finished, kept once the record is written: from that write on the
+        person's controllers are refused, so nothing they could still push is in it. What counts later is a rotation that
+        is neither (_since). And the machines whose new LUKS password waits now: that one is from before (luks.renew,
+        anew). A restart between the write and this: the next tick takes it, the person is as much out then."""
+        with self.c.offboard_lock:
+            rec = self.under_way(name)
+            if not rec or rec.get("rotated") is not None:
+                return
+            rec["rotated"] = {s["key"]: list(self._marks(s["key"])) for s in rec["steps"]
+                              if s["key"].partition(":")[0] in JOBS and s["key"] != "luks"}
+            for s in rec["steps"]:
+                if s["key"] == "luks":
+                    s["anew"] = [h for h in s.get("hosts") or []
+                                 if os.path.isfile(os.path.join(self.c.fleet_dir, "secrets", "luks", "%s.renew" % h))]
+            self._write(rec)
+
+    def cut(self):
+        """The VPN devices that wait for their removal, taken off the masters' VPN servers once more (Control.device_cut).
+        With every look of the control node's loop: the device stays in the VPN server's own file until it is removed
+        from the network's data, and the server loads that file again when it changes or starts anew, which puts the key
+        back. Takes no lock, so no job is waited for. Each step says what the last cut found (`cut`)."""
+        if self.c.locked():
+            return
+        for rec in self.under_way():
+            for s in [s for s in rec["steps"] if s["key"].startswith("device:") and s["state"] in ("waiting", "failed")]:
+                found = None
+                with contextlib.suppress(KiwiError, OSError, ValueError):
+                    found = self.c.device_cut(s["key"].partition(":")[2])
+                self._step(rec["name"], s["key"], only=s["state"], cut=bool(found) and all(found.values()),
+                           cut_at=int(self.c.clock()))
 
     def soon(self, wait=WAIT):
         """The next tick in a thread of its own, `wait` seconds waited for: a removal waits for the job that runs."""
@@ -376,6 +405,8 @@ class Offboarding:
         if self.c.locked() or not self.c.offboard_work.acquire(blocking=wait):
             return started
         try:
+            for rec in self.under_way():
+                self._snapshot(rec["name"])
             for rec in self.under_way():
                 self._access(rec)
                 self._looked(rec["name"])
@@ -402,12 +433,8 @@ class Offboarding:
     def _access(self, rec):
         """The account, the controllers and their VPN devices; each on its own, so that one that fails holds up no other.
         Outside the record's lock: a controller's key leaves the store after the job that runs. A VPN device is taken
-        off the masters' VPN servers before anything waits: that changes no file of the network (Control.device_cut)."""
-        for s in [s for s in rec["steps"] if s["state"] == "waiting" and s["key"].startswith("device:") and not s.get("cut")]:
-            with contextlib.suppress(KiwiError, OSError, ValueError):
-                cut = self.c.device_cut(s["key"].partition(":")[2])
-                if cut and all(cut.values()):
-                    self._step(rec["name"], s["key"], only="waiting", cut=True)
+        off the masters' VPN servers before anything waits, and again with every look of the loop (cut)."""
+        self.cut()
         for s in [s for s in rec["steps"] if s["state"] == "waiting" and s["key"].partition(":")[0] in ACCESS]:
             kind, _c, what = s["key"].partition(":")
             try:

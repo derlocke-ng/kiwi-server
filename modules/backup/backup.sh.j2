@@ -5,6 +5,7 @@
 # backup: block of its module.yaml; what its `before:` says runs first (a database's dump).
 #   kiwi-stack backup [--new]       one run now (kn-backup.timer does it at {{ at }}); --new: a
 #                                   rebuilt machine starts a history of its own instead of restoring
+#   kiwi/backup.sh backup MODULE... these modules only: before an apply brings one of them a new version (kiwi-stack)
 #   kiwi-stack snapshots [MODULE...]           what is stored, server by server
 #   kiwi-stack restore [--at TIME] MODULE...    put the freshest copy back, from whichever server
 #                                   has it, or the freshest made at or before TIME ("2026-11-10
@@ -173,15 +174,34 @@ lies() { # MOUNT
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
+# The mount point of a disk this folder needs, when /etc/fstab names it and it is not mounted (nofail lets the machine start
+# without it). What lies there then is not the app's data, also when the app has written into the bare folder since
+unmounted() { # PATH
+    local at opts path real
+    path=$(readlink -m -- "$1")
+    while read -r _ at _ opts _; do
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
+        real=$(readlink -m -- "$at")
+        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
+        mountpoint -q "$at" || { printf '%s' "$at"; return 0; }
+    done < <(grep -v '^[[:space:]]*#' /etc/fstab 2>/dev/null)
+    return 1
+}
+
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS
-    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at
+    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone
     read -ra list <<<"$3"
     for m in "${list[@]}"; do
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
         at=$(lies "$m")
+        if [[ ${m:0:1} == / ]] && gone=$(unmounted "${m%%:*}"); then
+            echo "backup: $module: the disk of $gone is not mounted (/etc/fstab names it). Nothing of $module's ${m%%:*} is stored until it is" >&2
+            return 2
+        fi
         if [[ -z $at || -z $(ls -A "$at" 2>/dev/null) ]] && [[ ! -e $DIR/emptied/$module ]]; then
             had "$module" "$kind" "${m##*:}"
             case $? in
@@ -295,7 +315,7 @@ backup_to() { # every module to $TARGET
         echo "backup: $at: failed: ${failed[*]}" >&2
         return 1
     fi
-    date -u +%FT%TZ > "$DIR/last-success.$at"
+    [[ -n ${some[*]:-} ]] || date -u +%FT%TZ > "$DIR/last-success.$at"
     echo "backup: ${MODULES[*]} stored at $at"
 }
 
@@ -312,7 +332,8 @@ backup() { # to each server in turn: one that fails costs only its own copy
         TARGET=$t
         backup_to || rc=1
     done
-    (( rc == 0 )) && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
+    # (some modules only: the day's run is still to come)
+    (( rc == 0 )) && [[ -z ${some[*]:-} ]] && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
     return "$rc"
 }
 
@@ -476,6 +497,7 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
         [[ $verb == stop ]] || continue
         case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
 {% else %}
+        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
         docker "$verb" "$s" >/dev/null
         [[ $verb == stop ]] || continue
         [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
@@ -779,7 +801,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
         fi
         [[ $some == *'"short_id"'* ]] || continue
         if [[ -s $DIR/came-back && -s $DIR/held ]]; then cat "$DIR/held" >&2
-        else echo "backup: $(name "$t") holds snapshots of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
+        else echo "backup: $(name "$t") holds backups of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
         return 0
     done
     # none holds any, yet the network saw this machine's backups: its backup servers were rebuilt too and do not
@@ -788,7 +810,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
     # The same when it was held before: a server that had its snapshots then is only away
     if [[ $HAD_BACKUPS == yes || -f $DIR/held ]]; then
         WAITING=1           # (there is nothing to restore yet: restore_all would call that done, and the empty apps the newest backup)
-        echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        echo "backup: no backup server has backups of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
     return 1
@@ -841,6 +863,7 @@ TEST_MISSED=$DIR/restore-test.missed
 TEST_PLACE=/var/tmp             # where the scratch folder is made
 TEST_LIMIT=20h                  # a test that takes longer has failed
 TEST_WAIT=$(( 6 * 3600 ))       # seconds a test waits for a backup or a restore that runs
+YIELD_WAIT=900                  # seconds a backup or a restore waits for another one that runs
 TEST_EVERY=$(( 13 * 43200 ))    # six and a half days: the daily timer makes that a week
 TEST_AGAIN=$(( 20 * 3600 ))     # a module that failed once: the next day
 TEST_WORK=''                    # the scratch folder, deleted when the script ends (test_clean)
@@ -1088,19 +1111,20 @@ test_run() { # [MODULE]: a restore test, holding lock 9 from start to end
 }
 
 # A backup or a restore comes before a restore test: a test the timer started is stopped (it runs again
-# the next day); one started by hand is not. Takes lock 9, or says why not.
+# the next day); one started by hand is not. That one, and a backup or a restore that runs, are waited
+# for (YIELD_WAIT). Takes lock 9, or says why not.
 test_yield() {
+    local what="a backup or a restore"
     flock -n 9 && return 0
     if [[ -f $DIR/test-running ]] && systemctl is-active -q kn-backup-test.service 2>/dev/null; then
         echo "backup: a restore test is running: it is stopped, the backup or the restore comes first"
         systemctl stop kn-backup-test.service
         flock -w 900 9 && return 0
     fi
-    if [[ -f $DIR/test-running ]]; then
-        echo "backup: a restore test is running on this machine: try again when it is done" >&2
-    else
-        echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2
-    fi
+    [[ ! -f $DIR/test-running ]] || what="a restore test"
+    echo "backup: $what is running on this machine: waiting for it, at most $(( YIELD_WAIT / 60 )) minutes"
+    flock -w "$YIELD_WAIT" 9 && return 0
+    echo "backup: $what still runs on this machine: try again when it is done" >&2
     return 1
 }
 
@@ -1125,6 +1149,13 @@ case "${1:-}" in
                     mine || exit 1                          # (some of it is still to come: held says what)
                 fi
                 mine || touch "$DIR/own-history" || exit 1
+                some=()
+                for m in "${@:2}"; do
+                    [[ $m != --new ]] || continue
+                    [[ -v "BULK[$m]" ]] || { echo "backup: $m keeps nothing here that is backed up (${MODULES[*]})" >&2; exit 1; }
+                    some+=("$m")
+                done
+                [[ -z ${some[*]:-} ]] || MODULES=("${some[@]}")
                 backup ;;
     snapshots)  shift; snapshots "$@" ;;
     test-due)   test_due ;;

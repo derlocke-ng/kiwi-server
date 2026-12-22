@@ -14,12 +14,13 @@
 #   accounts.sh desktop NAME on|off          whether it may log in to the network's managed computers
 #   accounts.sh member GROUP NAME on|off     whether the account is in a group (made when missing), e.g. games;
 #                                            tech: a terminal and KVM on the managed computers;
-#                                            admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in
+#                                            admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in;
+#                                            admins, operators, viewers: the role on the control page
 #   accounts.sh members GROUP                who is in it, as JSON
-#   accounts.sh oauth CLIENT NAME ORIGIN CALLBACK [CALLBACK…] [--pkce] [--group GROUP]
+#   accounts.sh oauth CLIENT NAME ORIGIN CALLBACK [CALLBACK…] [--pkce] [--group GROUP[,GROUP…]]
 #                                            a service that signs people in here (OpenID Connect); prints its secret.
 #                                            --pkce: the service sends a PKCE challenge (else Kanidm wants none)
-#                                            --group: only the group's members may sign in there (else everyone)
+#                                            --group: only these groups' members may sign in there (else everyone)
 #   accounts.sh setup                        the rules for everyone, and the sign-up page's token (every apply)
 # Each call takes the admin over afresh (its password is never kept: a new one each time) and
 # runs Kanidm's own command line in a container that is gone afterwards.
@@ -69,7 +70,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 roles1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -91,6 +92,10 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     done
     k group account-policy enable computers >/dev/null 2>&1 || true
     k group account-policy allow-primary-cred-fallback computers true >/dev/null 2>&1 || true
+    # the people who manage the network without being an admin (the control page's roles): there to be picked
+    for g in operators viewers; do
+        k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+    done
     # the clients made before the network had admins: their claims too
     for c in $(k system oauth2 list 2>/dev/null | sed -n 's/^name: *//p'); do admins_claims "$c"; done
     not_admins
@@ -223,14 +228,20 @@ case "${1:-}" in
         for cb in "$@"; do                      # (not $url: that is Kanidm's own address)
             if [ "$cb" = --pkce ]; then pkce=on
             elif [ "$cb" = --group ]; then group=next
-            elif [ "$group" = next ]; then name_ok "$cb"; group=$cb
+            elif [ "$group" = next ]; then
+                echo "$cb" | grep -Eq '^[a-z][a-z0-9_-]{1,31}(,[a-z][a-z0-9_-]{1,31})*$' ||
+                    { echo "accounts: --group GROUP[,GROUP…], each 2-32 lowercase letters, digits, - and _" >&2; exit 2; }
+                group=$(echo "$cb" | tr ',' ' ')
             else k system oauth2 add-redirect-url "$c" "$cb" >/dev/null 2>&1 || true; fi
         done
+        [ "$group" != next ] || { echo "accounts: --group GROUP[,GROUP…]" >&2; exit 2; }
         if [ -n "$group" ]; then
-            # only the group's members: Kanidm turns everyone else away at its own page
-            k group get "$group" 2>&1 | grep -q "name: $group" || k group create "$group" >/dev/null 2>&1
+            # only these groups' members: Kanidm turns everyone else away at its own page
             k system oauth2 delete-scope-map "$c" idm_all_persons >/dev/null 2>&1 || true
-            k system oauth2 update-scope-map "$c" "$group" openid email profile groups >/dev/null 2>&1
+            for g in $group; do
+                k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
+                k system oauth2 update-scope-map "$c" "$g" openid email profile groups >/dev/null 2>&1
+            done
         else
             k system oauth2 update-scope-map "$c" idm_all_persons openid email profile groups >/dev/null 2>&1
         fi

@@ -4,7 +4,7 @@ module:
   name: hub
   title: Hub (kiwi-framework)
   summary: "A marketplace, feed and chat for a community"
-  version: 1.3.2
+  version: 1.4.0
   description: "A hub built on kiwi-framework (Armory, or your fork) as a container behind the reverse proxy at hub.<hostname>: its relays, policy and public area set here, so a private hub inside the VPN, a semi-public one with a public chat, or a public one come from the same image"
   category: productivity
   node_types: [master, node]
@@ -34,12 +34,13 @@ derived:
   turn_host: "{{ ((module_config.get('turn') or {}).get('turn_domain') or (module_config.get('vpn-server') or {}).get('wg_host') or hostname) if turn_config else '' }}"
   turn_port: "{{ (module_config.get('turn') or {}).get('port', 3478) if turn_config else '' }}"
   ice_effective: "{{ (ice | join(' ')) if ice else (('stun:%s:%s turn:%s:%s?transport=udp turn:%s:%s?transport=tcp' | format(turn_host, turn_port, turn_host, turn_port, turn_host, turn_port)) if turn_config else '') }}"
-  ice_username_effective: "{{ ice_username if ice else ((module_config.get('turn') or {}).get('username', 'kiwi') if turn_config else '') }}"
-  ice_credential_effective: "{{ ice_credential if ice else ((module_config.get('turn') or {}).get('password', '') if turn_config else '') }}"
+  ice_secret_effective: "{{ ice_secret if ice else ((module_config.get('turn') or {}).get('secret', '') if turn_config else '') }}"
 
 validate:
   - { when: "not relays_effective", error: "name relays, or run the nostr-relay module on this host" }
   - { when: "public_mounts and not public_relays", error: "public_mounts need public_relays" }
+  - { when: "ice_hours | int < 1 or ice_hours | int > 24", error: "hub.ice_hours: 1 to 24" }
+  - { when: "ice_secret and ice_credential", error: "hub.ice_secret or hub.ice_username with ice_credential, not both: the server takes one kind of login" }
   - { when: "space_relays and (space_relays | join(' ')).count('=') < (space_relays | length)", error: "space_relays: one <space id>=<relays> per line" }
 
 urls:
@@ -90,14 +91,25 @@ settings:
     help: "stun:, turn: or turns: addresses for the chat's calls, e.g. turn:turn.example.org:3478. Empty: a turn app on this machine, else the master's (kiwi-server names it to a hub on a node), else the public STUN servers the distribution names (calls between two strict networks then often fail)."
     default: []
     pattern: '(stun|turns?):[A-Za-z0-9.:\[\]-]+(\?transport=(udp|tcp))?'
+  - key: ice_secret
+    type: secret
+    label: TURN shared secret
+    help: "For a TURN server named under ice that takes logins which expire (coturn: use-auth-secret, static-auth-secret). The hub signs one for each call; the secret never reaches a page."
+    default: ""
+    pattern: '[A-Za-z0-9+/=._~-]*'
+  - key: ice_hours
+    type: int
+    label: TURN login lifetime (hours)
+    help: "1 to 24. A call through the TURN server may drop when its login ends, so longer than people's calls."
+    default: 12
   - key: ice_username
     label: TURN user name
-    help: "For a TURN server named under ice. The hub's pages carry it: a login for that server alone."
+    help: "For a TURN server named under ice that has a fixed login and no shared secret. The hub's pages carry it: a login for that server alone."
     default: ""
   - key: ice_credential
     type: secret
     label: TURN password
-    help: "For a TURN server named under ice. The hub's pages carry it too."
+    help: "The fixed login's password. The hub's pages carry it too."
     default: ""
   - key: relays_locked
     type: bool
@@ -146,4 +158,4 @@ settings:
     group: Advanced
     label: Image
     help: "A distribution built with kiwi-framework's container/Dockerfile. Armory's is the default, pinned by its digest; a fork publishes its own. The default is pinned and moves with each kiwi-modules release: Update network brings it."
-    default: ghcr.io/derlocke-ng/armory:latest@sha256:7272c1da535919ef4a9a5896326a7ce2f25577688efb6626bf744634810c7d24
+    default: ghcr.io/derlocke-ng/armory:latest@sha256:58e75478becdc4736523bcd890d05091bbb3ab8f7c2c7c32324987cd149bd4ee

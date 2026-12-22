@@ -4,8 +4,8 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.6.0
-  description: "Where the backup app of other machines stores its snapshots: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
+  version: 1.6.2
+  description: "Where the backup client of other machines stores its backups: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
 
@@ -58,7 +58,7 @@ storage:
     - { host: "{{ data_path }}", type: dir, required: true }
 
 urls:
-  - "Backup server: https://{{ backup_host }} — for the backup app of: {{ clients | join(', ') or 'nobody yet (backup-server.clients)' }}"
+  - "Backup server: https://{{ backup_host }} — for the backup client of: {{ clients | join(', ') or 'nobody yet (backup-server.clients)' }}"
   - "{% if offsite %}Offsite copy: {{ offsite_url }}, every night at {{ offsite_time }}, encrypted before it leaves{% endif %}"
 
 # how this part is named on the network: the setting that holds its name, and its own word.
@@ -98,32 +98,6 @@ settings:
     help: "Empty: backup.<hostname>."
     default: ""
     pattern: '[a-z0-9.-]*'
-  - key: keep_daily
-    type: int
-    label: Days to keep
-    help: "A prune keeps the newest snapshot of this many days."
-    default: 7
-  - key: keep_weekly
-    type: int
-    label: Weeks to keep
-    help: "And of this many weeks."
-    default: 4
-  - key: keep_monthly
-    type: int
-    label: Months to keep
-    help: "And of this many months."
-    default: 6
-  - key: keep_yearly
-    type: int
-    label: Years to keep
-    help: "And of this many years: 10 for a company's books and records (GoBD, §147 AO). 0: none."
-    default: 0
-  - key: prune_every
-    type: enum
-    options: [week, day, "off"]
-    label: Prune
-    help: "How often the control node removes the snapshots the rules above no longer keep."
-    default: week
   - key: offsite_url
     group: Offsite copy
     label: Offsite URL
@@ -159,6 +133,37 @@ settings:
     help: "At most this much a second for the offsite copy, e.g. 5M; the home line stays usable meanwhile. Empty: no limit."
     default: ""
     pattern: '([0-9]+[KMG]?)?'
+  - key: keep_daily
+    type: int
+    group: Retention
+    label: Days to keep
+    help: "A prune keeps the newest backup of this many days."
+    default: 7
+  - key: keep_weekly
+    type: int
+    group: Retention
+    label: Weeks to keep
+    help: "And of this many weeks."
+    default: 4
+  - key: keep_monthly
+    type: int
+    group: Retention
+    label: Months to keep
+    help: "And of this many months."
+    default: 6
+  - key: keep_yearly
+    type: int
+    group: Retention
+    label: Years to keep
+    help: "And of this many years: 10 for a company's books and records (GoBD, §147 AO). 0: none."
+    default: 0
+  - key: prune_every
+    type: enum
+    options: [week, day, "off"]
+    group: Retention
+    label: Prune
+    help: "How often the control node removes the backups the rules above no longer keep."
+    default: week
   - key: offsite_key
     type: secret
     generate: true

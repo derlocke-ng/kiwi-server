@@ -14,12 +14,16 @@
 #                                     (or the ones named) that this store has not, from the copy
 #   backup-offsite.sh first           once, when this store is new: what the copy holds comes back by itself
 #   backup-offsite.sh forget NAME     a repository gone from this store on purpose: gone from the copy too
-#   backup-offsite.sh fewer NAME      a repository that has far fewer backups here than the copy, on purpose: once
+#   backup-offsite.sh fewer NAME      a repository that has far fewer backups here than the copy, or is another one than
+#                                     the copy's of that name (a new history), on purpose: once
 #
 # A store that lost backups is not followed: a repository with less than half of the copy's snapshots, or of its data, is only
 # added to at the other place, and the copy counts as failed until somebody looked (a review, 20 Dec 2026: the copy went on to
 # delete the last good one and said it was up to date). It stays so however many new ones come, until this store has
 # all the copy has again, or `fewer` says that it was on purpose.
+# The same for a repository that is another one than the copy's of its name (a machine that began a new history, a backup
+# server that moved): neither is written over the other, and the copy counts as failed, for that machine's backups are not at
+# the other place (it said "up to date" for good; 22 Dec 2026). `fewer` puts the copy's own away first, for 30 days.
 # The copy never loses a whole repository by itself: while the copy holds one this store has not (a store
 # installed anew whose repositories are not back yet, a repository that came back only half), it is brought
 # up to date without deleting anything. A repository comes back into a hidden folder and takes its name only
@@ -181,7 +185,18 @@ started=$(date +%s)
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
-missing=(); other=(); half=(); shrunk=(); unread=()
+missing=(); other=(); half=(); shrunk=(); unread=(); again=()
+# Is the copy's repository NAME the one of this store? 0: yes, or it holds none yet (a first copy that was cut off); 1: another
+# one; 2: the copy did not say
+same() { # NAME
+    local names sum
+    names=$(rclone lsf "kiwi:$1") || return 2
+    if ! grep -qx config <<< "$names"; then
+        ! grep -qx snapshots/ <<< "$names"; return
+    fi
+    sum=$(rclone cat "kiwi:$1/config" | sha256sum; exit "${PIPESTATUS[0]}") || return 2
+    [[ $sum == "$(sha256sum < "$data/$1/config")" ]]
+}
 # Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: the copy did not say what it has.
 # Counted: restic's snapshots (a file for each), and the bytes of its data
 lost() { # NAME
@@ -218,11 +233,21 @@ if there=$(rclone lsf --dirs-only kiwi:); then
             # a folder without a repository (a try to bring it back left it, or somebody emptied it): brought up to date,
             # the copy lost this machine's only backups (a review, 18 Dec 2026)
             half+=("$n"); missing+=("$n"); skip+=(--exclude "/$n/**")
-        elif [[ -f $data/$n/config ]] && [[ "$(rclone cat "kiwi:$n/config" 2>/dev/null | sha256sum)" != "$(sha256sum < "$data/$n/config")" ]]; then
-            other+=("$n"); skip+=(--exclude "/$n/**")
-        elif ! grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; then
-            lost "$n"
-            case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac
+        else
+            grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; fewer=$?
+            same "$n"
+            case $? in
+            0)  (( fewer == 0 )) || { lost "$n"; case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac; } ;;
+            1)  # on purpose: the copy's own whole into .gone, its config and keys too, before anything of the new one goes there
+                # (a folder of its own: two of one day mixed there would be none)
+                if (( fewer != 0 )) || ! rclone moveto "kiwi:$n" "kiwi:.gone/$(date -u +%F)/$n.$(date -u +%H%M%S)"; then
+                    (( fewer != 0 )) || again+=("$n")       # (it could not be put away: tried again tomorrow)
+                    other+=("$n"); skip+=(--exclude "/$n/**")
+                else                                        # once: a new history after this one is asked about again
+                    sed -i "/^${n//./\\.}\$/d" "$dir/offsite-fewer"
+                fi ;;
+            *)  unread+=("$n"); skip+=(--exclude "/$n/**") ;;
+            esac
         fi
     done <<< "$there"
 else
@@ -230,8 +255,9 @@ else
     exit 1
 fi
 [[ -n "${half[*]}" ]] && echo "${half[*]}: the folder here holds no repository, the copy keeps its own: backup-offsite.sh bring-back fetches it"
-[[ -n "${other[*]}" ]] && echo "not brought to the copy: ${other[*]} here is another repository than the copy's of that name" \
-    "(the copy keeps its own, with its history: backup-offsite.sh restore NAME DIR fetches it)"
+[[ -n "${other[*]}" ]] && echo "NOT in the copy: the backups of ${other[*]}. The repository here is another one than the copy's of that name, which" \
+    "keeps its history (backup-offsite.sh restore NAME DIR fetches it). To replace the copy's: backup-offsite.sh fewer NAME; the old one is" \
+    "kept there for $keep days"
 # first what is new (the packs), then the rest with what was pruned: a copy cut off half way still
 # holds every snapshot that was whole before it began
 rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0
@@ -252,6 +278,7 @@ elif (( rc == 0 )); then
     rclone sync /data kiwi: "${skip[@]}" --backup-dir "kiwi:.gone/$(date -u +%F)" --transfers 4 --stats-one-line --stats 0; rc=$?
     if (( rc == 0 )); then
         rm -f "$dir/offsite-fewer"
+        [[ -z "${again[*]}" ]] || printf '%s\n' "${again[@]}" > "$dir/offsite-fewer"
         old=$(date -u -d "$keep days ago" +%F)
         while IFS= read -r n; do
             n=${n%/}
@@ -259,7 +286,10 @@ elif (( rc == 0 )); then
         done < <(rclone lsf --dirs-only kiwi:.gone 2>/dev/null)
     fi
 fi
-if (( rc == 0 )); then
+if (( rc == 0 )) && [[ -n "${other[*]}" ]]; then
+    echo "the copy at the other place is up to date but for ${other[*]}"
+    exit 1
+elif (( rc == 0 )); then
     date -u +%FT%TZ > "$dir/offsite-last"
     echo "the copy at the other place is up to date ($(( $(date +%s) - started )) s)"
 else

@@ -27,7 +27,7 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-VERSION = 35        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 36        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -705,6 +705,9 @@ leaves() {      # LETTER: its master says that it stops in a moment (kiwi-stack'
     local ip dom l q got
     ip=$(dns_of "$1"); dom=$(awk -v l="$1" '$1 == l {print $4; exit}' "$st/masters" 2>/dev/null)
     [ -n "$ip" ] && [ -n "$dom" ] || return 1
+    # asked only when its VPN address (the .1 of its range) answers no ping: it does not while it is about to stop (kiwi-stack
+    # 0.9.86). A question every 15 s would fill Pi-hole's log, which keeps 91 days, with 32 MB for each desktop
+    case $ip in *.1) ping -c 1 -W 1 -I "$(conn_of "$1")" "$ip" >/dev/null 2>&1 && return 1 ;; esac
     q='\114\151\001\000\000\001\000\000\000\000\000\000\015_kiwi-leaving'
     for l in $(echo "$dom" | tr . ' '); do q=$q$(printf '\\%%03o' "${#l}")$l; done
     # shellcheck disable=SC2059

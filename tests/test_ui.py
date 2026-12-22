@@ -1085,10 +1085,19 @@ class PlacesTest(unittest.TestCase):
             m["engine"] = e
         a, b = net["machines"][0]["name"], net["machines"][1]["name"]
         rows = next(p for p in ui.home(net)["parts"] if p.get("title") == "Changes")["rows"]
-        self.assertEqual([r["title"] for r in rows], [a, b])
-        self.assertEqual(rows[0]["sub"], "vpn-server restarts in its maintenance window (Sunday 03:30). Everything else of the change is in place.")
-        self.assertEqual([x["buttons"][0]["do"] for x in rows], ["held-now:" + a, "again:" + b])
-        self.assertIn("no space left", rows[1]["sub"])
+        # a restart that waits for its window is no warning and nothing for Home (the owner, 19 Dec 2026: "why is it orange? do I
+        # need to know that?"): a plain line on the machine's page, whose button says what it does
+        self.assertEqual([(r["title"], r["dot"], r["buttons"][0]["do"]) for r in rows], [(b, "bad", "again:" + b)])
+        self.assertIn("no space left", rows[0]["sub"])
+        line = next(p for p in ui.machine_place(net, a)["parts"] if p.get("key") == "changes")["rows"][0]
+        self.assertEqual((line["title"], line["sub"], line.get("dot"), line["buttons"][0]["label"], line["buttons"][0]["do"], line["buttons"][0].get("style")),
+                         ("Restart scheduled", "vpn-server, Sunday 03:30", None, "Restart now", "held-now:" + a, ""))
+        self.assertEqual(line["buttons"][0]["ask"], ["Restart vpn-server now?", "It is away for a moment on %s." % a, "Restart now"])
+        failed = next(p for p in ui.machine_place(net, b)["parts"] if p.get("key") == "changes")["rows"][0]
+        self.assertEqual((failed["title"], failed["dot"], failed["buttons"][0]["label"]), ("Change not applied", "bad", "Try again"))
+        self.assertFalse([p for p in ui.machine_place(net, net["machines"][2]["name"])["parts"] if p.get("key") == "changes"])
+        net["machines"][1]["engine"] = net["machines"][0]["engine"]
+        self.assertNotIn("Changes", [p.get("title") for p in ui.home(net)["parts"]])
 
     def test_a_machines_banner_says_its_one_next_step(self):
         """The UX review of 8 Dec 2026: an unreachable machine or one waiting for unlock says so on top, with the one

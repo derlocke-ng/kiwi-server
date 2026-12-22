@@ -801,7 +801,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
-{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "equalto", "current")|list) %}
+{% set heed = (gone or []) or (leftover or []) or silent or emergencies or changed or newer or (not shared_home and machines|selectattr("engine")|rejectattr("engine.state", "in", ["current", "held"])|list) %}
 {% if emergencies %}<span id="emergencies"></span>{% endif %}{% if heed %}<div class="list">
 {% for e in gone %}<div class="row"><span class="dot {{ "warn" if e.kind in ["waiting", "restarted", "unlocked"] else "bad" }}"></span>
 <span class="rt">{{ e.host }}<small>{{ e.text }}.</small>
@@ -832,9 +832,9 @@ did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later e
 <small>{{ newer|join(", ") }}: a network update brings them.</small></span>
 <form class="ra" method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button>Update network</button></form></div>{% endif %}
-{% for m in machines if m.engine and m.engine.state != "current" and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "warn" }}"></span>
+{% for m in machines if m.engine and m.engine.state not in ["current", "held"] and not shared_home %}<div class="row"><span class="dot {{ "bad" if m.engine.state == "failed" else "" }}"></span>
 <span class="rt">{{ m.name }}<small>{{ engine_words(m.engine) }}</small></span>
-<span class="ra">{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now" onsubmit="return confirm('Restart {{ m.engine.held|join(", ") }} on {{ m.name }} now?')">{{ tok }}<button class="primary">Now</button></form>{% else %}{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a>{% endif %}</span></div>{% endfor %}
+<span class="ra">{% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}<a class="btn" href="/hosts/{{ m.name }}">Open</a></span></div>{% endfor %}
 </div>{% endif %}
 {% set todo = machines|selectattr("problems")|list %}{% if todo %}<h2>Problems</h2><div class="list">
 {% for m in todo %}{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
@@ -1193,8 +1193,8 @@ control node remembers that address.</span></p>
 <span>{{ kind(m.role, m.standby_of) }}{% for t in m.tags %} · {{ t }}{% endfor %}{% if m.facts.os %} · {{ m.facts.os }}{% endif %}</span></p>
 {% if chips %}<div class="chips">{% for c in chips %}<span class="chip {{ c.level }}">{{ c.text }}</span>{% endfor %}</div>{% endif %}{% endif %}
 {% if m.waiting %}<p class="banner warn">An apply did not reach this machine. It gets it by itself as soon as it answers again; nothing to do here.</p>{% endif %}
-{% if m.engine %}<p class="banner {{ "bad" if m.engine.state == "failed" else "warn" if m.engine.state != "current" else "" }}">{{ engine_words(m.engine) }}
-{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Now</button></form>{% endif %}
+{% if m.engine and not (ui_hero and (m.engine.state == "held" or tab == "overview" and m.engine.state != "current")) %}<p class="banner {{ "bad" if m.engine.state == "failed" else "" }}">{{ engine_words(m.engine) }}
+{% if m.engine.state == "held" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/now">{{ tok }}<button>Restart now</button></form>{% endif %}
 {% if m.engine.state == "failed" %}<form class="inline" method="post" action="/hosts/{{ m.name }}/again">{{ tok }}<button>Try again</button></form>{% endif %}</p>{% endif %}
 {% if ui_tabs %}{{ ui_tabs }}{% else %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(m.name, tab) }}{% endif %}
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->", overview_details())|replace("<!--kiwi:extras-->", overview_extras())|replace("<!--kiwi:next-step-->", overview_step()) }}</div>

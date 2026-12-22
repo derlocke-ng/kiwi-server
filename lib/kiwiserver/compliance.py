@@ -20,12 +20,12 @@ It reads what is on this computer (the fleet file, its state file, the store) an
 it opens no connection (no machine, no provider, no Riseup: riseup.offline; module sources only as
 they are cached here: load) and makes no seed (Fleet.make_seed).
 """
-import datetime
 import io
 import ipaddress
 import json
 import os
 import re
+import time
 import urllib.parse
 import zipfile
 
@@ -254,7 +254,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     the machines with their parts and settings resolved (recovery._resolved), when made already."""
     from . import backup as backupmod, cli, clientagent, control as controlmod, federation, partstandby, sshca, \
         store as storemod
-    now = now if now is not None else datetime.datetime.now()
+    now = now if now is not None else util.local(time.time())
     hosts = hosts if hosts is not None else _resolve(fleet, roles, ms)
     titles = {}
     for h in hosts.values():
@@ -337,7 +337,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     store_exists = st.exists()
     computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
     copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
-            "last": datetime.datetime.fromtimestamp(max(times)).strftime("%Y-%m-%d") if times else "",
+            "last": util.at(max(times), "%Y-%m-%d") if times else "",
             "store": store_exists, "computers": len(computers), "control": "control" in computers,
             # a store made before 2.170.0 signs its copies only once it has its copy key (backup.create_copy)
             "signed": store_exists and os.path.isfile(fleet.resolve_path("secrets/" + storemod.COPY_KEY))}
@@ -351,7 +351,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     every = sorted({backupmod.prune_every(h) for h in servers} - {"off"})
     prune = {"timer": backupmod.timer_on(fleet.path),
              "control": bool(os.environ.get("KIWI_CONTROL_HOST")) and bool(every), "every": " / ".join(every),
-             "last": datetime.datetime.fromtimestamp(int(last)).strftime("%Y-%m-%d") if isinstance(last, (int, float)) else ""}
+             "last": util.at(int(last), "%Y-%m-%d") if isinstance(last, (int, float)) else ""}
 
     # access
     masters = [h for h in fleet.masters()]
@@ -634,7 +634,7 @@ def _checks(fleet, facts, hosts):
     from . import auditchain, cli, conformity, store as storemod
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
-    audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
+    audit = auditchain.verify(log, auditchain.keys(fleet.dir)) if os.path.isfile(log) else None
     acc = fleet.resolve_path("secrets/accounts")
     people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
     return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people, new=cli.not_installed(fleet))
@@ -676,7 +676,7 @@ def zipped(docs, folder):
 
 
 def archive_name(lang, now=None):
-    now = now or datetime.datetime.now()
+    now = now or util.local(time.time())
     return "%s-%s-%s.zip" % (FOLDER[lang], now.strftime("%Y-%m-%d"), lang)
 
 

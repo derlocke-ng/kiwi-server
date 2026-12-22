@@ -23043,7 +23043,7 @@ class TestFirstRunPage(StoreBase):
         util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "sorbet", "hostname": "sorbet.home", "role": "master", "phase": "applied", "modules": [], "sites": []},
             {"name": "mango", "hostname": "mango.home", "role": "node", "phase": "install", "here": True, "modules": ["control"],
-             "sites": []}]}))
+             "sites": [], "control_url": "https://control.home"}]}))
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("It is the machine this page runs on", body)
         self.assertIn("https://control.home", body)

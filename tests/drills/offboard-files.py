@@ -45,7 +45,7 @@ def main():
     from kiwiserver import offboard, store as storemod
     c.has_accounts, c.accounts_read, c.accounts = (lambda: True), (lambda *a: PEOPLE if a == ("list",) else []), (lambda *a, **k: None)
     c.rotation, c.set_unlock_key = (lambda: ROT), (lambda *a, **k: None)
-    offboard.Offboarding._disks = lambda self: ["fig", "olive", "quince"]
+    offboard.Offboarding._disks = lambda self: (["fig", "olive"], ["quince"])
     for name, kind, person in (("carlas-pixel", "phone", "carla"), ("carlas-laptop", "computer", "carla"), ("office-pc", "computer", "*")):
         c.store.add(name, storemod.keygen(c.store.pq())[1])
         c.note_kind(name, kind)

@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import sys
+import time
 
 from . import remote, util
 from .util import KiwiError
@@ -261,25 +262,42 @@ def swap(host, tgt, keep=lambda: None):
              % (host.name, key_path))
 
 
-def renew(host, tgt, keep=lambda: None):
+def renew(host, tgt, keep=lambda: None, since=0):
     """A new LUKS password for a machine that has one on record: somebody was told the old one, typed it on site, or left.
     The new one goes into the secret store first (`keep` writes it to the disk here), then into the disk in place of the old
     one, and is tried there; only then it is the one on record. A run that is cut off goes on where it was, with the same
-    new one. The Tang servers' bindings are key slots of their own and stay."""
+    new one. The Tang servers' bindings are key slots of their own and stay.
+
+    `since` (seconds; an offboarding's beginning): whoever read the network's data until then knows a new one that a run
+    made before and did not finish with (secrets/luks/<host>.made says when). The disk may have that one already, so
+    that run is finished first, and then another new one follows."""
     key = current_key(host)
     if not key:
         raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
     if at_first_boot(host):
         raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
-    renew_path = _path(host.fleet, host.name, "renew")
-    new = _read(renew_path) or _make(renew_path, KEY_LENGTH)
-    keep()
-    words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
-    if not words or words[0] not in ("swapped", "already"):
-        os.remove(renew_path)
-        raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
-    util.settle(renew_path, key_file(host))
-    if os.path.isfile(opens_path(host)):
-        os.remove(opens_path(host))
-    keep()
+    renew_path, made_path = _path(host.fleet, host.name, "renew"), _path(host.fleet, host.name, "made")
+
+    def put(key, new):
+        keep()
+        words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
+        if not words or words[0] not in ("swapped", "already"):
+            os.remove(renew_path)
+            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+        util.settle(renew_path, key_file(host))
+        if os.path.isfile(opens_path(host)):
+            os.remove(opens_path(host))
+        keep()
+    new = _read(renew_path)
+    if new and since:
+        made = _read(made_path)
+        if not made.isdigit() or int(made) < since:
+            put(key, new)
+            key, new = new, ""
+    if not new:
+        new = _make(renew_path, KEY_LENGTH)
+        util.write_bytes(made_path, b"%d" % time.time(), 0o600)
+    put(key, new)
+    if os.path.isfile(made_path):
+        os.remove(made_path)
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)

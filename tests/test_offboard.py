@@ -5,17 +5,21 @@ import json
 import os
 import re
 import sys
+import shutil
+import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import offboard, rotate, store as storemod, ui  # noqa: E402
+from kiwiserver import luks, offboard, remote, rotate, store as storemod, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"name": "papaya"}]}
@@ -124,6 +128,78 @@ class WordsTest(unittest.TestCase):
             self.assertLessEqual(len(text), ui.TEXT_LIMITS["info"])
 
 
+class RenewTest(unittest.TestCase):
+    """A machine's new LUKS password for somebody who left (luks.renew, `since`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        fleet = types.SimpleNamespace(resolve_path=lambda p: os.path.join(self.tmp, p))
+        self.h = types.SimpleNamespace(fleet=fleet, name="fig", target="coreos", role="node", cfg={"debian": {}})
+        os.makedirs(os.path.join(self.tmp, "secrets", "luks"))
+        self.put("key", "old-one")
+        self.disk, self.asked = {"old-one"}, []         # the passwords that open its disk; what the machine was asked
+
+    def put(self, kind, text):
+        with open(os.path.join(self.tmp, "secrets", "luks", "fig." + kind), "w") as fh:
+            fh.write(text)
+
+    def has(self, kind):
+        return os.path.exists(os.path.join(self.tmp, "secrets", "luks", "fig." + kind))
+
+    def machine(self, tgt, script, data=None, **kw):
+        key, new = data.decode().split("\n")[:2]
+        self.asked.append((key, new))
+        if new in self.disk:
+            return b"already /dev/vda3\n"
+        if key not in self.disk:
+            return b"none\n"
+        self.disk = {new}
+        return b"swapped /dev/vda3\n"
+
+    def test_a_password_made_before_they_left_is_not_the_new_one(self):
+        """A run that was cut off leaves the password it made on record, to go on with. Whoever read the network's data
+        until they left knows that one too: it is finished with (the disk may have it already), then another follows."""
+        self.put("renew", "made-before")
+        self.put("made", "1000")
+        self.disk = {"made-before"}                     # the run was cut off after the disk took it
+        with mock.patch.object(remote, "run", self.machine):
+            luks.renew(self.h, "core@fig", since=2000)
+        new = luks.current_key(self.h)
+        self.assertNotIn(new, ("old-one", "made-before"))
+        self.assertEqual((self.disk, self.asked), ({new}, [("old-one", "made-before"), ("made-before", new)]))
+        self.assertFalse(self.has("renew") or self.has("made"))
+
+    def test_one_without_a_time_is_from_before(self):
+        self.put("renew", "made-before")                # (no mark: nobody knows since when it lies there)
+        with mock.patch.object(remote, "run", self.machine):
+            luks.renew(self.h, "core@fig", since=2000)
+        self.assertEqual(len(self.asked), 2)
+        self.assertNotIn(luks.current_key(self.h), ("old-one", "made-before"))
+
+    def test_one_made_since_goes_on_as_before(self):
+        """The same offboarding's job, cut off by the control node's restart and started again: the same new one."""
+        self.put("renew", "made-since")
+        self.put("made", "3000")
+        with mock.patch.object(remote, "run", self.machine):
+            luks.renew(self.h, "core@fig", since=2000)
+            self.assertEqual((luks.current_key(self.h), self.asked), ("made-since", [("old-one", "made-since")]))
+            self.put("renew", "by-hand")                # New LUKS password in its menu, cut off: no `since`, as it was
+            luks.renew(self.h, "core@fig")
+        self.assertEqual(luks.current_key(self.h), "by-hand")
+
+    def test_a_new_one_says_when_it_was_made(self):
+        def cut(tgt, script, data=None, **kw):
+            raise KiwiError("fig: the connection broke")
+        t0 = int(time.time())
+        with mock.patch.object(remote, "run", cut), self.assertRaises(KiwiError):
+            luks.renew(self.h, "core@fig", since=t0)
+        with open(os.path.join(self.tmp, "secrets", "luks", "fig.made")) as fh:
+            self.assertGreaterEqual(int(fh.read()), t0)
+        self.assertTrue(self.has("renew"))              # nobody knows which one counts: both are kept
+        self.assertEqual(luks.current_key(self.h), "old-one")
+
+
 def stamp(ago=0):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - ago))
 
@@ -155,7 +231,7 @@ class OffboardTest(WebBase):
     def start(self, action, hosts=(), user="admin", module="", **kw):
         jid = "j%d" % (len(self.jobs) + 1)
         self.jobs[jid] = {"id": jid, "action": action, "hosts": list(hosts), "module": module, "user": user, "state": "running",
-                          "person": self.c.person_of(user)}
+                          "person": self.c.person_of(user), "at": kw.get("at", "")}
         return jid
 
     # ---- the rotations' state, as rotate.py keeps it (secrets/rotation.json) ----
@@ -374,6 +450,77 @@ class OffboardTest(WebBase):
         o.tick()
         self.assertEqual(o.under_way(), [])
 
+    def disks(self):
+        """A desktop whose LUKS password the network keeps; `self.behind`: the desktops whose disk has not taken the one
+        the network wants on it (Control.desks_behind)."""
+        self.behind = ["carlas-laptop"]
+        self.c.clients, self.c.desk_password = (lambda: [{"name": "carlas-laptop"}]), (lambda n: "on-record")
+        self.c.desks_behind = lambda names: [n for n in names if n in self.behind]
+
+    def test_1_a_desktops_luks_password_is_done_when_its_disk_has_it(self):
+        """The job only makes a desktop's new LUKS password; its agent gives it to the disk with its next report. Until
+        that report the old one opens the disk."""
+        self.disks()
+        code, v = self.call("annas-pixel", {"rotate": ["seed", "luks"]})
+        self.assertEqual(code, 200, v)
+        rec = v["record"]
+        o = offboard.Offboarding(self.c)
+        self.done("j1")                                     # (the service secrets first: see test_6_…)
+        o.tick()
+        self.assertEqual((self.jobs["j2"]["hosts"], self.jobs["j2"]["at"]), (["carlas-laptop"], str(rec["begun"])))
+        self.assertEqual(self.c.argv("rotate-luks", ["a"], at=str(rec["begun"]))[-2:], ["--since", str(rec["begun"])])
+        self.done("j2")
+        o.tick()
+        step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
+        self.assertEqual((step["state"], step["waits"]), ("begun", ["carlas-laptop"]))
+        for h in o.under_way("carla")["hand"]:
+            self.call("annas-pixel", {"key": h["key"], "what": "done"})
+        self.assertEqual([r["name"] for r in o.under_way()], ["carla"])        # not over while its disk has the old one
+        row = next(r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"] if r["title"] == "LUKS passwords")
+        self.assertIn("carlas-laptop", row["sub"])
+        self.behind = []                                    # its agent reported: its disk takes the new one
+        o.tick()
+        self.assertEqual((o.under_way(), len(self.jobs)), ([], 2))
+
+    def test_1_a_desktop_that_does_not_report_fails_the_step_with_its_name(self):
+        self.disks()
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        for jid in ("j1", "j2"):
+            self.done(jid)
+            o.tick()
+        real = self.c.clock
+        self.c.clock = lambda: real() + (offboard.DESK_DAYS - 1) * 86400
+        o.tick()
+        self.assertEqual(self.states()["luks"], "begun")
+        self.c.clock = lambda: real() + offboard.DESK_DAYS * 86400 + 60
+        o.tick()
+        step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
+        self.assertEqual(step["state"], "failed")
+        self.assertRegex(step["error"], r"carlas-laptop.*%d days" % offboard.DESK_DAYS)
+        # Retry waits again: the new one is made already, and no machine gets a third
+        self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"})[0], 200)
+        self.assertEqual((self.states()["luks"], len(self.jobs)), ("begun", 2))
+        self.behind = []
+        o.tick()
+        self.assertEqual(self.states()["luks"], "ok")
+
+    def test_1_which_desktops_are_behind(self):
+        """Control.desks_behind: by the sum of the LUKS password its disk takes, which a desktop's agent reports."""
+        import yaml
+        from kiwiserver import clientagent, config
+        with open(self.c.fleet_path) as fh:
+            data = yaml.safe_load(fh)
+        data["clients"] = {"desk": {}, "own": {"install": {"disk_key": "own"}}}
+        with open(self.c.fleet_path, "w") as fh:
+            yaml.safe_dump(data, fh)
+        fleet = config.Fleet.load(self.c.fleet_path)
+        self.assertEqual(self.c.desks_behind(["a", "desk", "own", "nobody"]), ["desk"])     # no report yet: not known to have it
+        clientagent.keep(self.c.reports_dir, "desk", ("disk %s\n" % clientagent.disk_sum(clientagent.disk_password(fleet, "desk"))).encode())
+        self.assertEqual(self.c.desks_behind(["a", "desk", "own"]), [])
+        clientagent.disk_renew(fleet, "desk")               # New LUKS password: the one its disk has is the one before
+        self.assertEqual(self.c.desks_behind(["a", "desk", "own"]), ["desk"])
+
     def test_2_who_worked_at_a_controller_held_everything(self):
         tok = self.c._controller_token("carlas-pc")
         self.assertEqual(self.get("/api/fleet", token=tok), 200)
@@ -491,6 +638,56 @@ class OffboardTest(WebBase):
         o = offboard.Offboarding(self.c)
         o.tick()
         self.assertTrue(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
+
+    def test_6_desktops_luks_passwords_never_without_the_service_secrets(self):
+        """A desktop's LUKS password is made from the seed. Who held the network's data works a new one out while the
+        seed is the old one: such a rotation would only look like one. So the service secrets go with it."""
+        self.disks()
+        v = offboard.Offboarding(self.c).view("carla")
+        seed = next(s for s in v["steps"] if s["key"] == "seed")
+        self.assertEqual((seed["with"], seed["why"]), ("luks", "Desktops' LUKS passwords derive from it. Some apps restart"))
+        self.assertLessEqual(len(seed["why"]), ui.TEXT_LIMITS["sub"])
+        fields = {f["name"]: f for p in ui.offboard_place(v)["parts"] for f in p.get("fields") or []}
+        self.assertEqual(fields["rotate:seed"]["with"], "rotate:luks")
+        body = self.ask("/accounts/offboard/carla")[1]
+        self.assertRegex(body, r'name="rotate:seed" value="1" checked onchange="[^"]*rotate:luks')      # the page keeps it on,
+        self.assertRegex(body, r'name="rotate:luks" value="1" checked onchange="[^"]*rotate:seed')      # and ticks it
+        # asked for without them (the API, the command line): put right, and said
+        code, v = self.call("annas-pixel", {"rotate": ["luks"]})
+        self.assertEqual((code, v["record"]["also"], self.states()["seed"]), (200, ["seed"], "running"))
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed"])
+        o = offboard.Offboarding(self.c)
+        self.done("j1", "failed")
+        o.tick()
+        self.assertEqual((self.states()["seed"], self.states()["luks"], len(self.jobs)), ("failed", "waiting", 1))    # never before them
+        # while they are on, the service secrets cannot be left out
+        self.assertIn("skip LUKS passwords first", self.call("annas-pixel", {"key": "seed", "what": "skip"})[1]["error"])
+        rows = {r["title"]: r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"]}
+        self.assertEqual([e["label"] for e in rows["Service secrets"].get("menu") or []], [])
+        self.assertEqual([e["label"] for e in rows["LUKS passwords"]["menu"]], ["Skip"])
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.done("j2")
+        o.tick()
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed", "rotate-seed", "rotate-luks"])
+        # both left out, then LUKS passwords after all: the service secrets come back with them
+        self.people.append(person("dora", "admins"))
+        self.c.store.add("doras-pc", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("doras-pc", "dora")
+        self.assertEqual(self.call("annas-pixel", {"rotate": []}, name="dora")[0], 200)
+        self.assertEqual((self.states("dora")["seed"], self.states("dora")["luks"]), ("skipped", "skipped"))
+        self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"}, name="dora")[0], 200)
+        self.assertNotEqual(self.states("dora")["seed"], "skipped")
+
+    def test_6_who_only_saw_a_desktops_luks_password_needs_no_new_seed(self):
+        self.disks()
+        self.people.append(person("dora"))
+        self.c.audit("account:dora", "LUKS password shown", hosts=["carlas-laptop"])
+        v = offboard.Offboarding(self.c).view("dora")
+        self.assertEqual([(s["key"], s["on"], s.get("with")) for s in v["steps"] if s["key"] in ("seed", "luks")],
+                         [("seed", False, None), ("luks", True, None)])
+        code, v = self.call("annas-pixel", {"rotate": ["luks"]}, name="dora")
+        self.assertEqual((code, v["record"]["also"], self.states("dora")["seed"]), (200, [], "skipped"))
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-luks"])
 
     def test_7_the_audit_log_names_who_did_it(self):
         # (a) a controller that hands itself to somebody else did that as who it was

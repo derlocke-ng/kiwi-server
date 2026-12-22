@@ -11798,7 +11798,7 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title=p.get("title") or "")
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
-        typed = {}
+        typed, switches = {}, {}
         for f in p["fields"]:
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
@@ -11812,6 +11812,7 @@ class Window(Adw.ApplicationWindow):
                 r = Adw.SwitchRow(use_markup=False, title=f["label"], subtitle=f.get("hint") or "", active=bool(f.get("value")))
                 typed[f["name"]] = lambda r=r: "1" if r.get_active() else ""
                 r.ks_field = f["name"]
+                switches[f["name"]] = r
                 g.add(r)
                 continue
             r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
@@ -11819,6 +11820,11 @@ class Window(Adw.ApplicationWindow):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
             g.add(r)
+        for f in p["fields"]:               # a switch that goes with another one (`with`): on whenever that one is
+            mine, other = switches.get(f["name"]), switches.get(f.get("with") or "")
+            if mine is not None and other is not None:
+                other.connect("notify::active", lambda o, _p, r=mine: o.get_active() and r.set_active(True))
+                mine.connect("notify::active", lambda r, _p, o=other: o.get_active() and not r.get_active() and r.set_active(True))
         then = self.ui_action(p["do"], p.get("title") or "")
         b = p.get("submit") or {"label": "Save", "style": "suggested"}
         go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["%s-action" % b["style"]] if b.get("style") in ("suggested", "destructive") else []),

@@ -904,7 +904,7 @@ class Renderer:
             # its hidden services: their keys and addresses from the seed, and the proxy's site for each
             keys, sites = {}, {}
             mine, usable, owner = site_names(self.ms, host, role, with_usable=True)
-            for k in onionmod.for_host(self.fleet.seed(), host):
+            for k in onionmod.for_host(self.fleet, host):
                 if k["service"] not in mine:
                     raise KiwiError("%s: onion.services: it has no service called %s (it has: %s)"
                                     % (host.name, k["service"], ", ".join(sorted(mine)) or "none"))
@@ -7623,9 +7623,9 @@ def cmd_client(args):
                       + (["--group", args.group] if args.group else []))
             if rc:
                 raise SystemExit(rc)
-        util.say("Next: kiwi-server control push %s brings it to the control node; then Kiwi Agent on it, there with "
-                 "kiwi-server desktop install %s %s --here, or over SSH with --ssh USER@ADDRESS"
-                 % (typed_path(args.fleet), typed_path(args.fleet), name))
+        util.say("Next: kiwi-server control push %s brings it to the control node. Then its page there, Enrolment code…, enrols it; or, "
+                 "from a controller joined to the control node, kiwi-server desktop install NETWORK %s --here, or over SSH with "
+                 "--ssh USER@ADDRESS" % (typed_path(args.fleet), name))
         if args.porcelain:              # no control node: no join code yet
             print(json.dumps({"name": name, "join_code": None}))
         return
@@ -7718,15 +7718,16 @@ def cmd_client(args):
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
             raise KiwiError("where? --here for this computer, or --ssh USER@ADDRESS for another")
-        ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem")) if os.path.isfile(fleet.resolve_path("secrets/ca/kiwiCA.pem")) else ""
-        script = clientagent.install_script(fleet, name, agentmod.url(fleet, ms), ca)
-        key = clientagent.key(fleet, name).encode()
+        if not controlsync.remote_of(fleet.dir):
+            raise util.NamedError("not-joined", "the control node enrols the desktop: join it as a controller first (kiwi-server control join %s "
+                                  "LINK)" % typed_path(args.fleet), page=NOT_JOINED % "the control node enrols the desktop")
+        script = controlsync.client_script_api(fleet.dir, name).encode()       # on stdin: a one-time key is in it
         if args.here:       # sudo asks for this computer's password on the terminal, if it does
-            r = subprocess.run(["sudo", "sh", "-c", script], input=key)
+            r = subprocess.run(["sudo", "sh"], input=script)
             if r.returncode != 0:
                 raise KiwiError("kiwi-client-agent was not put in place (exit %d)" % r.returncode)
         else:
-            remote.run(args.ssh, script, key)
+            remote.run(args.ssh, "sh", script)
         util.say("%s's kiwi-client-agent reports to %s every minute; kiwi-server desktop list %s shows it"
                  % (name, agentmod.url(fleet, ms), typed_path(args.fleet)))
         return
@@ -7752,7 +7753,7 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets another report key
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too
@@ -8507,7 +8508,12 @@ def cmd_rotate(args):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
     if args.action == "seed":
+        st = store.Store.for_fleet(fleet.path)
+
+        def keep():             # on the disk at every step: a power cut never brings a value back that is no more in use
+            return st.exists() and st.sync()
         rotate.seed_begin(fleet, ms, args.why or "")
+        keep()                  # before the control node, a machine or a desktop hears of it
         if share(args.fleet, "push"):       # the others first, as with the keys
             util.say("the other controllers and the control node know the new seed")
 
@@ -8516,10 +8522,10 @@ def cmd_rotate(args):
         def before(name):
             h = fleet.hosts[name]
             try:
-                rotate.in_place(fleet, h, remote.reach(h), roles, ms)
+                rotate.in_place(fleet, h, remote.reach(h), roles, ms, keep=keep)
             except KiwiError:
                 pass                    # not reachable: the apply says so
-        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before)
+        left = rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep)
         if share(args.fleet, "push"):
             util.say("the other controllers and the control node have the result")
         if left:
@@ -8860,7 +8866,7 @@ def _hidden(fleet, roles, ms):
         except KiwiError:
             full = {}
         for name, clients in onionmod.services(h).items():
-            out.append((h, name, onionmod.address(onionmod.service_key(fleet.seed(), h.name, name,
+            out.append((h, name, onionmod.address(onionmod.service_key(fleet, h.name, name,
                                                                       onionmod.rounds(h).get(name, 1))[1]), clients,
                         full.get(name) or "%s.%s" % (name, h.hostname)))
     return out
@@ -8893,7 +8899,7 @@ def onion_on_node(fleet, args, host, service):
         util.say(line + " (saved on the control node; Apply there brings it to %s)" % host.name)
         if args.client and not args.remove:
             util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
-                     % (", ".join(clients), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+                     % (", ".join(clients), args.client, onionmod.browser_line(fleet, host.name, service, args.client)))
         elif not args.remove and not clients:
             util.say("anyone with the onion address gets in, and meets the service's own login")
     controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.onion_api(fleet.dir, body), said)
@@ -8956,15 +8962,15 @@ def cmd_onion(args):
             raise KiwiError("--new-address changes the address only: without --remove or --client")
         if service not in have:
             raise KiwiError("%s.%s is no onion service: it has no onion address to change" % (service, host.name))
-        old_address = onionmod.address(onionmod.service_key(fleet.seed(), host.name, service, rounds.get(service, 1))[1])
+        old_address = onionmod.address(onionmod.service_key(fleet, host.name, service, rounds.get(service, 1))[1])
         rounds[service] = rounds.get(service, 1) + 1
-    address = onionmod.address(onionmod.service_key(fleet.seed(), host.name, service, rounds.get(service, 1))[1])
+    address = onionmod.address(onionmod.service_key(fleet, host.name, service, rounds.get(service, 1))[1])
     base = os.path.basename(fleet.path)
     if args.show:
         if args.show not in have.get(service, []):
             raise KiwiError("%s is not an authorized client of %s.%s (authorized clients: %s)" % (args.show, service, host.name, ", ".join(have.get(service, [])) or "none"))
         print("%s opens http://%s in Tor Browser. When it asks for the client authorization key:\n  %s"
-              % (args.show, address, onionmod.browser_line(fleet.seed(), host.name, service, args.show)))
+              % (args.show, address, onionmod.browser_line(fleet, host.name, service, args.show)))
         return
     if args.remove:
         if service not in have:
@@ -9012,7 +9018,7 @@ def cmd_onion(args):
     util.say(said)
     if args.client and not args.remove:
         util.say("authorized clients: %s. What %s types when Tor Browser asks for the client authorization key:\n  %s"
-                 % (", ".join(have[service]), args.client, onionmod.browser_line(fleet.seed(), host.name, service, args.client)))
+                 % (", ".join(have[service]), args.client, onionmod.browser_line(fleet, host.name, service, args.client)))
     elif not args.remove and not have[service]:
         util.say("anyone with the onion address gets in, and meets the service's own login")
     util.say("bring it to the machine: kiwi-server apply %s %s" % (typed_path(fleet.path), host.name))

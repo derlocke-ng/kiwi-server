@@ -1339,6 +1339,28 @@ def client_invite_api(fleet_dir, name, key=None, hours=None, link=False, code=Fa
     return out.get("link") if link and out.get("link") else out["command"]
 
 
+def client_script_api(fleet_dir, name, key=None):
+    """The install script of a desktop that is enrolled from here (`kiwi-server desktop install`): an enrolment code of its own,
+    used at once. It carries that code's one-time key: it goes to `sh` on the desktop's stdin and lies on no disk."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/client/invite", {"name": name})
+    code = str((out or {}).get("code") or "").rsplit("/", 1)[-1] if isinstance(out, dict) else ""
+    if status != 200 or not code:
+        raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) and out.get("error") else status))
+    conn = api._connection()
+    try:
+        conn.request("GET", (api.u.path or "") + "/api/client/join/" + code, headers={"Host": api.u.netloc})
+        r = conn.getresponse()
+        script = r.read().decode("utf-8", "replace")
+    except (OSError, ssl.SSLError) as e:
+        raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (api.u.netloc, e))
+    finally:
+        conn.close()
+    if r.status != 200:
+        raise KiwiError("the control node refused: %s" % script.strip()[:200])
+    return script
+
+
 def clients_api(fleet_dir, key=None):
     """The network's clients and their last reports (docs/design/clients.md)."""
     api, _key = api_for(fleet_dir, key)

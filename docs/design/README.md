@@ -20,6 +20,7 @@ today is in the [documentation](../README.md).
 | [Standing decisions](decisions.md) | what is decided, and where each is explained |
 | [Machines that keep themselves current](engine.md) | how a change reaches a machine without a person applying it. Steps 1 and 2 built (2.335.0 to 2.342.0) |
 | [Rotating the CA and the WireGuard keys](rotate-ca-vpn.md) | the network's CA and a master's WireGuard key replaced without cutting anyone off. Built (2.340.0), tried in the lab |
+| [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |

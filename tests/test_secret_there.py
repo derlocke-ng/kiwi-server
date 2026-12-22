@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import certs, config, lease, luks, partstandby, rotate, unlock, util
+from kiwiserver import certs, clientagent, config, lease, luks, partstandby, rotate, unlock, util
 from kiwiserver.util import KiwiError
 
 PLACES = {                              # file -> what makes it when there is none
@@ -115,13 +115,15 @@ class TestRotationCutOff(Base):
 
     def test_the_old_seed_survives_a_start_cut_off_anywhere(self):
         ms = types.SimpleNamespace()
+        fleet = config.Fleet.load(self.write("fleet.yaml", b"defaults: {}\nhosts: {fig: {}}\nclients: {desk: {}}\n"))
         for n in range(1, 30):
             shutil.rmtree(os.path.join(self.tmp, "secrets"), True)
             self.write("secrets/seed", b"o" * 32)
-            if not self.cut_at(n, lambda: rotate.seed_begin(self.fleet, ms)):
+            if not self.cut_at(n, lambda: rotate.seed_begin(fleet, ms)):
                 break
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets/seed")), "no seed after a cut at %d" % n)
-            rotate.seed_begin(self.fleet, ms)
+            rotate.seed_begin(fleet, ms)
+            self.assertEqual(clientagent.disk_step(fleet, "desk"), 1, "cut at %d" % n)      # one step, however often it began
             self.assertEqual(self.read("secrets/seed.old"), b"o" * 32, "cut at %d" % n)
             self.assertNotEqual(self.read("secrets/seed"), b"o" * 32)
         self.assertGreater(n, 3)

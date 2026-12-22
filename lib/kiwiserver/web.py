@@ -1797,7 +1797,8 @@ reached: it needs the new SSH key.</p></div></details>
 {%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
+admin passwords of Nextcloud, Immich and the like stay as they are for now.{% if rot.seed_desktops %}
+Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -3010,7 +3011,7 @@ def make_app(control: Control):
     BODY_LIMITS = [("/setup/restore", None),                    # counts for itself (upload)
                    ("/api/report", machineagent.LIMIT), ("/api/machines/report", machineagent.LIMIT),
                    ("/api/client-report", clientagentmod.LIMIT), ("/api/desktops/report", clientagentmod.LIMIT),
-                   ("/api/client/report", clientagentmod.LIMIT),
+                   ("/api/client/report", clientagentmod.LIMIT), ("/api/client/first-key", 1024),
                    ("/api/fleet", COPY_MAX), ("/api/state", COPY_MAX),      # a controller's, read once its token is checked
                    ("/scim/", 2 << 20), ("/accounts/import", 4 << 20)]      # (each says in its own words what is too much)
     app.add_middleware(bodylimit.BodyLimit, limits=BODY_LIMITS)
@@ -6517,12 +6518,13 @@ def make_app(control: Control):
     @app.post("/api/client-report")         # (2.329.0's name)
     async def client_report(request: Request):
         """A person's computer says how it is (clientagent.py). No login: signed with the client's
-        own key, which only the seed gives. With X-Kiwi-Orders: which profile is its own, and its
+        own key, whose public half its enrolment brought. With X-Kiwi-Orders: which profile is its own, and its
         orders, one line each."""
         body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
-        why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
+        held = h.get("x-kiwi-answers") or ""
+        why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if control.charge.over is not None:
@@ -6530,7 +6532,19 @@ def make_app(control: Control):
         if control.charge.holds():
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":
-            return PlainTextResponse("".join(line + "\n" for line in control.client_answer(name, body)))
+            return PlainTextResponse("".join(line + "\n" for line in control.client_answer(name, held, body)))
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/client/first-key")
+    async def client_first_key(request: Request):
+        """A computer that was just enrolled registers the public half of the signing key it made. No login: signed with the
+        one-time key its enrolment code brought (Control.client_enrol)."""
+        body = await request.body()
+        h = request.headers
+        why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
+        if why:
+            return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
+                                     503 if "locked" in why or "now" in why else 400)
         return JSONResponse({"ok": True})
 
     @app.get("/api/client/ca")
@@ -6549,12 +6563,11 @@ def make_app(control: Control):
     @app.get("/api/desktops/enrol/{code}")          # the word list of 8 Dec 2026; the old name stays
     def client_join(code: str):
         """The agent for a computer that joins by its one-time command (no login: the code is the
-        permission, once, for a day). The script carries the computer's key: it goes straight into
+        permission, once, for a day). The script carries a one-time key: it goes straight into
         `sudo sh` on that computer."""
         script = control.client_join(code[:64]) if re.fullmatch(r"[A-Za-z0-9_-]{16,64}", code or "") else None
         if script is None:
-            return PlainTextResponse("kiwi-server: this enrolment code is used up, too old or unknown: make a new one on the "
-                                     "control page (the desktop's page, Enrolment code)\n", status_code=410)
+            return PlainTextResponse("kiwi-server: %s\n" % clientagentmod.CODE_USED, status_code=410)
         return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/client/code/{code_id}")
@@ -6590,20 +6603,21 @@ def make_app(control: Control):
 
     @app.get("/api/client/agent")
     def client_agent(request: Request):
-        """The newest agent for a person's computer, signed with its own key, asked with that key."""
+        """The newest agent for a person's computer, asked for with its own key, signed with the key of its answers."""
         h = request.headers
-        body, sig = control.client_agent(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "")
+        body, sig = control.client_agent(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "",
+                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
     @app.get("/api/client/profile")
     def client_profile(request: Request):
-        """A person's computer's profile (the network's CA, its VPN), signed with its own key: asked
-        for with that key, no login."""
+        """A person's computer's profile (the network's CA, its VPN), asked for with its own key, no login; signed with the key
+        of its answers."""
         h = request.headers
         name = h.get("x-kiwi-client") or ""
-        body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "")
+        body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
@@ -7594,6 +7608,7 @@ def make_app(control: Control):
         return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
+                             "seed_desktops": list(rot.get("seed_desktops") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],

@@ -15,6 +15,8 @@ SCOPES=user
 # the app's own icon, shown by the kiwi GUI — from kiwi-icons
 # (svg/classic/kiwi-server.svg at 162cbb1, plus png/classic), installed as hicolor eu.kiwinetwork.KiwiServer
 ICON=data/icons/eu.kiwinetwork.KiwiServer.svg
+# Kiwi Server with the drills' made-up network (tests/drills/place-app-shots.py; KIWI_SHOTS_DARK=1 KIWI_SHOTS_ON_VPN=1 KIWI_SHOTS_SIZE=1040x740)
+SCREENSHOTS=docs/images/app-home.png docs/images/app-machines.png docs/images/app-machine.png docs/images/app-backups.png
 ABOUT=README.md
 # ssh: apply, status, enroll and the fleet backup reach the machines over it
 DEPENDS=python3 openssl ssh

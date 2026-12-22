@@ -36,7 +36,9 @@ PUBLIC = re.compile(r"\.pub$|\.crt$|cert.*\.pem$|CA\.pem$|public|known_hosts|fin
 class CrawlTest(WebBase):
     def setUp(self):
         StoreBase.setUp(self)
-        home = mock.patch.dict(os.environ, {"HOME": os.path.join(self.tmp, "home")})
+        # (PYTHONPATH: the page asks the command line, `python -m kiwiserver`, from the network's folder)
+        home = mock.patch.dict(os.environ, {"HOME": os.path.join(self.tmp, "home"), "PYTHONPATH": os.pathsep.join(
+            [os.path.dirname(os.path.dirname(cli.__file__))] + [x for x in [os.environ.get("PYTHONPATH")] if x])})
         home.start()
         self.addCleanup(home.stop)
         os.makedirs(os.environ["HOME"])

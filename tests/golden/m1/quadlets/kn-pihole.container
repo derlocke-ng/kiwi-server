@@ -8,6 +8,7 @@ Image=docker.io/pihole/pihole:2026.11.0
 ContainerName=kn-pihole
 Network=knet-node.network
 IP=172.128.0.4
+PodmanArgs=--mac-address=02:42:ac:80:00:04
 AutoUpdate=registry
 HostName=pihole
 AddCapability=NET_ADMIN

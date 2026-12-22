@@ -263,6 +263,11 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   seconds. An answer is kept for 30 (`local-ttl`), so whoever asks for names is on the other master by then: machines,
   desktops, and a phone with any WireGuard app. kiwi-stack does it (`ks_leave`), before a restart of the machine from
   `kiwi-leave.service`, which systemd stops first and waits for.
+- **A node asks the other master for names.** An address in the other subnet is of no use while the question itself goes to
+  the master that is down: systemd-resolved waited 5 seconds before it asked the other one, and podman's DNS, which answers
+  the containers, 3.4 seconds for every name. `kn-mesh-watch` (kiwi-modules 0.218.0) asks both masters every 10 seconds
+  whether they stop, and redirects what the machine and its containers ask of the one that does to the other one's DNS
+  server until it is back. The same for a master that did not answer twice.
 - **A desktop moves its Internet too.** Meanwhile the master's DNS answers `_kiwi-leaving.DOMAIN`. The machine agent (version
   35) asks each master with every whole look of its watch (15 seconds) and takes the other one, if that one answers and does
   not say the same. It goes back when the master answers again and no longer says it.
@@ -271,6 +276,9 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   left behind).
 - **Never both.** An apply takes one master after the other, and leaves the second one alone while the first is away or not
   well: it carries everyone then. Applied by itself, it is applied.
+- **Measured** (kiwi2, a node that opens a page by its name twice a second, each master down for 60 seconds): 2 failed tries
+  and 5.7 seconds without the page before, 0 of 280 and 0 of 249 after. With the first master's DNS server silent without a
+  word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.
 - What still breaks: a connection that is open through the master that stops (a download, a call). Ending that needs one
   address per machine ([one-address.md](one-address.md), step 3).
 

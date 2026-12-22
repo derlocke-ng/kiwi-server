@@ -8,6 +8,7 @@ Image=docker.io/qmcgaw/gluetun:v3
 ContainerName=km-vpn-client
 Network=knet-master.network
 IP=172.64.0.2
+PodmanArgs=--mac-address=02:42:ac:40:00:02
 AutoUpdate=registry
 Label=kiwi.update.go-back=true
 AddCapability=NET_ADMIN

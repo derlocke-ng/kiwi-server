@@ -8,6 +8,7 @@ Image=docker.io/vaultwarden/server:latest-alpine
 ContainerName=kn-vault
 Network=knet-node.network
 IP=172.128.0.7
+PodmanArgs=--mac-address=02:42:ac:80:00:07
 AutoUpdate=registry
 Environment=DOMAIN=https://vault.sh3.home
 Environment=SIGNUPS_ALLOWED=false

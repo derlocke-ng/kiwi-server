@@ -8,6 +8,7 @@ Image=docker.io/portainer/portainer-ce:2.45.5
 ContainerName=kn-portainer
 Network=knet-node.network
 IP=172.128.0.250
+PodmanArgs=--mac-address=02:42:ac:80:00:fa
 AutoUpdate=registry
 SecurityLabelDisable=true
 AddHost=sh3.home:172.128.0.5

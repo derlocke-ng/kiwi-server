@@ -21,9 +21,59 @@ if [ "${1:-}" = watch ]; then
     # machine's next key renewal (up to 2 minutes, lab 7 Dec 2026). The ranges are read from the routes.
     # And an interface that should be there and is not (gone, down, without its address) is set up again after three looks:
     # nobody reaches a machine whose VPN is down to do that (a drill, 19 Dec 2026). Off on purpose: stop this service first
+    # And while a master is about to stop (it says so, kiwi-stack 0.9.85) or does not answer, what this machine and its
+    # containers ask of that master's DNS server goes to the other one's. systemd-resolved waited 5 s for it before it asked
+    # the other, and a container's every lookup took 3.4 s for as long as the master was away (22 Dec 2026)
     sys=${KIWI_MESH_SYS:-/sys/class/net}
+    names=${KIWI_MESH_NAMES:-/etc/systemd/resolved.conf.d/92-kiwi-names.conf}
+    q=$(mktemp); out=''; silent=''
+{% raw %}
+    asks() {        # ADDRESS NAME: how many answers its DNS server has for NAME; nothing said: it did not reply.
+        # Over TCP: the redirect below takes UDP only, so this always asks the master itself
+        local t='\113\127\001\000\000\001\000\000\000\000\000\000' l n=17
+        for l in ${2//./ }; do t+=$(printf '\\%03o' "${#l}")$l; n=$((n + ${#l} + 1)); done
+        # shellcheck disable=SC2059
+        printf "$(printf '\\%03o\\%03o' $((n / 256)) $((n % 256)))$t"'\000\000\001\000\001' > "$q"
+        # shellcheck disable=SC2016
+        timeout 3 bash -c 'exec 6<>"/dev/tcp/$1/$2" && cat "$3" >&6 && head -c 10 <&6' _ "$1" "${KIWI_MESH_DNS_PORT:-53}" "$q" \
+            2>/dev/null | od -An -tu1 | awk 'NF >= 10 {print $9 * 256 + $10}' || true
+    }
+{% endraw %}
+    names_back() { nft delete table ip kiwi_mesh_dns 2>/dev/null || true; out=''; }
+    names_aside() { # MASTER...: the one that is about to stop, or did not answer twice, while another one answers
+        local dom m o n why quiet=''
+        dom=$(awk -F '=~' '$1 == "Domains" {print $2; exit}' "$names" 2>/dev/null || true)
+        if [ -n "$out" ]; then
+            case " $* " in *" $out "*) [ -z "$dom" ] || [ "$(asks "$out" "_kiwi-leaving.$dom")" = 0 ] || return 0 ;; esac
+            echo "mesh: the DNS server $out answers again"; names_back; return 0
+        fi
+        [ -n "$dom" ] && command -v nft >/dev/null || return 0
+        for m in "$@"; do
+            n=$(asks "$m" "_kiwi-leaving.$dom"); why="stops in a moment"
+            if [ -z "$n" ]; then
+                quiet="$quiet $m "; why="does not answer"
+                case $silent in *" $m "*) ;; *) continue ;; esac
+            elif [ "$n" = 0 ]; then continue; fi
+            for o in "$@"; do
+                [ "$o" != "$m" ] && [ "$(asks "$o" "_kiwi-leaving.$dom")" = 0 ] || continue
+                nft -f - <<N || return 0
+table ip kiwi_mesh_dns {
+    chain out { type nat hook output priority -110; ip daddr $m udp dport 53 dnat to $o; }
+    chain pre { type nat hook prerouting priority -110; ip daddr $m udp dport 53 dnat to $o; }
+    chain post { type nat hook postrouting priority 90; ct original ip daddr $m udp dport 53 ip daddr $o masquerade; }
+}
+N
+                out=$m; echo "mesh: the DNS server $m $why: names are asked at $o until it is back"
+                return 0
+            done
+        done
+        silent=$quiet
+    }
+    names_back                      # (what a watch before this one left)
+    trap 'names_back; rm -f "$q"' EXIT; trap 'exit 0' TERM INT
     declare -A away=([a]=0 [b]=0)
     while :; do
+        masters=()
         for x in a b; do
             ifc=kiwi-mesh-$x
             [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
@@ -40,9 +90,11 @@ if [ "${1:-}" = watch ]; then
             r=$(ip -4 route show dev "$ifc" 2>/dev/null | awk '$1 ~ /\// {print $1; exit}')
             [ -n "$r" ] || continue
             n=${r%/*}; to=${n%.*}.$(( ${n##*.} + 1 ))       # the master: the range's first address
+            masters+=("$to")
             if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 || true
             else (echo > "/dev/udp/$to/9") 2>/dev/null || true; fi
         done
+        [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
         sleep 10
     done
 fi

@@ -8,6 +8,7 @@ Image=docker.io/jmcombs/sftp:latest@sha256:60ce8b086d4da83e5599d019bc5da7dfb557e
 ContainerName=kn-sftp
 Network=knet-node.network
 IP=172.128.0.251
+PodmanArgs=--mac-address=02:42:ac:80:00:fb
 AutoUpdate=registry
 Label=kiwi.update.go-back=true
 AddHost=m1.home:172.128.0.5

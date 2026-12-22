@@ -7241,7 +7241,7 @@ def make_app(control: Control):
         if what == "computers":                     # who logs in to the network's managed computers
             control.accounts("desktop", name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}
-        if what in maymod.GROUPS and what != "admins":      # a role on the control page (may.py): an operator
+        if what in maymod.GROUPS and what != "admins":      # a role on the control page (may.py): an operator, a viewer
             control.accounts("member", what, name.strip().lower(), "off" if note.strip() == "off" else "on", user=u)
             return {}
         if what == "tech":                          # a terminal and KVM on the managed computers (desktop roles)

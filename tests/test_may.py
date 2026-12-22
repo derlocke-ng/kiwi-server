@@ -47,8 +47,9 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((may.least_of(["admin", ""]), may.least_of([]), may.least_of(["admin", "root"])), ("", "", ""))
 
     def test_the_highest_group_gives_the_role(self):
-        self.assertEqual(may.role_of_groups(["admins@id.papaya.example", "operators@id.papaya.example", "games"]), "admin")
-        self.assertEqual(may.role_of_groups(["operators", "tech"]), "operator")
+        self.assertEqual(may.role_of_groups(["admins@id.papaya.example", "viewers@id.papaya.example", "games"]), "admin")
+        self.assertEqual(may.role_of_groups(["operators", "viewers"]), "operator")
+        self.assertEqual(may.role_of_groups(["viewers@id.papaya.example", "tech@id.papaya.example"]), "viewer")
         self.assertEqual((may.role_of_groups(["games", "tech", "idm_admins"]), may.role_of_groups([]), may.role_of_groups(None)), ("", "", ""))
 
     def test_every_job_and_every_order_has_its_rule(self):
@@ -448,7 +449,7 @@ def people(**groups):
     return [{"name": [n], "displayname": [n], "memberof": ["%s@id.papaya.example" % g for g in gs]} for n, gs in sorted(groups.items())]
 
 
-PEOPLE = people(anna=["admins", "games"], olga=["operators"], bert=["games"], carl=["admins", "operators"])
+PEOPLE = people(anna=["admins", "games"], olga=["operators"], bert=["games"], carl=["admins", "operators"], vik=["viewers"])
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -504,7 +505,8 @@ class WhoHasWhichRoleTest(WebBase):
                          ["admin", "operator", "", "admin", "", "", ""])
         self.assertEqual(self.c.admin_accounts(), ["anna", "carl"])
         kept = json.loads(util.read_text(os.path.join(self.c.dir, "roles.json")))
-        self.assertEqual(kept["groups"], {"anna": ["admins"], "carl": ["admins", "operators"], "olga": ["operators"]})    # names, nothing else
+        self.assertEqual(kept["groups"], {"anna": ["admins"], "carl": ["admins", "operators"], "olga": ["operators"],
+                                          "vik": ["viewers"]})                   # names, nothing else
         self.assertEqual(os.stat(os.path.join(self.c.dir, "roles.json")).st_mode & 0o777, 0o600)
         self.assertEqual(self.me(cookie=self.admin), (200, {"role": "admin", "name": "admin", "person": "", "may": may.may("admin")}))
         olga = self.login("olga", ["operators@id.papaya.example", "games@id.papaya.example"])
@@ -517,6 +519,37 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertIsNone(self.c.login_person("bert", "10.0.0.9", ["games@id.papaya.example"]))
         self.assertEqual([(e["user"], e["what"]) for e in self.c.audit_tail(1)], [("account:bert", "login refused: no role")])
         self.assertIsNone(self.c.login_person("bert", "10.0.0.9", []))
+
+    def test_a_viewer_reads_and_does_nothing(self):
+        """The owner: a viewer reads only, no secrets."""
+        self.read()
+        self.c.set_person("pixel", "vik")
+        vik = self.login("vik", ["viewers@id.papaya.example"])
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel")}
+        self.assertEqual(self.me(cookie=vik)[1], {"role": "viewer", "may": ["read"], "name": "account:vik", "person": "vik"})
+        self.assertEqual(self.me("pixel")[1], {"role": "viewer", "may": ["read"], "name": "pixel", "person": "vik"})
+        for way in ({"Cookie": vik}, token):
+            for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
+                self.assertNotIn(self.get(path, way)[0], (401, 403), path)
+            for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
+                                ("/api/controllers", "admin"), ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
+        started = []
+        with mock.patch.object(self.c, "start", lambda *a, **kw: started.append(a) or JOB):
+            for action, needs in (("status", "operator"), ("apply", "operator"), ("update", "operator"), ("rotate", "admin")):
+                self.assertEqual(self.get("/api/jobs", token, "POST", {"action": action, "hosts": ["papaya"]}),
+                                 (403, {"error": "role", "needs": needs}), action)
+            self.assertEqual(self.get("/api/check", token, "POST", {}), (403, {"error": "role", "needs": "operator"}))
+            self.assertEqual(self.get("/api/v1/ack", token, "POST", {"key": "machine:papaya"}), (403, {"error": "role", "needs": "operator"}))
+        self.assertEqual(started, [])
+        # made an operator, through this control node: at the next request
+        self.c.accounts("member", "operators", "vik", "on", user="admin")
+        self.assertEqual((self.me(cookie=vik)[1]["role"], self.me("pixel")[1]["role"]), ("operator", "operator"))
+        self.c.accounts("member", "operators", "vik", "off", user="admin")
+        self.assertEqual(self.me("pixel")[1]["may"], ["read"])
+        # a shared controller that names a viewer is a viewer
+        self.c.set_person("lime", "*")
+        self.assertEqual(self.me("lime", "vik")[1]["role"], "viewer")
 
     def test_the_accounts_do_not_answer(self):
         self.read()
@@ -675,6 +708,9 @@ class WhoHasWhichRoleTest(WebBase):
             self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "operators", "name": "Olga"})[0], 200)
             self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "operators", "name": "olga", "note": "off"})[0], 200)
         self.assertEqual(asked, [("member", "operators", "olga", "on"), ("member", "operators", "olga", "off")])
+        with mock.patch.object(self.c, "accounts", lambda *argv, user="admin": asked.append(argv) or {}):
+            self.assertEqual(self.get("/api/accounts", token, "POST", {"op": "viewers", "name": "vik"})[0], 200)
+        self.assertEqual(asked[-1], ("member", "viewers", "vik", "on"))
 
 
 if __name__ == "__main__":

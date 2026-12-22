@@ -23,7 +23,7 @@ MAY = (("read", "viewer"),            # see the network: machines, services, dev
 LEAST = dict(MAY)
 
 # the groups of the network's accounts that give a role (the accounts app, Kanidm): the highest one counts
-GROUPS = {"admins": "admin", "operators": "operator"}
+GROUPS = {"admins": "admin", "operators": "operator", "viewers": "viewer"}
 # the most a shared controller has, whoever it names: what it names is its own word (X-Kiwi-Person)
 SHARED_MOST = "operator"
 

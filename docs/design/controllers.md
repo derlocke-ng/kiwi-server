@@ -166,10 +166,10 @@ the least role that may}`; a bare 403 or 401 is an ended login. A place's `acts`
 - A role changed at the accounts app directly counts up to ten minutes late; while the accounts do not answer,
   until they do.
 
-Built: the table, the gate and its test; the roles of `admins` and `operators` (`Control.role_of`), the
-controllers' by their person, `roles.json`, `/api/me`. An account gets into `operators` with `kiwi-server accounts
+Built: the table, the gate and its test; the roles of the three groups (`Control.role_of`), the controllers' by
+their person, `roles.json`, `/api/me`. An account gets into `operators` or `viewers` with `kiwi-server accounts
 NETWORK member operators NAME on` or `POST /api/accounts {"op": "operators", "name"}`; the page has no button yet.
-To build: `viewers`; the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
+To build: the control page's sign-in for all three groups (the accounts app 1.6.0: until then Kanidm
 lets only `admins` through to it, and an operator works with a controller); a phone's own place on the VPN for
 who is no admin (Kiwi makes and reads it through `/api/devices`, which are an admin's); the hiding on the page and
 in the apps; the audit log for every secret.

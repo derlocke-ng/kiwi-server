@@ -6487,11 +6487,12 @@ def make_app(control: Control):
         h = request.headers
         why = control.report(h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-boot") or "",
                              h.get("x-kiwi-sign") or "", body)
+        if not why:
+            control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if control.charge.over is not None:     # another machine is the control node: this agent asks at its next address
             return JSONResponse({"error": control.charge.holds()}, status_code=421)
-        control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if control.charge.holds():              # it may be: the report is taken, and nothing is told to do
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each

@@ -24,7 +24,6 @@ import json
 import os
 import re
 import shutil
-import contextlib
 import hashlib
 import hmac
 import shlex
@@ -482,13 +481,16 @@ def _with_accounts(fleet_path):
         if not (yaml.safe_load(util.read_text(fleet_path)) or {}).get("hosts"):
             return False                                # (no machine yet, so no app: Fleet.load refuses such a file)
         fleet, roles, ms = config.Fleet.load(fleet_path), rolesmod.discover(), modmod.discover()
+        unsure = False
         for h in fleet.hosts.values():
             if h.role in roles and not h.standby_of:
-                with contextlib.suppress(KiwiError):    # (a module of the network's own sources: its machine's settings as written)
+                try:
                     rolesmod.resolve_settings(roles[h.role], h, ms)
+                except KiwiError:       # (a module of the network's own sources, a file that is not here: its apps are not known)
+                    unsure = True
             if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
                 return True
-        return False
+        return unsure
     except (KiwiError, OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
         util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
         return True

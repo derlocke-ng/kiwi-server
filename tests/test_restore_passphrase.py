@@ -77,9 +77,20 @@ class OlderKindBase(StoreBase):
 
 
 class TestOlderKindOnThePage(OlderKindBase):
+    def test_whether_the_accounts_app_is_there(self):
+        def there(hosts):
+            return backup._with_accounts(self.fleet({"defaults": self.base_defaults(), "hosts": hosts}).path)
+        self.assertFalse(there({"a": {}}))
+        self.assertTrue(there({"a": {}, "b": {"role": "node", "node": {"modules": ["accounts"]}}}))
+        self.assertTrue(there({"a": {"role": "node", "node": {"modules": ["no-such-module"]}}}))      # not known: as if it were there
+        write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [")
+        self.assertTrue(backup._with_accounts(os.path.join(self.tmp, "cut.yaml")))
+        write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
+        self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
+
     def test_with_the_accounts_app_no_controller_is_an_admin_by_it(self):
         """No record of whose the controllers are in it: roles count after the restore, and the persons are set again."""
-        data, _fleet_file = self.older_copy({"a": {"role": "node", "modules": ["accounts"]}})
+        data, _fleet_file = self.older_copy({"a": {"role": "node", "node": {"modules": ["accounts"]}}})
         c, _folder = self.node()
         c.restore_run(c.setup_code(), NEW, data, PASSPHRASE, address="10.0.0.9")
         self.assertIn("knows no controller's person: set them again", json.dumps(c.audit_tail(20)))

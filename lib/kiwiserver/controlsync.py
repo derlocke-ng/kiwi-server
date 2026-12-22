@@ -11,6 +11,7 @@ clear; it opens all of it into RAM with its password (control.py). Not output/, 
 node's own control/ files.
 """
 import base64
+import contextlib
 import hashlib
 import http.client
 import io
@@ -894,8 +895,11 @@ KEYS_NOTE = os.path.join("control", "keys-change")      # there while the networ
 
 
 def _blobs(fleet_dir, fleet_name, st):
-    if os.path.exists(st.changing):         # (closed, else its sync had finished it: the other side would get a list and a store that do not fit)
-        raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
+    with st.settled():          # (else the other side would get a list and a store that do not fit)
+        return _blobs_now(fleet_dir, fleet_name, st)
+
+
+def _blobs_now(fleet_dir, fleet_name, st):
     blobs = {}
     for name in PLAIN:
         path = _local(fleet_dir, fleet_name, name)
@@ -920,7 +924,7 @@ def seal(fleet_dir, fleet_name, st):
         path = _local(fleet_dir, fleet_name, name)
         if os.path.isfile(path) and os.path.isfile(path + ".age"):
             util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
-    if os.path.exists(os.path.join(fleet_dir, KEYS_NOTE)):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 

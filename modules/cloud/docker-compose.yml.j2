@@ -10,6 +10,9 @@ services:
     image: {{ img }}aio-apache:{{ tag }}
     container_name: nextcloud-aio-apache
     init: true
+    # the image's services, with time to end the uploads that run when it stops
+    command: ["/bin/sh", "/kiwi-start.sh"]
+    stop_grace_period: 135s
     restart: unless-stopped
     read_only: true
     user: "33"
@@ -52,6 +55,7 @@ services:
     volumes:
       - nextcloud_aio_nextcloud:/var/www/html:ro
       - nextcloud_aio_apache:/mnt/data:rw
+      - {{ docker_dir }}/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z
     healthcheck: {{ hc }}
     logging:
       driver: json-file

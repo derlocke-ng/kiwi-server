@@ -559,6 +559,18 @@ class TestTheRole(OnTheMachine):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("does not open: its Tang servers do not answer from here now", r.stdout)
 
+    def test_an_apply_while_the_unit_opens_the_same_disk(self):
+        """Right after a start both open it, and the one that came second said that the Tang servers do not answer
+        (tests/drills/data-disk-vm.py)."""
+        at = os.path.join(self.t, "mnt", "data")
+        self.put(a={"slots": [PW], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
+        s = json.loads(util.read_text(self.state))
+        s["race"] = at
+        write(self.state, json.dumps(s))
+        r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(util.read_text(os.path.join(self.t, "run", "data-disks")), "%s ok tang\n" % at)
+
     def test_a_machine_with_key_files_needs_its_key_before_it_encrypts(self):
         self.put(a={})
         at = os.path.join(self.t, "mnt", "data")

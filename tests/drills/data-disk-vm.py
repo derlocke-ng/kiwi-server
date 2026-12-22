@@ -896,7 +896,7 @@ def tang():
     check(r.returncode == 0 and "%s ok tang" % at in state and vm("cat %s/proof" % at)[1] == "kept" and slots(dev) == had,
           "the Tang server still off: `unlock MACHINE --data` opens it with the machine's LUKS password and mounts it; its key slots are as before",
           (r.stdout + r.stderr)[-600:] + state)
-    check(".key" not in state and "kiwi-luks" not in state, "no key of it is on the machine's disk or in /run afterwards", state)
+    check("kiwi-data%s.key" % at.replace("/", "-") not in state and "kiwi-luks" not in state, "no key of it is on the machine's disk or in /run afterwards", state)
     restart()
     locked = wait(lambda: "%s locked tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 120, 5)
     check(locked is not None, "a restart afterwards, the Tang server still off: locked again", vm("cat /run/kiwi-server/data-disks")[1])

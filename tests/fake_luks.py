@@ -158,6 +158,9 @@ def clevis(args, s):
             return 2
         d["open"] = name
         open(os.path.join(os.environ.get("FAKE_MAPPER", "/nonexistent"), name), "w").close()
+        if s.get("race"):           # (another one opened and mounted it in this moment: this one finds it in use)
+            d["mounted"] = s["race"]
+            return 2
         return 0
     return 1
 

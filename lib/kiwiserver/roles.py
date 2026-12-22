@@ -165,11 +165,12 @@ look() {
                 if [ ! -b "$dev" ]; then state=missing
                 elif [ -s "$kf" ] && cryptsetup open --key-file "$kf" "$dev" "$name" >/dev/null 2>&1; then :
                 elif command -v clevis >/dev/null 2>&1 && timeout 60 clevis luks unlock -d "$dev" -n "$name" >/dev/null 2>&1; then :
+                elif sleep 1; [ -e "/dev/mapper/$name" ]; then :        # (an apply, or a person, opened it in this moment)
                 else state=locked; fi
             fi
         fi
         if [ "$state" = ok ] && ! findmnt -rn "$at" >/dev/null 2>&1; then
-            if ! mount "$at" >/dev/null 2>&1; then
+            if ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
                 if [ "$uuid" = - ]; then state=missing; else state=unmounted; fi
             fi
         fi
@@ -329,6 +330,7 @@ def mount_lines(mounts, ways=None):
            "            if [[ ! -e /dev/mapper/$name ]]; then      # with its key file, or by the Tang servers it is bound to",
            "                if [[ -s $kf ]] && cryptsetup open --key-file \"$kf\" \"$real\" \"$name\" 2>/dev/null; then :",
            "                elif command -v clevis >/dev/null 2>&1 && timeout 60 clevis luks unlock -d \"$real\" -n \"$name\" >/dev/null 2>&1; then :",
+           "                elif sleep 1; [[ -e /dev/mapper/$name ]]; then :       # (right after a start the unit opens it too, and was first)",
            "                elif [[ -s $kf ]]; then ks_die \"the data disk $dev does not open with its key: was it encrypted by another network?\"",
            "                elif [[ $way == tang ]]; then ks_die \"the data disk $dev does not open: its Tang servers do not answer from here now\"",
            "                else ks_die \"the key of the data disk $dev is not on this machine yet: an apply from the control node brings it\"",
@@ -357,7 +359,7 @@ def mount_lines(mounts, ways=None):
            "        echo \"$name $uuid $at $way\" >> $etc/kiwi-server/disks/table.kiwi-new",
            "        rm -f \"$mk\"",
            "        install -d \"$at\"",
-           "        findmnt -rn \"$at\" >/dev/null || mount \"$src\" \"$at\" || ks_die \"the data disk $dev does not mount at $at\"",
+           "        findmnt -rn \"$at\" >/dev/null || mount \"$src\" \"$at\" || findmnt -rn \"$at\" >/dev/null || ks_die \"the data disk $dev does not mount at $at\"",
            "        ks_say \"data disk $dev is at $at$([[ $fs == crypto_LUKS ]] && echo ', encrypted')\"",
            "    done <<'KS_MOUNTS'"]
     out += mount_rows(mounts, ways)

@@ -201,7 +201,9 @@ class TestMasking(Base):
         self.assertTrue(said["stack/kn-vpn-client/wg0.conf"].startswith("••••"))
         self.assertTrue(said["stack/kn-nginx/privkey.pem"].startswith("••••"))
         self.assertTrue(said["ca_cert"].startswith("…"))                 # (a certificate is public)
-        self.assertRegex(script, r"LABEL=data /mnt/data xfs 1 ••••\(disk key /mnt/data\)")
+        # a data disk's key is not in its role script at all: how it is kept is (roles.mount_lines)
+        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 1 (file|tang)$")
+        self.assertNotIn("disk key /mnt/data", script)
         # its Compose file: each secret by the name of its setting
         self.assertIn("ADMIN_PASSWORD=••••(cloud.admin_password)", compose)
         self.assertRegex(compose, r"POSTGRES_PASSWORD=••••\(cloud\.[a-z_]+\)")

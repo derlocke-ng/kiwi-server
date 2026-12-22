@@ -130,8 +130,10 @@ one() {     # LETTER RANGE
     lan=$(printf '[Route]\nDestination=%s\nTable=128' "$range")
     if [ "$1" = a ]; then lan+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
 {% endif %}
-    printf '%s' "$key" | put "$net/$ifc.key" 0640 systemd-network
-    if [ -n "$psk" ]; then printf '%s' "$psk" | put "$net/$ifc.psk" 0640 systemd-network; else rm -f "$net/$ifc.psk"; fi
+    local was=$changed; changed=0
+    # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
+    put "$net/$ifc.key" 0640 systemd-network < <(printf '%s' "$key")
+    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk"); else rm -f "$net/$ifc.psk"; fi
     put "$net/50-$ifc.netdev" 0640 systemd-network <<N
 [NetDev]
 Name=$ifc
@@ -148,6 +150,9 @@ Endpoint=$ep
 AllowedIPs=$range{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
+    # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
+    if [ "$changed" = 1 ] && [ -e "${KIWI_MESH_SYS:-/sys/class/net}/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
+    [ "$was" = 0 ] || changed=1
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc

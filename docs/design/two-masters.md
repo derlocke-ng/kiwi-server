@@ -204,6 +204,80 @@ properly enable the VPN and change the kill switch properly". Backlog 196.
 
 Tested against stand-ins (`tests/test_auto_connect.py`); not tried on machines yet.
 
+### Version 2 only, with one master too (22 December 2026)
+
+Version 1 of the kill switch's file let a gateway stand in for the VPN by its address and MAC
+address, which any LAN can copy (the security scan's K1 and K3). Machine agent 39 writes version
+2 for every desktop on the VPN, with one master as with two, and no version 1. What the points
+above say about version 1, about a kill switch that refuses version 2, and about a profile that
+differs with one master no longer holds:
+
+- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN`,
+  `gateway IP MACS CHECKS NAME`, and `auto_connect off` when the desktop's block says so.
+- **The masters' connections are the agent's** in every case, also without kiwi-killswitch:
+  each routes its master's VPN subnet and may carry the Internet, and `never-default` decides
+  whether it does.
+- **kiwi-killswitch 0.4.4 is needed.** The agent tells an older one by its status (no
+  `network_gateway`) or by the version kiwi installed, says so in its journal and its report
+  (`killswitch old`), and writes no `verified` for it.
+- **Auto-connect off** stops the watch. The minute's report looks instead: the mode, the exit,
+  the LAN.
+- **The kill switch's status** is read when the kill switch signals (`Changed` on the system
+  bus, or its bus name with a new owner), every 5 minutes, and with every look while `busctl
+  monitor` does not run.
+- **The gateway carries the Internet** only after the kill switch's status says `trusted`. The
+  master keeps the default route until then, so there is no moment without either.
+- **A second place to check:** the gateway's own page, `ADDRESS:443=NAME` in the profile's
+  `gateway` line, where NAME is the name its certificate carries.
+- **`leave`** removes the kill switch's file.
+
+### kiwi-killswitch 0.4.5 (22 December 2026)
+
+Machine agent 41. What the section above says about 0.4.4 and about how the agent tells the kill
+switch's version no longer holds:
+
+- **kiwi-killswitch 0.4.5 is needed.** Its status names its version (`version`, in every status,
+  also before the kill switch has read the network's file). The agent reads that key and nothing
+  else; a status without it is an older kill switch's.
+- **The limits of the file** are 0.4.5's: 8 masters, 64 ranges and 8 DNS servers for one master,
+  256 gateways, 16 MAC addresses and 4 check addresses at one gateway, 256 KiB. They are constants
+  in one place (`KS_…` in `clientagent.py`).
+- **`link_losses` in the agent's record.** `verified` carries the sum of `carrier_down_count` of
+  the network card and of the cards directly under it (`lower_*`), a JSON number. The agent reads
+  it before it checks the certificate and writes that value. It is part of what the agent keeps
+  of its check, so a lost link makes the agent check again. Why: NetworkManager keeps an
+  activation when a cable is out for a few seconds, so a check of one LAN still counted after
+  the desktop was plugged into another (kiwi-killswitch 0.4.5's changelog).
+- **The check is repeated** while the record stands (every 60 seconds in agent 41, every 20
+  seconds since agent 43, below). Why: a LAN swapped behind a switch leaves the card's link up,
+  and the other router can have the gateway's address and MAC address. Only the certificate
+  tells the two apart.
+
+### The kill switch's drills (22 December 2026)
+
+Machine agent 43, after kiwi-killswitch's own drills against agent 39:
+
+- **The kill switch's file is compared itself.** The agent compared what it wanted with a
+  checksum it kept of its last write, and only looked whether the file was empty. Another valid
+  file in its place, and a symbolic link, stayed. Now `ks_put` compares the file (content, owner,
+  mode) with every report and every whole look, removes a link, and writes the file by a rename.
+- **A VPN connection that NetworkManager lost** was made again only with a profile, which the
+  agent fetches through the VPN. The agent keeps the profile's lines that make the connections
+  (`vpn.profile` in its state folder, mode 0600: the same WireGuard keys NetworkManager keeps in
+  its connection files) and makes a missing connection again at the next look (`conns_again`).
+  A master that is named is made again at the address it last had when its name has none.
+- **A master that is gone without a word.** The tunnels' byte counters took 30 seconds and more.
+  Now `pick` sends an ICMP echo to the master's own VPN address (`master … ADDRESS` in the
+  profile, the fifth field) through its connection with every look, 2 seconds apart, counted
+  from when the look before began. Three in a row without an answer, and the other master takes
+  over if it answers one. Only an echo counts: a check that falls back to TCP takes a refusal
+  for an answer. A master that answers no echo is asked at a whole look whether it stops in a
+  moment (`_kiwi-leaving`), and then left at once.
+- **The check of a LAN is repeated every 20 seconds** while its record stands, and the watch's
+  whole look comes every 20 seconds then. `gw_answers` tells three results apart: the network's
+  certificate, no answer at all (the record ends the second time in a row), and an answer
+  without the network's certificate (the record ends at once).
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

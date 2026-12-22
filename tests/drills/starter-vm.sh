@@ -20,12 +20,12 @@
 #              control image's (a drop-in for the kn-control unit), for trying code that is not released
 #   first-node the VM of `install`, still running: a new network from its first-run page with "This
 #              machine" as the first one at home; the master's install media are made on the machine,
-#              fetched and installed on a rented server (netcup; THE SERVER IS WIPED); then "Set it up"
+#              fetched and installed on a rented server (netcup; THE SERVER IS WIPED); then "Set up"
 #              for this machine: it becomes the node, the starter's things go, the control page moves
 #              to https://control.<name>.<domain>. Needs KIWI_NEVER (servers never to touch),
 #              FN_SERVER (the server's id), FN_ADDRESS (its address) and FN_TOKEN (a netcup token file)
 #   alone      the VM of `install`, still running: a new network with "No master yet" from its
-#              first-run page (docs/design/no-master.md), "This machine" the only one; "Set it up"
+#              first-run page (docs/design/no-master.md), "This machine" the only one; "Set up"
 #              makes it the node off the VPN: nginx, Pi-hole and the control part, no VPN client;
 #              the names answer with its home address, the control page opens from the local network;
 #              then a hard reset. Touches no server
@@ -506,9 +506,9 @@ EOF2
     # 3. this machine: its place on the VPN, then its role, which takes the starter's things away
     job setup $node 600; check $? "this machine has its place on the VPN"
     say "$node: $(phase $node)"
-    grep -q 'It is the machine this page runs on' page-home.html && ! grep -q 'Make its install media' page-home.html
-    check $? "its step is 'Set it up', with no install media"
-    job setup $node 900; check $? "'Set it up' took the machine over and started its role"
+    grep -q 'It is the machine this page runs on' page-home.html && ! grep -q 'Make install media' page-home.html
+    check $? "its step is 'Set up', with no install media"
+    job setup $node 900; check $? "'Set up' took the machine over and started its role"
     grep -q 'this page moves' "job-setup-$node.log"; check $? "the task says that the page moves"
     n=240; state=
     while [ "$n" -gt 0 ]; do
@@ -582,7 +582,7 @@ alone)
         --data-urlencode "nodes.0.name=$node" "$base/setup" | grep -c 'AGE-SECRET-KEY-')
     [ "$made" -ge 1 ] && grep -q kiwi_session "$jar"; check $? "the answers made a network without a master"
     say "$node: $(phase $node)"
-    # "Set it up" until the machine takes its role (no place on a VPN to get first)
+    # "Set up" until the machine takes its role (no place on a VPN to get first)
     ok=1
     for i in 1 2; do
         job setup $node 900 || { ok=1; break; }
@@ -590,7 +590,7 @@ alone)
         sh_vm 'systemctl is-active kiwi-self-apply.service' | grep -qxE 'active|activating' && break
         say "    after step $i: $(phase $node)"
     done
-    check $ok "'Set it up' took the machine over"
+    check $ok "'Set up' took the machine over"
     n=240; state=
     while [ "$n" -gt 0 ]; do
         state=$(sh_vm 'systemctl is-active kiwi-self-apply.service; test -e /usr/local/bin/kiwi-starter-done && echo starter || echo node' | tr '\n' ' ')

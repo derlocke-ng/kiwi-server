@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Audit log with SSH logins (docs/security-reference.md) on the control page with the made-up network, saved as HTML
+"""Activity with SSH logins (docs/security-reference.md) on the control page with the made-up network, saved as HTML
 for pictures (tests/drills/add-shots.sh): people by name, a login from a second address, and logins nobody's name is known
 for, by a key and by a password.
 

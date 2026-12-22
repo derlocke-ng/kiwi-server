@@ -729,9 +729,9 @@ class Host:
             if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
                 errs.append("unlock.switch is the name of one Tang server")
             elif u["switch"] in (u.get("rings") or []):
-                errs.append("unlock.switch is a Tang server of its own, not one of unlock.rings")
+                errs.append("unlock.switch is a dedicated Tang server, not one of unlock.rings")
             elif not u.get("rings"):
-                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its own Tang server")
+                errs.append("unlock.switch needs unlock.rings: its disk is unlocked by those and its dedicated Tang server")
         elif u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
@@ -805,6 +805,12 @@ class Fleet:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
         self.errors += self._masters_problems() + self._exits_problems()
         self.warnings += self._groups_on_one()
+        if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
+            from . import clientagent
+            try:
+                self.warnings += clientagent.killswitch_problems(self)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
             self.errors.append("backup.hosts must be a list of machine names")

@@ -385,22 +385,10 @@ def linked_apply(info, partners):
 
 
 def gateway_hosts(fleet):
-    """[(name, apps, LAN address, moving address)] of every machine, for clientagent.gateways_of: its apps, or its
-    preset's when it names none (a gateway by its preset alone was never listed: kiwi2's mango, 18 Dec 2026)."""
-    from . import setup as setupmod
-    out = []
-    for h in fleet.hosts.values():
-        node = h.cfg.get(h.role) or {}
-        apps = node.get("modules")
-        if not apps:
-            preset = node.get("preset") or (fleet.defaults.get(h.role) or {}).get("preset")
-            try:
-                apps = setupmod.preset_modules(preset) if preset and h.role == "node" else []
-            except (KeyError, OSError, TypeError):
-                apps = []
-        out.append((h.name, list(apps or []), str((h.cfg.get("network") or {}).get("address") or "").split("/")[0],
-                    str((node.get("vip") or {}).get("address") or "").split("/")[0]))
-    return out
+    """[(name, apps, LAN address, moving address)] of every machine (clientagent.gateway_hosts)."""
+    from . import clientagent
+    return clientagent.gateway_hosts(fleet)
+
 
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
@@ -2238,7 +2226,7 @@ class Control:
                 "newer": selfupdate.newer(VERSION, newest)}
 
     def release_tick(self, now=None):
-        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
+        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Overview says so with Update network. With
         updates.release on, the control node starts the network's update itself in its own maintenance window, once
         per release (the owner, 13 Dec 2026: "a system that checks for updates", "more automated"). The job, or None."""
         from . import config, pieces
@@ -2976,8 +2964,8 @@ class Control:
             persons = self.controller_persons()
             if persons.pop(name, None):         # (another one that gets this name is asked about anew)
                 util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
-                         "A controller was lost or stolen)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
+                         "Controller lost)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
             self.set_unlock_key(name, None, user=user)
         except (KiwiError, OSError, ValueError) as e:
@@ -3404,9 +3392,9 @@ class Control:
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            # `only` (the page's "Set it up"): the machine's key and its set-up, nothing made and nothing
+            # `only` (the page's "Set up"): the machine's key and its set-up, nothing made and nothing
             # installed (next --set-up). Without it next --yes installs a rented server anew when it does
-            # not answer at that moment: right behind "Install it at …", wrong behind "Set it up".
+            # not answer at that moment: right behind "Install at …", wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
                 import ipaddress
                 try:
@@ -4943,7 +4931,7 @@ class Control:
             r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--porcelain"], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
         except subprocess.TimeoutExpired:
-            raise KiwiError("the NBDE bindings took too long to work out")
+            raise KiwiError("the Clevis bindings took too long to work out")
         try:
             rows = json.loads(r.stdout)["machines"]
             if not isinstance(rows, list):
@@ -6904,12 +6892,14 @@ class Control:
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
             hosts = gateway_hosts(fleet)
             gateways = clientagent.gateways_of(hosts, lambda n: self._last_fact(n, "mac"))
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent)
+            # (where it reports from: with more gateways than its kill switch takes, its own site's first, clientagent.own_first)
+            place = str(self._desk_facts(name).get("place") or "") if len(gateways) > clientagent.KS_GATEWAYS else ""
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, gateways, agent, place)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
         agent = str(self._desk_facts(name).get("agent") or "")
         agent = int(agent) if agent.isdigit() else None
-        got = self._read_once("client-profile:" + name, make, also=(agent,))
+        got = self._read_once("client-profile:" + name, make, also=(agent, str(self._desk_facts(name).get("place") or "")))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
@@ -8582,7 +8572,7 @@ class Control:
         return "devices" if "devices" in got else got[0] if got else ""
 
     def page_reach(self):
-        """Could a device open this page once it is on the VPN only (the first machine's "Set it up" moves it there)?
+        """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
         walk, 15 Dec 2026)."""
@@ -8818,10 +8808,10 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
             if waiting:
                 raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
-                                      "(Home, Changes not applied yet), then make the code again"
+                                      "(Overview, Not applied yet), then make the code again"
                                       % (group, ", ".join(hosts), ", ".join(waiting)))
             raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
-                                  "(Audit log, job %s). Make the code again when that is done, in a few minutes"
+                                  "(Activity, job %s). Make the code again when that is done, in a few minutes"
                                   % (group, ", ".join(hosts), mark["job"]))
         if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
             mark = {"made": int(self.clock())}
@@ -8829,14 +8819,14 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
-            raise util.NamedError("join-group-pending", "%s still take the group %s (Audit log, job %s): make the code "
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
                                   "again when that is done" % (", ".join(hosts), group, mark["job"]))
         applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
         done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
         missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
         if missing:
             if job and job.get("state") not in ("ok", None):
-                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Audit log, "
+                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
                                       "job %s): apply %s again, then make the code again"
                                       % (group, mark["job"], ", ".join(missing)))
             raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
@@ -8953,7 +8943,7 @@ class Control:
 
     def leftover_places(self):
         """One-time places whose time is up and that could not be taken off yet: [{name, for, said, tries}],
-        for the Devices page and Home (a problem until it is done)."""
+        for the Devices page and Overview (a problem until it is done)."""
         now = self.clock()
         return [{"name": p, "for": v.get("for", ""), "said": v.get("said", ""), "tries": v.get("tries", 0)}
                 for p, v in sorted(self._phone_codes().items()) if v.get("tries") and v.get("until", 0) <= now]
@@ -9101,7 +9091,7 @@ class Control:
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the daily network backup: %s" % e)
-                try:                            # a newer kiwi-server release: said on Home; by itself where set so
+                try:                            # a newer kiwi-server release: said on Overview; by itself where set so
                     self.release_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the newest release: %s" % e)

@@ -169,7 +169,7 @@ def ring_gaps(data):
 def desk_settings(block, managed=None, mode=None, rings=None, network_rings=(), apps=None, auto=None):
     """A desktop's block with its settings changed (None: left as it is), checked: the kill switch is
     the network's on a managed desktop only (the mode it runs with, `full` unless said), its person's
-    own on any other (clientagent.killswitch_policy); its rings are the network's; `apps` the Flatpak ids a managed
+    own on any other (clientagent.killswitch_masters); its rings are the network's; `apps` the Flatpak ids a managed
     one has; `auto` Auto-connect with two masters (clientagent.auto_connect: on unless said). KiwiError says what is wrong."""
     b = dict(block or {})
     if auto is not None:                    # (backlog 196, 18 Dec 2026: on by default, so only `false` is written)

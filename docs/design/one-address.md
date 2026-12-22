@@ -141,10 +141,11 @@ the name server has to stay the same as well.
   health check does that within minutes). With two name servers the other master's was asked meanwhile.
 
 An app that carries the phone's VPN itself moves the VPN subnet to the other master's peer when its own
-does not answer. **It does not go back at once when the first one is there again.** A machine answers
-through the master it last heard the phone through, and WireGuard on the phone takes the VPN subnet from one
-peer only: a connection on which the phone only receives stops when the phone goes back while both masters
-answer. It stays with the second one, which carries everything too, or goes back when no connection is open.
+does not answer, and may move it back when the first one is there again. A machine answers through the
+master it last heard the phone through. A phone that only receives says nothing there: WireGuard on it
+drops what comes from the master it left, so it sends no ACK. So what a TCP connection sends while nothing
+came back for a second or two goes through both masters (the mesh app, from 0.5.0), and the phone's ACK
+sets the way. A UDP stream on which the phone never sends anything waits until it does.
 
 ## A name while it waits: NAME-boot
 
@@ -218,7 +219,7 @@ renders and whose neighbours it names from their reports.
 | A machine moves to another site, connections open to both sites | the same address and connections; 3.4 s of silence to the site it left, 0.3 s to the one it came to; direct there 1.2 s after its report |
 | It moves back while the first master is away | the same connection, 3.4 s |
 | A machine and a phone ask 10.8.254.53 all the while the first master goes away and comes back, the phone moved to the second master as Kiwi does it | the same answer at the same address, at most 3.0 s without one; the phone's open connection goes on, 3.5 s |
-| The phone goes back to the first master while the second still answers | a connection on which it only receives stops; a new one works |
+| The phone goes back to the first master while the second still answers | a connection on which it only receives goes on, 1.8 s of silence |
 | A phone with the plain app moves from the Internet to a site | the same address and connection, once it sent its next packet (at the latest its keepalive after 25 s) |
 
 The first version of the check asked a neighbour at its normal address. Once both sides had given the

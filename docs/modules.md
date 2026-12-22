@@ -87,6 +87,9 @@ outputs:                         # where rendered templates and file settings la
   names: { path: "{{ container_prefix }}-pihole/names/kiwi.hosts", live: true }
                                  # live: the running part reads the file again by itself, so a
                                  # change restarts nothing (dnsmasq's hostsdir, for example)
+  server: { path: "{{ container_prefix }}-x/{{ item }}.conf", each: servers }
+                                 # each: one file per key of a map setting or value of a list;
+                                 # {{ item }} is that key, in the path (or a unit's name) and in the template
 
 storage:
   volumes: [portainer_data]      # named volumes (the compose fragment may declare them too)

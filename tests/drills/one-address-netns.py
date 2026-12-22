@@ -55,9 +55,9 @@ ifc=$2; nd=$KIWI_MESH_NETWORKD/50-$ifc.netdev; nw=$KIWI_MESH_NETWORKD/50-$ifc.ne
 [ -f "$nd" ] && [ -f "$nw" ] || { ip link delete "$ifc" 2>/dev/null; exit 0; }
 v() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 ip link show "$ifc" >/dev/null 2>&1 || ip link add "$ifc" type wireguard || exit 1
-psk=$(v PresharedKeyFile "$nd")
+psk=$(v PresharedKeyFile "$nd"); ep=$(v Endpoint "$nd")
 wg set "$ifc" private-key "$(v PrivateKeyFile "$nd")" peer "$(v PublicKey "$nd")" ${psk:+preshared-key "$psk"} \
-    endpoint "$(v Endpoint "$nd")" allowed-ips "$(v AllowedIPs "$nd")" persistent-keepalive "$(v PersistentKeepalive "$nd")" || exit 1
+    ${ep:+endpoint "$ep"} allowed-ips "$(v AllowedIPs "$nd")" persistent-keepalive "$(v PersistentKeepalive "$nd")" || exit 1
 ip addr replace "$(v Address "$nw")" dev "$ifc"; ip link set "$ifc" mtu "$(v MTUBytes "$nw")" up
 awk 'function out() { if (d != "") print d, s, m, t }
      /^\[/ { out(); d = ""; s = m = t = "-"; r = ($0 == "[Route]"); next }
@@ -153,6 +153,7 @@ class Drill:
         atexit.register(self.end)
         self.bin = os.path.join(self.w, "bin")
         self.put("bin/networkctl", NETWORKCTL, 0o755)
+        self.put("bin/timedatectl", "#!/bin/bash\necho yes\n", 0o755)          # (the clock is right)
         self.put("bin/install", INSTALL, 0o755)
         self.put("bin/systemctl", '#!/bin/bash\ncase "$*" in *firewalld*) exit 1 ;; esac\nexit 0\n', 0o755)
         self.put("bin/ssh", "#!/bin/bash\necho 'no way there in this drill' >&2\nexit 255\n", 0o755)     # (nothing is pushed: the files are taken)
@@ -274,7 +275,8 @@ class Drill:
 
     def machine(self, n):
         env = {"PATH": self.bin + ":" + os.environ["PATH"], "KIWI_MESH_NETWORKD": os.path.join(self.w, n, "network"),
-               "KIWI_MESH_NEAR": os.path.join(self.w, n, "peers"), "KIWI_MESH_STATE": os.path.join(self.w, n, "state")}
+               "KIWI_MESH_NEAR": os.path.join(self.w, n, "peers"), "KIWI_MESH_STATE": os.path.join(self.w, n, "state"),
+               "KIWI_MESH_AT": os.path.join(self.w, n, "standby"), "KIWI_MESH_CLOCK": os.path.join(self.w, n, "clock")}
         os.makedirs(env["KIWI_MESH_NETWORKD"], exist_ok=True)
         with open(os.path.join(self.w, n + ".log"), "w") as log:
             if subprocess.run(inside(n, ["bash", os.path.join(self.w, n, "kiwi/mesh.sh")]), env=dict(os.environ, **env), stdout=log, stderr=log).returncode:
@@ -456,15 +458,12 @@ def main():
     d.asked(names_p, 6, "the phone, as Kiwi carries it")
     d.read(far, 8, "the phone reads from lime all the while, at its one address")
     same(d.seen("lime")[-1], a[PHONE], "lime sees it come from")
-    # back to the first master while the second answers: a connection on which the phone only receives stops. The machine
-    # answers through the master it last heard the phone through, and WireGuard takes a sender from one peer only. (So an
-    # app goes back when nothing is open, or stays; docs/design/one-address.md)
-    far = d.reading("phone", a["lime"], 10)
+    # back to the first master while the second answers, on a connection where the phone only receives. WireGuard on the
+    # phone drops what the second one still brings, so no ACK goes out; what lime sends again goes through both masters
+    far = d.reading("phone", a["lime"], 14)
     time.sleep(2)
     d.carries("gate")
-    time.sleep(3)
-    at("phone", "ping -c 1 -W 2 " + a["lime"], check=False)     # (another connection: it does not help this one)
-    same(far.communicate()[0].split()[0], "stalled", "the phone goes back while it only receives: the connection")
+    d.read(far, 5, "the phone goes back while it only receives")
     same(d.reading("phone", a["lime"], 1).communicate()[0].split()[0], "same", "a new one, through the first master")
 
     print("== 3 lime moves from home to the office, connections open")

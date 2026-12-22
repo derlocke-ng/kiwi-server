@@ -11,6 +11,9 @@ services:
       - HUB_RELAYS_LOCKED={{ 'true' if relays_locked else 'false' }}
       - HUB_REQUIRE_HUB={{ 'true' if require_hub else 'false' }}
       - HUB_USER_MOUNTS={{ 'true' if user_mounts else 'false' }}
+{% if require_signed %}
+      - HUB_REQUIRE_SIGNED=true
+{% endif %}
 {% if caldav %}
       - HUB_CALDAV={{ caldav }}
 {% endif %}
@@ -30,11 +33,13 @@ services:
 {# the calls' servers: what is named under ice, else this host's turn module #}
 {% if ice_effective %}
       - HUB_ICE={{ ice_effective }}
-{% if ice_username_effective %}
-      - HUB_ICE_USERNAME={{ ice_username_effective }}
-{% endif %}
-{% if ice_credential_effective %}
-      - HUB_ICE_CREDENTIAL={{ ice_credential_effective }}
+{% if ice_secret_effective %}
+      # it signs a login for each call at /ice.json, which ends after this many seconds
+      - HUB_ICE_SECRET={{ ice_secret_effective }}
+      - HUB_ICE_TTL={{ (ice_hours | int) * 3600 }}
+{% elif ice and ice_username %}
+      - HUB_ICE_USERNAME={{ ice_username }}
+      - HUB_ICE_CREDENTIAL={{ ice_credential }}
 {% endif %}
 {% endif %}
     networks:

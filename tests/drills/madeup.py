@@ -560,6 +560,12 @@ def accounts(*argv, user="admin"):
         return [{"hint": "1c2d", "name": "gustav", "why": "Gustav from the band, to chat on Jabber", "at": now - 600, "state": "waiting"}]
     if "--jabber" in argv and what == "invites":
         return [{"hint": "77aa", "uses": 5, "used": 2, "until": now + 5 * 86400, "note": "the band", "live": True}]
+    if "--public" in argv and what == "requests":
+        return [{"hint": "5e6f", "name": "hanna", "why": "Hanna, a customer: to get at the plans you share", "at": now - 1800, "state": "waiting"}]
+    if "--public" in argv and what == "invites":
+        return [{"hint": "88bb", "uses": 10, "used": 4, "until": now + 6 * 86400, "note": "customers", "live": True}]
+    if "--public" in argv and what == "list":
+        return [{"name": [n], "displayname": [d], "memberof": []} for n, d in (("ida", "Ida Example"), ("jonas", "Jonas"))]
     if what == "list":
         return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else [])}
                 for n, d, j in (("anna", "Anna Berg", True), ("bert", "Bert", False), ("carla", "Carla from the club", False))]

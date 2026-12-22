@@ -4039,7 +4039,9 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
-        if words[:1] in (["delete"], ["disable"]) and len(words) > 1:
+        if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
+            pass
+        elif words[:1] in (["delete"], ["disable"]) and len(words) > 1:
             self.sessions_end(words[1], "%sd" % words[0])
         elif words[:1] == ["member"] and len(words) > 3 and words[3] == "off" and \
                 words[1] == str((self.admin_client() or {}).get("group") or "admins"):
@@ -4048,7 +4050,7 @@ class Control:
             self._admins_looked = 0
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member",
                                   "update", "disable", "enable", "group"):
-            self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "", words[0]),
+            self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
                        name=" ".join(words[1:4] if words[0] == "member" else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:
             got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
@@ -4075,9 +4077,10 @@ class Control:
 
     def accounts_read(self, *argv):
         """What the Accounts page shows (list, invites, requests), kept 30 s. An accounts machine
-        that is off answers after its time-out: once a look then, not once a list."""
+        that is off answers after its time-out: once a look then, not once a list (the public accounts may run on another)."""
         now, key = self.clock(), tuple(str(a) for a in argv)
-        down = self._accounts_kept.get("down")
+        away = "down" + (" --public" if "--public" in key else "")
+        down = self._accounts_kept.get(away)
         if down and down[0] > now:
             raise down[1]
         kept = self._accounts_kept.get(key)
@@ -4086,7 +4089,7 @@ class Control:
         try:
             answer = self.accounts(*argv)
         except KiwiError as e:
-            self._accounts_kept["down"] = (now + 30, e)
+            self._accounts_kept[away] = (now + 30, e)
             raise
         self._accounts_kept[key] = (now + 30, answer)
         return answer
@@ -4134,6 +4137,10 @@ class Control:
 
     def has_accounts(self):
         return any("accounts" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
+
+    def has_public_accounts(self):
+        """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md)."""
+        return any("accounts-public" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say

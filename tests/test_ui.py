@@ -939,7 +939,7 @@ class PlacesTest(unittest.TestCase):
                          [("Invite code…", "accounts:invite", "flat"), ("New account…", "accounts:new", "flat")])   # (Accept is blue)
         self.assertIn("accounts:erase", [e["do"] for e in place["menu"]])
         self.assertEqual(ui.account_new_place()["parts"][0]["submit"]["label"], "Create account")    # (it said Save)
-        self.assertEqual(ui.invite_place(True)["title"], "New XMPP invite code")
+        self.assertEqual(ui.invite_place("xmpp")["title"], "New XMPP invite code")
         self.assertEqual(ui.account_erase_place()["back"]["to"], "/accounts")
         nobody = ui.accounts(dict(made_up_accounts(), waiting=[], jabber=None))
         self.assertNotIn("Waiting for you", [p.get("title") for p in nobody["parts"]])         # (no section for nobody)
@@ -956,6 +956,36 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(shown["parts"][0]["once"])
         self.assertEqual(shown["shown_once"], [{"title": "An invite code", "text": "Give it", "code": "kiwi-1", "note": "Once"}])
         self.assertNotIn("shown_once", ui.accounts(made_up_accounts()))
+
+    def test_public_accounts_have_sections_of_their_own(self):
+        """docs/design/two-accounts.md: the accounts for people from outside are shown apart, with no rights to give."""
+        pub = {"people": ui.account_people(madeup.accounts("list", "--public")), "invites": madeup.accounts("invites", "--public"),
+               "waiting": madeup.accounts("requests", "--public"), "id_host": "id.example.org", "error": None,
+               "connectable": [{"host": "medlar", "module": "git", "label": "Forgejo", "connected": False}]}
+        place = ui.accounts(made_up_accounts(public=pub))
+        by = {p.get("title"): p for p in place["parts"] if p.get("title")}
+        self.assertEqual(list(by)[:6], ["Waiting for you", "Accounts", "Invite codes", "XMPP invite codes", "Public accounts", "Public invite codes"])
+        waits = {r["title"]: r for r in by["Waiting for you"]["rows"]}
+        self.assertEqual([b["do"] for b in waits["hanna"]["buttons"]], ["signup-accept:public:5e6f", "signup-deny:public:5e6f"])
+        self.assertEqual((waits["hanna"]["pills"], waits["emil"]["pills"]), ([("public", "dim")], []))
+        ida = by["Public accounts"]["rows"][0]
+        self.assertEqual((ida["title"], [b["do"] for b in ida["buttons"]], [e["do"] for e in ida["menu"]], ida.get("expand")),
+                         ("ida", ["account-link:public:ida"], ["account-delete:public:ida"], None))
+        self.assertEqual([b["do"] for b in by["Public accounts"]["buttons"]], ["accounts:invite-public", "accounts:new-public"])
+        fold = place["parts"][-1]
+        self.assertIn("1 of 3", fold["title"])
+        self.assertEqual([b["do"] for r in fold["parts"][0]["rows"] for b in r["buttons"]], ["sso:git:medlar", "sso-public:git:medlar"])
+        self.assertIn("https://id.example.org/join", [e["do"] for e in place["menu"]])
+        self.assertEqual(ui.account_new_place("public")["parts"][0]["do"], "account-new:public")
+        self.assertEqual(ui.invite_place("public")["parts"][0]["do"], "invite-make:public")
+        # without the network's own accounts: only what is there
+        alone = ui.accounts({"available": False, "public": dict(pub, waiting=[], error="no answer")})
+        self.assertEqual([p.get("title") for p in alone["parts"]], [None, "Public accounts", "Public invite codes", "Single sign-on: 0 of 1 services"]
+                         if alone["parts"][0].get("title") is None else ["", "Public accounts", "Public invite codes", "Single sign-on: 0 of 1 services"])
+        self.assertEqual([e["label"] for e in alone["menu"]], ["Public sign-up page"])
+        # a person called `public` is a person
+        self.assertEqual([ui.account_kind(x) for x in ("public", "public:ida", "xmpp:1c2d", "ida")], [("", "public"), ("public", "ida"),
+                                                                                                    ("xmpp", "1c2d"), ("", "ida")])
 
     def test_a_machines_services_and_backups_tabs_as_kiwi_server(self):
         """A machine's Services tab: its services to open, then its containers (⋮ Restart, Stop… or Start, Log); its

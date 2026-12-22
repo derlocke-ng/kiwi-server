@@ -77,7 +77,7 @@ NORMS = r"(?:\s*(?:DSGVO|GDPR|NIS2|BSI|GoBD|DIN SPEC|TR-\d+)[^·]*(?:·|$))+$"  
 
 def data(place):
     import madeup
-    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber")}
+    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber") + madeup.accounts("requests", "--public")}
     return lambda v: ".onion" in v or any(w and w[:30] in v for w in said)
 
 

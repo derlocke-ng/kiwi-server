@@ -13489,6 +13489,67 @@ class TestControlPageSignIn(Base):
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 
+@unittest.skipUnless(os.path.isdir(os.path.join(modmod.modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
+class TestPublicAccounts(Base):
+    """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): `accounts --public`."""
+
+    def setUp(self):
+        super().setUp()
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "node", "network": dict(net, address="192.168.1.30/24"),
+                       "node": {"modules": ["reverse-proxy", "accounts", "accounts-public", "git", "cloud"], "vpn": False,
+                                "accounts-public": {"accounts_hostname": "id.example.org"}, "cloud": {"admin_password": "a"}}}}})
+        self.sent = []
+
+    run_cli = TestMtu.run_cli
+
+    def machine(self, tgt, script, *a, **kw):
+        self.sent.append(script)
+        return b'{"client": "git-lychee", "secret": "s", "issuer": "https://id.example.org/oauth2/openid/git-lychee"}\n'
+
+    def cli(self, *args):
+        with mock.patch.object(remote, "run", self.machine), mock.patch.object(remote, "reach", lambda h, o=None: "core@" + h.name):
+            return self.run_cli("accounts", self.f.path, *args)
+
+    def test_each_kind_is_asked_at_its_own_app(self):
+        for argv, script, page in (((), "kiwi/accounts.sh", "kn-signup "), (("--public",), "kiwi/accounts-public.sh", "kn-signup-public ")):
+            self.sent.clear()
+            self.assertEqual(self.cli("create", "dora", *argv)[0], 0)
+            self.assertEqual(self.cli("requests", *argv)[0], 0)
+            self.assertIn(script, self.sent[0])
+            self.assertIn("exec " + page, self.sent[1])
+        # what a public account cannot have: rights, a desktop, a group; nor is it erased or exported by its name
+        for op in (("member", "admins", "dora", "on"), ("desktop", "dora", "on"), ("group", "x", "add", "dora"), ("erase", "dora"), ("export", "dora")):
+            rc, _out, err = self.cli(*op, "--public")
+            self.assertEqual((rc != 0, "accounts --public: " in err), (True, True), op)
+        self.assertNotEqual(self.cli("requests", "--public", "--jabber")[0], 0)
+
+    def test_single_sign_on_is_a_second_one_where_people_are_kept_apart(self):
+        rc, _out, err = self.cli("connect", "lychee", "git", "--public")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("https://git.lychee.kiwi/user/oauth2/public-accounts/callback", self.sent[0])
+        kept = cli.accounts_file(self.f, "lychee", "git", public=True)
+        self.assertTrue(kept.endswith("lychee-git-public.json"))
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(cli.accounts_file(self.f, "lychee", "git")))
+        for module in ("immich", "control-page", "paperless", "vault"):
+            rc, _out, err = self.cli("connect", "lychee", module, "--public")
+            self.assertEqual((rc != 0, "Forgejo (git) or Nextcloud (cloud)" in err), (True, True), module)
+
+    def test_the_listing_says_where_people_sign_up(self):
+        rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        listed = json.loads(out)
+        self.assertEqual(listed["accounts_at"], {"accounts": "id.lychee.kiwi", "accounts-public": "id.example.org"})
+        from kiwiserver import ui
+        self.assertEqual([ui.accounts_host(listed), ui.accounts_host(listed, "accounts-public"), ui.accounts_host({})],
+                         ["id.lychee.kiwi", "id.example.org", ""])
+        # (its first word is the other app's: called by its whole name)
+        labels = listed["hosts"][0]["site_labels"]
+        self.assertEqual((labels["id.lychee.kiwi"], labels.get("id.example.org")), ("Accounts (Kanidm)", "Public accounts (Kanidm)"))
+
+
 class TestEraseCommand(Base):
     """`kiwi-server accounts FLEET where|erase NAME`: each machine asked once for all its parts,
     erased only with --yes, the account last. The machines are stand-ins; the person is made up."""
@@ -20668,6 +20729,18 @@ if args[0] == "enroll":
                 self.assertEqual(api("POST", "/api/secrets/keep", "tok", {}), (200, {"moved": ["gate: vpn-server.wg_password (phone)"]}))
             self.assertEqual(api("POST", "/api/secrets/keep", None, {})[0], 401)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "rm"})[0], 400)
+            # the accounts for people from outside: the same buttons, asked at their own app; no rights to give
+            self.assertIsNone(api("GET", "/api/accounts", "tok")[1]["public"])
+            with mock.patch.object(self.c, "has_public_accounts", lambda: True):
+                self.c._accounts_kept.clear()
+                self.assertEqual([p["name"] for p in api("GET", "/api/accounts", "tok")[1]["public"]["people"]], ["anna"])
+            for op, body, said in (("accept", {"hint": "r1"}, ("accept", "r1", "--public")), ("create", {"name": "Ida"}, ("create", "ida", "--public")),
+                                   ("delete", {"name": "ida"}, ("delete", "ida", "--public")),
+                                   ("connect", {"name": "lychee", "note": "git"}, ("connect", "lychee", "git", "--public"))):
+                self.assertEqual(api("POST", "/api/accounts", "tok", dict(body, op="public-" + op))[0], 200, op)
+                self.assertIn((said, "phone"), asked)
+            for op in ("admins", "computers", "tech", "games", "public-invite", "jabber-invite"):
+                self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "public-" + op, "name": "ida"})[0], 400, op)
             self.assertEqual(api("POST", "/api/accounts", "tok", {"op": "invite", "uses": "many"})[0], 400)
             self.assertEqual(api("POST", "/api/accounts", "tok", ["invite"])[0], 400)
             # the page: the same button, the same call, the code shown once
@@ -20676,6 +20749,9 @@ if args[0] == "enroll":
             code, body = self.ask("/accounts/invite", {"csrf": tok, "uses": "1", "days": "14", "note": "for eve"})
             self.assertIn("CODE-OF-THE-TEST", body)
             self.assertIn((("invite", "--uses", "1", "--days", "14", "--note", "for eve"), "admin"), asked)
+            code, body = self.ask("/accounts/public-invite", {"csrf": tok, "uses": "2", "days": "3", "note": "customers"})
+            self.assertIn("A public invite code", body)
+            self.assertIn((("invite", "--public", "--uses", "2", "--days", "3", "--note", "customers"), "admin"), asked)
             code, body = self.ask("/accounts/deny", {"csrf": tok, "hint": "r1"})
             self.assertIn((("deny", "r1"), "admin"), asked)
             self.assertIn("carl", body)

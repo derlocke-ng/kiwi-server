@@ -302,9 +302,9 @@ settings. The pastes are in the machine's backup.
 ## Accounts
 
 Add `accounts` to a machine's apps: one account for the network's services,
-kept by [Kanidm](https://kanidm.github.io/kanidm/stable/) at `https://id.<machine>`,
-or at a public name (`accounts: { accounts_hostname: id.example.org }`) when
-strangers should sign up.
+kept by [Kanidm](https://kanidm.github.io/kanidm/stable/) at `https://id.<machine>`
+on the VPN. For strangers who should sign up from the Internet, add the app `accounts-public` with a public name
+(`accounts-public: { accounts_hostname: id.example.org }`): [public accounts](accounts.md#public-accounts).
 
 - **The sign-up page** is `https://<name>/join`. A person gets an account in one
   of two ways:

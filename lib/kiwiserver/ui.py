@@ -3801,10 +3801,11 @@ def page_warning(listed, installed=True):
     """A machine's first problem in its settings as the page says it (Kiwi Server's banner over its Settings): an
     error, else a warning. Not a step still to take (not enrolled yet: its next step says so), not "no disk" on a
     machine that is installed (no install media are made for it), and never a command to type (the owner, 7 Dec
-    2026: codes and buttons): a message's command part is left out. `listed`: its row of `list --porcelain`."""
+    2026: codes and buttons): a message's command part is left out, and the setting's key it ends with. `listed`: its row
+    of `list --porcelain`."""
     said = [e for e in listed.get("errors") or [] if "not enrolled yet" not in str(e)] or \
         [w for w in listed.get("warnings") or [] if not (installed and str(w).startswith("no disk:"))]
-    return util.without_command(said[0]).strip() if said else ""
+    return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
 def settings_saved(host, saved, running, error="", warning=""):

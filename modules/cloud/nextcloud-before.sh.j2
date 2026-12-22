@@ -17,3 +17,9 @@ if [ "$0" = /start.sh ] && [ ! -s /var/www/html/config/config.php ]; then
         sleep 5
     done
 fi
+# When the container stops, what runs may end, two minutes at most: an upload cut off here damages the file it replaces
+# (nextcloud/server issue 62853). php-fpm gets the right signal, but gives its workers no time, and dinit kills after 10 s.
+if [ "$0" = /start.sh ] && [ "$(id -u)" = 0 ]; then
+    printf '[global]\nprocess_control_timeout = 120\n' > /usr/local/etc/php-fpm.d/zz-kiwi.conf
+    grep -q '^stop-timeout' /etc/dinit.d/php-fpm || printf '\nstop-timeout = 130\n' >> /etc/dinit.d/php-fpm
+fi

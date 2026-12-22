@@ -888,6 +888,8 @@ kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the contro
 kiwi-server control take-over ~/kiwi/fleet.yaml --force    # without the newest changes, when it does not hand over
 ```
 
+It takes the control page's password also where that is set to emergencies only, not a login with an account.
+
 1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
    control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.
 2. The spare becomes the control node. Its page answers at the same address a minute later.
@@ -906,6 +908,11 @@ kiwi-server control diff ~/kiwi/fleet.yaml --unsent
 ```
 
 lists them. They are not merged: make those you still need again.
+
+**If the spare loses its power while it takes over,** one of the two goes on: before the deciding step the old control node, 15
+minutes later at the latest, and after it the spare, as soon as it runs again. Look at *Controllers* before you change anything:
+if the spare stays off for longer than 15 minutes, the old one works on, and what you change there counts as never sent once the
+spare is back.
 
 The history of status checks and finished jobs stays on the old machine. A disk that is unlocked by a Tang server on the old
 control node waits for its LUKS password until that machine is back, unless it has a second Tang server.

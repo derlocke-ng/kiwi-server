@@ -8,20 +8,24 @@
 CMD is a shell command that switches the machine off or on from outside, for a VM for example
 `ssh sh3 sudo virsh destroy NAME`, `… start NAME`, `… reset NAME`. Asks for the control page's password (or reads one line).
 Both machines are asked every 2 s which of them is the control node and which one starts automatic jobs: never both, and
-at the end exactly one. Then SPARE, CONTROL and the masters are applied, so that every name leads to the new one.
+at the end exactly one. A SPARE that lost its power after the deciding step has its store closed: the drill logs in there.
+Then SPARE, CONTROL and the masters are applied, so that every name leads to the new one.
 `--back` hands over to CONTROL again at the end. One PASS or FAIL line per check.
 """
 import argparse
 import getpass
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 from drill import ROOT, kiwi, say, setup, wait
 from kiwiserver import charge, config, controlsync, machineagent, modules as modmod, spare
+from kiwiserver.util import KiwiError
 
 LONGEST = charge.LEASE + charge.MARGIN + 180        # until the new one starts automatic jobs when nobody confirms it
 
@@ -50,7 +54,8 @@ class Watch(threading.Thread):
             if words != self.now.get(n):
                 self.now[n] = words
                 say("  %5.0f s  %s: %s" % (time.time() - self.t0, n, words))
-        if len(acting(said)) > 1:
+        # (asked one after the other, and a silent address costs seconds: both count when both still say so afterwards)
+        if len(acting(said)) > 1 and len(acting({n: self.ask(n) for n in self.names})) > 1:
             self.both.append(round(time.time() - self.t0))
         return said
 
@@ -62,7 +67,9 @@ class Watch(threading.Thread):
 class Drill:
     def __init__(self, path, old, new, others, password, places):
         self.path, self.old, self.new, self.others, self.password, self.fails = path, old, new, others, password, 0
-        self.ask = lambda name: charge.ask(places["urls"], places[name], os.path.join(os.path.dirname(os.path.abspath(path)), controlsync.CA), timeout=4)
+        self.folder, self.urls = os.path.dirname(os.path.abspath(path)), places["urls"]
+        self.ca = os.path.join(self.folder, controlsync.CA)
+        self.ask = lambda name: charge.ask(places["urls"], places[name], self.ca, timeout=4)
 
     def check(self, ok, what):
         say("%s %s" % ("PASS" if ok else "FAIL", what))
@@ -88,7 +95,34 @@ class Drill:
             got = json.loads("\n".join(out)) if rc == 0 else {}
         except ValueError:
             got = {}
-        return got.get("machine") == self.new and got.get("level") == "ok"
+        return got.get("machine") == self.new and bool(got.get("sent")) and got.get("level") == ""
+
+    def ended(self, p, limit):
+        """The takeover command's exit code; it is ended after `limit` seconds."""
+        try:
+            return p.wait(limit)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return None
+
+    def log_in(self):
+        """After a power cut the store of the new control node is closed until someone logs in, and nothing starts there."""
+        try:
+            api, _key = controlsync.api_for(self.folder)
+            return api.call("POST", "/api/store/open", {"password": self.password}, timeout=120)[0] == 200
+        except KiwiError as e:
+            say("  %s" % e)
+            return False
+
+    def by_name(self):
+        """The control page's own name leads to the new one. A computer that does not resolve the name cannot tell."""
+        host = urllib.parse.urlsplit(self.urls[0]).hostname if self.urls else ""
+        try:
+            socket.getaddrinfo(host, 443)
+        except OSError:
+            return say("SKIP %s does not resolve on this computer: open it from a device on the VPN" % (host or "the name"))
+        said = charge.ask(self.urls[:1], [None], self.ca) or {}
+        self.check((said.get("role"), said.get("name")) == (charge.ACTING, self.new), "%s leads to %s" % (host, self.new))
 
     def run(self, down="", up="", cut=None, reset=""):
         self.check(self.fresh(), "%s is the spare and has the newest network data" % self.new)
@@ -102,14 +136,17 @@ class Drill:
         if cut is not None:
             time.sleep(cut)
             self.outside(reset, "%s loses its power %d s into it" % (self.new, cut))
-            p.wait(400)
+            self.ended(p, 400)          # (it says that it did not hear the end, or that it did)
             self.check(wait(lambda: in_charge(watch.look()) != "", 1200) is not None, "one of the two is the control node after it")
             who = in_charge(watch.look())
             say("  it is %s" % who)
             if who != self.new:
                 self.check(wait(self.fresh, 600) is not None, "%s runs as the spare again" % self.new)
-                p = self.take()
-        self.check(p.wait(600) == 0, "the takeover ends well")
+                p, cut = self.take(), None
+            else:
+                self.check(wait(self.log_in, 300) is not None, "a login opens its store")
+        if cut is None:
+            self.check(self.ended(p, 600) == 0, "the takeover ends well")
         self.check(wait(lambda: in_charge(watch.look()) == self.new, 180) is not None, "%s is the control node after %d s" % (self.new, time.time() - t0))
         self.check(wait(lambda: acting(watch.look()) == [self.new], LONGEST) is not None,
                    "it starts automatic jobs after %d s" % (time.time() - t0))
@@ -123,8 +160,7 @@ class Drill:
         self.check(rc == 0, "the machines and the masters are applied by %s" % self.new)
         if rc:
             say("  " + "\n  ".join(out[-5:]))
-        rc, _out = kiwi("control", "spare", self.path, "--porcelain")
-        self.check(rc == 0, "the control page answers by its own name")
+        self.by_name()
         time.sleep(4)
         watch.over.set()
         watch.join(30)

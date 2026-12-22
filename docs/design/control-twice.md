@@ -44,7 +44,8 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
 | When | What holds |
 |---|---|
 | the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again by its own timer after 15 minutes |
-| it loses its power afterwards | its next start puts the data in its place and goes on as the control node |
+| it loses its power afterwards | its next start puts the data in its place and goes on as the control node, once somebody logged in where the store does not open at boot |
+| and it stays off longer than those 15 minutes | the one before starts again and works on. When the spare is back, it is the control node, with the data of the handover. What was changed in between is kept as changes that never came, and shown |
 | the one before was off, or its line was cut | it starts nothing until the other machine says that it is the spare, or every master says that it knows no higher number |
 | neither can be reached | nothing starts by itself on either. A person's jobs run, and *Other is off…* is for a person who has looked |
 
@@ -70,7 +71,8 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
 ## Security
 
 The spare holds what a controller holds: encrypted data and nothing that opens it. Two machines now show a login to the control
-page, on the VPN only, with the same limits on tries. Where the control node opens its store by itself at boot (its disk is
+page, on the VPN only, with the same limits on tries. Taking over needs that password also where it is set to emergencies only:
+a takeover is one, and the accounts may be down with the machine. Where the control node opens its store by itself at boot (its disk is
 encrypted), the spare does **not** until it took over.
 
 ## Steps

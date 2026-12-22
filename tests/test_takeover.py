@@ -1,11 +1,14 @@
 """A person makes the spare control node the control node (takeover.py), with both machines as folders here: their ssh,
 systemctl and systemd-run are stand-ins, the command line, the store and the scripts are the real ones. A restart after each
 step leaves exactly one that can act (backlog 16, docs/design/control-twice.md)."""
+import contextlib
 import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -392,6 +395,38 @@ class TestUnderDocker(Two):
         self.assertFalse(os.path.exists(self.at("papaya", "back")))
 
 
+class TestItWaits(Two):
+    """A control node that does not know whether another one took over: one round of its timers looks and tells, no more."""
+
+    def round(self, why):
+        """What one round of the loop did."""
+        did, c = [], self.c
+
+        class Stop:                         # (one round: its wait at the end sets it)
+            over = False
+
+            def is_set(self):
+                return self.over
+
+            def wait(self, _seconds):
+                self.over = True
+        names = [n for n in dir(c) if n.endswith("_tick")]
+        names += [n for n in ("sweep_soon", "recover", "start", "riseup_due", "certificates_due", "backups_due", "offboarding",
+                              "refresh_status", "tell", "coming_back") if hasattr(c, n)]
+        with contextlib.ExitStack() as on:
+            for n in names:
+                on.enter_context(mock.patch.object(c, n, lambda *a, _n=n, **k: did.append(_n) or mock.MagicMock()))
+            on.enter_context(mock.patch.object(c.charge, "holds", lambda: why))
+            on.enter_context(mock.patch.object(c, "has_ram_masters", lambda: False))
+            c.loop(Stop())
+        return did
+
+    def test_no_timer_starts_anything_before_it_is_confirmed(self):
+        self.assertEqual(sorted(set(self.round("quince may be the control node"))), ["refresh_status", "tell"])
+        did = self.round("")                # the same round once it is sure: they all run
+        self.assertTrue({"rotation_tick", "admins_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+
+
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""
 
@@ -452,6 +487,36 @@ class TestCutOff(Two):
         self.cut_at(charge, "write", after=True)
         self.assertTrue(os.path.isdir(os.path.join(self.new, takeover.TAKING)))
         self.assertEqual(self.one_can(), charge.ACTING)
+
+    def test_right_after_it_and_off_for_longer_than_the_way_back(self):
+        """papaya's timer starts it, no master knows a higher number, and it works on. Then quince is back: it counts, with the
+        data of the handover, and what papaya got in between is kept as changes that never came."""
+        self.sent()
+        self.close_old()
+        self.cut_at(charge, "write", after=True)
+        old = self.control("papaya")
+        self.assertIsNotNone(old.login(PASSWORD))
+        old.charge.ask = lambda urls, at, ca, timeout=8: None           # (quince is off)
+        clock = [1000.0]
+        old.charge.ticks = lambda: clock[0]
+        for _ in range(4):
+            old.charge.tick(None)
+            clock[0] += 60
+        self.assertEqual(old.charge.holds(), "")
+        path = os.path.realpath(old.fleet_path)
+        util.write_text(path, util.read_text(path) + "# changed in between\n")
+        old.save_fleet()
+        self.assertEqual(self.start_quince(), charge.ACTING)
+        old.charge.ask = lambda urls, at, ca, timeout=8: dict(charge.read(self.new), unsent=[])
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        with mock.patch.object(old, "start_anew", lambda: None):
+            old.charge.tick(None)
+        self.assertEqual(charge.read(self.old, spare=False)["role"], charge.SPARE)
+        self.assertNotEqual(old.charge.holds(), "")
+        self.assertEqual(len(takeover.unsent(self.old)), 1)
+        new = self.control("quince")
+        self.assertIsNotNone(new.login(PASSWORD))
+        self.assertNotIn("changed in between", util.read_text(new.fleet_path))
 
     def test_while_the_files_go_to_their_place(self):
         self.sent()
@@ -629,39 +694,96 @@ class TestAController(Net):
 class TestTheDrill(unittest.TestCase):
     """tests/drills/control-takeover.py against two made-up machines: it passes when one acts, and sees when both do."""
 
-    def drill(self, both=False, lost=False):
+    def setUp(self):
         import importlib.util
         sys.path.insert(0, os.path.join(ROOT, "tests", "drills"))
         self.addCleanup(sys.path.remove, os.path.join(ROOT, "tests", "drills"))
         at = importlib.util.spec_from_file_location("control_takeover", os.path.join(ROOT, "tests", "drills", "control-takeover.py"))
-        mod = importlib.util.module_from_spec(at)
-        at.loader.exec_module(mod)
-        says = {"papaya": {"role": charge.ACTING, "number": 0, "name": "papaya", "acts": True},
-                "quince": {"role": charge.SPARE, "number": 0, "name": "papaya", "acts": False}}
-        done = []
+        self.mod = importlib.util.module_from_spec(at)
+        at.loader.exec_module(self.mod)
+        self.says = {"papaya": self.word(charge.ACTING, 0, "papaya", True), "quince": self.word(charge.SPARE, 0, "papaya", False)}
+        self.done, self.taken, self.opened = [], [], []
 
-        def take(self_):
-            says["quince"] = {"role": charge.ACTING, "number": 1, "name": "quince", "acts": True}
-            if not both:
-                says["papaya"] = {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False}
-            return mock.Mock(wait=lambda *a: 0)
+    @staticmethod
+    def word(role, number, name, acts):
+        return {"role": role, "number": number, "name": name, "acts": acts}
+
+    def over(self, acts=True):
+        self.says.update(quince=self.word(charge.ACTING, 1, "quince", acts), papaya=self.word(charge.SPARE, 1, "quince", False))
+
+    def drill(self, take, lost=False, **how):
+        mod, test = self.mod, self
 
         def kiwi(*args, **_k):
-            done.append(args)
-            return (0, [json.dumps({"machine": "quince", "level": "ok"})]) if args[1] == "spare" else (1 if lost else 0, [])
-        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": [], "papaya": [], "quince": []})
-        d.ask = says.get
-        with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", take), \
+            test.done.append(args)
+            state = {"machine": "quince", "sent": time.time() - 20}         # (as Control.spare_state says it)
+            state["level"], state["words"] = spare.said(state)
+            return (0, [json.dumps(state)]) if args[1] == "spare" else (1 if lost else 0, [])
+
+        def takes(_self):
+            test.taken.append(1)
+            return take(len(test.taken))
+
+        def opens(api, method, path, body=None, timeout=None):
+            test.opened.append((method, path, body))
+            test.over()                     # (it asks the others once its data is open)
+            return 200, {"open": True}
+        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": ["https://control.kiwi"], "papaya": [], "quince": []})
+        d.ask = lambda n: self.says.get(n)
+        with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", takes), \
+                mock.patch.object(mod.controlsync, "api_for", lambda folder: (mock.Mock(call=lambda *a, **k: opens(None, *a, **k)), "KEY")), \
+                mock.patch.object(mod.socket, "getaddrinfo"), mock.patch.object(mod.charge, "ask", lambda urls, at, ca, **k: self.says["quince"]), \
                 mock.patch.object(mod, "wait", lambda check, limit, every=5: 1 if check() else None), mock.patch.object(mod.time, "sleep"):
-            d.run()
-        return d.fails, done
+            d.run(**how)
+        return d.fails
+
+    def ends(self, code=0):
+        return mock.Mock(wait=lambda *a: code)
 
     def test_it_passes_and_fails(self):
-        fails, done = self.drill()
-        self.assertEqual(fails, 0)
-        self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), done)
-        self.assertGreaterEqual(self.drill(both=True)[0], 3)
-        self.assertEqual(self.drill(lost=True)[0], 2)
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 0)
+        self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), self.done)
+        self.setUp()
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 2)
+
+    def test_it_sees_two_that_act(self):
+        def both(_n):
+            self.says["quince"] = self.word(charge.ACTING, 1, "quince", True)
+            return self.ends()
+        self.assertGreaterEqual(self.drill(both), 3)
+
+    def test_two_answers_of_different_moments_are_not_two_that_act(self):
+        watch = self.mod.Watch(None, ("papaya", "quince"))
+        turns = iter(["papaya", "quince", "", "quince"])      # (papaya answered, handed over, then quince answered; then both again)
+
+        def ask(name):
+            return self.word(charge.ACTING, 1, name, True) if next(turns) == name else self.word(charge.SPARE, 1, "quince", False)
+        watch.ask = ask
+        with mock.patch.object(self.mod, "say"):
+            watch.look()
+        self.assertEqual(watch.both, [])
+
+    def test_a_power_cut_before_the_deciding_step_is_followed_by_a_second_takeover(self):
+        def take(n):
+            if n == 1:
+                return self.ends(1)         # cut off: papaya goes on
+            self.over()
+            return self.ends()
+        self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
+        self.assertEqual((len(self.taken), self.opened), (2, []))
+
+    def test_a_power_cut_after_it_takes_a_login_there(self):
+        def take(_n):
+            self.over(acts=False)           # it is the control node, and its store is closed: it starts nothing
+            return self.ends(1)
+        self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
+        self.assertEqual((len(self.taken), self.opened), (1, [("POST", "/api/store/open", {"password": "pw"})]))
+
+    def test_a_command_that_hangs_is_ended(self):
+        p = mock.Mock(wait=mock.Mock(side_effect=subprocess.TimeoutExpired("x", 1)))
+        d = self.mod.Drill("/x/fleet.yaml", "papaya", "quince", [], "pw", {"urls": []})
+        self.assertIsNone(d.ended(p, 1))
+        p.kill.assert_called_once_with()
 
 
 @unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")

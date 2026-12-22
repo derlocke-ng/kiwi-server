@@ -13,7 +13,7 @@ import os
 import re
 import time
 
-from . import unitsh, util
+from . import machineagent, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-client"
@@ -27,22 +27,22 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-# 37: kiwi-killswitch's network file version 2 only, with one master as with two: the masters'
+# 39: kiwi-killswitch's network file version 2 only, with one master as with two: the masters'
 # connections are the agent's, a gateway stands in for the VPN only on a LAN the agent checked, the kill switch's status is read
 # when it signals (D-Bus), `leave` takes the file away (22 Dec 2026)
-# 38: its report says when its kill switch refused the network's file, and why, and when a managed desktop has none
-# 39: it needs kiwi-killswitch 0.4.5, told by `version` in its status; its record of a checked LAN names how often the card
+# 40: its report says when its kill switch refused the network's file, and why, and when a managed desktop has none
+# 41: it needs kiwi-killswitch 0.4.5, told by `version` in its status; its record of a checked LAN names how often the card
 # lost its link (`link_losses`), and the check is repeated every 60 s while the record stands
-# 40: without kiwi-killswitch, the VPN connection that carries the Internet has an unreachable IPv6 route while it is up
-# 41: the kill switch's file is compared itself and mended; a VPN connection NetworkManager lost is made again from the last
+# 42: without kiwi-killswitch, the VPN connection that carries the Internet has an unreachable IPv6 route while it is up
+# 43: the kill switch's file is compared itself and mended; a VPN connection NetworkManager lost is made again from the last
 # profile, kept here; a master that answers three echoes in a row not, 2 s apart, gives the Internet to the other; the check
 # of a LAN is repeated every 20 s, and an answer without the network's certificate ends its record at once
-# 42: after the full test on a managed desktop (22 Dec 2026): a master's connection that is not as its profile made it is made
+# 44: after the full test on a managed desktop (22 Dec 2026): a master's connection that is not as its profile made it is made
 # again; in off every master's connection goes down; a kill switch that is stopped or set aside is in its report, and started
 # again on a managed computer; no move to the other master when neither answers; a managed computer runs no Tailscale; its
 # watch runs with Auto-connect off too, and Auto-connect only decides whether its VPN is moved
-# 43: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
-VERSION = 43        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 45: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
+VERSION = 45        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -98,17 +98,17 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
         n=${r%%%%/*}; [ -n "$n" ] && echo "exit_via ${n%%.*}.$(( ${n##*.} + 1 ))"
     fi
 fi
-[ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 37)
+[ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 39)
 # its kill switch, when something is wrong with it: none on a managed desktop, which has the network's locked file and its
 # Internet beside the VPN (backlog 274, found on a freshly installed one, 22 Dec 2026); a network file it refused, with its
-# reason (its status's network_error); one older than this agent needs (agent 37; the first two: 38). A managed desktop's
-# agent installs and updates it itself (ks_job), and says why it could not (agent 43)
+# reason (its status's network_error); one older than this agent needs (agent 39; the first two: 40). A managed desktop's
+# agent installs and updates it itself (ks_job), and says why it could not (agent 45)
 why=$([ -s /var/lib/kiwi-client/ks.why ] && printf ': %%s' "$(head -c 160 /var/lib/kiwi-client/ks.why | tr -cd ' -~')")
 if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then
     echo "killswitch missing$why"
-elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 42)
+elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"         # (its service does not run: agent 44)
 elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
-elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 42)
+elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
 elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
 # what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
 # control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
@@ -155,12 +155,10 @@ KS_NEEDS=0.4.5          # the kiwi-killswitch it works with, or a later one (cli
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_new() { [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$KS_NEEDS" "$1" | sort -V | head -n 1)" = "$KS_NEEDS" ]; }      # VERSION: new enough
-# a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS), where the site's DNS does not know the
-# network's names. Taken when the name gives no connection, and kept while it works, as the machines' agent does (agent 22).
-# With the kill switch in full it is reached while the network's gateway is trusted and the address is on this computer's own
-# LAN. While a master carries the Internet, only the gateways' check addresses are open on the LAN, and only to root
-lan_opt=()
-[ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
+# With the kill switch in full, the control node's LAN address is reached while the network's gateway is trusted and the address
+# is on this computer's own LAN. While a master carries the Internet, only the gateways' check addresses are open on the
+# LAN, and only to root
+''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
     # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
@@ -681,7 +679,7 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     if [ "$sum" = "$was" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
 }
-# ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 37). The masters'
+# ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 39). The masters'
 # connections are this agent's: up when the kill switch is set to full or network, the Internet through the first master that
 # answers, and through the network's gateway on a LAN this agent checked itself. The kill switch reads it all from its network
 # file and only protects: it changes none of the masters' connections (kiwi-killswitch's docs/network-masters.md). With
@@ -1598,14 +1596,7 @@ send() {
         -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
 }
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-out=$(send)
-case $out in
-    [1-5][0-9][0-9]) ;;             # an answer: the way it took works
-    *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
-            if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
-            out=$(send)
-        fi ;;
-esac
+by send
 # refused: the control node's reason with it (a clock that is off, a key that is not this client's);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
 case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
@@ -1728,7 +1719,7 @@ printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
 cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
-LAN_AT=%(lan)s
+AT="%(at)s"
 KIWI_EOF
 cat > %(dir)s/salt <<'KIWI_EOF'
 %(salt)s
@@ -1817,10 +1808,7 @@ def install_script(fleet, name, url, ca):
         raise KiwiError("the network's CA is not there (secrets/ca/kiwiCA.pem): render or apply once first")
     facts = FACTS % {"version": VERSION}
     script = SCRIPT % {"dir": DIR, "version": VERSION, "cil": CIL}
-    from . import machineagent
-    inst = (names(fleet).get(name) or {}).get("install") or {}
-    over = isinstance(inst, dict) and inst.get("over_vpn") is True
-    return INSTALL % {"dir": DIR, "url": url, "name": name, "lan": (machineagent.control_vpn if over else machineagent.control_lan)(fleet, url),
+    return INSTALL % {"dir": DIR, "url": url, "name": name, "at": " ".join(machineagent.addresses(fleet)),
                       "salt": salt(fleet), "ca": ca if ca.endswith("\n") else ca + "\n",
                       "facts": facts, "path": SCRIPT_PATH, "script": script, "unit": UNIT, "service": SERVICE, "timer": TIMER,
                       "watch_unit": WATCH_UNIT, "watch": WATCH}
@@ -1903,8 +1891,8 @@ def parse(text):
             out[k] = v
         elif k == "killswitch" and (v in ("old", "missing", "stopped")
                                     or re.fullmatch(r"(refused|missing:|old:) [ -~]{1,160}|aside( [0-9]{1,12})?", v)):
-            # what is wrong with its kill switch (agent 37: old; 38: missing, refused with its reason; 42: stopped, set
-            # aside by root's panic and since when; 43: why a managed desktop's agent could not install or update it)
+            # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
+            # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
@@ -2220,7 +2208,7 @@ def gateway_checks(fleet, gateways):
     address, not its name: a moving address that one machine holds has that machine's name, as its own gateway line has
     (the kill switch's session, 22 Dec 2026: that LAN was never recognised)."""
     import ipaddress
-    from . import machineagent, unlock as unlockmod
+    from . import unlock as unlockmod
     try:
         c = machineagent.control_host(fleet)
         lan = unlockmod._lan(c) if c is not None else None

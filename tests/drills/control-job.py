@@ -8,6 +8,9 @@ or with machines: `… - apply crumble`. Nothing is printed of the key or the to
 `… - settings MACHINE name=value…` saves settings as the page's Save does (POST /api/settings): a list as words
 (`unlock.rings=away`), a map as `name=value` lines joined by `;` (`master.tang.rings=away=7501`). Never write the
 control node's network file from outside: its restart puts back what its store holds (kiwi2, 13 Dec 2026).
+
+`… - log JOB` prints a job's log as the page reads it now and ends with 1 when it is gone: after an update, which ends
+with a restart of the control service, its log is still whole (22 Dec 2026).
 """
 import json
 import os
@@ -39,6 +42,15 @@ def main(argv):
         code, out = api.call("POST", "/api/settings", {"host": hosts[0], "values": values, "apply": False})
         print(code, json.dumps(out))
         return 0 if code == 200 else 1
+    if action == "log":
+        if len(hosts) != 1:
+            sys.exit("log JOB")
+        code, got = api.call("GET", "/api/jobs/%s/log?offset=0" % hosts[0])
+        text = got.get("text") or ""
+        sys.stdout.write(text)
+        gone = code != 200 or "kept in memory only" in text
+        print("\njob %s: %s, its log %s" % (hosts[0], got.get("state") or code, "is gone" if gone else "is there, %d bytes" % len(text.encode())))
+        return 1 if gone else 0
     code, out = api.call("POST", "/api/jobs", {"action": action, "hosts": hosts})
     if code != 200 or not out.get("job"):
         sys.exit("refused (%s): %s" % (code, json.dumps(out)[:300]))

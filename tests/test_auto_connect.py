@@ -34,7 +34,7 @@ ONE = {"version": 2, "network": "home", "modes": ["full", "network", "off"], "de
 def host(name, role="node", modules=(), address=None, mesh=None):
     net = {"dhcp": False, "address": address} if address else {"dhcp": True}
     return NS(name=name, hostname=name + ".home", role=role, standby_of=None, modules=list(modules), fleet=None,
-              role_settings_raw={"modules": list(modules), **({"mesh_subnet": mesh} if mesh else {})}, cfg={"network": net})
+              role_settings={}, role_settings_raw={"modules": list(modules), **({"mesh_subnet": mesh} if mesh else {})}, cfg={"network": net})
 
 
 class Fleet:

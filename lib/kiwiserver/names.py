@@ -6,16 +6,22 @@ By default a part is named after its machine: `paste.quince.home`. With `names: 
 keep (a link, a client's server address) changes with the move. The machine's name for it
 stays as a second name where the module keeps one.
 
+The control page always has the network's name, `control.home`: machines, desktops, controllers and
+Kiwi point at it, and it stays right when another machine is the control node. So has the page of its spare,
+`control-spare.home`; the spare's web server knows the control page's name too (its setting control_hostname).
+
 A module says how it is named with `named_by: {setting, word, url}` (kiwi-modules 0.103): the
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
 """
+from . import spare
 from .util import KiwiError
 
 KINDS = ("machine", "service")
-# these keep their machine's name: computers that joined point at the control page's, and the
-# backups at the backup server's
-STAY = ("control", "backup-server")
+# these keep their machine's name: the backups point at the backup server's
+STAY = ("backup-server",)
+# and these never have it
+ALWAYS = ("control", "control-spare")
 
 
 def kind(host):
@@ -55,6 +61,8 @@ def name_of(fleet, host, module, ms, given=None):
     hand = _by_hand(host, module, nb)
     if hand:
         return _bare(hand)
+    if given is None and module in ALWAYS:
+        given = plan(fleet, ms)
     if given is not None and (host.name, module) in given:
         return given[(host.name, module)]
     return "%s.%s" % (nb["word"], host.hostname)
@@ -62,7 +70,7 @@ def name_of(fleet, host, module, ms, given=None):
 
 def plan(fleet, ms):
     """{(machine, module): name} of the parts that are named by service: the machine wants it
-    (`names: service`), the part's name is not set by hand, and no other machine has the part."""
+    (`names: service`) or the part always is (ALWAYS), its name is not set by hand, and no other machine has the part."""
     where = {}
     for h in fleet.hosts.values():
         for module in _listed(h):
@@ -74,8 +82,20 @@ def plan(fleet, ms):
             continue                    # the same part twice: each keeps its machine's name
         h, nb = hosts[0], _named(ms, module)
         domain = str(h.cfg.get("domain") or "")
-        if kind(h) == "service" and domain and not _by_hand(h, module, nb):
+        if (kind(h) == "service" or module in ALWAYS) and domain and not _by_hand(h, module, nb):
             out[(h.name, module)] = "%s.%s" % (nb["word"], domain)
+    return out
+
+
+def words(fleet, ms):
+    """{name: word} of the parts that are not named after their machine, by service or by hand: a rule names one as it
+    names every other, by its word and its machine (paste.quince for paste.home; access.py)."""
+    given, out = plan(fleet, ms), {}
+    for h in fleet.hosts.values():
+        for module in _listed(h):
+            name = name_of(fleet, h, module, ms, given)
+            if name and not name.endswith("." + h.hostname):
+                out[name] = _named(ms, module)["word"]
     return out
 
 
@@ -86,11 +106,15 @@ def errors(fleet, ms):
     if errs:
         return errs
     given, seen = plan(fleet, ms), {}
+    machines = {h.hostname: h.name for h in fleet.hosts.values()}
     for h in fleet.hosts.values():
         for module in _listed(h):
             name = name_of(fleet, h, module, ms, given)
             if name is None:
                 continue
+            if name in machines:
+                errs.append("the name %s is wanted twice: by %s on %s and by the machine %s. Give one of them another name"
+                            % (name, module, h.name, machines[name]))
             if name in seen and seen[name] != (h.name, module):
                 errs.append("the name %s is wanted twice: by %s on %s and by %s on %s. Give one of them another "
                             "name (its setting %s)" % (name, seen[name][1], seen[name][0], module, h.name,
@@ -103,7 +127,7 @@ def assign(fleet, ms):
     """Write the names by service into the machines' settings as they are held in memory (never
     into the fleet file): every command then renders, checks and lists the part under that name.
     Returns {(machine, module): name}. Raises on names that clash."""
-    errs = errors(fleet, ms)
+    errs = errors(fleet, ms) + spare.errors(fleet)
     if errs:
         raise KiwiError("\n".join(errs))
     given = plan(fleet, ms)
@@ -113,4 +137,16 @@ def assign(fleet, ms):
         if not isinstance(raw, dict):
             continue
         raw[nb["setting"]] = ("https://" + name) if nb["url"] else name
+    page = control_page(fleet, ms, given)
+    for h in fleet.hosts.values():
+        if page and spare.MODULE in _listed(h) and _named(ms, spare.MODULE) is not None:
+            raw = h.role_settings_raw.setdefault(spare.MODULE, {})
+            if isinstance(raw, dict):
+                raw["control_hostname"] = page
     return given
+
+
+def control_page(fleet, ms, given=None):
+    """The control page's name, or None without a control node."""
+    host = next((h for h in fleet.hosts.values() if "control" in _listed(h)), None)
+    return name_of(fleet, host, "control", ms, given) if host is not None else None

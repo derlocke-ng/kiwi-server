@@ -17,6 +17,10 @@ that is not: a new release, a setting nobody tried yet.
 - The first machine that fails, whose sites do not answer or that has an unhealthy service stops the
   apply: the machines after it are not touched, and it says which.
 - A machine that does not answer at all is left out and said at the end: nothing was changed there.
+- Two masters in use (docs/design/two-masters.md): the second one's turn comes only when the first is back: its VPN server
+  up, its Pi-hole answering and no longer saying that it stops, the peers it had before shaking hands with it again, and
+  its own report at the control node. While the other master is away or not well, a master is left alone: it carries
+  everyone. Never both away at once.
 """
 import shlex
 import time
@@ -77,6 +81,131 @@ bad=
 for p in $PORTS; do curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv" || bad="$bad ring:$p"; done
 echo "bad$bad"
 '''
+
+
+# ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
+GRACE = 150         # seconds the peers of a master get to shake hands with it again (WireGuard renews a session after 120)
+# stdin: nothing. Asked on a master before its apply: when its VPN server was started, and the public keys that shook hands
+# with it in the last three minutes (as kiwi-stack's ks_leave_heard counts who is connected)
+HEARD_SCRIPT = r"""
+v=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-server$' | head -1)
+[ -n "$v" ] || { echo "started -"; echo "heard"; exit 0; }
+echo "started $(podman inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
+echo "heard $(podman exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+"""
+# stdin: nothing. DOMAIN: the network's, HEARD: who shook hands before. Asked on the master: "bad …" what is not back (its
+# VPN server's interface, its Pi-hole's answer, asked as its health check asks, and that it no longer says that it stops:
+# kiwi-stack's ks_leave answers _kiwi-leaving.DOMAIN while it does), "started": its VPN server's start, "shook N": how
+# many of HEARD shook hands in the last three minutes
+BACK_SCRIPT = r"""
+v=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-server$' | head -1)
+p=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
+bad=; n=0
+if [ -z "$v" ] || ! podman exec "$v" wg show interfaces 2>/dev/null | grep -q .; then
+    bad="$bad vpn-server:down"
+else
+    now=" $(podman exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+    for k in $HEARD; do case $now in *" $k "*) n=$((n + 1)) ;; esac; done
+fi
+if [ -z "$p" ]; then
+    bad="$bad dns:down"
+else
+    [ -n "$(podman exec "$p" dig +short +norecurse +time=2 +tries=1 pi.hole @127.0.0.1 2>/dev/null | grep -E '^[0-9.]+$')" ] || bad="$bad dns:silent"
+    [ -z "$(podman exec "$p" dig +short +time=2 +tries=1 "_kiwi-leaving.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || bad="$bad dns:leaving"
+fi
+echo "bad$bad"
+echo "started $([ -z "$v" ] || podman inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
+echo "shook $n"
+"""
+BACK_WORDS = {"vpn-server:down": "its VPN server is not up", "dns:down": "its Pi-hole does not run",
+              "dns:silent": "its Pi-hole does not answer", "dns:leaving": "it still says that it stops",
+              "vpn-server:nobody": "nobody shook hands with its VPN server again"}
+
+
+def _said(out, word):
+    """What a script's line that begins with `word` says after it; "" without one."""
+    return next((ln[len(word):].strip() for ln in out.splitlines() if ln.startswith(word)), "")
+
+
+def heard(host, tgt, run=remote.run):
+    """(when a master's VPN server was started, the public keys that shook hands with it in the last three minutes):
+    who is connected to it now. ("", []) when it does not say."""
+    try:
+        out = run(tgt, HEARD_SCRIPT).decode(errors="replace")
+    except (KiwiError, OSError):
+        return "", []
+    return _said(out, "started"), [k for k in _said(out, "heard").split() if all(c.isalnum() or c in "+/=" for c in k)]
+
+
+def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
+    """What is not back on a master after its apply or its restart, in words; [] when it is: its VPN server up, its Pi-hole
+    answering and no longer saying that it stops, and, when its VPN server started anew since `before` (heard), the
+    peers it had then shaking hands with it again. Asked every few seconds: `wait` seconds for its services, `grace`
+    for the peers. One that has not shaken hands by then has left (a phone that sleeps) and holds nothing up; when none
+    of them has, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
+    started, keys = before
+    script = "DOMAIN=%s\nHEARD=%s\n%s" % (shlex.quote(str(host.domain or "home")), shlex.quote(" ".join(keys)), BACK_SCRIPT)
+    begun, told = clock(), False
+    while True:
+        try:
+            out = run(tgt, script).decode(errors="replace")
+        except (KiwiError, OSError) as e:
+            bad, shook, need = ["%s does not answer (%s)" % (host.name, str(e).splitlines()[-1][:80])], 0, len(keys)
+        else:
+            bad = [BACK_WORDS.get(b, b) for b in (_said(out, "bad") or ("?" if "bad" not in out else "")).split()]
+            shook = int(_said(out, "shook")) if _said(out, "shook").isdigit() else 0
+            # its VPN server was not started anew: every session is the one from before
+            need = 0 if started and started != "-" and _said(out, "started") == started else len(keys)
+        waited = clock() - begun
+        if not bad and (shook >= need or not wait):
+            return [] if shook or not need else [BACK_WORDS["vpn-server:nobody"]]
+        if bad and (not wait or waited >= wait):
+            return bad
+        if not bad and waited >= grace:         # its services are back, and the grace time is over
+            if shook:
+                say("%s: %d of the %d peers it had shook hands with it again; the others have left" % (host.name, shook, need))
+                return []
+            return [BACK_WORDS["vpn-server:nobody"]]
+        if not bad and not told and waited >= 15:
+            told = True
+            say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, grace))
+        sleep(5)
+
+
+def reported_since(folder, name, since, wait=WAIT, sleep=time.sleep, clock=time.time):
+    """Did this machine's agent report to the control node after `since` (the control node's clock)? Waited for, `wait`
+    seconds: it reports at the end of its apply and after its start. True where nothing can tell: no control node runs
+    this (`folder`: its KIWI_AGENT_REPORTS), or the machine never reported."""
+    import os
+    path = os.path.join(folder or "", name + ".txt")
+    if not folder or not os.path.isfile(path):
+        return True
+    end = clock() + wait
+    while True:
+        try:
+            if os.path.getmtime(path) >= since:
+                return True
+        except OSError:
+            return True
+        if clock() >= end:
+            return False
+        sleep(5)
+
+
+def other_masters_gone(host, masters, known, look):
+    """{name: why} of the other masters in use that are away or not well while `host`, a master in use, has its turn: it
+    carries everyone then, and is left alone. `known`: {name: why} of the ones this apply found away or left not well;
+    `look(master)`: asked of one this apply does not take, "" when it is well. {} for any other machine."""
+    if host.name not in [m.name for m in masters]:
+        return {}
+    gone = {}
+    for m in masters:
+        if m.name == host.name:
+            continue
+        why = known.get(m.name) if m.name in known else look(m)
+        if why:
+            gone[m.name] = why
+    return gone
 
 
 def needs_restart(host, tgt, run=remote.run):

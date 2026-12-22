@@ -5561,7 +5561,7 @@ class Control:
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
-        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
+        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep|the only master left): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -5604,6 +5604,11 @@ class Control:
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
                     and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
+            # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
+            # when that one is back both go in one job, one after the other (careful.py)
+            masters = self._masters()
+            back = [h for h in back if h not in masters
+                    or all((rows.get(m) or {}).get("state") in ("ok", "warn", "bad") for m in masters)]
             if not back:
                 return None
             self._retrying |= set(back)
@@ -5619,6 +5624,11 @@ class Control:
                     self._retrying -= set(mine)
                 util.warn("control: the waiting %s was not started: %s" % ("applies" if action == "apply" else "update", e))
         return jid
+
+    def _masters(self):
+        """The names of the masters in use when the network has two (docs/design/two-masters.md); [] with one."""
+        from . import machtable
+        return [m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})]
 
     # ---- the machines' own reports (machineagent.py) -----------------------------------------
     @property

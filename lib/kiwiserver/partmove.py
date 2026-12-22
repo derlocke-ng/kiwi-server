@@ -259,7 +259,7 @@ def say(p, out=print):
     out("Move %s from %s to %s%s" % (p["part"], p["from"], p["to"], ": it stays %s" % p["name"] if p["name"] else ""))
     if p["stops"]:
         out("")
-        out("It cannot be done as things are:")
+        out("Move blocked:")
         for s in p["stops"]:
             out("  - %s" % s)
         return
@@ -428,7 +428,7 @@ def left_behind(state, name):
 
 
 def setting_words():
-    return "Moved app data in Defaults" if util.from_an_app() else "recovery.old_data_days"
+    return "Moved app data in Network settings" if util.from_an_app() else "recovery.old_data_days"
 
 
 def _when(days, now=None):

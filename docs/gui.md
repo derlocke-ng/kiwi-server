@@ -23,7 +23,7 @@ This computer can now manage the network. Remove it under **Controllers** when y
 
 ## Put this computer on the VPN
 
-Press **Connect** on *Home* or under *Devices*. Only traffic for your network goes through the VPN. The rest of the computer's connections stay
+Press **Connect** on *Overview* or under *Devices*. Only traffic for your network goes through the VPN. The rest of the computer's connections stay
 as they are.
 
 ## Good to know

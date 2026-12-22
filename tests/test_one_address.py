@@ -60,6 +60,7 @@ class TestAMasterThatIsAway(OneAddress):
         self.assertEqual(len([c for c in warned.call_args_list if "with its next update" in c.args[0]]), 2)
         text = util.read_text(f.resolve_path("secrets/devices/annas-phone.conf"))
         self.assertEqual((text.count("[Peer]"), text.count("Address = 10.8.5.")), (2, 1))
+        self.assertIn("DNS = 10.8.0.1, 10.9.0.2\n", text)       # (each master where this config reaches it)
         public = wgeasy.public_key(wgeasy.private_key(text))
         for m in ("gate", "gate-b"):
             peer = wgplain.Peers(f, f.hosts[m]).client("annas-phone")

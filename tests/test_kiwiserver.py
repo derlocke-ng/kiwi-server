@@ -11545,9 +11545,9 @@ class TestManage(Base):
         # the desktop: its first connection to gate-b, the second to gate (the agent moves the Internet as before)
         prof = clientagent.profile(config.Fleet.load(f.path), "desk").decode()
         conf = lambda key: base64.b64decode(prof.split("\n%s " % key)[1].split("\n")[0]).decode()      # noqa: E731
-        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/24")                # its one address, on gate-b too
+        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/32")                # its one address, on gate-b too
         self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0", conf("vpn"))             # gate-b: its range for phones, and the Internet
-        self.assertRegex(conf("vpn_b"), r"Address = 10\.8\.5\.\d+/24")
+        self.assertRegex(conf("vpn_b"), r"Address = 10\.8\.5\.\d+/32")
         self.assertIn("vpn_mode full\n", prof)
         # the rules as the page reads them: both masters, the group's exit, its devices by their place on gate
         rc, out, err = self.run_cli("access", f.path, "--porcelain")
@@ -11574,7 +11574,7 @@ class TestManage(Base):
         self.assertNotIn("exit", fleet.vpn_groups()["family"])
         self.assertEqual(fleet.vpn_groups()["family"]["reach"], ["apps"])                    # what it reaches stays
         prof = clientagent.profile(fleet, "desk").decode()
-        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/24")
+        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/32")
         # and to gate-b again; a name that is no master in use is refused
         rc, out, err = self.run_cli("access", f.path, "family", "--exit", "gate-b")
         self.assertEqual(rc, 0, err)

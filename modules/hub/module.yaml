@@ -4,7 +4,7 @@ module:
   name: hub
   title: Hub (kiwi-framework)
   summary: "A marketplace, feed and chat for a community"
-  version: 1.4.0
+  version: 1.5.0
   description: "A hub built on kiwi-framework (Armory, or your fork) as a container behind the reverse proxy at hub.<hostname>: its relays, policy and public area set here, so a private hub inside the VPN, a semi-public one with a public chat, or a public one come from the same image"
   category: productivity
   node_types: [master, node]
@@ -121,6 +121,11 @@ settings:
     label: Require the hub's relays
     help: "On: the hub's pages wait while none of its relays is reachable, with a note to connect to the network (a private hub inside the VPN). Off for a public hub."
     default: true
+  - key: require_signed
+    type: bool
+    label: Signed notes only
+    help: "On: an unsigned note from someone who signs is dropped, not only marked. For a hub whose people all run 0.34 or later."
+    default: false
   - key: public_relays
     type: list
     label: Public area relays
@@ -158,4 +163,4 @@ settings:
     group: Advanced
     label: Image
     help: "A distribution built with kiwi-framework's container/Dockerfile. Armory's is the default, pinned by its digest; a fork publishes its own. The default is pinned and moves with each kiwi-modules release: Update network brings it."
-    default: ghcr.io/derlocke-ng/armory:latest@sha256:58e75478becdc4736523bcd890d05091bbb3ab8f7c2c7c32324987cd149bd4ee
+    default: ghcr.io/derlocke-ng/armory:latest@sha256:60c81976ad2602de2739b14cfaf0dadd5de372d2992b6fa3683cdfd37bbc3f4f

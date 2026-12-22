@@ -280,7 +280,7 @@ backup_to() { # every module to $TARGET
             break
         fi
         if [[ -e $DIR/not-back/$m ]]; then
-            echo "backup: $m: its last restore broke off, so what is here is not whole and is not stored (kiwi-stack restore $m)" >&2
+            echo "backup: $m: its last restore broke off, so what is here is not whole and is not stored ($(again "$m"))" >&2
             failed+=("$m")
             continue
         fi
@@ -509,15 +509,38 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
 # An app whose restore broke off has half of its data: it stays down until a restore went through, or a person says otherwise
 # (start-anyway). Started on that, a Nextcloud tells every computer that the rest was deleted, and they delete it too.
 # So it is marked before the first file is touched (a power cut in the middle leaves the mark), and where the mark cannot be
-# written, nothing is restored. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
+# written, nothing is restored. An app that was moving here has the machine its backups are of beside it, in .MODULE.from
+# (kiwi-server restores it from there again: this machine's own copy of it, from before, is an older one); without the mark
+# that file says nothing. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
 # unit is started by nobody.
 keep_down() { # MODULE
-    local s list f=$DIR/not-back/$1
+    local s list f=$DIR/not-back/$1 from=$DIR/not-back/.$1.from
     read -ra list <<<"${SERVICES[$1]}"
-    { mkdir -p "$DIR/not-back" && printf '%s\n' "${list[@]}" > "$f" && [[ -s $f ]] && sync "$f"; } || { rm -f "$f"; return 1; }
+    mkdir -p "$DIR/not-back" || return 1
+    [[ -e $f ]] || rm -f "$from"
+    # each written beside its place first: a second try on a full disk keeps the mark of the first
+    if [[ $REPO_HOST != "$HOST" ]]; then set_down "$from" "$1" "$REPO_HOST" || return 1; fi
+    set_down "$f" "$1" "${list[@]}" || return 1
+    [[ $REPO_HOST != "$HOST" ]] || rm -f "$from"
 {% if runtime == 'podman' %}
     for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { let_up "$1"; return 1; }; done
 {% endif %}
+}
+
+set_down() { # FILE MODULE LINE...: in one step, or not at all
+    local new=$DIR/not-back/.$2.new
+    { printf '%s\n' "${@:3}" > "$new" && [[ -s $new ]] && sync "$new" && mv -fT "$new" "$1"; } 2>/dev/null || { rm -f "$new" 2>/dev/null; return 1; }
+}
+
+moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && head -n 1 "$DIR/not-back/.$1.from"; } # MODULE
+
+again() { # MODULE: how its restore is done again. Never the command for an app that was moving here: it takes the older copy
+    local from
+    if from=$(moving_from "$1"); then
+        echo "it was moving here, and its data is on $from: restore it from there, in Kiwi Server or on the control page"
+    else
+        echo "kiwi-stack restore $1"
+    fi
 }
 
 let_up() { # MODULE: may start again
@@ -526,7 +549,7 @@ let_up() { # MODULE: may start again
 {% if runtime == 'podman' %}
     for s in $(cat "$DIR/not-back/$1") ${SERVICES[$1]:-}; do systemctl unmask "$s.service" >/dev/null 2>&1; done
 {% endif %}
-    rm -f "$DIR/not-back/$1"
+    rm -f "$DIR/not-back/$1" "$DIR/not-back/.$1.from"
 }
 
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
@@ -686,7 +709,7 @@ restore() { # [--at TIME] MODULE...
 # folders would be their newest backup (a review, 20 Dec 2026). What came back is kept in came-back, so that a second try of
 # the automatic restore does not put last night's data over what was made since.
 settled() { # MODULE...: they came back, or had nothing stored
-    local m kind now left=()
+    local m kind now left=() ways=() own=()
     [[ $REPO_HOST == "$HOST" ]] || return 0             # (another machine's app, moved here: restore_from says it)
     if mine; then rm -f "$DIR/held" "$DIR/came-back"; return 0; fi
     (( $# == 0 )) || printf '%s\n' "$@" >> "$DIR/came-back"
@@ -702,7 +725,11 @@ settled() { # MODULE...: they came back, or had nothing stored
         done
     done
     if [[ -n ${left[*]:-} ]]; then
-        echo "backup: $HOST was rebuilt and is not whole yet: ${left[*]} still to come (kiwi-stack restore ${left[*]}), and nothing is backed up until then; or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        for m in "${left[@]}"; do
+            if moving_from "$m" >/dev/null; then ways+=("$m: $(again "$m")"); else own+=("$m"); fi
+        done
+        [[ -z ${own[*]:-} ]] || ways+=("kiwi-stack restore ${own[*]}")
+        echo "backup: $HOST was rebuilt and is not whole yet: ${left[*]} still to come ($(printf '%s\n' "${ways[@]}" | paste -sd ';' | sed 's/;/; /g')), and nothing is backed up until then; or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
     rm -f "$DIR/held" "$DIR/came-back"
@@ -773,6 +800,10 @@ restore_all() { # every module this machine may restore; not one whose data came
         [[ -z ${NO_RESTORE[$m]} ]] || continue
         if over "$m"; then
             echo "backup: $m is left as it is: its data here is newer than its last backup (by hand: kiwi-stack restore $m)"
+            continue
+        fi
+        if moving_from "$m" >/dev/null; then
+            echo "backup: $m stays down: $(again "$m")"
             continue
         fi
         came_back "$m" || list+=("$m")

@@ -1457,10 +1457,11 @@ its Data disks now. Apply mounts it.<form class="inline" method="post" action="/
 <p>On it: {{ d.what }}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <form method="post" action="/hosts/{{ name }}/disks/use">{{ tok }}<input type="hidden" name="disk" value="{{ d.type_name }}">
+<input type="hidden" name="mark" value="{{ d.mark }}">
 {% for w in d.ways %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
 <p class="muted small">{{ said[w] }}</p>
 {% endfor %}{% if "erase" in d.ways %}<label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
-<p class="muted small">Erasing cannot be undone.</p>{% endif %}
+<p class="muted small">Erasing is done at once and cannot be undone.</p>{% endif %}
 <button class="btn primary">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
 <p class="muted small">Apply {{ name }} afterwards: it mounts the disk at {{ d.at }}.</p>
 {% endblock %}""",
@@ -5917,7 +5918,6 @@ def make_app(control: Control):
         keep it as it is, or erase it, which takes the disk's name typed."""
         if not user(request):
             return login_page()
-        from . import datadisk
         try:
             got = control.disks(name)
         except KiwiError as e:
@@ -5926,27 +5926,26 @@ def make_app(control: Control):
         if d is None:
             return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote("not added: no such disk free")),
                                     status_code=303)
-        mounts = [tuple(m) for m in got.get("mounts") or []]
-        return page("disk-use.html", request, "/machines", name=name, d=d, error=error[:300],
-                    said={w: datadisk.said(d, mounts, w) for w in d["ways"]})
+        return page("disk-use.html", request, "/machines", name=name, d=d, error=error[:300], said=d.get("says") or {})
 
     @app.post("/hosts/{name}/disks/use")
     def host_disk_use_do(request: Request, name: str, disk: str = Form(""), how: str = Form(""), typed: str = Form(""),
-                         csrf: str = Form("")):
+                         mark: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        try:
-            line = control.use_disk(name, disk, how, typed.strip(), user=u)
+        try:            # (mark: of what this page showed on the disk; nothing else is erased)
+            line = control.use_disk(name, disk, how, typed.strip(), user=u, mark=mark)
         except KiwiError as e:
             return RedirectResponse("/hosts/%s/disks/use?disk=%s&error=%s" % (name, urllib.parse.quote(disk), urllib.parse.quote(str(e))),
                                     status_code=303)
-        return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote(line.split(" erase=")[0])), status_code=303)
+        return RedirectResponse("/hosts/%s/disks?added=%s" % (name, urllib.parse.quote(line)), status_code=303)
 
     @app.get("/api/machines/{name}/disks")
     async def api_disks(request: Request, name: str):
-        """A machine's whole disks, asked of it now: {drives: [{id, type_name, title, model, size, is, what, ways, why,
-        at}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase); `type_name`: its name, to give back."""
+        """A machine's whole disks, asked of it now: {drives: [{id, type_name, title, model, serial, size, is, what,
+        mark, ways, why, says, at, plain}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase), `says`
+        what each would do, in a sentence; `type_name`: its name, and `mark`: of what is on it, both to give back."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
@@ -5957,9 +5956,10 @@ def make_app(control: Control):
 
     @app.post("/api/machines/{name}/disks")
     async def api_disk_use(request: Request, name: str):
-        """Use for data…: {disk, how, name, format} -> {line}. `disk`: its type_name; `how`: use, keep or erase; `name`:
-        for erase, the disk's name as the person typed it (nothing is erased without it); `format`: xfs (default) or
-        ext4. The line is in the machine's Data disks then; an apply does it."""
+        """Use for data…: {disk, how, name, mark, format} -> {line}. `disk`: its type_name; `how`: use, keep or erase;
+        for erase, `name`: the disk's name as the person typed it, and `mark`: the mark of what they were shown on it
+        (GET gave it): the disk is erased at once, and only while it holds exactly that. `format`: xfs (default) or
+        ext4. The line is in the machine's Data disks then; an apply does the rest."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -5968,13 +5968,14 @@ def make_app(control: Control):
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            return JSONResponse({"error": "a JSON object: {disk, how, name, format}"}, status_code=400)
-        odd = sorted(str(k) for k in set(body) - {"disk", "how", "name", "format"})
+            return JSONResponse({"error": "a JSON object: {disk, how, name, mark, format}"}, status_code=400)
+        odd = sorted(str(k) for k in set(body) - {"disk", "how", "name", "mark", "format"})
         if odd:
-            return JSONResponse({"error": "not a key of this call: %s (disk, how, name, format)" % ", ".join(odd)}, status_code=400)
+            return JSONResponse({"error": "not a key of this call: %s (disk, how, name, mark, format)" % ", ".join(odd)}, status_code=400)
         try:
             line = await run_in_threadpool(control.use_disk, name, str(body.get("disk") or ""), str(body.get("how") or ""),
-                                           str(body.get("name") or ""), str(body.get("format") or "xfs"), who)
+                                           str(body.get("name") or ""), str(body.get("format") or "xfs"), who,
+                                           str(body.get("mark") or ""))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"line": line}

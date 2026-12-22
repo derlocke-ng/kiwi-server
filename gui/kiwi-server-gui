@@ -1777,6 +1777,7 @@ class DisksDialog(Adw.Dialog):
         its name typed (the command refuses without it too). `disks … --use` writes its line; Apply does the rest."""
         words = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
         dlg = Adw.AlertDialog(heading="Use for data", body="%s\n%s\nOn it: %s." % (d.get("title"), d.get("id"), d.get("what")))
+        says = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])        # what the chosen way does, in a sentence
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         picks = {}
         for w in d["ways"]:
@@ -1788,7 +1789,8 @@ class DisksDialog(Adw.Dialog):
             box.append(c)
         entry = Gtk.Entry(placeholder_text=d.get("type_name") or "", visible="erase" in picks)
         note = Gtk.Label(wrap=True, xalign=0, visible="erase" in picks, css_classes=["dim-label"])
-        note.set_text("Erasing cannot be undone. Type the disk's name to erase it.")
+        note.set_text("Erasing is done at once and cannot be undone. Type the disk's name to erase it.")
+        box.append(says)
         box.append(note)
         box.append(entry)
         dlg.set_extra_child(box)
@@ -1802,6 +1804,7 @@ class DisksDialog(Adw.Dialog):
 
         def valid(*_):
             erase = how() == "erase"
+            says.set_text((d.get("says") or {}).get(how(), ""))
             dlg.set_response_enabled("use", not erase or entry.get_text().strip() == d.get("type_name"))
             dlg.set_response_appearance("use", Adw.ResponseAppearance.DESTRUCTIVE if erase else Adw.ResponseAppearance.SUGGESTED)
         entry.connect("changed", valid)
@@ -1813,8 +1816,8 @@ class DisksDialog(Adw.Dialog):
             if r != "use":
                 return
             w = how()
-            args = ["disks", self.win.doc.path, self.host, d["type_name"], "--use"] + (
-                ["--keep"] if w == "keep" else ["--erase", entry.get_text().strip()] if w == "erase" else [])
+            args = ["disks", self.win.doc.path, self.host, d["type_name"], "--use"] + (     # (the mark: of what this showed)
+                ["--keep"] if w == "keep" else ["--erase", entry.get_text().strip(), "--mark", d.get("mark") or ""] if w == "erase" else [])
             path = self.win.doc.path
             self.win._after_spawn = lambda: self.win.open_path(path, sync=False)       # the fleet file has its line
             self.close()

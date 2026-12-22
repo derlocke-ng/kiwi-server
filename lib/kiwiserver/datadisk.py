@@ -1,21 +1,23 @@
 """Use for data… (docs/design/disks.md): a disk a machine reported becomes one of its data disks, picked, not typed.
 
 What comes out is one line of the machine's `mounts` (config.mounts_of), so everything after it is what a typed line
-gets: mounted before the apps start and at every boot, an empty disk encrypted first (LUKS, as the system disk) with a
-key from the network's seed.
+gets: mounted before the apps start and at every boot, an empty disk encrypted first (LUKS) where the machine's
+system disk is encrypted, with a key from the network's seed.
 
 Three ways, by what the machine said is on the disk (facts.disks_of):
-- use: an empty disk. Encrypted, a filesystem made in it.
+- use: an empty disk. A filesystem is made on it at the next apply.
 - keep: a disk that holds one filesystem kiwi-server mounts. Mounted as it is, nothing erased.
-- erase: a disk that holds data. Only when the person typed the disk's name, and only what the machine reported when
-  they did: the line carries a mark of what was on it (`erase=…`), and the machine erases the disk only while it still
-  holds exactly that (roles.mount_lines).
+- erase: a disk that holds data. One act, at once and only once: the person types the disk's name for what they
+  were shown (its mark), and the disk is erased on the machine then and there, if it still holds exactly that
+  (erase, ERASE_SH). After it the disk is an empty one, and its line is the line of an empty disk. Nothing of the
+  erase stays in the fleet file, so no later apply erases anything.
 
 The disk is named by the name of it that stays (/dev/disk/by-id/…, else by-path), never by /dev/sdX."""
 
 import hashlib
 import os
 import re
+import shlex
 
 from .util import KiwiError
 
@@ -28,13 +30,13 @@ _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what
 
 def mark_of(ids):
     """The mark of what is on a disk: of the UUIDs of its partition table, filesystems and other signatures, as lsblk
-    gives them (UUID, PTUUID); "" when it shows none. The machine works out the same (roles.DISK_MARK)."""
+    gives them (UUID, PTUUID); "" when it shows none. The machine works out the same (ERASE_SH)."""
     ids = sorted({str(i) for i in ids if i})
     return hashlib.sha256(("\n".join(ids) + "\n").encode()).hexdigest()[:16] if ids else ""
 
 
 def name_of(drive):
-    """The name a person types to erase it: the last part of the name of it that stays (its model and serial number)."""
+    """The name a person types to erase it: the last part of the name of it that stays."""
     return os.path.basename(drive.get("id") or "")
 
 
@@ -44,8 +46,9 @@ def _size(n):
 
 
 def title(drive):
-    """A disk as a person knows it: its model and size."""
-    return "%s, %s" % (drive.get("model") or drive.get("name") or "disk", _size(drive.get("size")))
+    """A disk as a person knows it: its model, its size and its serial number."""
+    return ", ".join(x for x in (drive.get("model") or drive.get("name") or "disk", _size(drive.get("size")),
+                                 "serial number %s" % drive["serial"] if drive.get("serial") else "") if x)
 
 
 def what_is_on(drive):
@@ -57,7 +60,7 @@ def what_is_on(drive):
     said = ["%s%s, %s" % (h["fstype"], ' "%s"' % h["label"] if h.get("label") else "", _size(h.get("size"))) for h in holds]
     head = "%d partition%s" % (parts, "" if parts == 1 else "s") if parts else ""
     if not said:
-        return head or "something lsblk does not name"
+        return head or "a partition table, no partition"
     return (head + ": " if head else "") + "; ".join(said)
 
 
@@ -101,14 +104,14 @@ def ways(drive, mounts):
     if _STABLE.match(drive.get("id") or "") and drive.get("mark"):
         out.append("erase")
     if not out:
-        return [], ("its machine did not report what is on it in full: update the machine, then look again" if not drive.get("mark")
-                    else "it has no name that stays, and it holds more than one filesystem")
+        return [], ("nothing on it has a UUID, so what is on it cannot be told from anything else: erase it on the machine itself"
+                    if not drive.get("mark") else "it has no name that stays, and it holds more than one filesystem")
     return out, ""
 
 
-def line(drive, mounts, how, typed="", fmt="xfs"):
-    """The `mounts` line that makes this disk a data disk in the way `how`; KiwiError for everything refused. `typed`:
-    what the person typed as the disk's name, for erase: nothing is erased without it."""
+def line(drive, mounts, how, fmt="xfs"):
+    """The `mounts` line that makes this disk a data disk in the way `how`; KiwiError for everything refused. For
+    erase it is the line of the empty disk it is after the erase (confirm and erase come first: the caller's)."""
     if how not in WAYS:
         raise KiwiError("use, keep or erase (got %r)" % how)
     if fmt not in FORMATS:
@@ -123,21 +126,78 @@ def line(drive, mounts, how, typed="", fmt="xfs"):
     at = place(mounts)
     if how == "keep":
         return "UUID=%s %s" % (_kept(drive)["uuid"], at)
-    if how == "erase":
-        if not typed or typed != name_of(drive):
-            raise KiwiError("%s holds data (%s). Erasing it needs its name typed: %s"
-                            % (title(drive), what_is_on(drive), name_of(drive)))
-        return "%s %s %s erase=%s" % (drive["id"], at, fmt, drive["mark"])
     return "%s %s %s" % (drive["id"], at, fmt)
 
 
-def said(drive, mounts, how, fmt="xfs"):
-    """What becomes of the disk, in one sentence, before anything is written."""
+def confirm(drive, typed, mark):
+    """Erasing `drive` is confirmed: the person typed its name (`typed`), for what they were shown (`mark`, the mark
+    the surface showed them), and the machine still reports exactly that. KiwiError otherwise: nothing is erased."""
+    if not typed or typed != name_of(drive):
+        raise KiwiError("%s holds data (%s). Erasing it needs its name typed: %s" % (title(drive), what_is_on(drive), name_of(drive)))
+    if not mark or not re.fullmatch(r"[0-9a-f]{16}", mark):
+        raise KiwiError("%s: erasing it needs the mark of what was shown on it (%s now: %s)"
+                        % (title(drive), what_is_on(drive), drive.get("mark") or "none"))
+    if mark != drive.get("mark"):
+        raise KiwiError("%s holds something else now than what was shown (%s). Nothing was erased: look at it again"
+                        % (title(drive), what_is_on(drive)))
+
+
+# On the machine, as root: erase the disk $1 if it still holds what the mark $2 is of. One line says how it ended
+# (ERASED: the words). Never a disk of which something is mounted, or that carries LVM, RAID or an opened LUKS volume.
+ERASE_SH = r"""dev=%s; mark=%s
+[ -b "$dev" ] || { echo "kiwi-erase: gone"; exit 0; }
+case $dev in /dev/disk/by-id/*|/dev/disk/by-path/*) ;; *) echo "kiwi-erase: unnamed"; exit 0 ;; esac
+ids=$(lsblk -rno UUID,PTUUID "$dev" 2>/dev/null | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
+now=
+[ -z "$ids" ] || now=$(printf '%%s\n' "$ids" | sha256sum | cut -c1-16)
+[ "$now" = "$mark" ] || { echo "kiwi-erase: changed"; exit 0; }
+held=$(lsblk -rno TYPE,MOUNTPOINTS "$dev") || { echo "kiwi-erase: unreadable"; exit 0; }
+[ -z "$(printf '%%s\n' "$held" | awk '($1 != "disk" && $1 != "part") || NF > 1')" ] || { echo "kiwi-erase: in-use"; exit 0; }
+for part in $(lsblk -rnpo NAME "$dev" | sed '1!G;h;$!d'); do
+    wipefs -a "$part" >/dev/null || { echo "kiwi-erase: failed $part"; exit 0; }
+done
+udevadm settle 2>/dev/null || true
+[ -z "$(wipefs -n "$dev" 2>/dev/null)" ] || { echo "kiwi-erase: failed $dev"; exit 0; }
+echo "kiwi-erase: done"
+"""
+ERASED = {"gone": "it is not there any more", "unnamed": "it is not named by its by-id name",
+          "changed": "it holds something else now than what was shown",
+          "unreadable": "it could not be looked at", "in-use": "something on it is mounted or in use (LVM, RAID, an opened LUKS volume)"}
+
+
+def erase(run, tgt, drive):
+    """The one act: `drive` erased on its machine (`run(tgt, script)`: remote.run), if it still holds what its mark is
+    of. After confirm. KiwiError says why nothing, or not all, was erased; a disk left half erased is shown as what
+    it holds now, and is erased again the same way, by its name."""
+    if not _STABLE.match(drive.get("id") or "") or not drive.get("mark"):
+        raise KiwiError("%s cannot be erased from here" % title(drive))
+    said = run(tgt, ERASE_SH % (shlex.quote(drive["id"]), shlex.quote(drive["mark"]))).decode(errors="replace")
+    word = next((ln.split(": ", 1)[1].strip() for ln in said.splitlines()[::-1] if ln.startswith("kiwi-erase: ")), "")
+    if word == "done":
+        return
+    if word.startswith("failed"):
+        raise KiwiError("%s was not erased in full (%s): look at its disks again, and erase it again by its name"
+                        % (title(drive), word.split(" ", 1)[-1]))
+    raise KiwiError("%s: nothing was erased: %s" % (title(drive), ERASED.get(word, "its machine gave no answer")))
+
+
+def said(drive, mounts, how, fmt="xfs", plain=""):
+    """What becomes of the disk, in one sentence each, before anything is written. `plain`: why a new filesystem on
+    this machine is not encrypted ("" when it is: config.mounts_of, unlock.plain_system)."""
     at = place(mounts)
+    crypt = ("It is encrypted (LUKS, its key on the encrypted system disk), gets a filesystem (%s)" % fmt if not plain
+             else "It gets a filesystem (%s)" % fmt)
+    tail = "" if not plain else " Not encrypted: %s." % plain
     if how == "keep":
-        return "%s is mounted at %s as it is. Nothing on it is erased." % (title(drive), at)
+        return "%s is mounted at %s as it is. Nothing on it is erased. It is not encrypted." % (title(drive), at)
     if how == "erase":
-        return ("%s is erased: %s. Then it is encrypted (LUKS, as the system disk), gets a new filesystem (%s) and is "
-                "mounted at %s." % (title(drive), what_is_on(drive), fmt, at))
-    return "%s is empty. It is encrypted (LUKS, as the system disk), gets a filesystem (%s) and is mounted at %s." % (
-        title(drive), fmt, at)
+        return "%s is erased now: %s. %s at the next apply and is mounted at %s.%s" % (
+            title(drive), what_is_on(drive), crypt.replace("It ", "Then it ", 1), at, tail)
+    return "%s is empty. %s at the next apply and is mounted at %s.%s" % (title(drive), crypt, at, tail)
+
+
+def why_plain(cfg, system_plain):
+    """Why a new data disk of this machine is not encrypted, or "" when it is."""
+    if system_plain:
+        return "this machine's system disk is not"
+    return "this machine has encryption off" if cfg.get("encryption", True) is False else ""

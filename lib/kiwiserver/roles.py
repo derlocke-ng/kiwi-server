@@ -141,16 +141,7 @@ def stack_cli(path=None):
     return util.read_text(p)
 
 
-# The mark of what is on a disk, as the machine works it out: of its UUIDs and those of everything on it, sorted
-# (datadisk.mark_of does the same from its report). "" for a disk that shows none.
-DISK_MARK = """ks_disk_mark() {
-    local ids
-    ids=$(lsblk -rno UUID,PTUUID "$1" 2>/dev/null | tr ' ' '\\n' | grep . | LC_ALL=C sort -u)
-    [[ -n $ids ]] && printf '%s\\n' "$ids" | sha256sum | cut -c1-16
-}"""
-
-
-def mount_lines(mounts, keys=None, erases=None):
+def mount_lines(mounts, keys=None):
     """The role script's part for the data disks (fleet.yaml `mounts`): each in /etc/fstab
     (and, in LUKS, /etc/crypttab) between two marks, so a disk taken out of the fleet file
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
@@ -160,14 +151,13 @@ def mount_lines(mounts, keys=None, erases=None):
     ends the script with what to do: services writing into an empty folder on the system disk
     would look like lost data later.
 
-    `erases`: {where: mark} (config.mount_erases): a disk with data that a person chose to erase, by typing its name.
-    It is erased only while it holds what the mark is of, what the person was shown; with anything else on it (the
-    data disk it became at the apply before, another disk under its name) nothing is erased and the rules above hold.
-    Never one that has something mounted or opened, and never one not named by its by-id or by-path name."""
+    Nothing here erases: a disk with data is erased by Use for data… alone, once, at the moment a person typed its
+    name (datadisk.erase). A disk without a key (`-`: it is not encrypted, or the machine's system disk is not, so
+    no key may lie there) gets no key file; one found in LUKS without a key ends the script."""
     keys = keys or {}
-    out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------"] + DISK_MARK.splitlines() + [
+    out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_mounts() {",
-           "    local dev at fmt enc key erase part held real fs name kf src etc=${KS_ETC:-/etc}",
+           "    local dev at fmt enc key real fs name kf src etc=${KS_ETC:-/etc}",
            "    ks_mkfs() {     # FORMAT DEVICE: the tool comes along where a small system has none (Debian: xfsprogs)",
            "        if ! command -v \"mkfs.$1\" >/dev/null && command -v apt-get >/dev/null; then",
            "            DEBIAN_FRONTEND=noninteractive apt-get install -y -q \"$([[ $1 == xfs ]] && echo xfsprogs || echo e2fsprogs)\" >/dev/null",
@@ -179,18 +169,18 @@ def mount_lines(mounts, keys=None, erases=None):
            "    # every disk first: one that is not there changes nothing. Then the new lines go into copies, which take the",
            "    # files' places at the end: a stop half-way left the boot configuration half written (the outside review of",
            "    # 20 Dec 2026, L2: the disks after the missing one were gone from it at the next start)",
-           "    while read -r dev at fmt enc key erase; do",
+           "    while read -r dev at fmt enc key; do",
            "        [[ -n $dev ]] || continue",
            "        real=$(findfs \"$dev\" 2>/dev/null || true)",
            "        [[ $dev == /dev/* && -b $dev ]] && real=$dev",
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file (nothing changed)\"",
-           "    done <<'KS_MOUNTS'"] + mount_rows(mounts, keys, erases) + ["KS_MOUNTS",
+           "    done <<'KS_MOUNTS'"] + mount_rows(mounts, keys) + ["KS_MOUNTS",
            "    sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/fstab > $etc/fstab.kiwi-new",
            "    sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/crypttab > $etc/crypttab.kiwi-new",
            "    chmod 0644 $etc/fstab.kiwi-new; chmod 0600 $etc/crypttab.kiwi-new",
            "    echo '# kiwi-server mounts: begin (from the fleet file: change them there)' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
            "    install -d -m 0700 $etc/kiwi-server/disks",
-           "    while read -r dev at fmt enc key erase; do",
+           "    while read -r dev at fmt enc key; do",
            "        [[ -n $dev ]] || continue",
            "        [[ $fmt == - ]] && fmt=",
            "        at=$(realpath -m \"$at\")          # /mnt is /var/mnt on CoreOS: the path as the system has it",
@@ -199,20 +189,8 @@ def mount_lines(mounts, keys=None, erases=None):
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file\"",
            "        name=kiwi-data$(tr / - <<< \"$at\")",
            "        kf=$etc/kiwi-server/disks/$name.key",
-           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && mv \"$kf.new\" \"$kf\") || ks_die \"the key of the data disk $dev was not written\"",
-           "        if [[ ${erase:--} != - && $(ks_disk_mark \"$real\") == \"$erase\" ]]; then",
-           "            # what a person was shown and typed the disk's name for is still on it: erased, once",
-           "            [[ $dev == /dev/disk/by-id/* || $dev == /dev/disk/by-path/* ]] \\",
-           "                || ks_die \"the data disk $dev is not named by its by-id name: nothing erased\"",
-           "            held=$(lsblk -rno TYPE,MOUNTPOINTS \"$real\") || ks_die \"the data disk $dev could not be looked at: nothing erased\"",
-           "            [[ -z $(awk '($1 != \"disk\" && $1 != \"part\") || NF > 1' <<< \"$held\") ]] \\",
-           "                || ks_die \"the data disk $dev is in use (mounted, or LVM, RAID or an opened LUKS volume on it): nothing erased\"",
-           "            ks_say \"erasing the disk $dev, as confirmed by its name\"",
-           "            while read -r part; do",
-           "                wipefs -a \"$part\" >/dev/null || ks_die \"the data disk $dev could not be erased ($part)\"",
-           "            done < <(lsblk -rnpo NAME \"$real\" | tac)",
-           "            udevadm settle 2>/dev/null || true",
-           "        fi",
+           "        [[ $key == - ]] || (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && mv \"$kf.new\" \"$kf\") \\",
+           "            || ks_die \"the key of the data disk $dev was not written\"",
            "        fs=$(blkid -o value -s TYPE \"$real\" 2>/dev/null || true)",
            "        if [[ -z $fs ]]; then",
            "            [[ -n $fmt ]] || ks_die \"the data disk $dev has no filesystem: format: xfs in its mounts entry makes one\"",
@@ -228,6 +206,7 @@ def mount_lines(mounts, keys=None, erases=None):
            "        fi",
            "        src=$dev",
            "        if [[ $fs == crypto_LUKS ]]; then      # opened at every start by its key on the system disk",
+           "            [[ $key != - ]] || ks_die \"the data disk $dev is encrypted, and this machine keeps no key for it (its system disk is not encrypted, or its entry says plain)\"",
            "            echo \"$name UUID=$(blkid -o value -s UUID \"$real\") $kf luks,nofail\" >> $etc/crypttab.kiwi-new",
            "            [[ -e /dev/mapper/$name ]] || cryptsetup open --key-file \"$kf\" \"$real\" \"$name\" \\",
            "                || ks_die \"the data disk $dev does not open with its key: was it encrypted by another network?\"",
@@ -244,7 +223,7 @@ def mount_lines(mounts, keys=None, erases=None):
            "        findmnt -rn \"$at\" >/dev/null || mount \"$src\" \"$at\" || ks_die \"the data disk $dev does not mount at $at\"",
            "        ks_say \"data disk $dev is at $at$([[ $fs == crypto_LUKS ]] && echo ', encrypted')\"",
            "    done <<'KS_MOUNTS'"]
-    out += mount_rows(mounts, keys, erases)
+    out += mount_rows(mounts, keys)
     out += ["KS_MOUNTS",
             "    echo '# kiwi-server mounts: end' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
             "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new 2>/dev/null",
@@ -254,12 +233,11 @@ def mount_lines(mounts, keys=None, erases=None):
     return out
 
 
-def mount_rows(mounts, keys=None, erases=None):
-    """The data disks as mount_lines hands them to its loop: one line each (the last word: the mark of what may be
-    erased on it, or -)."""
-    keys, erases = keys or {}, erases or {}
-    return ["%s %s %s %d %s %s" % (dev, at, fmt or "-", 1 if enc else 0, keys.get(at) or "-",
-                                   (erases.get(at) or "-") if fmt else "-") for dev, at, fmt, enc in mounts]
+def mount_rows(mounts, keys=None):
+    """The data disks as mount_lines hands them to its loop: one line each. No key (-) for one that is not encrypted."""
+    keys = keys or {}
+    return ["%s %s %s %d %s" % (dev, at, fmt or "-", 1 if enc else 0, (keys.get(at) if enc else None) or "-")
+            for dev, at, fmt, enc in mounts]
 
 
 def watchdog_lines():
@@ -828,7 +806,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             lines.append("KS_FILES[quadlet/%s]=%s" % (name, _q(util.b64(text))))
             file("quadlet/" + name, text)
     from . import config
-    mounts = config.mounts_of(host.cfg)
+    from . import unlock
+    mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
     body = body.replace("ks_role_apply ()", "ks_role_apply()", 1).replace("ks_role_apply()", "ks_role_apply_role()", 1)
     lines += ["", "# ---- common library (roles/common/lib.sh) ------------------------------",
@@ -844,10 +823,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         lines += firewalld_lines() if host.target == "ucore" else baseline_lines()
     if mounts:
         # each data disk's key, from the seed: the same after an install anew
-        keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
-        erases = config.mount_erases(host.cfg)
-        lines += mount_lines(mounts, keys, erases)
-        data += ["disk " + row for row in mount_rows(mounts, keys, erases)]
+        keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, e in mounts if e}
+        lines += mount_lines(mounts, keys)
+        data += ["disk " + row for row in mount_rows(mounts, keys)]
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs

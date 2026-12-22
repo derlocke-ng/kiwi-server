@@ -117,33 +117,48 @@ hosts:
 ### Use for data
 
 *Disks it has* and the **Disks** list on a machine's Overview show each whole
-disk with its model, its size and what is on it. *Use for data…* makes one a
-data disk, with no line to type:
+disk with its model, its size, its serial number and what is on it. *Use for
+data…* makes one a data disk, with no line to type:
 
-- An **empty** disk is encrypted (LUKS, as the system disk), gets a filesystem
-  (xfs) and is mounted at `/mnt/data`. A second data disk goes to `/mnt/data2`.
+- An **empty** disk gets a filesystem (xfs) at the next apply and is mounted at
+  `/mnt/data`. A second data disk goes to `/mnt/data2`.
 - A disk that **has data** and holds exactly one xfs, ext4 or btrfs filesystem
   can be kept. It is mounted as it is, and nothing is erased.
 - A disk that has data can be **erased**. You are shown what is on it, and you
-  type the disk's name to confirm. The name is the one under
-  `/dev/disk/by-id/`, with its model and serial number. The machine erases the
-  disk only while it still holds what you were shown, and never while something
-  on it is mounted or in use.
+  type the disk's name to confirm. The name is the disk's entry under
+  `/dev/disk/by-id/`, which for many disks is a number such as `wwn-0x5000c5…`;
+  its model and serial number stand beside it. The disk is erased at once, on
+  the machine, and only what you were shown: when it holds something else by
+  then, or something on it is mounted or in use, nothing is erased. Nothing of
+  the erase stays in the fleet file, so no later apply erases anything.
+
+Whether the new filesystem is encrypted is said before you confirm. It is
+encrypted (LUKS) on a machine whose system disk is encrypted: the data disk's
+key lies on that disk. On a machine whose system disk is not encrypted, the data
+disk is not encrypted either, because its key would lie there in the clear.
 
 The system disk, USB drives and disks that are data disks already are not
-offered. Apply the machine afterwards: the apply does the work.
+offered. A disk with a partition table and nothing else counts as one that has
+data. Apply the machine afterwards: the apply makes the filesystem and mounts
+the disk.
 
 ```bash
 kiwi-server disks ~/kiwi/fleet.yaml papaya                         # its disks, each with its name
 kiwi-server disks ~/kiwi/fleet.yaml papaya ata-WDC_WD20_WX12 --use # an empty disk
 kiwi-server disks ~/kiwi/fleet.yaml papaya ata-ST4000_ZDH1 --use --keep
-kiwi-server disks ~/kiwi/fleet.yaml papaya ata-SSD_870_S5Y1 --use --erase ata-SSD_870_S5Y1
+kiwi-server disks ~/kiwi/fleet.yaml papaya wwn-0x5000c5 --use --erase wwn-0x5000c5 --mark 0da67a461f7d003c
 kiwi-server apply ~/kiwi/fleet.yaml papaya
 ```
 
 `--keep` mounts a disk with data as it is. `--erase` takes the disk's name once
-more; at a terminal the command asks for it. `--dry-run` says what would
-become of the disk and changes nothing.
+more and, with `--mark`, the mark that the listing printed for what is on the
+disk. At a terminal you can leave both out: the command shows what is on the
+disk and asks for the name. `--dry-run` says what would become of the disk and
+changes nothing.
+
+If an erase is cut off in its middle, by a power cut for example, look at the
+machine's disks again. The disk is shown as what it holds now, and you erase it
+again the same way.
 
 An app does not move its data to a new data disk yet. Where an app has a
 setting for the folder its data lives in, such as Nextcloud's, set it to a
@@ -175,9 +190,10 @@ a disk with nothing on it, and it is encrypted first, as the system disk is:
 ```
 
 Its LUKS password comes from the network's seed, so the machine installed anew
-unlocks the same disk again; on the machine it is kept on the system disk, which
-is encrypted itself, and the disk is unlocked at every boot after the system
-disk. A fourth word `plain` (or a machine with `encryption: false`) leaves it
+unlocks the same disk again; on the machine it is kept on the system disk, and
+the disk is unlocked at every boot after the system disk. A machine whose
+system disk is not encrypted gets no such key: its new data disks are not
+encrypted, and an encrypted one is not opened there. A fourth word `plain` (or a machine with `encryption: false`) leaves it
 unencrypted. A disk that already holds data is mounted as it is;
 `kiwi-server status` says when a data disk is not encrypted. To encrypt one that
 holds data, copy the data off, empty the disk (`wipefs -a`) and give its entry

@@ -4,7 +4,7 @@ Status: decided by the owner on 12 Dec 2026. Built: a machine reports its disks 
 Overview shows them (2.344.0), and **Use for data…** on a disk it reported: an empty one, one with
 data kept as it is, one with data erased after its name was typed; a second data disk at
 `/mnt/data2` (`lib/kiwiserver/datadisk.py`; the command, the API, the page and Kiwi Server). Not
-built yet: the switch in *Add machine* with the empty disk used at the first start, the apps' data
+built yet: a data disk bound to the machine's Tang servers (see "How a data disk is keyed"), the switch in *Add machine* with the empty disk used at the first start, the apps' data
 moved onto the first data disk, the apps' data on the data disk from the start, and a missing data
 disk as a problem with its model and size. It replaces the data-partition proposal of 17 Nov.
 
@@ -49,18 +49,34 @@ The `mounts:` setting stays as it is, under Advanced, for what this does not cov
 
 ## How a disk with data is erased
 
-Built with *Use for data…*. Three things hold on every surface (`tests/test_datadisk.py`,
-`tests/test_datadisk_surfaces.py`):
+Built with *Use for data…* (`tests/test_datadisk.py`, `tests/test_datadisk_surfaces.py`):
 
 1. The disk is named by its `/dev/disk/by-id/…` name (by-path for a virtual disk without a serial
-   number), never by `/dev/sdX`. A disk without such a name is not offered.
-2. What is on it is said before anything is written: its partitions and filesystems with their
-   labels and sizes.
-3. Erasing needs the disk's name typed. The line written into `mounts` carries a mark of what was
-   on the disk then (`erase=…`, from the UUIDs of its partition table and filesystems). The
-   machine erases the disk only while it still holds exactly that, never while something of it is
-   mounted or in use, and never a second time: once it is the data disk, the mark fits no more.
-   No other way of saving *Data disks* on the control node takes a new `erase=` word.
+   number), never by `/dev/sdX`. A disk without such a name is not offered. Its model, size and
+   serial number stand beside the name wherever a person confirms.
+2. What is on it is said before anything happens: its partitions and filesystems with their
+   labels and sizes. A partition table alone is not empty: empty is what the role takes for
+   empty, no filesystem and nothing that `wipefs` finds.
+3. Erasing is one act. The person types the disk's name for what they were shown, and every
+   surface sends the mark of that (from the UUIDs of its partition table and filesystems). The
+   disk is erased at once, on the machine, by a script that works the mark out again and erases
+   only when it is the same; never while something of the disk is mounted or in use. Then the
+   disk is an empty one and gets an empty disk's line. No word of the erase is in the fleet
+   file, so no apply erases, whatever the disk holds later.
+4. An erase cut off in its middle leaves no line and blocks no apply. The disk is shown as what
+   it holds then and is erased again by its name.
+
+## How a data disk is keyed
+
+A new data disk is encrypted with a key from the network's seed. The key lies on the machine's
+system disk, so only where that disk is encrypted. On a machine whose system disk is not
+encrypted, a data disk is not encrypted and no key reaches the machine; the text says so before
+the person confirms. A disk found in LUKS on such a machine ends the apply with that reason.
+
+Decided on 22 December 2026 and **not built yet**: on a machine bound to Tang servers the data
+disk is bound to the same ones (Clevis, opened after the network is up) and has the network's
+LUKS password as its second slot, as the system disk; and the key does not travel in the role
+script where a way without exists.
 
 ## Open while building
 

@@ -7438,14 +7438,15 @@ class TestMounts(Base):
         self.assertIn("mounts: 'nope' is not a disk and a place", " ".join(self.host(["nope"]).validate(self.roles)))
 
     def test_the_role_script_mounts_it_before_the_role(self):
+        # (a machine whose system disk is encrypted: only there may a data disk's key lie, tests/test_datadisk.py)
+        self.enterContext(mock.patch.object(unlock, "plain_system", lambda host: False))
         h = self.host(["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"])
         script = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")
         self.assertIn("ks_role_apply_role() {", script)                  # the role's own steps, under another name
         tail = script.split("# ---- data disks (fleet.yaml mounts)", 1)[1]
-        # (the last word: the mark of what may be erased on it, datadisk.py; none here)
-        self.assertRegex(tail, r"LABEL=data /mnt/data - 1 [A-Za-z0-9+/=]{20,} -\nUUID=0a1b-2c /srv/media xfs 1 [A-Za-z0-9+/=]{20,} -\nKS_MOUNTS")
-        keys = re.findall(r"^(?:LABEL|UUID)=\S+ \S+ \S+ 1 (\S+) -$", tail, re.M)
+        self.assertRegex(tail, r"LABEL=data /mnt/data - 1 [A-Za-z0-9+/=]{20,}\nUUID=0a1b-2c /srv/media xfs 1 [A-Za-z0-9+/=]{20,}\nKS_MOUNTS")
+        keys = re.findall(r"^(?:LABEL|UUID)=\S+ \S+ \S+ 1 (\S+)$", tail, re.M)
         self.assertEqual(len(set(keys)), 2)                              # a key of its own for each disk
         again = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "mounts": ["LABEL=data /mnt/data", "UUID=0a1b-2c /srv/media xfs"]}}}), "x")

@@ -986,10 +986,11 @@ def status_api(fleet_dir, key=None):
     return out
 
 
-def disk_use_api(fleet_dir, host, disk, how, typed="", fmt="xfs", key=None):
+def disk_use_api(fleet_dir, host, disk, how, typed="", mark="", fmt="xfs", key=None):
     """Use for data… on the control node (Control.use_disk): the line it wrote into the machine's Data disks."""
     api, _key = api_for(fleet_dir, key, timeout=200)
-    status, out = api.call("POST", "/api/machines/%s/disks" % host, {"disk": disk, "how": how, "name": typed, "format": fmt})
+    status, out = api.call("POST", "/api/machines/%s/disks" % host,
+                           {"disk": disk, "how": how, "name": typed, "mark": mark, "format": fmt})
     if status != 200:
         raise KiwiError((out or {}).get("error") if isinstance(out, dict) and out.get("error")
                         else "the control node did not take it (%s)" % status)

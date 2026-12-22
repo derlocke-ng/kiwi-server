@@ -35,7 +35,7 @@ kv swap "$kiwi_swap"
 """
 
 # a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks
-DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK,UUID,PTUUID"
+DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK,UUID,PTUUID"
 
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
@@ -381,14 +381,15 @@ SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", 
                  "/home/user", "[SWAP]")
 
 
-def disks_of(text, bypath=None):
-    """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model, tran,
-    usb, is, mounts, holds, mark}. `is`: system (it carries what the machine runs on), data (a filesystem of it is
-    mounted elsewhere: a data disk), empty (no partition, no filesystem), has-data (a filesystem or partitions, not
-    mounted), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; ""
-    when it has none. `holds`: its partitions and filesystems, [{name, type, fstype, label, size, uuid}]; `mark`: the
-    mark of what is on it (datadisk.mark_of; "" from a machine that reports no UUIDs yet). Not loop, zram, CD drives
-    or device-mapper devices themselves."""
+def disks_of(text, bypath=None, signs=None):
+    """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
+    serial, wwn, tran, usb, is, mounts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
+    filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
+    nothing with a UUID, and nothing wipefs finds where it was asked, `signs`: {path: its signatures}), has-data
+    (anything else that is not mounted), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or
+    /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and filesystems, [{name,
+    type, fstype, label, size, uuid}]; `mark`: the mark of what is on it (datadisk.mark_of; "" when nothing on it
+    has a UUID). Not loop, zram, CD drives or device-mapper devices themselves."""
     from . import datadisk
     try:
         devs = json.loads(text).get("blockdevices") or []
@@ -406,6 +407,8 @@ def disks_of(text, bypath=None):
         all_ = list(walk(d))
         mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]
         fs = [x.get("fstype") for x in all_ if x.get("fstype")]
+        ids = [v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")) if v]
+        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         usb = d.get("tran") == "usb" or bool(d.get("rm"))
         if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):
             is_ = "system"
@@ -413,21 +416,21 @@ def disks_of(text, bypath=None):
             is_ = "usb"
         elif mounts:
             is_ = "data"
-        elif len(all_) == 1 and not fs:
-            is_ = "empty"
+        elif len(all_) == 1 and not fs and not ids and not (signs or {}).get(path):
+            is_ = "empty"           # (as the role tells an empty disk: no filesystem, and nothing for wipefs)
         else:
             is_ = "has-data"
-        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         ident = ("/dev/disk/by-id/" + d["id-link"]) if d.get("id-link") else (
             "/dev/disk/by-path/" + (bypath or {})[path]) if path in (bypath or {}) else ""
         out.append({"name": d.get("name") or "", "path": path, "id": ident, "size": int(d.get("size") or 0),
                     "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
+                    "serial": str(d.get("serial") or "").strip(), "wwn": str(d.get("wwn") or "").strip(),
                     "mounts": [m for m in mounts if m != "[SWAP]"][:6],
                     "holds": [{"name": str(x.get("name") or ""), "type": str(x.get("type") or ""),
                                "fstype": str(x.get("fstype") or ""), "label": str(x.get("label") or ""),
                                "size": int(x.get("size") or 0), "uuid": str(x.get("uuid") or "")}
                               for x in all_ if x is not d or x.get("fstype")][:32],
-                    "mark": datadisk.mark_of(v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")))})
+                    "mark": datadisk.mark_of(ids)})
     return out
 
 

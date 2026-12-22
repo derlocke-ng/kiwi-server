@@ -171,7 +171,8 @@ def _disk(h):
 
 def _data_disks(h):
     try:
-        mounts = config.mounts_of(h.cfg)
+        from . import unlock
+        mounts = config.mounts_of(h.cfg, system_plain=unlock.plain_system(h))
     except KiwiError:
         return []
     return [{"at": at, "state": ("encrypted" if enc else "plain") if fmt else "as-found"} for _d, at, fmt, enc in mounts]

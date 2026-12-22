@@ -1878,6 +1878,11 @@ def _way(host):
     return "not encrypted"
 
 
+def plain_system(host):
+    """The machine's system disk is not encrypted: nothing secret may lie on it, a data disk's key among it."""
+    return _way(host) == "not encrypted"
+
+
 def _password_on_record(host):
     """Is there a LUKS password of this machine in the network's secrets (asked of the file's name, not read)?"""
     try:

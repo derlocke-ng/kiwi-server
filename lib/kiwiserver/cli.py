@@ -9027,19 +9027,25 @@ def cmd_disks(args):
     # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
     out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
                                    "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
-                                   "done 2>/dev/null; true" % (DRIVES_MARK, facts.DRIVES_LSBLK)).decode().partition(DRIVES_MARK)
+                                   "done 2>/dev/null; for d in $(lsblk -dnpo NAME 2>/dev/null); do "
+                                   "echo \"signs $d $(wipefs -n \"$d\" 2>/dev/null | grep -c .)\"; done; true"
+                                   % (DRIVES_MARK, facts.DRIVES_LSBLK)).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
-    mounts = config.mounts_of(host.cfg)
+    plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
+    mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     set_up = {m[0]: m[1] for m in mounts}
-    bypath = {}
+    bypath, signs = {}, {}
     for ln in whole.splitlines():
         if ln.startswith("bypath ") and len(ln.split()) == 3 and "-part" not in ln.split()[1]:
             bypath.setdefault(ln.split()[2], ln.split()[1])
-    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith("bypath ")), bypath)
+        elif ln.startswith("signs ") and len(ln.split()) == 3 and ln.split()[2].isdigit():
+            signs[ln.split()[1]] = int(ln.split()[2])       # (what the role's own test of an empty disk looks at)
+    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs "))), bypath, signs)
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
-                 at=datadisk.place(mounts) if can else "")
+                 at=datadisk.place(mounts) if can else "", plain=plain,
+                 says={w: datadisk.said(d, mounts, w, plain=plain) for w in can})
     if getattr(args, "use", False):
         return disk_use(args, fleet, host, drives, mounts)
     free = []
@@ -9067,19 +9073,20 @@ def cmd_disks(args):
         if d["ways"]:
             util.say("%s (%s): %s. Use for data: kiwi-server disks %s %s %s --use%s" % (
                 d["title"], d["type_name"], d["what"], typed_path(args.fleet), host.name, d["type_name"],
-                "" if d["ways"] == ["use"] else " " + " | ".join("--keep" if w == "keep" else "--erase %s" % d["type_name"]
-                                                                   for w in d["ways"])))
+                "" if d["ways"] == ["use"] else " " + " | ".join(
+                    "--keep" if w == "keep" else "--erase %s --mark %s" % (d["type_name"], d["mark"]) for w in d["ways"])))
 
 
 DRIVES_MARK = "KIWI-WHOLE-DISKS"
 
 
 def disk_use(args, fleet, host, drives, mounts):
-    """`disks NETWORK MACHINE DISK --use [--keep | --erase NAME]`: Use for data… (datadisk.py). The disk by the name of
-    it that stays, as `disks` lists it; never /dev/sdX. A disk with data: --keep mounts it as it is, --erase NAME
-    erases it, and NAME is the disk's name typed once more (a person at a terminal is asked for it instead). The line
-    goes into the machine's Data disks: on the control node where the network has one, else into the fleet file here.
-    An apply does the rest."""
+    """`disks NETWORK MACHINE DISK --use [--keep | --erase NAME --mark MARK]`: Use for data… (datadisk.py). The disk by
+    the name of it that stays, as `disks` lists it; never /dev/sdX. A disk with data: --keep mounts it as it is;
+    --erase NAME erases it now, on the machine, and NAME is the disk's name typed once more, MARK the mark of what
+    `disks` showed on it (a person at a terminal is shown it and asked for the name instead). Only what was shown is
+    erased. The disk's line then goes into the machine's Data disks: on the control node where the network has one,
+    else into the fleet file here. An apply does the rest."""
     from . import controlsync, datadisk
     if not args.disk:
         raise util.Worded("which disk? kiwi-server disks %s %s lists them by the name to give" % (typed_path(args.fleet), host.name),
@@ -9096,23 +9103,29 @@ def disk_use(args, fleet, host, drives, mounts):
     if args.keep and args.erase is not None:
         raise KiwiError("--keep or --erase, not both")
     how = "keep" if args.keep else "erase" if args.erase is not None else "use"
-    typed = args.erase or ""
-    if args.dry_run and how == "erase":
-        typed = drive["type_name"]          # only said: nobody is asked for the name, nothing is written
-    elif how == "erase" and not typed and sys.stdin.isatty() and "erase" in drive["ways"]:
-        util.say("%s holds data: %s" % (drive["title"], drive["what"]))
-        typed = input("Erasing it cannot be undone. Type its name (%s) to go ahead: " % drive["type_name"]).strip()
-    line = datadisk.line(drive, mounts, how, typed, args.format)
-    util.say(datadisk.said(drive, mounts, how, args.format))
+    line = datadisk.line(drive, mounts, how, args.format)       # (refused here: what cannot become a data disk this way)
+    typed, mark = args.erase or "", args.mark or ""
+    if how == "erase" and not args.dry_run:
+        if not typed and not mark and sys.stdin.isatty():       # shown now, and asked for its name
+            util.say("%s (%s) holds data: %s" % (drive["title"], drive["id"], drive["what"]))
+            typed = input("Erasing it cannot be undone. Type its name (%s) to go ahead: " % drive["type_name"]).strip()
+            mark = drive["mark"]
+        datadisk.confirm(drive, typed, mark)
+    util.say(drive["says"][how] if args.format == "xfs" else datadisk.said(drive, mounts, how, args.format, drive["plain"]))
     if args.dry_run:
         util.say("nothing done. Its line in Data disks would be: %s" % line)
         return
     if to_control_node(fleet.dir):
-        key = None
         controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.disk_use_api(
-            fleet.dir, host.name, drive["type_name"], how, typed, args.format, key),
+            fleet.dir, host.name, drive["type_name"], how, typed, mark, args.format),
             lambda _out: util.say("%s: in its Data disks on the control node" % host.name))
     else:
+        if how == "erase":
+            datadisk.erase(remote.run, remote.reach(host, args.ssh), drive)
+            util.say("%s is erased" % drive["title"])
+        if getattr(args, "only_erase", False):      # (the control node's own: it writes the line itself, Control.use_disk)
+            print(json.dumps({"host": host.name, "erased": drive["mark"]}))
+            return
         before = util.read_text(fleet.path)
         raw = (yaml_load(before).get("hosts") or {}).get(host.name)
         now = list((raw or {}).get("mounts") or [])
@@ -11124,9 +11137,9 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server onion <network> [service.machine]
                                                 onion services: a service for anyone with Tor, or with client authorization
   kiwi-server disks <network> <machine>         the machine's disks, and the line that mounts a data disk
-  kiwi-server disks <network> <machine> <disk> --use [--keep | --erase NAME]
-                                                Use for data: a disk becomes a data disk (an empty one is encrypted
-                                                first; one with data is kept as it is, or erased with its name typed)
+  kiwi-server disks <network> <machine> <disk> --use [--keep | --erase NAME --mark MARK]
+                                                Use for data: a disk becomes a data disk (an empty one gets a
+                                                filesystem; one with data is kept as it is, or erased with its name typed)
   kiwi-server sshca <network> [init|sign KEY|trust]
                                                 the network's SSH CA: host certificates, short-lived SSH certificates
   kiwi-server nbde <network>                    NBDE: which Tang servers unlock which machine (its Clevis binding)
@@ -11685,8 +11698,10 @@ def build_parser():
                    "(LUKS) and gets a filesystem; an apply does it")
     s.add_argument("--keep", action="store_true", help="--use on a disk with data: mount it as it is, nothing is erased")
     s.add_argument("--erase", metavar="NAME", nargs="?", const="",
-                   help="--use on a disk with data: erase it. NAME: the disk's name once more (a person at a terminal is "
-                        "asked for it). It cannot be undone")
+                   help="--use on a disk with data: erase it now. NAME: the disk's name once more (a person at a terminal "
+                        "is asked for it). It cannot be undone")
+    s.add_argument("--mark", metavar="MARK", help="--erase: the mark of what this command showed on the disk; nothing else is erased")
+    s.add_argument("--only-erase", action="store_true", help=argparse.SUPPRESS)      # the control node's own: no line written
     s.add_argument("--format", choices=("xfs", "ext4"), default="xfs", help="--use: the filesystem made on an empty or erased disk (default xfs)")
     s.add_argument("--dry-run", action="store_true", help="--use: only say what would become of the disk; nothing is changed")
     s.add_argument("--ssh", metavar="USER@ADDR")

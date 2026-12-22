@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: the app starts, and every place in it opens without an error
         # every test of the file, each as a process of its own and all at the same time: a walk has its own session,
-        # display and bus, and takes one of the runner's four cores (one after the other: six minutes of the job's seven)
+        # display and bus, and the runner has four cores (one after the other: six minutes of the job's seven)
         run: |
           tests=$(python3 -c "import unittest; print(*[t.id() for s in unittest.defaultTestLoader.loadTestsFromName('tests.test_app_starts') for t in s])")
           [ -n "$tests" ]

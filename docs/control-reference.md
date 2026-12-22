@@ -19,7 +19,7 @@ Tang server …); a service is one web address of an app. The control page has t
 | **Services** | every service in one table: its state and its availability over the last 90 days, its response time, its *Exposure* (VPN, Internet, Tor: the badge copies the address), and under its name **Settings** (what kiwi-server sets for it) and **Admin page** (the app's own admin page, for what is inside it) |
 | **A machine** | what it is, how busy and how full it is, what runs on it; Check now, Preview, Apply, each with what it does |
 | **Devices** | the devices on the VPN (phones, tablets, laptops and routers with a WireGuard config only), with *Change* (*Traffic through the VPN*: *Full tunnel*, or *Split tunnel* for only the network, see [Joining the VPN](network-reference.md#joining-the-vpn)) and *Remove*; the desktops that report; *Add smartphone or PC* ([below](#add-smartphone-or-pc)). A phone with Kiwi gets its VPN through Kiwi: Kiwi makes the phone's WireGuard key and fetches its config from the control node. A device without Kiwi gets a QR code for the WireGuard app and the config to download |
-| **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [erase a person everywhere](#erase-a-person-everywhere) |
+| **Accounts** | with the accounts app: sign-up requests to accept or deny, invite codes, the accounts and their reset links, which services use them for single sign-on; XMPP's sign-up page too; [offboard a person](#offboard-a-person); [erase a person everywhere](#erase-a-person-everywhere) |
 | **Access rules** | each VPN group, LAN group and linked network with its current access, opening to a switch per machine and service; the onion services; a new group; one *Save* for all of it |
 | **Linked networks** | how to link one (this network's link file, theirs pasted or opened from its file; *Link network* then says what happened, with the master's *Apply* when it waits for one), then each linked network (another Kiwi network linked to this one): its access here, its Allowed IPs, exit both ways and its CA certificate; one *Save*, which then names the machines that take the change with their next apply, each with its *Apply* (the master, and the machines something is shared of, when they wait for one). A linked network whose link file brought no CA says so beside *CA certificate*, with *Their link file…*: taking their link file again brings it. Linking another network of yours from its fleet file is Kiwi Server's: that file holds the other network's secrets, which have no place on this control node |
 | **Backups** | when each machine was last backed up and to which repository; *Restore* an app of a machine from a snapshot; *Download network backup*, or *Back up the network now* to the machines. A machine's *Backups* tab has its own, and *Warm standby*: move an app, switch over |
@@ -594,6 +594,13 @@ home, which the fleet file knows.
 it reads nothing newer. What it read before, it knows: see the next section. Neither removes
 the controller asking, the control node's own key or the recovery key.
 
+**Whose a controller is.** With the accounts app, each controller has a person: ⋮,
+**Person…**, or **Set person…** in its row until it is set. Choose an account, *Shared*
+(a computer several people use: it names the account that is logged in there) or *Nobody*.
+The audit log, jobs and planned restarts then name the person, and the controller is
+behind the ⓘ. Entries from before keep the controller's name. On the command line:
+`kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
+
 **What a controller asks the control node.** A controller logs in with its controller
 key (`POST /api/controller/hello`: the control node sends a challenge only that key
 opens, and the answer is a token) and then sends `Authorization: Bearer <token>`:
@@ -847,6 +854,38 @@ A controller reads the control node's with every sync and sends what it did itse
 from this controller, `power off`) with the next one. So Kiwi Server shows a machine as
 *Changes not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
+
+## Offboard a person
+
+For somebody who managed the network and leaves. In Accounts, at the person: ⋮,
+**Offboard…** (Kiwi Server has the same page). It lists what ends, what is rotated and
+what is left to do by hand; nothing happens before **Offboard…** at its end.
+
+1. **Access** ends at once: the account is disabled and no longer an admin, its logins at
+   the control page end, its controllers and their VPN devices are removed, and the
+   controller invites it made are void. A controller counts as theirs when it was set under
+   Controllers, *Person…*. The person's files stay: see
+   [Erase a person everywhere](#erase-a-person-everywhere).
+2. **Rotate** renews what they could know, as jobs of the control node, one after the
+   other. A restart of the control node does not stop them. What is switched on beforehand:
+   - They had a controller, or downloaded a network backup: everything. That is the SSH
+     keys, the service secrets, the Tang keys, the LUKS passwords, the CA certificate and
+     the masters' WireGuard keys.
+   - They had only a login at the control page: what the audit log says was shown to them,
+     such as the LUKS password of one machine.
+3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
+   the network password, an app's own admin login that was shown to them, the hosting
+   provider's API token, and shared controllers, which keep their data. **Done** ticks one
+   off.
+
+While it is under way, Accounts has a row for it with how much is done. A rotation that
+failed has **Retry**. The audit log records the beginning, each step and the end.
+
+`kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
+`--only ssh,luks` for some of the rotations.
+
+An app may keep somebody logged in until its own session ends. Remove their sessions in
+the app if it has to be at once.
 
 ## Erase a person everywhere
 

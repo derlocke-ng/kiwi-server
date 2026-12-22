@@ -271,6 +271,16 @@ def places():
     yield ui.accounts({"available": False}), ("app", "page")
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
+    steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
+             {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
+    hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
+            {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": None, "admin": True, "shared": [], "devices": ["carlas-pixel"],
+                             "controllers": [{"name": "carlas-pixel", "kind": "phone"}], "steps": steps, "hand": hand}), ("app", "page")
+    done = [{"key": "account", "title": "Account", "state": "ok"}, {"key": "controller:carlas-pixel", "title": "carlas-pixel", "state": "failed", "error": "x"}]
+    yield ui.offboard_place({"name": "carla", "display": "Carla Weiss", "record": {"name": "carla", "steps": done + [
+        dict(s, state=st, job="20261222-100000-abcdef") for s, st in zip(steps * 2, ("running", "failed", "waiting", "skipped"))],
+        "hand": [dict(hand[0], done=False), dict(hand[1], done=True)]}}), ("app", "page")
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": {"made": 1766000000, "by": "kiwi-phone"}},
                         {"title": "SCIM token", "text": "Shown once. Secret Token in Entra ID or Okta", "value": "tok-xyz",
                          "note": "The one before no longer works"}), ("app", "page")
@@ -947,7 +957,7 @@ class PlacesTest(unittest.TestCase):
         anna = next(r for p in place["parts"] if p.get("title") == "Accounts" for r in p["rows"] if r["title"] == "anna")
         self.assertEqual([x["title"] for x in anna["expand"]], ["Admin", "Desktop login", "Tech", "Game page"])
         self.assertEqual(anna["expand"][0]["switch"]["do"], "account-group:admins:on:anna")
-        self.assertEqual([e["label"] for e in anna["menu"]], ["Erase everywhere…", "Delete…"])      # (destructive last)
+        self.assertEqual([e["label"] for e in anna["menu"]], ["Offboard…", "Erase everywhere…", "Delete…"])      # (destructive last)
         none = ui.accounts({"available": False})["parts"][0]
         self.assertEqual((none["kind"], none["buttons"][0]["do"]), ("status", "/machines"))
         shown = ui.accounts(made_up_accounts(shown={"title": "An invite code", "value": "kiwi-1", "text": "Give it", "note": "Once"}))

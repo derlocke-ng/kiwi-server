@@ -493,7 +493,7 @@ def form(p, ctx):
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
                 ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
+                head, "".join(rows), " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----

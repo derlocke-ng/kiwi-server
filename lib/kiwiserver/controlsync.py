@@ -559,6 +559,19 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None):
     return out.get("controllers") or []
 
 
+def offboard_api(fleet_dir, name, body=None, key=None):
+    """Offboarding as the control node has it (POST /api/accounts/offboard/NAME): {} asks, {"rotate": [...]} begins it,
+    {"key", "what"} is a word on one line. Without a name: {"open": [...]}, who is being offboarded."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = (api.call("POST", "/api/accounts/offboard/%s" % urllib.parse.quote(str(name), safe=""), body or {}) if name
+                   else api.call("GET", "/api/accounts/offboard"))
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def admins_api(fleet_dir, emergency=None, key=None):
     """Controllers' Admins as the control node has them (GET /api/controllers, `admins`); with `emergency` ("on"/"off")
     the network password is set to emergencies only, or back to the daily login, first."""

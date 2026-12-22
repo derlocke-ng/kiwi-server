@@ -2870,6 +2870,75 @@ def account_erase_place():
          "fields": [{"name": "name", "label": "Their account's name", "pattern": "[a-z][a-z0-9_-]{1,31}", "required": True}]}]}
 
 
+OFFBOARD_INFO = "Jobs of the control node, one after the other; a restart does not stop them. Off: not rotated, they may still know it."
+OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their logins here end, their controllers and VPN devices are removed. "
+                        "Their files stay.")
+OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
+                   "skipped": ("not rotated", "dim")}
+
+
+def offboard_place(v):
+    """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
+    same lists with how far each is. `v`: Offboarding.view."""
+    name, rec = v["name"], v.get("record")
+    head = {"key": "account-offboard", "back": BACK_TO_ACCOUNTS, "sub": v["display"] if v.get("display") not in (None, "", name) else ""}
+    if rec:
+        return dict(head, title="Offboarding %s" % name, parts=_offboard_state(name, rec))
+    access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
+    access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
+    access += [row(d, "VPN device: removed") for d in v["devices"]]
+    if not v["controllers"]:
+        access.append(row("No controllers", "None is set as theirs: Controllers, Person…", lines=0, go="/controllers"))
+    go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
+        "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
+    parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
+    if v["hand"]:
+        parts.append(group("By hand", [row(h["title"], h["why"], lines=0) for h in v["hand"]], desc="What only you can change. Listed until done."))
+    parts.append({"kind": "form", "title": "Rotate", "do": "account-offboard-go:" + name, "info": OFFBOARD_INFO, "submit": go,
+                  "fields": [{"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]}
+                             for s in v["steps"]]})
+    return dict(head, title="Offboard %s" % name, parts=parts)
+
+
+def _offboard_state(name, rec):
+    def line(s):
+        said, kind = OFFBOARD_STATES[s["state"]]
+        kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
+        sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
+        if s["state"] == "failed":
+            sub, rest = fit(s.get("error") or "", TEXT_LIMITS["sub"])
+        if s["state"] == "failed":
+            buttons.append(button("Retry", "offboard-retry:" + tag))
+        elif s["state"] == "skipped":
+            buttons.append(button("Rotate", "offboard-retry:" + tag))
+        if s.get("job") and s["state"] in ("running", "failed"):
+            buttons.append(button("Job", "/jobs/" + s["job"], "flat"))
+        if s["state"] in ("failed", "waiting") and kindof != "account":
+            menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
+        return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(s.get("error")) if rest else "")
+    ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
+    parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
+    if rec["hand"]:
+        parts.append(group("By hand", [
+            row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [],
+                buttons=[] if h["done"] else ([button("Open", h["do"], "flat")] if h.get("do") else [])
+                + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]) for h in rec["hand"]]))
+    return parts
+
+
+def offboard_rows(recs):
+    """Accounts' group while somebody is being offboarded: who, and what is left."""
+    rows = []
+    for r in recs or []:
+        steps = [s for s in r["steps"] if s["state"] != "skipped"]
+        done, bad = sum(s["state"] == "ok" for s in steps), sum(s["state"] == "failed" for s in steps)
+        hand = sum(not h["done"] for h in r["hand"])
+        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d by hand" % hand] if hand else [])
+        rows.append(row(r["name"], " · ".join(said), dot="bad" if bad else "", buttons=[button("Open", "account-offboard:" + r["name"])],
+                        go="account-offboard:" + r["name"]))
+    return rows
+
+
 SCIM_INFO = ("SCIM 2.0 for Entra ID and Okta via their on-premises provisioning agent: accounts created, changed, "
              "disabled, deleted; group members.")
 
@@ -2969,6 +3038,9 @@ def accounts(v, now=None):
                            + (_requests(jwaiting, True, now) if jwaiting else []),
                            desc="They signed up at %s/join and wait for your answer." % site if site else "",
                            info="Accept creates the account; the user sets a password via the reset link shown with their request code. No email.", link="docs/roles-reference.md#accounts"))
+    leaving = {r["name"] for r in v.get("offboarding") or []}
+    if leaving:
+        parts.append(group("Offboarding", offboard_rows(v["offboarding"])))
     rows = []
     for p in people:
         rights = [x for x, on in (("admin", p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
@@ -2986,7 +3058,9 @@ def accounts(v, now=None):
         rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
                         pills=[(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]),
                         buttons=[button("Reset link", "account-link:" + p["name"])],
-                        menu=[{"label": "Erase everywhere…", "line": "All app data, then the account",
+                        menu=([] if p["name"] in leaving or not v.get("offboards", True) else [
+                              {"label": "Offboard…", "line": "Ends access, rotates what they knew", "do": "account-offboard:" + p["name"]}]) + [
+                              {"label": "Erase everywhere…", "line": "All app data, then the account",
                                "do": "account-erase:" + p["name"], "apart": True},
                               {"label": "Delete…", "line": "The account only: their files stay in the apps", "do": "account-delete:" + p["name"], "apart": True,
                                "ask": ["Delete the account %s?" % p["name"], "Its person can no longer log in anywhere. Their files in "

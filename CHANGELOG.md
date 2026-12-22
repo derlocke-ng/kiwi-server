@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
+- **Offboarding:** Accounts, a person's ⋮, **Offboard…**. Their account, controllers and VPN devices end at once. Then the control node rotates what they could know, one job after the other: everything if they had a controller, else what the audit log says was shown to them. What only you can change, an app's own admin login for example, is listed until you mark it done.
 
 ## 2.415.0 — Updates people do not notice
 

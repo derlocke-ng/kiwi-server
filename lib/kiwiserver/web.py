@@ -6932,7 +6932,8 @@ def make_app(control: Control):
             except KiwiError as e:
                 error = error or str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
-                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error}
+                "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "error": error,
+                "offboarding": control.offboarding().under_way()}
 
     def accounts_page(request, **kw):
         v = accounts_view()
@@ -7077,6 +7078,87 @@ def make_app(control: Control):
         return {"name": name, "rows": sorted(rows, key=lambda r: r.get("found") is False),     # what knows them first
                 "backups": got.get("backups") or {}, "error": None, "anything": any(r.get("found") or r.get("error") for r in rows),
                 "failing": ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]}
+
+    def offboard_page(request, name, said=""):
+        try:
+            v = control.offboarding().view(name)
+        except KiwiError as e:
+            return accounts_page(request, error=str(e))
+        return shared_place(request, "/accounts", uimod.offboard_place(v), said=said)
+
+    def offboard_begin(name, chosen, who):
+        """Their access now; the first rotation starts with the look right after it (offboard.py)."""
+        control.offboarding().begin(name, chosen, who)
+        control.offboarding().tick()
+
+    @app.get("/accounts/offboard/{name}")
+    def offboard_get(request: Request, name: str):
+        """A person who managed the network leaves: what ends and what is made new, or how far it is."""
+        if not user(request):
+            return login_page()
+        return offboard_page(request, name)
+
+    @app.post("/accounts/offboard/{name}")
+    async def offboard_post(request: Request, name: str, csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        chosen = [k[7:] for k in (await request.form()) if k.startswith("rotate:")]
+        try:
+            await run_in_threadpool(offboard_begin, name, chosen, u)
+        except KiwiError as e:
+            return await run_in_threadpool(offboard_page, request, name, str(e))
+        return RedirectResponse("/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)
+
+    @app.post("/accounts/offboard/{name}/{what}")
+    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), csrf: str = Form("")):
+        """Retry or Skip of one rotation, Done of what only a person changes."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            control.offboarding().mark(name, key, what, u)
+            control.offboarding().tick()
+        except KiwiError as e:
+            return offboard_page(request, name, said=str(e))
+        if not control.offboarding().under_way(name.strip().lower()):       # the last line of it: back to the list
+            return RedirectResponse("/accounts", status_code=303)
+        return RedirectResponse("/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe=""), status_code=303)
+
+    @app.get("/api/accounts/offboard")
+    def api_offboarding(request: Request):
+        """{open: [...]}: who is being offboarded, each with its steps and what is left by hand."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"open": control.offboarding().under_way()}
+
+    @app.post("/api/accounts/offboard/{name}")
+    async def api_offboard(request: Request, name: str):
+        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys]} begins it;
+        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)):
+            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...]} or {"key", "what"}'}, status_code=400)
+
+        def do():
+            o = control.offboarding()
+            if "rotate" in body:
+                offboard_begin(name, body["rotate"], who)
+            elif body.get("what"):
+                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
+                o.tick()
+                if not o.under_way(rec["name"]):
+                    return {"name": rec["name"], "record": None, "ended": True}
+            return o.view(name)
+        try:
+            return JSONResponse(await run_in_threadpool(do), headers={"Cache-Control": "no-store"})
+        except util.NamedError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/accounts/erase/list")
     def accounts_erase_list(request: Request, name: str = Form(""), csrf: str = Form("")):
@@ -8457,6 +8539,8 @@ def make_app(control: Control):
             if verb == "apply-at":          # over the IP address its form gives (field `at`)
                 return dict(run("apply"), confirm="Apply %s over this IP address now? Apps that changed restart for a "
                                                   "moment." % host)
+            def offboard(what):             # NAME:KEY, one line of an offboarding (ui.offboard_place)
+                return {"post": "/accounts/offboard/%s/%s" % (rest.partition(":")[0], what), "fields": {"key": rest.partition(":")[2]}}
             table = {
                 "check": ({"post": "/run", "fields": {"action": "status", "host": host}} if host
                           else {"post": "/refresh", "fields": {"back": here}}),
@@ -8534,6 +8618,9 @@ def make_app(control: Control):
                 "account-new": {"post": "/accounts/create"}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/link", "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
                 "account-delete": {"post": "/accounts/delete", "fields": {"name": host}},
+                "account-offboard": {"href": "/accounts/offboard/%s" % host},
+                "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
+                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}

@@ -162,6 +162,23 @@ goes and the files follow. The databases of Immich and Paperless have one.
 A rotation that is open shows on the control page until every line is done or skipped, with who
 skipped it.
 
+## Offboarding (22 December 2026)
+
+The owner, 18 December 2026: remove an admin's account and controllers, and rotate what they could know. It is
+`offboard.py`, on the control node:
+
+- **What they could know is worked out.** A controller holds the network's data, so having had one means all of
+  it. Without one it is what the audit log says was shown to them. The switches start out that way; the person
+  who offboards decides.
+- **Access first, in the request itself**; the rotations then as jobs, one at a time, from the control node's
+  loop. The state is `offboard.json` there: a step whose job the control node's own restart cut is started
+  again, three times at most. A step that fails holds up no other.
+- **Not oneself**, neither by login nor from one's own controller.
+- API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`
+  (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
+- Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
+  means. The page says what is left to do by hand.
+
 ## Scopes: what a site controller holds
 
 Not the network's secret store. Its own, with only its machines' secrets:

@@ -20,7 +20,66 @@ _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its r
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
 
+# (the book of waiting applies reads these: control._note_applied)
+_APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
+
 STEP = {"running": "applying", "rebooting": "rebooting"}
+
+
+def counts(line):
+    """Does how a job went hang on this line of its log? The lines the summary reads (the order, a machine begun, well,
+    restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
+    (a move's record, what an erase or an export did)."""
+    text = _PREFIX.sub("", line.strip())
+    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _SKIPPED, _STOPPED, _APPLIED))
+
+
+class Kept:
+    """What is kept of a log that may grow without end, `most` bytes at most: its first quarter, its end, and between
+    them the lines how the job went hangs on (counts), with one line that says how much is gone. So what is kept reads
+    as the whole log did: each machine's result, Retry, the applies that wait. Fed piece by piece (add), read whole
+    (text)."""
+    CUT = b"[... %d kB of this log were cut here: its start, its end and how each machine went are kept ...]\n"
+
+    def __init__(self, most):
+        import collections
+        self.most, self.head, self.said, self.tail = most, [], [], collections.deque()
+        self.sizes = [0, 0, 0]              # of the three
+        self.gone, self.part, self.full = 0, b"", False
+        self.long = min(65536, most // 8)   # a line without an end (a progress bar) is taken in pieces of this
+        self.room = most // 2 - len(self.CUT) - 16 - self.long
+
+    def add(self, data):
+        lines = (self.part + data).split(b"\n")
+        self.part = lines.pop()
+        while len(self.part) > self.long:
+            lines.append(self.part[:self.long])
+            self.part = self.part[self.long:]
+        for ln in lines:
+            ln += b"\n"
+            if not self.full and self.sizes[0] + len(ln) <= self.most // 4:
+                self.head.append(ln)
+                self.sizes[0] += len(ln)
+                continue
+            self.full = True
+            self.tail.append(ln)
+            self.sizes[2] += len(ln)
+            while self.sizes[2] > self.room and len(self.tail) > 1:
+                old = self.tail.popleft()
+                self.sizes[2] -= len(old)
+                if counts(old.decode(errors="replace")) and self.sizes[1] + len(old) <= self.most // 4:
+                    self.said.append(old)
+                    self.sizes[1] += len(old)
+                else:
+                    self.gone += len(old)
+
+    def skip(self, n):
+        """`n` bytes of the log were not read at all (it grew faster than it is looked at)."""
+        self.gone, self.part, self.full = self.gone + n, b"", True
+
+    def text(self):
+        return b"".join(self.head) + b"".join(self.said) + (self.CUT % max(1, self.gone // 1024) if self.gone else b"") \
+            + b"".join(self.tail) + self.part
 
 
 def summarize(hosts, lines, state="running"):

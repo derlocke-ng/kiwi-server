@@ -468,7 +468,7 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 | | |
 |---|---|
 | The password | makes an age key (scrypt, with the salt); that age key is one of the secret store's keys, hybrid for a secret store whose keys are hybrid (classical and post-quantum combined). No hash of it and no key file is stored. |
-| Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. A job's log is kept when the control service restarts (the end of every update), at most 2 MiB of it, and is gone when the machine restarts. |
+| Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. A job's log is kept when the control service restarts (the end of every update): all of it up to 2 MiB, of a longer one its start, its end and each machine's result. It is gone when the machine restarts. |
 | A restart, a power cut, **Close the secret store now** | closed again: the node takes no automatic action until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |
 

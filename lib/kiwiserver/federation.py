@@ -19,6 +19,8 @@
       ca: |                          # its CA's certificate, from its card: offered to this
         -----BEGIN CERTIFICATE-----  #   network's devices when it can sign only its own names
         ...
+      ca_was: |                      # the CA before it, while its rotation is under way (linkinfo.py)
+      ca_since: 2026-12-22           # when this network learned its CA over the link
       our_name: kiwi                 # the name this network gave itself in this link (network_name)
 
 The exit rides the link: the master is not a client of the partner's VPN server.
@@ -37,7 +39,8 @@ from . import config, fleetstate, util
 from .util import KiwiError
 
 FILE = "federation.yaml"
-KEYS = ("endpoint", "public_key", "mesh", "domain", "dns", "share", "from", "as", "exit", "internet", "groups", "seen_as", "ca")
+KEYS = ("endpoint", "public_key", "mesh", "domain", "dns", "share", "from", "as", "exit", "internet", "groups", "seen_as", "ca",
+        "ca_was", "ca_since")
 
 _P = 2 ** 255 - 19
 
@@ -310,9 +313,10 @@ def field_problems(name, spec, card=True):
                             or (not unset(seen.get("mesh")) and not only(numbers, seen["mesh"]))
                             or (not unset(seen.get("domain")) and not only(r"A-Za-z0-9._-", seen["domain"]))):
         bad.append("seen_as is {mesh: a VPN subnet, domain: a name ending}")
-    ca = spec.get("ca")
-    if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
-        bad.append("ca is not a certificate")
+    for k in ("ca", "ca_was"):
+        ca = spec.get(k)
+        if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
+            bad.append("%s is not a certificate" % k)
     return bad
 
 
@@ -445,7 +449,8 @@ def inject(fleet_dir, data):
     if not found or not isinstance(data, dict):
         return
     for p in found.values():                # the partner's CA is for this network's devices, not its machines
-        p.pop("ca", None)
+        for k in ("ca", "ca_was", "ca_since"):
+            p.pop(k, None)
     defaults = data.get("defaults") or {}
     domain = defaults.get("domain") or "home"
     mesh = (defaults.get("master") or {}).get("mesh_subnet") or "10.8.0.0/16"
@@ -554,6 +559,20 @@ def set_share(fleet_dir, partner, share):
     if partner not in data:
         raise KiwiError("%s: no linked network called %s" % (p, partner))
     data[partner] = dict(data[partner] or {}, share=list(share))
+    util.write_text(p, dump(data), 0o644)
+
+
+def set_ca(fleet_dir, partner, ca, was, since=None):
+    """The CA of one partner as it said it over the link (linkinfo.take), the one before it (`was`) while its rotation is
+    under way, and since when (a date) the CA is this one; the rest of the file as it is."""
+    p = os.path.join(fleet_dir, FILE)
+    data = yaml.safe_load(util.read_text(p)) or {}
+    entry = data[partner] = dict(data[partner], ca=ca)
+    for k, v in (("ca_was", was), ("ca_since", since)):
+        if v:
+            entry[k] = v
+        elif k == "ca_was":
+            entry.pop(k, None)
     util.write_text(p, dump(data), 0o644)
 
 

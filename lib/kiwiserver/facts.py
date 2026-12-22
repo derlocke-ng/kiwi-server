@@ -214,6 +214,22 @@ if [ -f /etc/kiwi-server/stack.env ]; then
                 "_kiwi-master.$pd" </dev/null 2>/dev/null | tr -d '"' | head -n 1)"
         done < "${STACK_DIR}/kiwi/federation-ask"
     fi
+    # and what each linked network's master says over the link (its CA, certificates; vpn-server's fed-link, linkinfo.py):
+    # when it says something else than before, and every ten minutes. 300000 characters of it fit in a report
+    if [ -f "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/fed-link/fed-link.json" ] && mkdir -p /run/kiwi-server/links 2>/dev/null; then
+        left=300000
+        timeout 15 "$rt" exec "${STACK_PREFIX:-km}-fed-link" python3 /app/fed-link.py ask </dev/null 2>/dev/null | while read -r pn said; do
+            case $pn in ""|.*|*[!A-Za-z0-9._-]*) continue ;; esac
+            had=/run/kiwi-server/links/$pn
+            if [ -z "$(find "$had" -mmin -10 2>/dev/null)" ] || [ "$(cat "$had" 2>/dev/null)" != "$said" ]; then
+                if [ "${#said}" -gt 300000 ]; then kv link_info "$pn -"; continue; fi
+                [ "${#said}" -le "$left" ] || continue      # (the next report has room for it)
+                left=$((left - ${#said}))
+                kv link_info "$pn $said"
+                printf '%s\n' "$said" > "$had"
+            fi
+        done
+    fi
     "$rt" ps -a --format 'container={{.Names}}|{{.State}}|{{.Status}}|{{.Image}}' 2>/dev/null
     for s in ${STACK_SERVICES:-}; do
         if [ -e "/run/kiwi-stack/sleeping/$s" ]; then
@@ -546,6 +562,8 @@ def parse(data, local_now=None):
             name, _, what = value.partition(" ")
             words = what.split()
             opened[name] = None if not words else [w for w in words if w != "-"]
+        elif key == "link_info":
+            pass                    # (linkinfo.said: the control node takes it from the report)
         elif key == "partner_master":
             name, _, master = value.partition(" ")
             if master.strip():

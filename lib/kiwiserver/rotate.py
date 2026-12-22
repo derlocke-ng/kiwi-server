@@ -476,6 +476,22 @@ def ca_state(fleet, state=None):
             "last": (state.get("last") or {}).get("ca"), "partners": _partners(fleet)}
 
 
+def ca_skip(fleet, names, say=util.say):
+    """Linked networks the finish of the CA's rotation under way does not wait for: gone for good, or their admin takes
+    a new link file. They stay linked."""
+    state = load(fleet)
+    if not certs.under_way(ca_dir(fleet)):
+        raise KiwiError("no rotation of the CA is under way")
+    linked = _partners(fleet)
+    for n in names:
+        if n not in linked:
+            raise KiwiError("%s is no linked network (%s)" % (n, ", ".join(linked) or "there is none"))
+    entry = state["ca"] = dict(state.get("ca") or {})
+    entry["skip"] = sorted(set(entry.get("skip") or []) | set(names))
+    _save(fleet, state)
+    say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
+
+
 def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, waits=()):
     """The network's CA rotated: begun (a new CA beside the old one, every machine's certificate issued
     again by it), finished (the old one goes), or undone (the old one signs again). What a machine,
@@ -513,7 +529,10 @@ def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, wai
     say("every machine, desktop and controller trusts both with its next pieces, profile or sync; a client that has only "
         "the old CA still reaches every machine through the cross certificate")
     if _partners(fleet):
-        say("linked networks (%s) know the old CA: give them a new link file before you finish" % ", ".join(_partners(fleet)))
+        from . import machineagent
+        node = machineagent.control_host(fleet) is not None
+        say(("linked networks (%s) learn it over the link; the finish waits for them" if node else
+             "linked networks (%s) know the old CA: give them a new link file before you finish") % ", ".join(_partners(fleet)))
     return labels
 
 

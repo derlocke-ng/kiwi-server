@@ -430,6 +430,7 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
+        self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
         self._engine_said = {}                # machine -> what its last kept report said of its pieces (pieces.said)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
         self._names_held = {}                 # machine -> whether its last report said it holds a zone (_names_seen)
@@ -1875,7 +1876,7 @@ class Control:
         """{"ca": {waits, finishes}, "wireguard": {master: {switch_waits, waits, window, switches, finishes}}}:
         who a step waits for ([{name, why}]) and when the control node takes it by itself (finishes, switches: a
         time; window: the master's maintenance window as a person reads it). `note`: the times are kept (the loop)."""
-        from . import config, pieces, rotate as rotatemod
+        from . import config, linkinfo, pieces, rotate as rotatemod
         if self.locked():
             return {}
         now = self.clock() if now is None else now
@@ -1910,8 +1911,9 @@ class Control:
             return m["ready"] + self.finish_after if m["ready"] else None
         if rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):
             parts = {n: (pieces.read_sums(self.pieces_dir, n) or {}).get("parts") or {} for n in machines}
-            waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts)
-            out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits],
+            linked = linkinfo.waits(fleet, self.links_dir)
+            waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts) + linked
+            out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits], "linked": [n for n, _w in linked],
                          "finishes": ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
         out["wireguard"] = {}
@@ -3212,6 +3214,8 @@ class Control:
         # (`why`: a step the control node takes by itself; it tells the network's notification channels)
         auto = ["--why", why, "--tell"] if why else []
         if action == "rotate-ca":           # at: "" (begin), finish, undo; module: the new CA's kind of key, at the begin
+            if at.startswith("skip:"):      # a linked network its finish does not wait for
+                return list(self.kiwi) + ["rotate", self.fleet_path, "ca", "--skip=" + at[len("skip:"):]]
             if at not in ("", "finish", "undo") or (module and module not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519")):
                 raise KiwiError("begin, finish or undo, and which kind of key?")
             if at == "finish":              # refused while a machine or desktop does not trust the new CA yet: it would be cut off
@@ -3721,7 +3725,7 @@ class Control:
         """{partner: {offered, why, mark, pem, missing}}: whether this network's devices may import each
         linked network's CA (federation.ca_offer, in the page's words); pem only when they may; missing: its link file
         brought none (taking their link file again brings it: Linked networks offers it)."""
-        from . import certs
+        from . import certs, linkinfo
         from . import federation as fedmod
         own = (self.fleet_info() or {}).get("domain") or ""
         out = {}
@@ -3734,7 +3738,10 @@ class Control:
             # its fingerprint as an invite of that network ends with (32 hex digits, 8 from older releases): for people
             # to compare. Not what the CA is trusted by (it came over the link itself), so a reader that compares it
             # may take an older node's 8; only an invite's mark must be long (util.CA_MARK_DIGITS)
-            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem), "missing": not p.get("ca")}
+            # other: it said over the link that it has another CA, and nothing proves that one (linkinfo.next_ca)
+            other = linkinfo.OTHER % name in (self._links_refused.get(name) or [])
+            out[name] = {"offered": ok, "why": why, "pem": pem, "mark": util.ca_mark(pem), "missing": not p.get("ca"),
+                         "other": other, "since": str(p.get("ca_since") or "")}
         return out
 
     def federation_card(self):
@@ -6855,6 +6862,7 @@ class Control:
         os.replace(tmp, path)
         self._host_key_seen(name, body)
         self._names_seen(name, engine)
+        self._links_heard(name, body)
         before = self._boots.get(name)
         try:            # (its last words before it went: any of them, also an update's)
             said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
@@ -6871,6 +6879,69 @@ class Control:
             # it is back (or started anew): look at it now, from its report, and give it what waited
             threading.Thread(target=self._back, args=(name,), daemon=True).start()
         return None
+
+    # ---- what linked networks say over the link (linkinfo.py, docs/design/federation.md) -------
+    @property
+    def links_dir(self):
+        return os.path.join(self.run, "links")
+
+    def _links_heard(self, name, body):
+        """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
+        from . import linkinfo
+        got = linkinfo.said(body)
+        if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
+            return                          # (a master alone has the link: no other machine speaks for a linked network)
+        try:
+            linked = self.federation()
+        except KiwiError:
+            return
+        for partner, what in got:
+            if partner in linked:
+                linkinfo.keep(self.links_dir, partner, what, self.clock())
+                self._links_new.add(partner)
+
+    def links_tick(self):
+        """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
+        its machines' requests (linkinfo.take). The networks something changed for."""
+        from . import config, linkinfo
+        if not self._links_new or self.locked() or self.restored() is not None:
+            return []
+        if not self.lock.acquire(blocking=False):       # a job has the network: the next round
+            return []
+        changed, refused = {}, {}
+        try:
+            new, self._links_new = sorted(self._links_new), set()
+            fleet = config.Fleet.load(self.fleet_path)
+            linkinfo.forget(fleet)
+            broke = False
+            for partner in new:
+                try:
+                    done, bad = linkinfo.take(fleet, partner, linkinfo.heard(self.links_dir, partner), self.clock())
+                except (KiwiError, OSError, ValueError) as e:       # (what it had taken of it by then is kept too)
+                    util.warn("control: what the linked network %s said: %s" % (partner, e))
+                    broke = True
+                    continue
+                if done:
+                    changed[partner] = done
+                if bad:
+                    refused[partner] = bad
+            if changed or broke:
+                self.save_fleet()
+                self.store.sync()
+        finally:
+            self.lock.release()
+        for partner, done in changed.items():
+            self.audit("control", "linked network: %s" % "; ".join(done), partners=[partner])
+        for partner, bad in refused.items():
+            if self._links_refused.get(partner) != bad:         # once, not with everything it says
+                self.audit("control", "linked network, not taken: %s" % "; ".join(bad)[:600], partners=[partner])
+        self._links_refused.update(refused)
+        for partner in set(new) - set(refused):
+            self._links_refused.pop(partner, None)
+        if changed or broke:
+            self._gen += 1
+            self.fleet_info(fresh=True)
+        return sorted(changed)
 
     def _host_key_seen(self, name, body):
         """A report whose SSH host key is not the one its pieces' host certificate is for (a machine installed anew,
@@ -8072,6 +8143,10 @@ class Control:
                     self.rotation_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the rotations under way: %s" % e)
+                try:                            # what linked networks said over the link: a rotated CA, certificates
+                    self.links_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: what the linked networks said: %s" % e)
                 self._say_cut()                 # what this node's restart cut, said once
                 try:                            # the network's update a self-update handed over
                     self.handed_tick()

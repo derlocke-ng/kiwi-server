@@ -1,8 +1,8 @@
 # The control module's image (container/Containerfile.control): kiwi-server with its web
 # pages. Pushed to GHCR as ghcr.io/<owner>/kiwi-server-control:
-#   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and by no other
+#   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and once a week: the newest
+#                            release's code on that week's packages, under both names (they are one image, always)
 #   :main                    by every change of main
-#   :<major>                 also once a week, the newest release's code on that week's Debian packages
 # A pull request only builds it (amd64). Until 22 Dec 2026 every merge pushed :<version> and :<major>: control nodes,
 # which follow :<major>, got code that was in no release (the outside review of 20 Dec 2026, R1).
 name: control image

@@ -1020,11 +1020,17 @@ controller applies itself as before.
 
 ### The control node's own release
 
-The control page comes with kiwi-server, as a container image. An apply from a controller
-brings the control page of that controller's kiwi-server. From the page, **Update network**
-also updates the page itself: the control node pulls the newest release of its container image
-when it updates its own machine (its own machine comes last, and the page is away for a
-moment). `/healthz` on the control page says which release it runs.
+The control page comes with kiwi-server, as a container image. Its unit on the control node
+always names the image of one exact release, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`. An apply from a controller brings the control
+page of that controller's kiwi-server. From the page, **Update network** also updates the page
+itself: when the control node updates its own machine, it asks which release is the newest and
+names that one (its own machine comes last, and the page is away for a moment). When no newer
+release is out, its unit stays as it is and the page is not restarted. `/healthz` on the control
+page says which release it runs.
+
+When the page of a newer image does not answer within five minutes after the control node
+updated itself, the control node starts the image it ran before again.
 
 When a newer kiwi-server release is out, **Update network** first updates the control node
 alone, because the network's update runs with the control node's own kiwi-server: a fix to the

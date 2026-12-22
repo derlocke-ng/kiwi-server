@@ -50,6 +50,7 @@ from kiwiserver import util  # noqa: E402
 from kiwiserver import wake as wakemod  # noqa: E402
 from kiwiserver import join as joinmod  # noqa: E402
 from kiwiserver import asleep as asleepmod  # noqa: E402
+from kiwiserver import selfupdate as selfupdatemod  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
 from kiwiserver import access as accessmod  # noqa: E402
 from kiwiserver import fleettext, onion as onionmod  # noqa: E402
@@ -1671,6 +1672,9 @@ class TestAdopt(Base):
         self.assertLess(there.index("UPDATE_IMAGES"), there.index('raise KiwiError("the role script exited with'))
 
     def test_the_control_nodes_own_update_goes_back_when_the_new_page_does_not_answer(self):
+        """The unit names an exact release, so the role itself brings a newer one and restarts the page onto it: what
+        it ran is noted before the role. The page that does not answer for five minutes after it gets the image before
+        back, under the name its unit starts. An update that brought no other image waits for nothing."""
         work = os.path.join(self.tmp, "guard")
         os.makedirs(os.path.join(work, "bin"))
         podman = ('#!/bin/bash\necho "podman $*" >> %(w)s/did\n'
@@ -1679,34 +1683,48 @@ class TestAdopt(Base):
                   ' exec) [ -e %(w)s/answers ] ;;\nesac\n' % {"w": work})
         for name, text in (("podman", podman), ("systemctl", 'echo "systemctl $*" >> %s/did\n' % work),
                            ("logger", 'echo "logger $*" >> %s/did\n' % work),
-                           ("kiwi-stack-update", 'echo new > %s/image\n' % work)):
+                           ("the-role", '[ ! -e %(w)s/role-brings ] || cp %(w)s/role-brings %(w)s/image\n' % {"w": work}),
+                           ("kiwi-stack-update", '[ ! -e %(w)s/update-brings ] || cp %(w)s/update-brings %(w)s/image\n' % {"w": work})):
             path = os.path.join(work, "bin", name)
             write(path, "#!/bin/bash\n" + text if name != "podman" else text)
             os.chmod(path, 0o755)
-        script = cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
+        script = cli.OWN_NOTED + "\nthe-role\n" + cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update")
         env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_TRIES="2", KIWI_GUARD_WAIT="0",
                    KIWI_QUADLET_DIR=os.path.join(work, "units"))
-        # the name its unit starts, not the one its container was made with: an apply that only gave the unit another
-        # name of the same image restarts nothing (kiwi-stack), and the container keeps the name it had
-        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2\nContainerName=kn-control\n")
+        # the name its unit starts (the role wrote it), not the one its container was made with
+        write(os.path.join(work, "units", "kn-control.container"), "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.2.0\nContainerName=kn-control\n")
 
-        def run(answers):
+        def run(answers, role=None, update=None):
             write(os.path.join(work, "image"), "old\n")
-            for f in ("did", "answers"):
+            for f in ("did", "answers", "role-brings", "update-brings"):
                 if os.path.exists(os.path.join(work, f)):
                     os.unlink(os.path.join(work, f))
             if answers:
                 write(os.path.join(work, "answers"), "")
+            for f, what in (("role-brings", role), ("update-brings", update)):
+                if what:
+                    write(os.path.join(work, f), what + "\n")
             subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
             return util.read_text(os.path.join(work, "did"))
-        did = run(answers=True)
+        did = run(answers=True, role="new")
+        self.assertIn("podman exec kn-control", did)
         self.assertNotIn("podman tag", did)                                       # the new page answers: it stays
-        did = run(answers=False)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2\n", did)   # it does not: the one before, by its unit's name
+        did = run(answers=False, role="new")
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.2.0\n", did)   # it does not: the one before, by its unit's name
         self.assertIn("systemctl restart kn-control.service", did)
         self.assertIn("the one before runs again", did)
+        did = run(answers=False, update="rebuilt")                                # the same release built anew, taken by the update
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.2.0\n", did)
+        did = run(answers=False)                                                  # no other image: nothing to wait for, or to put back
+        self.assertNotIn("podman exec", did)
+        self.assertNotIn("podman tag", did)
         os.unlink(os.path.join(work, "units", "kn-control.container"))           # (no unit to read: the container's name)
-        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False))
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", run(answers=False, role="new"))
+        # and in what the control node's machine runs: noted before the role, looked at after it
+        cmd = cli.self_apply(True, role="the-role")
+        self.assertLess(cmd.index("old=$(podman inspect"), cmd.index("the-role"))
+        self.assertLess(cmd.index("the-role"), cmd.index("kiwi-stack update"))
+        self.assertNotIn("podman inspect", cli.self_apply(False, role="the-role"))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -5120,10 +5138,10 @@ class TestSetup(Base):
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_the_control_node_after_its_own_update_has_nothing_to_apply(self):
-        """Update everything has the control node's own machine take the newest control image (its major
-        tag); every look after it rendered the image of this very release and named the control node's
+        """Update everything has the control node's own machine take the newest release's control image;
+        every look after it rendered the image of this very release and named the control node's
         machine as one with changes not applied yet, until the next apply of it, and again after the next
-        update. The same image by another tag is no change."""
+        update. Another release's image is no change of the network's settings."""
         dest = self.made_up()
         roles = rolesmod.discover()
         first = config.Fleet.load(dest)
@@ -5135,7 +5153,11 @@ class TestSetup(Base):
         try:
             self.applied(dest, roles)
             self.assertEqual(self.since(dest, roles), ([], []))
-            self.applied(dest, roles, ["mango"], updating=True)         # Update everything: its own machine last
+            with mock.patch.object(selfupdatemod, "newest", lambda *a, **k: ""):
+                self.applied(dest, roles, ["mango"], updating=True)     # Update everything: its own machine last
+            self.assertEqual(self.since(dest, roles), ([], []))         # no newer release: what any apply sends
+            with mock.patch.object(selfupdatemod, "newest", lambda *a, **k: "2.999.0"):
+                self.applied(dest, roles, ["mango"], updating=True)     # a newer release: its image, by its exact name
             self.assertEqual(self.since(dest, roles), ([], ["mango"]))
             data["hosts"]["mango"]["node"].setdefault("control", {})["image"] = "ghcr.io/derlocke-ng/kiwi-server-control:2.300.0"
             write(dest, yaml.safe_dump(data, sort_keys=False))
@@ -5462,9 +5484,11 @@ class TestSetup(Base):
         self.assertIn("kiwi-agent.timer", script)
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
-    def test_the_control_node_updating_itself_takes_the_newest_control_image(self):
-        """An apply pins the control page's image to the release that applies it. The control node
-        updating its own machine must not: pinned to itself it never got a newer release."""
+    def test_the_control_services_unit_always_names_an_exact_release(self):
+        """An apply names the control page's image by the release that applies it. The control node updating its own
+        machine named the major tag instead (pinned to itself it never got a newer release), so its unit named its image
+        otherwise at every other apply, and the page restarted each time (22 Dec 2026). Its own update names the newest
+        release there is, exactly: with none newer, the very script any other apply sends."""
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))
         dest = os.path.join(self.tmp, "fleet.yaml")
@@ -5482,7 +5506,7 @@ class TestSetup(Base):
         data["hosts"]["mango"].setdefault("node", {})["modules"] = list(first.hosts["mango"].modules) + ["control"]
         write(dest, yaml.safe_dump(data, sort_keys=False))
 
-        def image(updating, me):
+        def sent(updating, me, newest=""):
             fleet = config.Fleet.load(dest)
             r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, cli.modset(fleet))
             r.updating = updating
@@ -5490,18 +5514,26 @@ class TestSetup(Base):
             if me:
                 os.environ["KIWI_CONTROL_HOST"] = me
             try:
-                script = r.script(fleet.hosts["mango"])[0]
+                with mock.patch.object(selfupdatemod, "newest", lambda *a, **k: newest):
+                    script = r.script(fleet.hosts["mango"])[0]
             finally:
                 os.environ.pop("KIWI_CONTROL_HOST", None)
                 if keep:
                     os.environ["KIWI_CONTROL_HOST"] = keep
-            script = script.decode() if isinstance(script, bytes) else script
-            return sorted(set(re.findall(r"kiwi-server-control:[0-9.]+", script)))
+            return script.decode() if isinstance(script, bytes) else script
+
+        def image(*a):
+            return sorted(set(re.findall(r"kiwi-server-control:[0-9.]+", sent(*a))))
         pinned = ["kiwi-server-control:" + VERSION]
         self.assertEqual(image(False, None), pinned)                # a computer applies it: this release's page
         self.assertEqual(image(False, "mango"), pinned)             # the control node applies itself: as it is
-        self.assertEqual(image(True, "quince"), pinned)             # another machine's update
-        self.assertEqual(image(True, "mango"), ["kiwi-server-control:2"])     # its own update: the newest of the major tag
+        self.assertEqual(image(True, "quince", "2.999.0"), pinned)  # another machine's update
+        # its own update with no newer release out, an older one, or nobody to ask: what any other apply sends, to
+        # the byte. Two updates in a row change nothing on its machine, and nothing restarts
+        for newest in ("", VERSION, "2.0.1", "not a release"):
+            self.assertEqual(sent(True, "mango", newest), sent(False, "mango"), newest)
+        self.assertEqual(image(True, "mango", "2.999.0"), ["kiwi-server-control:2.999.0"])   # a newer release: that one, by its name
+        self.assertNotIn(cli.CONTROL_IMAGE_MAJOR + "'", sent(True, "mango", "2.999.0"))     # never the major tag
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_a_move_to_the_control_nodes_machine_waits_for_its_own_apply(self):

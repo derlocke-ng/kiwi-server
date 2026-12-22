@@ -580,9 +580,13 @@ says how, and how fast you get an answer.
 ### Which versions get security fixes
 
 Only the newest release. A fix comes as a new release, so update to it. The
-control image `ghcr.io/derlocke-ng/kiwi-server-control:2` holds the newest
-release. It is rebuilt every Saturday, so it also has the newest security fixes
-of its Debian packages.
+control image of the newest release is built anew every Saturday, so it also
+has the newest security fixes of its Fedora packages. It is pushed under the
+release's own name, for example
+`ghcr.io/derlocke-ng/kiwi-server-control:2.415.0`, and under
+`ghcr.io/derlocke-ng/kiwi-server-control:2`; the two names are always the same
+image. A control node's unit names the release, and the control node's machine
+takes the image built anew with its weekly image update.
 
 ### The SBOM of a release
 

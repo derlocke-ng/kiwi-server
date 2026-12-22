@@ -2430,9 +2430,7 @@ class Control:
         if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
             return
         self._roles_looked = self.clock()
-        before = self._roles_read
-        self.roles_read()
-        for who in live if self._roles_read != before else []:
+        for who in live if self.roles_read() else []:
             if not self.account_role(who[8:]):
                 self.sessions_end(who[8:], "no role any more, or disabled")
 
@@ -2614,7 +2612,7 @@ class Control:
                 self.roles_tick(now=True)
             except KiwiError:
                 pass                                # (the accounts do not answer: the login is what there is)
-            if user in self._ended and user not in self._live:
+            if self.account_role(user[8:]) != "admin" or (user in self._ended and user not in self._live):
                 raise KiwiError("%s may not manage the network any more" % user[8:])
         fp = hashlib.sha256(self.ca_pem().encode()).hexdigest()[:util.CA_MARK_DIGITS]
         raw = "".join(pysecrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(20))
@@ -3171,12 +3169,12 @@ class Control:
 
     def roles_read(self):
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
-        either (the accounts' script gives one when Kanidm says nothing): what was read last stays."""
+        either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
         from . import may, scim
         self._accounts_kept.pop(("list",), None)
         people = self.accounts_read("list") or []
         if not people:
-            return
+            return False
         groups = {}
         for p in people:        # (a disabled account stays in its groups: its dates say that it may not log in)
             name = (p.get("name") or [""])[0]
@@ -3184,6 +3182,7 @@ class Control:
             if name and mine and scim.active(p, self.clock()):
                 groups[name] = mine
         self._roles_put(groups)
+        return True
 
     def role_note(self, name, group=None, on=False):
         """What this node itself just learned of an account's groups, at once: in or out of `group`; no group: gone

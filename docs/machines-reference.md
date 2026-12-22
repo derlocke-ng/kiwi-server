@@ -884,6 +884,9 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   (`kiwi-home` for `home`) that comes up automatically. Only the network goes through it (split
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
+  The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
+  has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
+  beside the tunnel (machine agent 42 or later).
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
   or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the

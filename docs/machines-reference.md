@@ -772,8 +772,8 @@ itself.
 put there: its VPN connections, the network's policy for kiwi-killswitch
 (`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
 the Tang servers, the mask on Tailscale's service, and the machine agent itself. The kill switch
-stays on or off as it was. If it was on, it blocks everything until you pick a connection in it
-or turn it off.
+and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
+blocks everything until you pick a connection in it or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then
@@ -895,7 +895,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
   beside the tunnel (machine agent 42 or later).
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
-  or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
+  or later; 0.5.0 on a managed desktop), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
   network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
   only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
@@ -906,6 +906,19 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   network sets it: `killswitch_mode` in its block (`full` when not said), and its people cannot
   change it. The desktop's *Settings* in Kiwi Server and on the control page set it
   (*Kill switch*).
+- On a managed desktop it installs kiwi-killswitch, and updates one that is older than it needs. It
+  installs [kiwi-updater](https://github.com/derlocke-ng/kiwi-updater) for root first, from the
+  copy in the OS image (`/usr/share/kiwi-updater`) or from its repository, and runs nothing of it
+  before the release's signature is checked. Then kiwi-updater installs the kill switch from its
+  signed release, and root's timer keeps both up to date. When a step fails, the agent tries again
+  (10 minutes later when it could not fetch kiwi-updater, else after an hour), and the desktop's
+  page gives the reason. An install that a restart or a power cut ended is run again after it. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
+  VPN. Machine agent 45 or later. On a person's own desktop,
+  they install it: `kiwi install kiwi-killswitch`.
+- On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are
+  installed once for everybody, under `/usr/local`, and stay at the version of its service. The
+  agent asks for that with the file `/etc/kiwi-killswitch/gui-for-all`. The switch is on for everybody, except for a person who has turned GNOME extensions
+  on or off before: they turn it on themselves. Machine agent 45 or later.
 - *Auto-connect* is on unless you turn it off: see below.
 - On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
   Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall
@@ -972,8 +985,8 @@ agent 44 this service did not run with Auto-connect off.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later, and
-  reads the version from the kill switch's status (`version`). With an older one the agent
+  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later (on a
+  managed desktop 0.5.0, from machine agent 45 on), and reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the
@@ -1002,7 +1015,7 @@ agent 44 this service did not run with Auto-connect off.
   open on the LAN, and only to root.
 - **What the desktop's page says.** The agent's report names what is wrong with the kill
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
-  desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
+  desktop without kiwi-killswitch, with the reason when the agent could not install it,
   *Kill switch refused the network's file* with the kill switch's reason, *Kill switch too old*,
   *Kill switch not running* and *Kill switch set aside*. Machine agent 40 or later reports the
   first two, 44 or later the last two.

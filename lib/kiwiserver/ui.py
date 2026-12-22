@@ -70,9 +70,8 @@ def duration(seconds):
         return "%d s" % s
     if s < 3600:
         return "%d min" % (s / 60)
-    if s < 86400:
-        return "%d h %d min" % (s / 3600, s % 3600 / 60)
-    return "%d d %d h" % (s / 86400, s % 86400 / 3600)
+    big, small = ((s // 3600, "h"), (s % 3600 // 60, "min")) if s < 86400 else ((s // 86400, "d"), (s % 86400 // 3600, "h"))
+    return " ".join("%d %s" % x for x in (big, small) if x[0])        # ("5 h", never "5 h 0 min")
 
 
 def short(seconds):
@@ -242,6 +241,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
             # its local AI: engine, ai.model, Studio's context, whether it has Studio's key (`list`'s ai; backlog 41)
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
+            # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
+            "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
             "engine": listed.get("engine") if (listed.get("engine") or {}).get("state") else None}     # (the control node's: engine_words)
 
 
@@ -334,7 +335,7 @@ def chips(m, now=None):
     return out
 
 
-ASKS = {"prune": ("Remove the old snapshots on {host}?", "It keeps what its retention policy says.", "Prune")}
+ASKS = {"prune": ("Remove the old backups on {host}?", "It keeps what its retention policy says.", "Prune")}
 
 
 def _filled(text, host, p):
@@ -1233,17 +1234,17 @@ def backups(net):
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
     # its last backup with Back up now beside it and Restore… under its ⋮ (the row opens it too); a rebuilt machine that
     # waits and a backup server's repository below it; a machine nothing is backed up on opens its apps
-    rows, plain, waiting = [], [], net.get("locked")
+    rows, plain, waiting, servers = [], [], net.get("locked"), []
     for m in net["machines"]:
         if m["standby_of"] or m["phase"] in machtable.FRESH:
             continue
         f, name = m["facts"], m["name"]
-        b, store = f.get("backup"), f.get("backup_store")
-        if not b and not store:
-            if m["answered"] and "backup" not in m["modules"]:
-                plain.append(name)
-            continue
-        rows += backup_rows(m, listed=True, places=backup_places(net, name) if "backup" in m["modules"] else [])
+        if f.get("backup_store") or m.get("offsite"):
+            servers.append(m)
+        if f.get("backup"):
+            rows += backup_rows(m, listed=True, places=backup_places(net, name) if "backup" in m["modules"] else [])
+        elif m["answered"] and "backup" not in m["modules"]:
+            plain.append(name)
     for n in plain:
         to = backup_places(net, n)
         rows.append(row(n, "Not backed up", dot="warn", go="/hosts/%s?tab=settings&section=parts" % n, gap=True, mark=("backup", n),
@@ -1253,13 +1254,17 @@ def backups(net):
                            link="modules/backup/module.yaml"))
     elif net["machines"] and not waiting:
         parts.append({"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No machine is backed up yet",
-                      "desc": "Give the machine with your data the app Backup, and another one the app Backup server.",
+                      "desc": "Backup client on the machine with your data, Backup server on another one.",
                       "buttons": [button("Machines", "/machines", "suggested")]})
+    if servers:                 # where they are kept: apart from whose they are (the owner, 19 Dec 2026)
+        parts.append(group("Backup servers", [r for m in servers for r in server_rows(m, net)], desc="Where the backups are kept",
+                           info=STORED_INFO, link="modules/backup-server/module.yaml", key="servers"))
     parts.append({"kind": "note", "text": "A file: its service's own trash or versions first. A lost machine: rebuild it."})
     return {"key": "backups", "title": "Backups", "sub": "", "parts": parts}
 
 
-BACKUP_INFO = "Nightly per-app backups. Restore lists snapshots."
+BACKUP_INFO = "Nightly, encrypted, one backup per app. Restore lists all that are kept."
+STORED_INFO = "A repository per machine, encrypted with its own key. Offsite copy: all of them once more at another place, encrypted again."
 
 
 def backup_places(net, name):
@@ -1283,22 +1288,31 @@ def backup_places(net, name):
     return [e for _s, _n, e in sorted(out, key=lambda t: t[:2])][:4]        # (a short menu: the rest by its settings)
 
 
+def copies_to(b):
+    """Where a machine's last backup went, "To papaya, lychee": a server that got it more than an hour before the others is
+    behind, and says how old its copy is."""
+    out = []
+    for c in b.get("copies") or []:
+        if c.get("age") is not None:
+            name = c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"]
+            out.append(name + (" (%s ago)" % duration(c["age"]) if c["age"] - (b.get("age") or 0) > 3600 else ""))
+    return "To " + ", ".join(out) if out else ""
+
+
 def backup_rows(m, listed=False, places=()):
-    """A machine's backups: its last one and where its copies are, a rebuilt machine that waits, a backup server's
-    repository (the machine's Backups tab; `listed`: a row of Backups' one list, the machine's name first)."""
+    """A machine's own backups: its last one and where its copies are, a rebuilt machine that waits (the machine's Backups
+    tab; `listed`: a row of Backups' one list, the machine's name first)."""
     f, name = m["facts"], m["name"]
-    b, store = f.get("backup"), f.get("backup_store")
-    rows = []
+    b, rows = f.get("backup"), []
     if b:
         last = "%s ago" % duration(b["age"]) if b.get("last") and b.get("age") is not None else "never"
-        copies = ", ".join("%s %s ago" % (c["server"].split(".")[1] if c["server"].startswith("backup.") else c["server"],
-                                          duration(c["age"])) for c in b.get("copies") or [] if c.get("age") is not None)
+        copies = copies_to(b)
         level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
         if listed:
-            said, rest = lines_in(["Backup %s%s" % (last, " · " + copies if copies else "")])
+            said, rest = lines_in(["Backup %s%s" % (last, " t" + copies[1:] if copies else "")])
             rows.append(row(name, said, info=info_of(*rest), dot=level or "ok",
                             buttons=[button("Back up now", "backup-now:%s" % name)], go="snapshots:%s" % name, mark=("backup", name),
-                            menu=[{"label": "Restore…", "line": "Its snapshots: an app back as it was then", "do": "snapshots:%s" % name}]
+                            menu=[{"label": "Restore…", "line": "Its backups: an app back as it was then", "do": "snapshots:%s" % name}]
                             + list(places)))
         else:
             rows.append(row("Backup %s" % last, copies, dot=level,
@@ -1306,18 +1320,57 @@ def backup_rows(m, listed=False, places=()):
         if b.get("held"):
             rows.append(row("%s: rebuilt, waiting" % name if listed else "Rebuilt: waiting", b["held"], lines=3, buttons=[
                 button("Restore all", "restore-all:%s" % name, "", ["Restore everything?", "Every app of %s comes back from "
-                                                                                          "its newest snapshot." % name, "Restore"]),
+                                                                                          "its newest backup." % name, "Restore"]),
                 button("Back up without restoring", "start-new:%s" % name, "", [
-                    "Back up without restoring?", "%s keeps what it has now and backs that up; the old snapshots stay until "
+                    "Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay until "
                                                   "pruned." % name, "Back up without restoring"])]))
-    if store:
-        repos = store.get("repos") or []
-        rows.append(row("%s: repository" % name if listed else "Repository", "%s free on %s · %s" % (size_kib(store.get("free_kib") or 0), store.get("mount", ""), ", ".join(
-                            "%s (%s snapshots)" % (r["client"], r["snapshots"]) if r.get("client") and r.get("snapshots") is not None
-                            else str(r.get("client") or "?") for r in repos) or "no machine yet"), lines=0,
-                        buttons=[button("Prune now", "prune:%s" % name, "", [
-                            "Remove the old snapshots on %s?" % name, "It keeps what its retention policy says.", "Prune"])]))
     return rows
+
+
+def offsite_row(m, title="Offsite copy"):
+    """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
+    2026: "where can I set the remote URL?")."""
+    o = m.get("offsite") or {}
+    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: a WebDAV or SFTP account",
+               buttons=[button("Change…" if o.get("place") else "Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])],
+               mark=("offsite", m["name"]))
+
+
+def _client(r, net):
+    """A repository's machine by its name in the network (the repository has its host name): (name, is it one)."""
+    client = str(r.get("client") or "?")
+    name = next((x["name"] for x in (net or {}).get("machines") or [] if x["hostname"] == client and not x["standby_of"]), "")
+    return name or client, bool(name)
+
+
+def _prune(name):
+    ask = ASKS["prune"]
+    return button("Prune now", "prune:%s" % name, "", [x.format(host=name) for x in ask])
+
+
+def server_rows(m, net):
+    """A backup server on Backups: whose backups it keeps with the space left, and its offsite copy."""
+    name, store, rows = m["name"], m["facts"].get("backup_store") or {}, []
+    if store:
+        free = "%s free" % size_kib(store.get("free_kib") or 0)
+        who, rest = fit("For " + (", ".join(_client(r, net)[0] for r in store.get("repos") or []) or "no machine yet"), 49 - len(free))
+        rows.append(row(name, who + "\n" + free, info=info_of(rest), dot="ok", buttons=[_prune(name)], go="/hosts/%s?tab=backups" % name,
+                        mark=("server", name)))
+    return rows + ([offsite_row(m, "Offsite copy of %s" % name)] if m.get("offsite") is not None else [])
+
+
+def stored_rows(m, net):
+    """What a backup server keeps, on its own Backups tab: a row per machine, the space left, its offsite copy."""
+    store, rows = m["facts"].get("backup_store") or {}, []
+    for r in store.get("repos") or []:
+        name, known = _client(r, net)
+        size = [size_kib(r["kib"])] if r.get("kib") else []
+        rows.append(row(name, " · ".join(size + ([util.count(r["snapshots"], "backup")] if r.get("snapshots") is not None else [])),
+                        go="/hosts/%s?tab=backups" % name if known else None, mark=("stored", name)))
+    if store:
+        rows = rows or [row("No machine yet", "Name it as a machine's backup server")]
+        rows.append(row("Free space", "%s on %s" % (size_kib(store.get("free_kib") or 0), store.get("mount", "")), buttons=[_prune(m["name"])]))
+    return rows + ([offsite_row(m)] if m.get("offsite") is not None else [])
 
 
 # ---- a machine's Services and Backups tabs ----
@@ -1446,21 +1499,40 @@ def ai_model_parts(m):
     return parts
 
 
-STANDBY_DESC = ("Moves with data, secrets and name. Warm standby: replica every minute, manual switchover, no automatic failover.")
+STANDBY_DESC = "Replica every minute, manual switchover, no automatic failover."
+
+
+MOVE_DESC = "To another machine, with its data, passwords and address."
 
 
 def machine_backups(m, net):
-    """A machine's Backups tab as Kiwi Server has it: its backups (Back up now, Restore…), then Warm standby: Move… an
-    app to another machine, and Switch over for each app another machine keeps ready."""
+    """A machine's Backups tab, the same on every side. Each group says what it does and for which machine (the owner, 19
+    Dec 2026: he took Move app's two lists for backup targets, could not tell whose backups the page is about, and found
+    no way to the offsite copy): this machine's own backups (Back up now, Restore…); on a backup server the machines whose
+    backups it keeps, and its offsite copy; Move app; Warm standby: Switch over for each app another machine keeps ready."""
     name, parts = m["name"], []
     rows = backup_rows(m)
     if not rows:
-        rows = [row("Not backed up", "Needs backup; backup-server elsewhere",
+        rows = [row("Not backed up", "Needs the app Backup client",
                     go="/hosts/%s?tab=settings&section=parts" % name, dot="warn" if m["answered"] else None)]
-    parts.append(group("Backups", rows, info=BACKUP_INFO, link="modules/backup/module.yaml", key="backups"))
+    parts.append(group("Backups of %s" % name, rows, info=BACKUP_INFO, link="modules/backup/module.yaml", key="backups"))
+    if m["facts"].get("backup_store") or m.get("offsite") is not None:
+        parts.append(group("Stored on %s" % name, stored_rows(m, net), desc="Backups it keeps, by machine",
+                           info=STORED_INFO, link="modules/backup-server/module.yaml", key="stored"))
     if m["ok"] and m["phase"] not in machtable.FRESH:
-        rows = [row("Move app", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")],
-                    where="app")]
+        parts.append(group("Move app", [row("App and destination", "Preview first, then the move", buttons=[button("Move…", "move:" + name, "flat")])],
+                           desc=MOVE_DESC, key="move", where="app"))
+        targets = (net.get("move_to") or {}).get(name)
+        if targets:
+            titles = net.get("titles") or {}
+            parts.append({"kind": "form", "title": "Move app", "desc": MOVE_DESC, "key": "move", "do": "move-plan:" + name, "where": "page",
+                          "submit": button("Preview move", "move-plan"),
+                          "fields": [{"name": "part", "label": "App", "kind": "choice",
+                                      "options": [(x, titles.get(x) or x) for x in m["modules"]]},
+                                     {"name": "to", "label": "Destination", "kind": "choice", "options": [(x, x) for x in targets]},
+                                     {"name": "gone", "label": "Use last backup", "kind": "check",
+                                      "hint": "Only if %s is lost: later changes are gone" % name}]})
+        rows = []
         for x in (net.get("standby") or {}).get(name) or []:
             age = x.get("age")
             rows.append(row("%s standby: %s" % (x["part"], x["ready_on"]),
@@ -1470,17 +1542,8 @@ def machine_backups(m, net):
                             buttons=[button("Switch over", "switch:%s:%s" % (x["part"], name), "flat", [
                                 "Switch %s over to %s?" % (x["part"], x["ready_on"]), "It stops on %s, %s fetches the last of its "
                                 "data and starts it. %s has to answer for that." % (name, x["ready_on"], name), "Switch over"])]))
-        parts.append(group("Warm standby", rows, desc="Move an app, or switch one over to where it is kept ready.", info=STANDBY_DESC,
-                           key="move"))
-        targets = (net.get("move_to") or {}).get(name)
-        if targets:
-            titles = net.get("titles") or {}
-            parts.append({"kind": "form", "title": "", "do": "move-plan:" + name, "where": "page", "submit": button("Preview move", "move-plan"),
-                          "fields": [{"name": "part", "label": "App", "kind": "choice",
-                                      "options": [(x, titles.get(x) or x) for x in m["modules"]]},
-                                     {"name": "to", "label": "Target machine", "kind": "choice", "options": [(x, x) for x in targets]},
-                                     {"name": "gone", "label": "%s is lost" % name, "kind": "check",
-                                      "hint": "Restores newest snapshot; later changes lost"}]})
+        if rows:
+            parts.append(group("Warm standby", rows, desc="Apps another machine keeps ready", info=STANDBY_DESC, key="standby"))
     parts.append({"kind": "note", "text": "Every machine's backups and the network backup:", "links": [("Backups", "/backups")]})
     return parts
 
@@ -3102,6 +3165,25 @@ def controller_person_place(name, now, people, phone=False):
                        "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]}
 
 
+SPARE_INFO = "A second machine that can become the control node. It gets the network data, encrypted, and does nothing with it."
+
+
+def spare_parts(s):
+    """Controllers' Spare control node (docs/design/control-twice.md): which machine, and how old its network data is.
+    `s`: Control.spare_state(); None where there is no control node to ask."""
+    if not s or not (s.get("machine") or s.get("choices")):
+        return []
+    now, options = s.get("machine") or "", [(x, x) for x in s.get("choices") or []]
+    if now and now not in dict(options):
+        options.append((now, now))
+    rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
+                buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
+    return ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
+        {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
+         "submit": button("Save", "spare-set"),
+         "fields": [{"name": "machine", "label": "Machine", "kind": "choice", "options": [("", "None")] + options, "value": now}]}]
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3162,6 +3244,7 @@ def controllers(net):
                 row("Sync", net.get("synced") or "not synced yet", buttons=[button("Sync now", "sync")],
                     menu=[{"label": "Compare…", "line": "What differs, and who changed it", "do": "diff"}], mark=("for", "sync"))]
     parts.append(group("Network data", rows, info="Network settings and keys, synced automatically. Compare shows diffs and authors."))
+    parts += spare_parts(net.get("spare"))
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
         parts.append(group("This controller", [row(me, "logged in with its controller key") if me else
@@ -3485,7 +3568,7 @@ def find_index(net, settings=()):
                 if m["facts"].get("backup"):
                     # (found by "back up" and by "save")
                     out.append(("action", "Back up %s now" % h, "backs up its data now", "backup-now:" + h))
-                    out.append(("action", "Restore %s…" % h, "its snapshots", "snapshots:" + h))
+                    out.append(("action", "Restore %s…" % h, "its backups", "snapshots:" + h))
         for site, label in (m.get("sites") or {}).items():
             out.append(("service", label or site, "%s · %s" % (h, site), "https://" + site))
         for mod in m["modules"]:
@@ -3666,7 +3749,7 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
         items.append({"key": "base:Documents", "title": "Documents for audits", "parts": [{"kind": "slot", "name": "documents",
                                                                                          "title": "Documents for audits"}]})
     if modules:
-        items.append({"heading": "Its apps"})
+        items.append({"heading": "Apps"})
         kinds, by = dict(APP_CATEGORIES), {}
         for o in sorted(modules["options"], key=lambda o: (o["label"] or o["value"]).lower()):
             by.setdefault(o.get("category") if o.get("category") in kinds else "", []).append(o)
@@ -3683,14 +3766,18 @@ def settings(found, host=None, only=False, typed=None, wrong=None, extras=None):
             m = g["module"]
             opened = [f for f in g["fields"] if f.get("open")]
             shown = [f for f in g["fields"] if not f.get("open")]
-            usual = [f for f in shown if not f.get("more")]
+            usual, named = [f for f in shown if not f.get("more")], {}
+            for f in usual:             # a module's own headings (Offsite copy, DHCP, Limits): a group each, in its order
+                named.setdefault(f["group"] if f.get("group") not in (None, "", "Settings") else "", []).append(f)
             more = [f for f in shown if f.get("more")]
-            rows = rows_of(usual)
-            if more:
-                rows.append(row("More", "Images, versions, rare settings", expand=rows_of(more)))
+            rows = rows_of(named.pop("", []))
+            more = [row("More", "Images, versions, rare settings", expand=rows_of(more))] if more else []
             if not shown:
                 rows.append(row("No settings", "On or off, nothing else."))
-            parts = [group(g["title"], rows, info=g.get("help") or "", link="modules/%s/module.yaml" % m)]
+            parts = [group(g["title"], rows + ([] if named else more), info=g.get("help") or "", link="modules/%s/module.yaml" % m)]
+            parts += [group(title, rows_of(fs)) for title, fs in named.items()]
+            if named and more:
+                parts.append(group("", more))
             if opened:
                 parts.append(group("Exposure", rows_of(opened), desc=EXPOSURE_DESC, info=EXPOSURE_INFO, key="open:" + m))
             product = mt.product_name(m, g["title"])

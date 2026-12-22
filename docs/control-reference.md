@@ -5,8 +5,11 @@ For developers, and for programs that use its API. How to use the control page: 
 The control node is one node at home that runs kiwi-server unattended, so the network
 needs no always-on controller. (A controller is a computer with Kiwi Server, the
 desktop app, or a phone with Kiwi, the Android app, that has its own controller key and may
-manage the network.) The control node serves the control page, `https://control.<host>`,
-open to the VPN only.
+manage the network.) The control node serves the control page, `https://control.<domain>`,
+open to the VPN only. The name says nothing about the machine: it stays when another machine is
+the control node. In an access rule the page is named with its machine, `control.papaya`, as every
+service is. Machines and desktops that cannot resolve the name ask the control node at its LAN
+address and at its VPN address.
 
 It runs a status check of every machine every ten minutes and applies each RAM master
 that booted. An app is what runs on a machine (Nextcloud, Immich, Pi-hole, the VPN server, a
@@ -87,7 +90,7 @@ kiwi-server apply ~/kiwi/fleet.yaml papaya            # the module
 kiwi-server control push ~/kiwi/fleet.yaml            # the fleet, encrypted, to the node
 ```
 
-Then, from a device on the VPN: `https://control.papaya.<domain>`. The first
+Then, from a device on the VPN: `https://control.<domain>`. The first
 login opens the secret store (the network's secrets, encrypted) and the fleet file.
 
 ## Start a network from the page
@@ -468,7 +471,7 @@ Nothing rests on the node in the clear. Its disk holds `secrets.age` and
 | | |
 |---|---|
 | The password | makes an age key (scrypt, with the salt); that age key is one of the secret store's keys, hybrid for a secret store whose keys are hybrid (classical and post-quantum combined). No hash of it and no key file is stored. |
-| Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. |
+| Logging in | opens the secret store and the fleet file into RAM inside the container. Job logs and rendered Compose projects stay in RAM too. A job's log is kept when the control service restarts (the end of every update): all of it up to 2 MiB, of a longer one its start, its end and each machine's result. It is gone when the machine restarts. |
 | A restart, a power cut, **Close the secret store now** | closed again: the node takes no automatic action until the next login. |
 | A stolen disk | holds encrypted files; each guess at the password costs scrypt (64 MiB). Use a long one: 12 characters at least. |
 
@@ -539,7 +542,8 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
   not reach the control page over the VPN. When the page cannot read what a group reaches,
   it makes no controller.
   - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
-    (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
+    (`kiwi://…`, for the phone itself; in a browser on Android a link that only the Kiwi app
+    can open, from Kiwi 0.1.344 on). In Kiwi on the phone, *Join as controller*, scan
     it. It puts the phone on the VPN and joins it as a controller, in one go and from
     anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine
@@ -642,7 +646,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/machines/{name}/history?show=KEY` | a machine's *History* tab: the same as `/api/timeline`, for that machine, with what the machine remembers itself of the last 30 days, and `own_answered`: `false` when the machine did not answer and that part is missing (the page says so). It asks the machine, so it takes a moment; 409 while the secret store is closed. `/api/hosts/{name}/history` is the same |
 | `GET /api/v1/events` | changes as they happen (server-sent events): `change` with `{"mark": …}` at once and whenever the last status check, a job, the audit log, the network data or a waiting apply changed; then ask for what you show. A comment every 20 seconds keeps the stream open through proxies; `gone` when the login ended |
 | `POST /api/jobs` | starts an action as a job, as the page's buttons do: `{action, hosts}` (apply, update, status, plan, check, backup …) gives `{job}`; the audit log names the controller. `desk-build` is made as the desktop's page makes it, with its enrolment code. `adopt-debian` and `router` need a password: they answer 400 and name the route that takes one |
-| `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed) |
+| `GET /api/jobs/{job}/log?offset=N` | the job's log from `offset` on: `text`, `offset`, `state` (waiting, running, ok, failed), and `waits` while it waits ("2 jobs before it") |
+| `GET /api/jobs` | the newest jobs, and `queue`: the jobs that wait, in their order, each with `id`, `action`, `hosts`, `user`, `person`, `priority` (person or control), `asked`, `position` and `waits`. A person's job goes before the control node's own; a job passes jobs on other machines. `POST /api/jobs/{job}/stop` takes a waiting job out |
 | `POST /api/orders` | a job for a machine agent: `{host, what, target}` with `what` one of restart, start, stop (`target`: one of the machine's containers, like `kn-vault`) or update; gives the job with its `id` |
 | `GET /api/orders?host=NAME` | the machine agent's jobs of the last hours: `state` (waiting, sent, ok, failed, gone), `rc` and `said` when the machine agent answered |
 | `GET /api/devices` | the devices on the VPN by name (`devices`), the groups, the group a new one goes into, and `rows`: what the Devices area shows of each device (`name`, `address`, `group`, `master`, the master's `site`, `split`, `places`, `internet`, `own_key`). `rows` never holds a key or a config |
@@ -679,6 +684,11 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
+| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a token: `{spare: true, machine, control, url, at, heard, old, wrong, ready}` |
+| `POST /api/spare/take` | on the spare only, at `control-spare.<domain>`: `{password, anyway}` as `application/json`, the control page's password. 202 and it takes over; `GET /api/spare` there says `taking`, `step` and `error`. 403 wrong password, 429 too many tries, 409 it cannot now. `anyway`: without the newest changes |
+| `GET /api/charge` | no login: `{role, number, name, acts, unsent}`: `acting` or `spare`, and whether automatic jobs run there |
+| `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
+| `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
 | `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
@@ -848,6 +858,72 @@ A controller reads the control node's with every sync and sends what it did itse
 from this controller, `power off`) with the next one. So Kiwi Server shows a machine as
 *Changes not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
+
+## A spare control node
+
+A second machine can keep the control node's data ready. It takes a node with containers, best one at another site. Choose it on the
+control page or in Kiwi Server under *Controllers*, *Spare control node*, or with
+
+```bash
+kiwi-server control spare ~/kiwi/fleet.yaml quince    # quince is the spare; off: none
+kiwi-server control spare ~/kiwi/fleet.yaml           # which machine, and how old its data is
+```
+
+Then the app *Spare control node* (`control-spare`) runs there. A network has one at most.
+
+- **What it gets:** the secret store, the network file and the linked networks as they lie encrypted on the control node, a few
+  seconds after a change, or once the job that changes them ended. What else it knows (who did what, what waits, which phones know a new
+  WireGuard key, the pause of a restored network) goes too; the audit log alone every ten minutes. Each
+  minute the control node confirms that the spare has the newest.
+- **Whole or not at all:** the control node sends only what the control page's password opens. The spare checks each file's
+  SHA-256 and keeps the data from before until the new data is whole. The last two are kept.
+- **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
+- **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
+  is damaged. *Controllers* shows the same, and why when it does not get the data.
+
+### Take over
+
+When the control node is off or broken, open `https://control-spare.<domain>` on the VPN, enter the control page's password and
+press **Take over**. Kiwi Server offers the same under *Controllers* while the control node does not answer. On the command line:
+
+```bash
+kiwi-server control take-over ~/kiwi/fleet.yaml            # asks for the control page's password
+kiwi-server control take-over ~/kiwi/fleet.yaml --force    # without the newest changes, when it does not hand over
+```
+
+It takes the control page's password also where that is set to emergencies only, not a login with an account.
+
+1. If the control node still answers, it hands over its newest data and becomes the spare. This is also the way to change the
+   control node on purpose. While a job runs there it does not hand over: wait, or go on without its newest changes.
+2. The spare becomes the control node. Its page answers at the same address a minute later.
+3. **Apply** what the page then shows as changed: both machines and the masters. The name `control.<domain>` leads to the new
+   control node only after that; until then use `control-spare.<domain>`. Machines and Kiwi Server find it without the name.
+
+If the old control node did not answer, automatic jobs (certificates, backups, repairs, updates) start six minutes later, when every master
+answers: it may still run somewhere. *Other is off…* under *Controllers* skips the wait, or `kiwi-server control spare NETWORK --gone`. Only say so
+when you know that the machine is off.
+
+**When the old one comes back** it learns that it was replaced and runs as the spare. If it had changes that never reached the
+spare, *Controllers* shows their date and
+
+```bash
+kiwi-server control diff ~/kiwi/fleet.yaml --unsent
+```
+
+lists them. They are not merged: make those you still need again.
+
+**If the spare loses its power while it takes over,** one of the two goes on: before the deciding step the old control node, 15
+minutes later at the latest, and after it the spare, as soon as it runs again. Look at *Controllers* before you change anything:
+if the spare stays off for longer than 15 minutes, the old one works on, and what you change there counts as never sent once the
+spare is back.
+
+The history of status checks, finished jobs, install media and exported personal data stay on the old machine. A disk that is unlocked by a Tang server on the old
+control node waits for its LUKS password until that machine is back, unless it has a second Tang server.
+
+### Who has the data
+
+Whoever has the spare's disk can try passwords against the encrypted secret store, as with the control node's disk. Encrypt
+that disk, and use a long password for the control page.
 
 ## Erase a person everywhere
 
@@ -1044,6 +1120,17 @@ release; when GitHub does not answer, the update runs as before.
   waits for the one before it. A job that changes more than its machines (*Update network*, a
   removal, a rotation, a restore, a network backup) runs alone, and so does an apply
   to the machine the control page runs on, because it restarts the page.
+- **Jobs that wait are in a queue.** They start in the order asked. A job you start goes before
+  the control node's own jobs (a backup, a prune, a waiting apply). A job passes
+  jobs on other machines, but never one that needs the same machine. Unlock, power on and a
+  restart at the hosting provider never wait. A waiting job's page says how many jobs are
+  before it, and **Stop** takes it out of the queue before it begins.
+- **Two masters in use are never restarted at the same time.** *Restart* or *Power off* for one
+  master waits while the other one is restarting: its job says "until crumble is back" and
+  starts when that master has reported again and its VPN server and Pi-hole answer. If it is
+  not back after 10 minutes, the job fails and nothing is done. Start it again to restart the
+  master in any case. Kiwi Server and `kiwi-server power` send a master's restart to the
+  control node, so the same holds there.
 - **An apply works on all its machines at once.** The masters still go one after the other,
   then the machines that run a DNS server or a Tang server, then the rest. For a small control
   node or a thin uplink, `kiwi-server apply … --at-once 8` (or `KIWI_AT_ONCE=8` in its

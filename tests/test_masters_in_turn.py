@@ -1,0 +1,385 @@
+"""Two masters in use, taken one after the other (backlog 211, docs/design/two-masters.md): an update's second master
+has its turn only when the first is back (its VPN server, its Pi-hole, its peers, its report), and a master is left alone
+while the other is away or not well. Never both away at once."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+from test_careful import host  # noqa: E402
+from test_kiwiserver import Base, StoreBase, apart, eventually, have  # noqa: E402
+
+A, B = "k" * 43 + "=", "p" * 42 + "/="            # two peers' public keys
+
+
+def answers(*outs):
+    """A stand-in for remote.run: what the master says, one look after the other (the last one from then on); a KiwiError
+    is raised. The scripts it was sent are in `.sent`."""
+    left, sent = list(outs), []
+
+    def run(tgt, script):
+        sent.append(script)
+        out = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(out, Exception):
+            raise out
+        return out.encode()
+    run.sent = sent
+    return run
+
+
+class Clock:
+    def __init__(self):
+        self.now, self.slept, self.said = 0.0, [], []
+
+    def kw(self):
+        return {"sleep": lambda s: (self.slept.append(s), setattr(self, "now", self.now + s)), "clock": lambda: self.now,
+                "say": self.said.append}
+
+
+class TestAMasterIsBack(unittest.TestCase):
+    m = host("gate", role="master")
+
+    def test_who_shook_hands_before(self):
+        run = answers("started 2026-12-22T17:00:01+0100CET\nheard %s %s \n" % (A, B))
+        self.assertEqual(careful.heard(self.m, "core@gate", run=run), ("2026-12-22T17:00:01+0100CET", [A, B]))
+        self.assertIn("wg show all latest-handshakes", run.sent[0])
+        self.assertEqual(careful.heard(self.m, "t", run=answers("started -\nheard\n")), ("-", []))
+        self.assertEqual(careful.heard(self.m, "t", run=answers("heard $(rm -rf /) %s\n" % A))[1], [A])        # keys only
+        self.assertEqual(careful.heard(self.m, "t", run=answers(KiwiError("gate: no route to host"))), ("", []))
+
+    def test_a_vpn_server_that_was_not_started_anew_keeps_its_peers(self):
+        c, run = Clock(), answers("bad\nstarted one\nshook 0\n")
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A, B]), run=run, **c.kw()), [])
+        self.assertEqual(c.slept, [])                                            # asked once: nothing to wait for
+        self.assertIn("DOMAIN=home\nHEARD='%s %s'\n" % (A, B), run.sent[0])
+        self.assertIn('"_kiwi-leaving.$DOMAIN"', run.sent[0])
+
+    def test_its_peers_get_their_grace_time(self):
+        c = Clock()
+        run = answers("bad vpn-server:down dns:down\nstarted\nshook 0\n", "bad dns:leaving\nstarted two\nshook 0\n",
+                      "bad\nstarted two\nshook 1\n", "bad\nstarted two\nshook 2\n")
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A, B]), run=run, **c.kw()), [])
+        self.assertEqual(c.slept, [5, 5, 5])
+        # one of two has left (a phone that sleeps): the grace time, then on, and said
+        c, run = Clock(), answers("bad\nstarted two\nshook 1\n")
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A, B]), run=run, **c.kw()), [])
+        self.assertEqual(sum(c.slept), careful.GRACE)
+        self.assertEqual(c.said, ["gate: waiting for its peers to shake hands with it again (1 of 2), 150 seconds at most",
+                                  "gate: 1 of the 2 peers it had shook hands with it again; the others have left"])
+        # nobody at all: its VPN server carries no one
+        c = Clock()
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A, B]), run=answers("bad\nstarted two\nshook 0\n"), **c.kw()),
+                         ["nobody shook hands with its VPN server again"])
+        self.assertEqual(sum(c.slept), careful.GRACE)
+        # nobody was connected before: nothing to wait for
+        c = Clock()
+        self.assertEqual(careful.master_back(self.m, "t", ("one", []), run=answers("bad\nstarted two\nshook 0\n"), **c.kw()), [])
+        self.assertEqual(c.slept, [])
+
+    def test_what_is_not_back_is_said_in_words(self):
+        c = Clock()
+        bad = careful.master_back(self.m, "t", ("one", [A]), run=answers("bad vpn-server:down dns:silent\nstarted\nshook 0\n"), **c.kw())
+        self.assertEqual(bad, ["its VPN server is not up", "its Pi-hole does not answer"])
+        self.assertEqual(sum(c.slept), careful.WAIT)
+        c = Clock()                                                              # it still says that it stops (ks_leave)
+        bad = careful.master_back(self.m, "t", ("one", []), run=answers("bad dns:leaving\nstarted one\nshook 0\n"), **c.kw())
+        self.assertEqual(bad, ["it still says that it stops"])
+        c = Clock()                                                              # gone after its apply
+        bad = careful.master_back(self.m, "t", ("one", [A]), run=answers(KiwiError("gate: ssh: connect to host gate.home port 22: timed out")), **c.kw())
+        self.assertEqual(bad, ["gate does not answer (gate: ssh: connect to host gate.home port 22: timed out)"])
+        self.assertEqual(sum(c.slept), careful.WAIT)
+        c = Clock()                                                              # an answer that is none
+        self.assertEqual(careful.master_back(self.m, "t", ("one", []), run=answers("bash: podman: command not found\n"), wait=0, **c.kw()), ["?"])
+
+    def test_one_look_at_the_master_this_apply_does_not_take(self):
+        c = Clock()
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A]), run=answers("bad\nstarted one\nshook 1\n"), wait=0, **c.kw()), [])
+        self.assertEqual(careful.master_back(self.m, "t", ("one", [A]), run=answers("bad dns:down\nstarted one\nshook 1\n"), wait=0, **c.kw()),
+                         ["its Pi-hole does not run"])
+        self.assertEqual(c.slept, [])
+
+    def test_its_report_at_the_control_node(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "gate.txt")
+        c = Clock()
+        kw = {"sleep": c.kw()["sleep"], "clock": c.kw()["clock"]}
+        self.assertTrue(careful.reported_since("", "gate", 100, **kw))           # no control node runs this
+        self.assertTrue(careful.reported_since(d, "gate", 100, **kw))            # it never reported: nothing to wait for
+        open(path, "w").close()
+        os.utime(path, (90, 90))
+        self.assertFalse(careful.reported_since(d, "gate", 100, **kw))           # its last one is from before its apply
+        self.assertEqual(sum(c.slept), careful.WAIT)
+        os.utime(path, (101, 101))
+        self.assertTrue(careful.reported_since(d, "gate", 100, **kw))
+
+    def test_the_other_master_away_or_not_well(self):
+        gate, gateb, node = host("gate", role="master"), host("gate-b", role="master"), host("sh3")
+        looked = []
+
+        def look(m):
+            looked.append(m.name)
+            return "is unreachable"
+        both = [gate, gateb]
+        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": "is not back"}, look), {"gate": "is not back"})
+        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": ""}, look), {})        # taken, and well
+        self.assertEqual(looked, [])
+        self.assertEqual(careful.other_masters_gone(gate, both, {}, look), {"gate-b": "is unreachable"})     # not taken yet: asked
+        self.assertEqual(careful.other_masters_gone(node, both, {"gate": "is unreachable"}, look), {})       # any other machine goes on
+        self.assertEqual(careful.other_masters_gone(gate, [], {}, look), {})                                 # one master
+
+    def run_script(self, podman, runtime="podman"):
+        d = tempfile.mkdtemp()
+        for name, body in ((runtime, podman),) + ((("podman", "exit 0\n"),) if runtime != "podman" else ()):
+            with open(os.path.join(d, name), "w") as f:         # (under docker: podman is installed too and runs nothing)
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(os.path.join(d, name), 0o755)
+        r = subprocess.run(["sh", "-c", "DOMAIN=home\nHEARD='%s %s'\n%s" % (A, B, careful.BACK_SCRIPT)], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
+        return r.stdout.splitlines()
+
+    def test_the_script_asks_the_vpn_server_and_the_pihole(self):
+        def podman(ago, leaving):
+            return ('case "$*" in\n'
+                    '  "ps --format {{.Names}}") echo km-vpn-server; echo km-pihole; echo km-nginx ;;\n'
+                    '  "exec km-vpn-server wg show interfaces") echo wg0 ;;\n'
+                    '  "exec km-vpn-server wg show all latest-handshakes") now=$(date +%s)\n'
+                    '     printf "wg0\\tA\\t%s\\nwg0\\tB\\t%s\\nwg0\\tother\\t0\\n" "$((now - 20))" "$((now - AGO))" ;;\n'
+                    '  "inspect -f {{.State.StartedAt}} km-vpn-server") echo "2026-12-22 17:00:01 +0100 CET" ;;\n'
+                    '  *"dig +short +norecurse +time=2 +tries=1 pi.hole @127.0.0.1") echo 10.8.0.1 ;;\n'
+                    '  *"_kiwi-leaving.home @127.0.0.1") LEAVING ;;\nesac\n'
+                    ).replace("\\tA\\t", "\\t%s\\t" % A).replace("\\tB\\t", "\\t%s\\t" % B).replace("AGO", str(ago)).replace("LEAVING", leaving)
+        self.assertEqual(self.run_script(podman(30, ":")), ["bad", "started 2026-12-2217:00:01+0100CET", "shook 2"])
+        # a master whose stack runs under docker (its role's `runtime`), with podman installed as well (uCore)
+        self.assertEqual(self.run_script(podman(30, ":"), "docker"), ["bad", "started 2026-12-2217:00:01+0100CET", "shook 2"])
+        self.assertEqual(self.run_script(podman(30, "echo 192.0.2.1"), "docker")[0], "bad dns:leaving")
+        self.assertEqual(self.run_script(podman(400, ":"))[2], "shook 1")                    # more than three minutes ago
+        self.assertEqual(self.run_script(podman(30, "echo 192.0.2.1"))[0], "bad dns:leaving")
+        gone = 'case "$*" in "ps --format {{.Names}}") echo km-nginx ;; esac\n'
+        self.assertEqual(self.run_script(gone), ["bad vpn-server:down dns:down", "started ", "shook 0"])
+        d = tempfile.mkdtemp()                                                               # no VPN server here: said so
+        with open(os.path.join(d, "podman"), "w") as f:
+            f.write("#!/bin/sh\n" + gone)
+        os.chmod(os.path.join(d, "podman"), 0o755)
+        heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
+        self.assertEqual(heard.splitlines(), ["started -", "heard"])
+        with open(os.path.join(d, "docker"), "w") as f:                                      # ...and one under docker
+            f.write("#!/bin/sh\n" + podman(30, ":"))
+        os.chmod(os.path.join(d, "docker"), 0o755)
+        heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
+        self.assertEqual(heard.splitlines(), ["started 2026-12-2217:00:01+0100CET", "heard %s %s " % (A, B)])
+
+
+class TestUpdateTakesThemInTurn(Base):
+    """`apply --careful` (Update network) over two masters in use, through stand-ins for SSH."""
+
+    def setUp(self):
+        super().setUp()
+        self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "master": self.master()},
+            "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        self.away, self.events, self.back = set(), [], {}
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+
+        def run(tgt, text, data=None, runner=None, **kw):
+            name = tgt.split("@")[-1].split(".")[0]
+            if name in self.away:
+                raise KiwiError("%s: ssh: connect to host %s port 22: Connection timed out" % (tgt, tgt.split("@")[-1]))
+            return b""
+
+        def role(tgt, script, prefix="", **k):
+            self.events.append("role " + tgt.split("@")[-1].split(".")[0])
+            return 0
+
+        def back(h, tgt, before, wait=careful.WAIT, **k):
+            self.events.append("%s %s" % ("back" if wait else "look", h.name))
+            return list(self.back.get(h.name) or [])
+        with contextlib.ExitStack() as st:
+            for p in (mock.patch.object(remote, "run", run), mock.patch.object(remote, "run_apart", apart(role)),
+                      mock.patch.object(remote, "answering", lambda h: remote.target(h)),
+                      mock.patch.object(connectmod, "resolves", lambda n, s: True),
+                      mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], False)),
+                      mock.patch.object(careful, "answers", lambda *a, **k: []),
+                      mock.patch.object(careful, "heard", lambda h, tgt, **k: ("one", [A])),
+                      mock.patch.object(careful, "master_back", back),
+                      contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                st.enter_context(p)
+            try:
+                rc = cli.main(list(args))
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_the_second_one_after_the_first_is_back(self):
+        rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "role gate-b", "back gate-b"])
+        self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
+
+    def test_a_first_one_that_is_not_back_stops_it_before_the_second(self):
+        self.back["gate"] = ["its VPN server is not up", "its Pi-hole does not answer"]
+        rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1)
+        self.assertIn("gate is applied, and its VPN server is not up; its Pi-hole does not answer. Stopped here. Not touched: gate-b", err)
+        self.assertNotIn("role gate-b", self.events)
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
+        self.assertEqual([(s["name"], s["state"]) for s in steps["steps"]], [("gate", "failed"), ("gate-b", "left")])
+        self.assertEqual(steps["steps"][0]["error"], "its VPN server is not up; its Pi-hole does not answer")
+
+    def test_a_first_one_that_does_not_report_stops_it_too(self):
+        reports = os.path.join(self.tmp, "reports")
+        os.makedirs(reports)
+        open(os.path.join(reports, "gate.txt"), "w").close()
+        os.utime(os.path.join(reports, "gate.txt"), (1000, 1000))                # its last report: long before this apply
+        real = careful.reported_since
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}), \
+                mock.patch.object(careful, "reported_since", lambda folder, name, since: real(folder, name, since, wait=0)):
+            rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1)
+        self.assertIn("gate is applied, and it has not reported to the control node since. Stopped here. Not touched: gate-b", err)
+        self.assertNotIn("role gate-b", self.events)
+
+    def test_a_master_that_is_away_leaves_the_other_one_alone(self):
+        """The machine that does not come back: nothing is changed on the master that carries everyone."""
+        self.away.add("gate")
+        rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1)
+        self.assertEqual([e for e in self.events if e.startswith("role")], [])
+        self.assertIn("gate is unreachable: skipped, nothing changed there", err)
+        self.assertIn("gate-b is the only master left: skipped, nothing changed there (gate is unreachable; it gets its update "
+                      "when gate is back and well)", err)
+        self.assertIn("were unreachable and skipped: gate; left alone as the only master: gate-b", err)
+        steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
+        self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "skipped"), ("gate-b", "skipped")])
+        self.assertTrue(steps[1]["error"].startswith("the only master left: gate is unreachable"))
+        # the other way round: the second one is away, so the first is not touched either
+        self.away, self.events = {"gate-b"}, []
+        rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual([e for e in self.events if e.startswith("role")], [])
+        self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is unreachable;", err)
+
+    def test_the_other_one_not_well_counts_as_away(self):
+        self.back["gate-b"] = ["it still says that it stops"]
+        rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1)
+        self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is not well (it still says that it stops);", err)
+        # its own turn: the first carries everyone and is well, so it is applied, and then not back
+        self.assertEqual(self.events, ["look gate-b", "look gate", "role gate-b", "back gate-b"])
+        self.assertIn("gate-b is applied, and it still says that it stops. Stopped here. Not touched: none", err)
+
+    def test_asked_for_by_itself_it_is_applied(self):
+        self.away.add("gate")
+        rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.events, ["role gate-b", "back gate-b"])            # the other one is not even asked
+
+    def test_the_control_nodes_own_job_never_counts_as_asked_for_by_itself(self):
+        """A master whose update waited, started by the control node as a job of one machine while the other one
+        answers with its VPN server down: applied and rebooted, it left nobody to carry the network (a review, 22 Dec
+        2026)."""
+        self.back["gate-b"] = ["its VPN server is not up"]
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
+            rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.events, ["look gate-b"])                           # nothing changed on gate
+        self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is not well (its VPN server is not up);", err)
+        self.events = []
+        self.back.clear()
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):             # the other one well: it gets its update
+            rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+        self.assertEqual((rc, self.events), (0, ["look gate-b", "role gate", "back gate"]), err)
+
+    def test_one_master_is_asked_nothing_new(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
+        rc, _out, err = self.run_cli("apply", f.path, "--careful", "gate")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.events, ["role gate"])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestTheControlNodeWaitsWithTheSecond(StoreBase):
+    """What an update left alone waits in the control node's book (waiting.json, on its disk), and the master that carries
+    everyone gets its update only when the other one answers again."""
+    SAID = ("print('warning: gate is unreachable: skipped, nothing changed there (timed out)')\n"
+            "print('warning: gate-b is the only master left: skipped, nothing changed there (gate is unreachable; it gets its "
+            "update when gate is back and well)')\nraise SystemExit(1)")
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def control(self, said):
+        c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", said], run_dir=os.path.join(self.tmp, "ram"))
+        c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in ("gate", "gate-b", "sh3")],
+                                        "masters": [{"name": "gate"}, {"name": "gate-b"}]}
+        c.look = lambda: None
+        return c
+
+    def test_it_gets_its_update_when_the_other_one_is_back(self):
+        c = self.control(self.SAID)
+        jid = c.start("update", ["gate", "gate-b"], wait=True)
+        self.assertEqual([(s["name"], s["state"]) for s in c.job(jid)["summary"]["steps"]], [("gate", "skipped"), ("gate-b", "skipped")])
+        self.assertEqual({n: e["action"] for n, e in c.waiting().items()}, {"gate": "update", "gate-b": "update"})
+        row = lambda **states: {n: {"state": s} for n, s in states.items()}      # noqa: E731
+        # the first is still away: the one that carries everyone is not touched, look after look
+        for _ in range(3):
+            self.assertIsNone(c._apply_who_is_back(row(**{"gate": "down", "gate-b": "ok", "sh3": "ok"})))
+        self.assertEqual(len(c.jobs()), 1)
+        # the control node restarted meanwhile: the book is on its disk, and it still waits
+        c = self.control("import sys\nfor h in sys.argv[sys.argv.index('--reboot') + 1:]: print(':: %s: applied' % h)")
+        self.assertEqual(sorted(c.waiting()), ["gate", "gate-b"])
+        self.assertIsNone(c._apply_who_is_back(row(**{"gate": "down", "gate-b": "ok"})))
+        # back: both in one job, one after the other (as an update takes them)
+        new = c._apply_who_is_back(row(**{"gate": "ok", "gate-b": "ok"}))
+        self.assertTrue(new)
+        job = eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual((job["action"], job["hosts"], job["user"], job["state"]), ("update", ["gate", "gate-b"], "control", "ok"))
+        self.assertEqual(c.waiting(), {})
+
+    def test_any_other_machine_does_not_wait_for_a_master(self):
+        c = self.control(":")
+        c._write_waiting({"sh3": {"since": 1, "tries": 0, "user": "admin", "action": "apply"},
+                          "gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "update"}})
+        new = c._apply_who_is_back({"gate": {"state": "down"}, "gate-b": {"state": "ok"}, "sh3": {"state": "ok"}})
+        self.assertEqual(c.job(new)["hosts"], ["sh3"])
+        eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        # the other master answers, with something wrong: it may carry nobody, and this one waits on
+        c._retrying.clear()
+        self.assertIsNone(c._apply_who_is_back({"gate": {"state": "bad"}, "gate-b": {"state": "ok"}}))
+        self.assertTrue(c._apply_who_is_back({"gate": {"state": "warn"}, "gate-b": {"state": "bad"}}))     # (itself: as any machine)
+
+    def test_its_own_job_tells_the_command_that_nobody_asked(self):
+        seen = os.path.join(self.tmp, "seen")
+        c = self.control("import os\nopen(%r, 'a').write(os.environ.get('KIWI_CONTROL_OWN', '-') + '\\n')\n"
+                         "print('warning: gate-b is the only master left: skipped, nothing changed there (gate is not well "
+                         "(its VPN server is not up); it gets its update when gate is back and well)')\nraise SystemExit(1)" % seen)
+        c._write_waiting({"gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "update"}})
+        for _ in range(c.RETRIES + 2):                                          # look after look: left alone is no failed try
+            c._retrying.clear()
+            new = c._apply_who_is_back({"gate": {"state": "ok"}, "gate-b": {"state": "ok"}})
+            eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual(c.waiting()["gate-b"]["tries"], 0)                     # it still waits for its update
+        c.start("update", ["gate-b"], user="admin", wait=True)                  # a person's job: not marked
+        with open(seen) as fh:
+            self.assertEqual(fh.read().split(), ["1"] * (c.RETRIES + 2) + ["-"])
+        # one master in use: as before
+        c.fleet_info = lambda *a, **k: {"hosts": [{"name": "gate-b", "phase": "applied"}], "masters": [{"name": "gate-b"}]}
+        c._retrying.clear()
+        c._write_waiting({"gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "apply"}})
+        self.assertEqual(c.job(c._apply_who_is_back({"gate-b": {"state": "ok"}}))["hosts"], ["gate-b"])
+
+
+if __name__ == "__main__":
+    unittest.main()

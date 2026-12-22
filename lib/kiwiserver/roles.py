@@ -341,8 +341,14 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
+    from . import windows
     from .targets import os_updates, window_files
     files = window_files(host)
+    if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
+        # its apps' weekly image update inside its maintenance window (windows.images): a drop-in for kiwi-stack's timer,
+        # made where that timer is; one that changes nothing only where a drop-in is there already
+        text, make = windows.images_dropin(host)
+        files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
@@ -364,21 +370,46 @@ def window_lines():
     restart is written where the unit that runs it is (KS_WINDOW_HOW's BESIDE), before that unit: a machine installed
     before 2.338.0 restarted at once, in one line of its unit, with no script (targets.window_files). A file that
     could not be written stops the step (the next run tries again). Nothing is started: the restart's own unit is
-    never restarted, a timer only when it changed. Its own small step: it runs after every apply, the stack's steps
+    never restarted. A timer whose time changed never runs at once for it: systemd counts a timer from its last run
+    with the calendar it has now, so its own unit is disabled before systemd reads the new one and enabled after, and
+    a persistent timer's drop-in is written while it is stopped, its stamp set to now (both proven with a real
+    systemd: tests/drills/image-timer-systemd.sh). Its own small step: it runs after every apply, the stack's steps
     alone too (the end of the script), and the machine agent runs it with `--window` after a stack of its pieces. Its
     reboot timer is switched off while its updates are, and on again (KS_WINDOW_ON, window_timer). KS_WINDOW_ROOT:
     another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() stamped=() anew=() u en ac settled=0",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
             "        f=$root$path",
             '        [[ -f $f || ( $beside != - && -f $root$beside ) ]] || continue',
+            "        # (a unit's drop-in: its folder is made with it)",
+            '        [[ $path != /etc/systemd/system/*.d/* || -d ${f%/*} ]] || mkdir -p "${f%/*}" || break',
             "        # one that could not be written: the rest waits for the next run (a unit never runs a script that is not there)",
             '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; break; }',
             '        if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            "        # a timer's drop-in (kiwi-stack's weekly image update, Persistent=true): systemd counts such a timer from its",
+            "        # last run with the calendar it has now. Last run Sunday, a window set to Wednesday on a Friday: Wednesday",
+            "        # was missed, and the update started at once, at the reload, in the middle of the day (a review, 22 Dec",
+            "        # 2026; tests/drills/image-timer-systemd.sh). So the timer is stopped before systemd reads its new",
+            "        # calendar, and started again below with its stamp set to now: its next run is the next time in the window",
+            '        if [[ $path == /etc/systemd/system/*.timer.d/* && $unit != - ]] && systemctl is-active -q "$unit" 2>/dev/null; then',
+            '            systemctl stop "$unit" || true',
+            '            stamped+=("$unit")',
+            "        fi",
+            "        # a timer's own unit (the window's restart; not persistent): systemd counts such a timer from its last run, or",
+            "        # from when it was started, and keeps that across a stop. Its window moved to a time between then and now, and",
+            "        # the machine restarted at once (tests/drills/image-timer-systemd.sh: try-restart and stop/start both did).",
+            "        # Disabled before systemd reads the new unit, it is dropped at the reload, and counts from now when it is",
+            "        # enabled again below",
+            '        if [[ $path == /etc/systemd/system/*.timer && $unit == *.timer ]]; then',
+            "            en=0; ac=0",
+            '            if systemctl is-enabled -q "$unit" 2>/dev/null; then en=1; fi',
+            '            if systemctl is-active -q "$unit" 2>/dev/null; then ac=1; fi',
+            '            if (( en || ac )); then systemctl disable --now "$unit" || true; anew+=("$unit:$en:$ac"); fi',
+            "        fi",
             "        # on the disk before it takes the old one's place: a power cut must not leave an empty unit",
             '        { chmod "$mode" "$f.kiwi-new" && { sync "$f.kiwi-new" 2>/dev/null || sync; } && mv -f "$f.kiwi-new" "$f"; } \\',
             '            || { rm -f "$f.kiwi-new"; break; }',
@@ -387,7 +418,20 @@ def window_lines():
             '        [[ $unit == - ]] || units+=("$unit")',
             "    done",
             "    (( reload == 0 )) || systemctl daemon-reload || true",
-            '    if [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
+            '    for u in "${anew[@]}"; do          # (the timers disabled above)',
+            '        IFS=: read -r u en ac <<< "$u"',
+            '        if [[ $u == "${KS_WINDOW_TIMER:-}" && ${KS_WINDOW_ON:-} == [01] ]]; then',
+            "            settled=1                       # its reboot timer, on or off as its updates are (KS_WINDOW_ON)",
+            '            if [[ $KS_WINDOW_ON == 1 ]]; then systemctl enable --now "$u" || true; fi',
+            "            (( en == KS_WINDOW_ON )) || ks_say \"its updates are $([[ $KS_WINDOW_ON == 1 ]] && echo 'on: its maintenance window reboots it again' || echo 'off: its maintenance window reboots it no more')\"",
+            "            continue",
+            "        fi",
+            "        # any other one: as it was",
+            '        if (( en && ac )); then systemctl enable --now "$u" || true',
+            '        elif (( en )); then systemctl enable "$u" || true',
+            '        else systemctl start "$u" || true; fi',
+            "    done",
+            '    if (( ! settled )) && [[ -n ${KS_WINDOW_TIMER:-} && -f $root/etc/systemd/system/$KS_WINDOW_TIMER ]]; then',
             '        if [[ ${KS_WINDOW_ON:-} == 0 ]] && systemctl is-enabled -q "$KS_WINDOW_TIMER" 2>/dev/null; then',
             '            systemctl disable --now "$KS_WINDOW_TIMER" || true',
             '            ks_say "its updates are off: its maintenance window reboots it no more"',
@@ -396,7 +440,13 @@ def window_lines():
             '            ks_say "its updates are on: its maintenance window reboots it again"',
             "        fi",
             "    fi",
-            '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
+            '    for u in "${stamped[@]}"; do      # (the timers stopped above)',
+            '        [[ ! -e $root/var/lib/systemd/timers/stamp-$u ]] || touch "$root/var/lib/systemd/timers/stamp-$u" || true',
+            '        systemctl start "$u" || true',
+            "    done",
+            '    for u in "${units[@]}"; do',
+            '        [[ " ${stamped[*]} " == *" $u "* || " ${anew[*]} " == *" $u:"* ]] || systemctl try-restart "$u" || true',
+            "    done",
             "}", ""]
 
 

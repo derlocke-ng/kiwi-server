@@ -14,6 +14,7 @@ today is in the [documentation](../README.md).
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
+| [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services for strangers over Tor, never through a home connection |
 | [The starter stick](starter.md) | a network from a phone: one image, the rest in a browser |
@@ -42,5 +43,6 @@ today is in the [documentation](../README.md).
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
 | [A public website](website.md) | the front page from a pinned repository of pages |
 | [The master's VPN server without wg-easy](wireguard-plain.md) | plain WireGuard as an option per master. Built |
+| [AmneziaWG as an option](amneziawg.md) | WireGuard that a network cannot recognise and block: what it takes on the master, phones, desktops (proposal) |
 | [One look](look.md) | one look for Kiwi Server, the control page and Kiwi. Decided, brought to it place by place |
 | [The security baseline of a Debian machine](debian-baseline.md) | a firewall, an SSH guard and kernel settings on Debian and Armbian machines, what each opens and why. Built, not yet tested on real hardware |

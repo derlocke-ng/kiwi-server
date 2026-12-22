@@ -79,7 +79,8 @@ JOBS = {
     # what changes the network's data, or brings data back over what is there (a restore of the accounts app to a day
     # when one was an admin would make one again)
     "setup": "settings", "build": "settings", "remove": "settings", "restore": "settings", "start-new": "settings",
-    "backup-to": "settings", "prune": "settings", "mtu-write": "settings", "vps-revert": "settings",
+    "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
+    "vps-revert": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
     "move": "settings", "move-gone": "settings", "switch": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",

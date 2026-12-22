@@ -19536,7 +19536,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "controllers", lambda: list(ways)), \
                 mock.patch.object(self.c, "remove", lambda name, user="admin": removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
-            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None,
+            rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "seed_desktops": [],
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
                 status, got = ask("GET", "/api/controllers", "tok")

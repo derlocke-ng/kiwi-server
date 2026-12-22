@@ -441,6 +441,11 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
 
+    def test_not_itself(self):
+        """Admin here of a shared controller, asked by that controller."""
+        node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
+        self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
+
     def test_first_person(self):
         """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
         whose = {"controllers": {}}

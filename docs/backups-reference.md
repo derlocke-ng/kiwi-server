@@ -307,9 +307,12 @@ repositories, then the other machines.
   instead, and its backups start anew.
 - An app with a database and files gets both from the same run. A run that
   stored only one of them is passed over.
-- When a restore breaks off, the app stays down: only a part of its data is there.
-  Restore it again, or start it on what is there with
-  `sudo kiwi/backup.sh start-anyway vault`.
+- When a restore breaks off, the app stays down: only a part of its data is there, and
+  it is not backed up. Its machine's page and Home say "vault stays down" with two buttons.
+  **Restore again** takes its newest backup; an app that was moving here comes from the
+  backups of the machine it came from. **Start anyway** starts it on what is there. From a
+  terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore`, or
+  `--start-anyway` in its place.
 - A folder that is gone or empty while its last backup has something in it is
   not stored: its disk is probably not there. The backup says so and fails for
   that app until the folder is back. When you emptied it on purpose, run

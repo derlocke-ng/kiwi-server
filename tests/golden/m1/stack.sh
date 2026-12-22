@@ -44,3 +44,4 @@ KS_STACK_IMAGES=('docker.io/coredns/coredns:1.15.0' 'docker.io/homeall/dhcphelpe
 KS_STACK_DNS_IP='172.128.0.4'
 KS_STACK_AUTO_UPDATE='registry'
 KS_SEED_ID='956141ccd4bc'
+KS_STACK_APPS=('vpn-client|kn-vpn-client|kn-vpn-client/post-rules.txt kn-vpn-client/wg0.conf|' 'dns|kn-pihole kn-dns-up|kiwi/env/kn-pihole.env kn-pihole/Corefile kn-pihole/names/kiwi.hosts kiwi/pihole-blocklist.sh|kn-pihole-blocklist.service kn-pihole-blocklist.timer' 'dhcp-relay|kn-dhcphelper||' 'reverse-proxy|kn-nginx|kn-nginx/nginx.conf kn-nginx/fullchain.pem kn-nginx/privkey.pem|' 'downloader|kn-transmission kn-jdownloader|kiwi/env/kn-transmission.env kiwi/env/kn-jdownloader.env kiwi/transmission/10-kiwi.sh|' 'gateway||kiwi/gw.sh|kn-gateway.service' 'portainer|kn-portainer|kn-portainer/admin-password|' 'sftp|kn-sftp|kn-sftp/users.conf|')

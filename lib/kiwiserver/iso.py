@@ -247,14 +247,16 @@ systemctl poweroff
 TPM_CHECK_SCRIPT = r"""#!/bin/bash
 set -u
 why=
+todo="Switch the TPM on and start again from this stick"
 if [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" != 2 ]; then
     why="it has no TPM 2.0 chip that is switched on (in the firmware settings: TPM, fTPM or PTT)"
 elif [ "$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)" -lt 3500000 ]; then
     why="it has less than 4 GB of memory, which encrypting its disk takes at the first start"
+    todo="Give it 4 GB of memory and start again from this stick"
 fi
 if [ -n "$why" ]; then
     for t in /dev/console /dev/tty1 /dev/ttyS0; do
-        printf '\nkiwi-server: @HOST@ is not installed: its disk cannot be encrypted here: %s.\nSwitch the TPM on and start again from this stick, or set encryption: false for @HOST@ in the fleet file (installed WITHOUT encryption) and build the stick again.\n' "$why" > "$t" 2>/dev/null || true
+        printf '\nkiwi-server: @HOST@ is not installed: its disk cannot be encrypted here: %s.\n%s, or set encryption: false for @HOST@ in the fleet file (installed WITHOUT encryption) and build the stick again.\n' "$why" "$todo" > "$t" 2>/dev/null || true
     done
     exit 1
 fi

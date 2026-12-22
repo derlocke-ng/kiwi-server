@@ -696,9 +696,6 @@ class Renderer:
                                       "ice_credential": str(t.get("password") or "")}
                 lan = static_lan(h)
                 if lan and role.node_type != "master":      # a master's stack lives on the mesh, not its LAN
-                    # (where it reports from: a node on the LAN of a machine that moved there answers with its LAN address,
-                    # its backups go over that LAN and not the mesh; lan_addresses)
-                    node_lan.append((spec.vpn_ip, lan.ip, site_of(h)))
                     if "cache" in h.modules:
                         c = h.module_settings["cache"]
                         self._caches.append((lan, h.hostname, list(c.get("registries") or []), bool(c.get("apt")), site_of(h, written=True)))
@@ -814,19 +811,6 @@ class Renderer:
         if self._master_clock and self._master_ip and "vpn-client" in (host.modules or []):
             return [self._master_ip]
         return []
-
-    def lan_addresses(self, host, role):
-        """{mesh address: LAN address} of the fleet's nodes on this node's own LAN.
-        Its Pi-hole and hosts file answer with those, so machines on one switch
-        reach each other across it and not through the master. A master's Pi-hole
-        answers mesh clients, who are anywhere: it keeps the mesh addresses. By where each
-        reports from (site_of): a backup goes over the LAN where it stands, not the mesh."""
-        self.scan()
-        own = static_lan(host)
-        if not own or role.node_type == "master":
-            return {}
-        here = site_of(host)
-        return {mesh: str(ip) for mesh, ip, site in self._node_lan if ip in own.network and site == here}
 
     def ca_dir(self, host):
         tls = host.cfg.get("tls") or {}
@@ -1015,17 +999,13 @@ class Renderer:
         if "gateway" in host.modules and self._lan:
             # and what it may reach in the mesh through this gateway
             ips = {n: ip for ip, n in self.dns_records()}
-            # with the mesh app it reaches the second master in use too (kiwi-mesh-b): a machine there at its address
-            # in that master's VPN subnet (docs/design/two-masters.md), given what it is given at the first one's
-            others = self.fleet.masters()[1:2] if "mesh" in host.modules else []
             machines = []
             for h in self.fleet.hosts.values():
                 if h.standby_of:
                     continue
                 master = h.role in self.roles and self.roles[h.role].node_type == "master"
-                also = [] if master else [_conf_address(self.fleet, conf_stem(self.fleet, m, h.hostname)) for m in others]
                 machines.append({"name": h.name, "hostname": h.hostname, "ip": ips.get(h.hostname), "master": master,
-                                 "also": [a for a in also if a]})
+                                 "also": []})
             host.module_settings["gateway"]["lan_groups"] = accessmod.gateway_lan(self._lan, machines)
         if role.node_type != "master" and "vpn-client" in host.modules and self._master_ip:
             # its master has a standby: the tunnel moves there when the master is gone (docs/design/standby.md)
@@ -1043,8 +1023,6 @@ class Renderer:
                 m = re.search(rb"(?m)^\s*Endpoint\s*=\s*(\S+):\d+\s*$", conf)
                 if m and not re.fullmatch(rb"[0-9.]+|\[[0-9a-fA-F:]+\]", m.group(1)):
                     vc["endpoint_named"] = True
-        if role.node_type == "master":
-            records = records_for_master(self.fleet, host, records)      # its Pi-hole answers in its own range
         from . import zone as zonemod
         view = zonemod.view(self, host, role)
         if view:
@@ -1052,7 +1030,7 @@ class Renderer:
             # are not in its names files, or it would answer with both after a change (backlog 4, 18 Dec 2026)
             host.module_settings["dns"]["fleet_records"] = False
         spec = rolesmod.stack_spec(host, role, records, master_ip=self._master_ip, ca_cert=self.ca_cert(host),
-                                   lan_addresses=self.lan_addresses(host, role), mesh_only=self._mesh_only,
+                                   mesh_only=self._mesh_only,
                                    ready=self.ready_parts(host), moving=self.moving_names(),
                                    leased=self.leased_parts(host))
         # a machine whose agent holds the zone asks the network's DNS servers for its names, and its containers too
@@ -3684,7 +3662,7 @@ def cmd_recover(args):
         if name in tunneled:
             # seen only through a master's tunnel: its boot system's key and its tunnel key lie on its unencrypted boot
             # partition, so whoever has its disk can be there. A person unlocks it, never the watchdog (backlog 209 review)
-            raise KiwiError("it waits through %s's tunnel: Unlock disk opens it" % tunneled[name])
+            raise KiwiError("it waits at %s, through a master: Unlock disk opens it" % tunneled[name])
         key_only = not unlock.wanted(h) and h.cfg["unlock"].get("ssh")      # no ring bound (none, or auto-unlock off)
         if not unlock._forwarded_rings(h) and not key_only:
             # a ring at home it reaches by itself: it opens when a machine that serves it is back
@@ -6586,38 +6564,59 @@ def cmd_status(args):
 
 
 def mesh_settings(fleet, host):
-    """The mesh part's settings from the fleet (docs/design/two-masters.md): each master's range, and the
-    config the second master issued (secrets/<hostname>@<master>.conf). What the fleet file says wins."""
+    """The mesh part's settings from the fleet (docs/design/one-address.md): the network's VPN subnet, and with a second
+    master in use the config it issued (secrets/<hostname>@<master>.conf: the same key and address), its own address in
+    that subnet and its range for phones with the plain WireGuard app. What the fleet file says wins."""
     raw = host.role_settings_raw or {}
     if "mesh" not in (raw.get("modules") or []):
         return
     every = fleet.masters()
     m = dict(raw.get("mesh") or {})
     if every:
-        m.setdefault("mesh_a", fleet.mesh_of(every[0]))
+        m.setdefault("mesh_a", fleet.mesh_default())
     if len(every) > 1:
         m.setdefault("mesh_b", fleet.mesh_of(every[1]))
         m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
+        m.setdefault("master_b", master_address(fleet, every[1]))
     raw["mesh"] = m
     host.role_settings_raw = raw
 
 
+def master_address(fleet, master):
+    """A master's own address in the network's one VPN subnet (docs/design/one-address.md): what its block says
+    (vpn-server.server_ip); else the network's (the defaults', or the subnet's first address) for the first master in
+    use, and the one after it for the second. A standby master: its master's."""
+    name = getattr(master, "standby_of", None) or master.name
+    owner = fleet.hosts.get(name) or master
+    own = (((getattr(owner, "overrides", None) or {}).get("master") or {}).get("vpn-server") or {}).get("server_ip")
+    if own:
+        return str(own)
+    base = ((fleet.defaults.get("master") or {}).get("vpn-server") or {}).get("server_ip")
+    try:
+        first = ipaddress.ip_address(str(base)) if base else ipaddress.ip_network(fleet.mesh_default(), strict=False).network_address + 1
+    except ValueError:
+        return ""
+    names = [m.name for m in fleet.masters()]
+    return str(first + (names.index(name) if name in names else 0))
+
+
 def masters_seen(fleet):
-    """The masters in use as the page and the app show them (docs/design/two-masters.md): [{name, mesh, address,
-    wg_host}], the network's first master first. Its address is its own in its own range (a second master's VPN
-    server settings are put there: master_range_settings)."""
+    """The masters in use as the page and the app show them (docs/design/one-address.md): [{name, mesh, address,
+    wg_host}], the network's first master first. `address`: its own in the network's one VPN subnet (master_address);
+    `mesh`: the first master's is the VPN subnet, a second one's its range for phones with the plain WireGuard app."""
     out = []
     for m in fleet.masters():
         resolved = (getattr(m, "module_settings", None) or {}).get("vpn-server")
         vs = resolved if isinstance(resolved, dict) else ((m.role_settings_raw or {}).get("vpn-server") or {})
-        out.append({"name": m.name, "mesh": fleet.mesh_of(m), "address": str(vs.get("server_ip") or ""),
+        out.append({"name": m.name, "mesh": fleet.mesh_of(m), "address": master_address(fleet, m),
                     "wg_host": str(vs.get("wg_host") or "")})
     return out
 
 
 def mesh_places(fleet, host, masters, mesh_ip=""):
-    """A machine's address on each master in use, from the configs each issued (NAME.conf, NAME@MASTER.conf):
-    [{master, address}], an empty address where it has no place yet. [] with one master, for a master and a standby."""
+    """Whether a machine is on the VPN of each master in use, from the configs each issued (NAME.conf, NAME@MASTER.conf):
+    [{master, address}], its one address where it is, an empty one where it has no place yet. [] with one master, for a
+    master and a standby."""
     if len(masters) < 2 or host.role == "master" or host.standby_of:
         return []
     by = {m.name: m for m in fleet.masters()}
@@ -6665,20 +6664,17 @@ def _conf_address(fleet, stem):
 
 
 def records_for_master(fleet, master, records):
-    """The network's names as a master's Pi-hole answers them (docs/design/two-masters.md): every machine at
-    its address in this master's range. A peer asks both masters; when one is gone, the other's answers lead
-    through the other. The network's first master answers as before; a machine not on this master keeps its
-    address there."""
+    """The network's names at their places in a second master's range for phones (docs/design/one-address.md): what a
+    phone with the plain WireGuard app is answered when it asks that master, which translates the range to the VPN
+    subnet. The network's first master has none: the names as they are. A name outside the VPN subnet stays."""
     every = fleet.masters()
     if len(every) < 2 or master.standby_of or master.name == every[0].name:
         return records
-    swap = {}
-    for h in fleet.hosts.values():
-        a = _conf_address(fleet, h.hostname)
-        b = _conf_address(fleet, conf_stem(fleet, master, h.hostname))
-        if a and b:
-            swap[a] = b
-    return [(swap.get(ip, ip), name) for ip, name in records]
+    try:
+        frm, to = ipaddress.ip_network(fleet.mesh_default(), strict=False), ipaddress.ip_network(fleet.mesh_of(master), strict=False)
+    except ValueError:
+        return records
+    return [(_in_range(ip, frm, to), name) for ip, name in records]
 
 
 def _in_range(value, frm, to):
@@ -6699,63 +6695,30 @@ def _in_range(value, frm, to):
     return out[:-2] + tail if tail else out
 
 
-# a master's settings that name places in its VPN subnet, which a second master in use has at the same places in its own:
-# its VPN server's (its address, the range of the devices in no group, the legacy isolated subnet; the groups' too) and
-# its Tor's allow list (backlog 60, 18 Dec 2026: the second master's Tor took the first one's VPN subnet only)
-RANGE_KEYS = {"vpn-server": ("server_ip", "wg_subnet", "wg_default_address", "isolated_subnet"), "tor": ("socks_policy_accept",)}
-
-
 def master_range_settings(fleet, host):
-    """A second master in use (docs/design/two-masters.md) has a range of its own, while the network's VPN server
-    settings (its address, the clients' range, the groups' ranges) are written for the network's: they are put
-    at the same places in its own range (RANGE_KEYS). What its own block says wins."""
-    if host.role != "master" or host.standby_of or len(fleet.masters()) < 2:
+    """A second master in use (docs/design/one-address.md). The network has one VPN subnet, and every machine and device
+    its one address there on both masters: the network's VPN server settings (the peers' range, the groups, Tor's allow
+    list) are the second master's as they are written. Its own: its address in that subnet (master_address), and its
+    range for phones with the plain WireGuard app (vpn-server.phones_subnet: its own master.mesh_subnet), which it
+    translates to the VPN subnet. Its stack's VPN subnet is the network's. What its own block says wins."""
+    every = fleet.masters()
+    if host.role != "master" or host.standby_of or len(every) < 2 or host.name == every[0].name:
         return
-    try:
-        frm, to = ipaddress.ip_network(fleet.mesh_default(), strict=False), ipaddress.ip_network(fleet.mesh_of(host), strict=False)
-    except ValueError:
-        return
-    if frm == to:
-        return
-    for mod, keys in RANGE_KEYS.items():
-        own = ((host.overrides.get(host.role) or {}).get(mod) or {})
-        # its resolved settings (the module's defaults among them) where it has them, else what is written
-        resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get(mod), dict)
-        s = dict(host.module_settings[mod] if resolved else ((host.role_settings_raw or {}).get(mod) or {}))
-        if not s and mod != "vpn-server":
-            continue
-        for key in keys:
-            if key in s and key not in own:
-                s[key] = _in_range(s[key], frm, to)
-        if mod == "vpn-server" and isinstance(s.get("groups"), dict) and "groups" not in own:
-            s["groups"] = {g: (dict(v, subnet=_in_range(v.get("subnet"), frm, to)) if isinstance(v, dict) and v.get("subnet") else v)
-                           for g, v in s["groups"].items()}
-        if resolved:
-            host.module_settings[mod] = s
-        else:
-            raw = host.role_settings_raw or {}
-            raw[mod] = s
-            host.role_settings_raw = raw
-
-
-def _group_on(fleet, roles, ms, master, name):
-    """The VPN group a machine or device is in on a master, by the address of its config from there; None outside
-    every group."""
-    host = fleet.hosts.get(name)
-    stem = conf_stem(fleet, master, host.hostname if host else name)
-    try:
-        text = util.read_text(fleet.resolve_path(("secrets/%s.conf" if host else "secrets/devices/%s.conf") % stem))
-    except OSError:
-        return None
-    a = accessmod.device_address(text, fleet.mesh_of(master))
-    groups = (_master_of(fleet, roles, ms, master.name).module_settings.get("vpn-server") or {}).get("groups") or {}
-    for gname, g in groups.items():
-        try:
-            if a and ipaddress.ip_address(a) in ipaddress.ip_network(str((g or {}).get("subnet")), strict=False):
-                return gname
-        except ValueError:
-            continue
-    return None
+    own = ((host.overrides.get(host.role) or {}).get("vpn-server") or {})
+    resolved = isinstance(getattr(host, "module_settings", None), dict) and isinstance(host.module_settings.get("vpn-server"), dict)
+    s = dict(host.module_settings["vpn-server"] if resolved else ((host.role_settings_raw or {}).get("vpn-server") or {}))
+    if "server_ip" not in own:
+        s["server_ip"] = master_address(fleet, host)
+    if "phones_subnet" not in own and fleet.mesh_of(host) != fleet.mesh_default():
+        s["phones_subnet"] = fleet.mesh_of(host)
+    if resolved:
+        host.module_settings["vpn-server"] = s
+        if isinstance(getattr(host, "role_settings", None), dict):
+            host.role_settings["mesh_subnet"] = fleet.mesh_default()
+    else:
+        raw = host.role_settings_raw or {}
+        raw["vpn-server"] = s
+        host.role_settings_raw = raw
 
 
 def conf_stem(fleet, master, name):
@@ -6844,7 +6807,7 @@ def cmd_enroll(args):
         # computer of the network (clients:) is not: its agent makes a connection per master from the configs
         from . import clientagent
         device = args.name not in fleet.hosts and args.name not in clientagent.names(fleet) and not args.remove
-        key, placed = None, None
+        key = None
         if args.remove:         # off every master: one that has it no longer is passed, one that does not answer said
             gone, still = [], []
             for m in every:
@@ -6874,14 +6837,12 @@ def cmd_enroll(args):
             one.qr = args.qr and not device
             if apis:
                 one.api = apis.get(m.name)
-            if args.address and m is not every[0]:     # the same place in this master's range
-                one.address = _in_range(args.address, ipaddress.ip_network(fleet.mesh_of(every[0]), strict=False),
-                                        ipaddress.ip_network(fleet.mesh_of(m), strict=False))
-            # a place made anew on this master (--existing, the master added later): in the group it has on the first
-            one.group_if_new = placed
+            if m is not every[0]:       # its one address, the same on every master (docs/design/one-address.md)
+                stem = args.name if args.name not in fleet.hosts else fleet.hosts[args.name].hostname
+                one.address = _conf_address(fleet, stem if args.name in fleet.hosts else "devices/" + stem) or args.address
+                one.group = None
+            one.group_if_new = None
             cmd_enroll(one)
-            if m is every[0] and not args.remove and not args.group and not args.address:
-                placed = _group_on(fleet, roles, ms, m, args.name)
             if device and key is None:
                 key = wgeasy.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
         if device:
@@ -6994,9 +6955,15 @@ def cmd_enroll(args):
         group = args.group
         if made and not group and not args.address and getattr(args, "group_if_new", None) in groups:
             group = args.group_if_new           # its group on the network's first master (two masters in use)
-        if args.address or group:
-            addr = args.address or wgeasy.next_address(groups[group]["subnet"], [x.get("address") for x in api.clients()],
-                                                      exclude=[c.get("address")])
+        # (a master's own address is no peer's: wg-easy numbers its peers itself, from 2, which is the second master's)
+        reserved = [master_address(fleet, m) for m in fleet.masters()]
+        address = args.address
+        if made and not (address or group) and c.get("address") in reserved:
+            address = wgeasy.next_address(str(vs.get("wg_subnet") or "10.8.0.0/24"),
+                                          [x.get("address") for x in api.clients()] + reserved)
+        if address or group:
+            addr = address or wgeasy.next_address(groups[group]["subnet"], [x.get("address") for x in api.clients()] + reserved,
+                                                 exclude=[c.get("address")])
             if addr != c.get("address"):
                 util.say("VPN address %s (group %s)" % (addr, group or "given"))
                 hold(api)

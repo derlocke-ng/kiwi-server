@@ -11,12 +11,16 @@ and its own (asks, kept).
 Tab-separated, so that a machine without Python (CoreOS) reads it with awk -F'\\t':
 
     kiwi-zone  1     DOMAIN  MASTER...                   format, the network's domain, the masters in use
-    A          NAME  LAN     SITE  FLAGS  ADDRESS...     the name's address on each master, in the header's order
+    A          NAME  -       -     FLAGS  ADDRESS...     the name's one address, then its place in each further master's range
     TXT        NAME  -       -     FLAGS  "TEXT"...      its text on each master; - where that master has none
 
-LAN and SITE: a machine's fixed LAN address and its site. FLAGS, joined by commas: `mesh-only` (its service
-answers at the mesh address only), `moving` (a part kept ready on another machine), `extra` (dns.extra_records,
-the same on every master). `-`: none. Sorted: the same network makes the same text. No secret is in it.
+A name has one address, the same wherever it is asked (docs/design/one-address.md): the first column. A further
+master in use has a range for phones with the plain WireGuard app, which it translates; its column holds the name's
+place there, and only that master answers it. The two fields after NAME held a machine's fixed LAN address and its site,
+which no name server answers any more; they stay `-`. A machine that waits at boot has a name of its own, NAME-boot
+(bootrelay.boot_address). FLAGS, joined by commas: `mesh-only` (its service answers at the mesh address only), `moving`
+(a part kept ready on another machine), `extra` (dns.extra_records, the same on every master). `-`: none. Sorted: the
+same network makes the same text. No secret is in it.
 """
 import ipaddress
 import json
@@ -86,30 +90,18 @@ def held(folder):
 def view(r, host, role):
     """How this machine's Pi-hole answers the network's names from the zone its agent holds (kiwi-stack's
     KS_STACK_NAMES_VIEW; docs/design/names.md, "The move"): "master NAME" on a master (a standby: the master it stands
-    by for); "gateway SITE LAN MASTER ADDRESS..." on a site's gateway, with the masters it reaches and their own
-    addresses, so that it answers in the range of one that answers now. "": it answers from the records in its render,
-    as before: a machine that answers for no names, one whose Pi-hole has no records (dns.fleet_records off), one whose
-    agent holds no zone, a gateway without a fixed LAN address. `r`: a cli.Renderer; the host prepared."""
+    by for), "one" on a site's gateway. Both answer every name at its one address; a master that is not the first also
+    at its place in its own range, to who asks it there. "": it answers from the records in its render, as before: a
+    machine that answers for no names, one whose Pi-hole has no records (dns.fleet_records off), one whose agent holds
+    no zone. `r`: a cli.Renderer; the host prepared."""
     if not role.stack or not takes(host, r.roles) or not (host.module_settings.get("dns") or {}).get("fleet_records", True):
         return ""
     if not holds(host.name):
         return ""
-    masters = r.fleet.masters()
     if role.node_type == "master":
         name = host.standby_of or host.name
-        return "master " + name if _MACHINE.match(name) and name in [m.name for m in masters] else ""
-    from . import cli
-    lan, site = cli.static_lan(host), cli.site_of(host)
-    if lan is None or lan.version != 4 or not _SITE.match(site):
-        return ""
-    own = {n: ip for ip, n in r.dns_records()}
-    try:
-        spec = rolesmod.stack_spec(host, role, master_ip=r._master_ip)
-        reached = set(modmod.master_ips(spec, r.ms.resolve(spec.modules, spec.node_type, spec.without)))
-    except KiwiError:
-        reached = set()
-    pairs = [(m.name, own[m.hostname]) for m in masters if own.get(m.hostname) in reached and _MACHINE.match(m.name)]
-    return " ".join(["gateway", site, str(lan.network)] + [x for pair in pairs for x in pair])
+        return "master " + name if _MACHINE.match(name) and name in [m.name for m in r.fleet.masters()] else ""
+    return "one"
 
 
 _DOMAIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
@@ -257,18 +249,20 @@ def make(fleet, roles, ms, renderer=None):
     """The zone of the network as text. `renderer`: a cli.Renderer of this network (its look at the whole
     network is made once); a new one without."""
     from . import cli
+    from . import bootrelay
     r = _renderer(fleet, roles, ms, renderer)
-    records = r.dns_records()            # the network's own names only: no public one (Renderer._scan)
+    records = list(r.dns_records())      # the network's own names only: no public one (Renderer._scan)
+    # a machine that waits at boot: its boot system's name and address (NAME-boot), which a master passes to its tunnel
+    taken = {n for _ip, n in records}
+    records += [(ip, n) for ip, n in bootrelay.boot_records(fleet) if n not in taken]
     masters = fleet.masters()
     views = [cli.records_for_master(fleet, m, records) for m in masters] or [records]
     domain = (masters[0].domain if masters else "") or str(fleet.defaults.get("domain") or "")
-    lan = {mesh: (str(ip), site) for mesh, ip, site in r._node_lan}
     mesh_only, moving = set(r._mesh_only), set(r.moving_names())
     lines = set()
     for i, (ip, name) in enumerate(records):
         flags = [f for f, on in (("mesh-only", name in mesh_only), ("moving", name in moving)) if on]
-        at = lan.get(ip) or (NONE, NONE)
-        lines.add(_line("A", name, at[0], at[1], flags, [v[i][0] for v in views]))
+        lines.add(_line("A", name, NONE, NONE, flags, [v[i][0] for v in views]))
 
     def under(name):
         return bool(domain) and (name == domain or name.endswith("." + domain))
@@ -347,10 +341,10 @@ def without_copy(hosts):
 def for_hosts(zone, hosts, own=()):
     """A hosts file with the zone's names in it. podman and Docker copy the host's file when a container starts, so the
     control node did not know a machine added later (16 Dec 2026: the Accounts page could not reach its server until the
-    next restart). A name that has an address of the zone there keeps it (the LAN's, where the machine is on it), and so
-    does one at `own` addresses (the container's own web server). A missing one gets the VPN address, an outdated one too."""
+    next restart). A name that has its address of the zone there keeps it, and so does one at `own` addresses (the
+    container's own web server). A missing one gets the VPN address, an outdated one too."""
     rows = [ln.split("\t") for ln in zone.splitlines()]
-    want = {r[1]: r[2:3] + r[5:] for r in rows if len(r) > 5 and r[0] == "A" and r[5] != NONE}
+    want = {r[1]: r[5:6] for r in rows if len(r) > 5 and r[0] == "A" and r[5] != NONE}
     lines = hosts.splitlines()
     if HOSTS_MARK in lines:
         lines = lines[:lines.index(HOSTS_MARK)]
@@ -361,5 +355,5 @@ def for_hosts(zone, hosts, own=()):
         known.update(n for n in parts[1:] if n not in stale)
         left = [n for n in parts[1:] if n not in stale]
         kept.append(ln if not stale else "\t".join([parts[0], " ".join(left)]) if left else None)
-    new = ["%s\t%s" % (addrs[1], n) for n, addrs in sorted(want.items()) if n not in known]
+    new = ["%s\t%s" % (addrs[0], n) for n, addrs in sorted(want.items()) if n not in known]
     return "\n".join([ln for ln in kept if ln is not None] + ([HOSTS_MARK] + new if new else [])) + "\n"

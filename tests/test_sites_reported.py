@@ -254,17 +254,10 @@ class BackupCheckTest(Base):
         self.assertEqual(compliance._site(f.hosts["lychee"], roles), "friend")
         self.assertEqual(recovery._place(f.hosts["gate"], roles), "hoster")
 
-    def test_a_backup_goes_over_the_lan_where_it_reports_from(self):
-        r = cli.Renderer.__new__(cli.Renderer)
-        r._scanned = True
-        r._node_lan = [("10.9.0.2", ipaddress.ip_address("192.168.2.30"), "home"),
-                       ("10.9.0.5", ipaddress.ip_address("192.168.2.50"), "friend")]
-        moved = types.SimpleNamespace(_reported_sites=dict(MOVED))
-        lychee = types.SimpleNamespace(cfg={"network": lan("192.168.2.40/24")}, name="lychee", fleet=moved, role="node")
-        node = types.SimpleNamespace(node_type="node")
-        self.assertEqual(r.lan_addresses(lychee, node), {"10.9.0.5": "192.168.2.50"})
-        lychee.fleet = types.SimpleNamespace(_reported_sites={})
-        self.assertEqual(r.lan_addresses(lychee, node), {"10.9.0.2": "192.168.2.30"})
+    def test_no_lan_address_stands_in_for_a_name(self):
+        """docs/design/one-address.md: a name has one address. Machines at one site reach each other directly through
+        WireGuard at that address (near.py), so no render carries LAN addresses for names any more."""
+        self.assertFalse(hasattr(cli.Renderer, "lan_addresses"))
 
     def test_what_a_site_has_keeps_the_written_site(self):
         # the moving address's pair, the cache, the clocks: by their settings' site, as before (proposal: "Not changed")

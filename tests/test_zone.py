@@ -44,22 +44,12 @@ def names_file(bundle):
     return sorted(out)
 
 
-def view(text, me, lan=None, site="home"):
-    """A server's answers from the zone, as kiwi-stack works them out: a master its own column; a gateway the LAN
-    address of a machine at its own site and LAN (not for a mesh-only name), else the column of the master `me` (the
-    first one's for a name that is none). One address for a name: its last line's."""
+def view(text, me=""):
+    """A server's answers from the zone, as kiwi-stack works them out: every name at its one address, the first column;
+    with `me` the column of that master (a second master's range for phones). One address for a name: its last line's."""
     head, recs = rows(text)
     col = head[3:].index(me) if me in head[3:] else 0
-    out = []
-    for (kind, name), f in recs.items():
-        if kind != "A":
-            continue
-        addr = f[3 + col]
-        if lan and f[0] != "-" and f[1] == site and "mesh-only" not in f[2].split(",") \
-                and ipaddress.ip_address(f[0]) in ipaddress.ip_interface(lan).network:
-            addr = f[0]
-        out.append((addr, name))
-    return sorted(out)
+    return sorted((f[3 + col], name) for (kind, name), f in recs.items() if kind == "A")
 
 
 class TestZone(Base):
@@ -102,14 +92,14 @@ class TestZone(Base):
         text = zone.make(f, self.roles, self.ms, r)
         head, recs = rows(text)
         self.assertEqual(head, ["kiwi-zone", "1", "kiwi", "gate"])
-        self.assertEqual(recs[("A", "m1.kiwi")], ["192.168.1.6", "home", "-", "10.8.0.6"])        # its LAN address and site
-        self.assertEqual(recs[("A", "pihole.m1.kiwi")], ["192.168.1.6", "home", "-", "10.8.0.6"])
-        self.assertEqual(recs[("A", "papaya.kiwi")], ["192.168.2.30", "office", "-", "10.8.0.30"])
+        self.assertEqual(recs[("A", "m1.kiwi")], ["-", "-", "-", "10.8.0.6"])        # one address; no LAN address, no site
+        self.assertEqual(recs[("A", "pihole.m1.kiwi")], ["-", "-", "-", "10.8.0.6"])
+        self.assertEqual(recs[("A", "papaya.kiwi")], ["-", "-", "-", "10.8.0.30"])
         self.assertEqual(recs[("A", "gate.kiwi")], ["-", "-", "-", "10.8.0.1"])                     # a master: no LAN address
         self.assertEqual(recs[("A", "lychee.kiwi")], ["-", "-", "-", "10.8.0.61"])                  # DHCP: none known
-        self.assertEqual(recs[("A", "quince.kiwi")], ["192.168.1.40", "home", "-", "10.8.0.40"])
-        self.assertEqual(recs[("A", "jabber.quince.kiwi")], ["192.168.1.40", "home", "mesh-only", "10.8.0.40"])
-        self.assertEqual(recs[("A", "vault.papaya.kiwi")], ["192.168.2.30", "office", "moving", "10.8.0.30"])
+        self.assertEqual(recs[("A", "quince.kiwi")], ["-", "-", "-", "10.8.0.40"])
+        self.assertEqual(recs[("A", "jabber.quince.kiwi")], ["-", "-", "mesh-only", "10.8.0.40"])
+        self.assertEqual(recs[("A", "vault.papaya.kiwi")], ["-", "-", "moving", "10.8.0.30"])
         self.assertEqual(recs[("A", "nas.kiwi")], ["-", "-", "extra", "192.168.1.50"])
         self.assertEqual(recs[("TXT", "_kiwi-master.kiwi")], ["-", "-", "-", '"gate.kiwi"'])
         self.assertEqual(recs[("TXT", "10-10-0-0-16._kiwi-share.kiwi")], ["-", "-", "-", '"cloud.sh3"'])
@@ -123,59 +113,58 @@ class TestZone(Base):
         self.assertEqual(text.splitlines()[1:], sorted(text.splitlines()[1:]))
         self.assertEqual(zone.make(config.Fleet.load(f.path), self.roles, self.ms), text)
         self.assertNotIn("S" * 32, text)
-        # it holds what the Pi-holes hold today: the master's names, and the gateway's at its LAN
-        self.assertEqual(view(text, "gate"), sorted(names_file(r.script(f.hosts["gate"])[1]) + [("192.168.1.50", "nas.kiwi")]))
-        self.assertEqual(view(text, "m1", lan="192.168.1.6/24"),
-                         sorted(x for x in names_file(r.script(f.hosts["m1"])[1]) if x[1] != "printer.lan"))
+        # it holds what a Pi-hole's records hold: the same on the master and on the site's gateway
+        self.assertEqual(view(text), sorted(names_file(r.script(f.hosts["gate"])[1]) + [("192.168.1.50", "nas.kiwi")]))
+        self.assertEqual(view(text), sorted(x for x in names_file(r.script(f.hosts["m1"])[1]) if x[1] != "printer.lan"))
 
     def test_two_masters(self):
-        """docs/design/two-masters.md: each name at its address in each master's range, as records_for_master has it."""
+        """docs/design/one-address.md: each name at its one address, and at its place in the second master's range for
+        phones with the plain WireGuard app (records_for_master), which only that master answers."""
         f = self.network(two=True)
         r = self.renderer(f)
         text = zone.make(f, self.roles, self.ms, r)
         head, recs = rows(text)
         self.assertEqual(head, ["kiwi-zone", "1", "kiwi", "gate", "gate-b"])
-        self.assertEqual(recs[("A", "papaya.kiwi")], ["192.168.2.30", "office", "-", "10.8.0.30", "10.9.0.30"])
-        self.assertEqual(recs[("A", "vault.papaya.kiwi")], ["192.168.2.30", "office", "moving", "10.8.0.30", "10.9.0.30"])
-        self.assertEqual(recs[("A", "m1.kiwi")], ["192.168.1.6", "home", "-", "10.8.0.6", "10.9.0.6"])
-        self.assertEqual(recs[("A", "lychee.kiwi")], ["-", "-", "-", "10.8.0.61", "10.8.0.61"])       # no place on gate-b yet
+        self.assertEqual(recs[("A", "papaya.kiwi")], ["-", "-", "-", "10.8.0.30", "10.9.0.30"])
+        self.assertEqual(recs[("A", "vault.papaya.kiwi")], ["-", "-", "moving", "10.8.0.30", "10.9.0.30"])
+        self.assertEqual(recs[("A", "m1.kiwi")], ["-", "-", "-", "10.8.0.6", "10.9.0.6"])
+        self.assertEqual(recs[("A", "lychee.kiwi")], ["-", "-", "-", "10.8.0.61", "10.9.0.61"])       # the same place there
         self.assertEqual(recs[("A", "nas.kiwi")], ["-", "-", "extra", "192.168.1.50", "192.168.1.50"])
         self.assertEqual(recs[("TXT", "_kiwi-master.kiwi")], ["-", "-", "-", '"gate.kiwi"', '"gate-b.kiwi"'])
         records = r.dns_records()
         for i, m in enumerate(("gate", "gate-b")):
             self.assertEqual(sorted((f2[3 + i], n) for (k, n), f2 in recs.items() if k == "A" and "extra" not in f2[2]),
                              sorted(cli.records_for_master(f, f.hosts[m], records)))
-            self.assertEqual(view(text, m), sorted(names_file(r.script(f.hosts[m])[1]) + [("192.168.1.50", "nas.kiwi")]))
+            # its records, while its agent holds no zone yet: the one addresses, on both masters
+            self.assertEqual(view(text), sorted(names_file(r.script(f.hosts[m])[1]) + [("192.168.1.50", "nas.kiwi")]))
         # a text only one master has: "-" on the other
         f.hosts["gate-b"].module_settings["vpn-server"]["federation"] = {}
         self.assertEqual(rows(zone.make(f, self.roles, self.ms, r))[1][("TXT", "_kiwi-master.kiwi")], ["-", "-", "-", '"gate.kiwi"', "-"])
 
     @unittest.skipUnless(have("awk"), "no awk here")
     def test_kiwi_stack_works_out_the_same_view(self):
-        """kiwi-stack's view of the zone (its library's ks_names_view, awk on the machine) is view()'s: for each master, a
-        standby (its master's), and a gateway at home and one at another site; for one and for two masters. A name twice
-        in a zone (a machine's and a dns.extra_records line): one address, the last line's (backlog 4, 18 Dec 2026)."""
+        """kiwi-stack's view of the zone (its library's ks_names_view, awk on the machine) is view()'s: every name at its
+        one address, and a second master's column; for one and for two masters. A name twice in a zone (a machine's and a
+        dns.extra_records line): one address, the last line's (backlog 4, 18 Dec 2026)."""
         fn = subprocess.run(["sed", "-n", "/^ks_names_view() {/,/^}/p", LIB], capture_output=True, text=True, check=True).stdout
         self.assertIn("awk", fn)
         path = os.path.join(self.tmp, "zone.tsv")
 
-        def awk(text, master="", site="", lan=""):
+        def awk(text, master=""):
             write(path, text)
-            out = subprocess.run(["bash", "-c", fn + '\nks_names_view "$0" "$1" "$2" "$3"', path, master, site, lan],
+            out = subprocess.run(["bash", "-c", fn + '\nks_names_view "$0" "$1"', path, master],
                                  capture_output=True, text=True, check=True).stdout
             return sorted(tuple(x.split(" ")) for x in out.splitlines())
         for two in (False, True):
             f = self.network(two=two)
             text = zone.make(f, self.roles, self.ms, self.renderer(f))
+            self.assertEqual(awk(text), view(text))
             for m in ("gate", "gate-b") if two else ("gate",):
                 self.assertEqual(awk(text, m), view(text, m))
-            self.assertEqual(awk(text, site="home", lan="192.168.1.6/24"), view(text, "m1", lan="192.168.1.6/24"))
-            self.assertEqual(awk(text, site="office", lan="192.168.2.1/24"), view(text, "x", lan="192.168.2.1/24", site="office"))
         twice = ("kiwi-zone\t1\tkiwi\tgate\nA\tnas.kiwi\t-\t-\textra\t192.168.1.50\n"
-                 "A\tnas.kiwi\t192.168.1.9\thome\t-\t10.8.0.9\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n")
+                 "A\tnas.kiwi\t-\t-\t-\t10.8.0.9\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n")
         self.assertEqual(awk(twice, "gate"), [("10.8.0.3", "z.kiwi"), ("10.8.0.9", "nas.kiwi")])
         self.assertEqual(awk(twice, "gate"), view(twice, "gate"))
-        self.assertEqual(awk(twice, site="home", lan="192.168.1.6/24"), [("10.8.0.3", "z.kiwi"), ("192.168.1.9", "nas.kiwi")])
         with self.assertRaises(subprocess.CalledProcessError):     # another format: no view at all
             awk("kiwi-zone\t2\tkiwi\tgate\nA\tz.kiwi\t-\t-\t-\t10.8.0.3\n", "gate")
 
@@ -207,13 +196,13 @@ class TestZone(Base):
     def test_the_control_nodes_container_knows_a_machine_added_after_it_started(self):
         """Its hosts file is a copy of the machine's from its start (16 Dec 2026: the Accounts page did not reach the
         server added that evening until the node restarted)."""
-        rows = ["kiwi-zone\t1\tinternal\tgate", "A\tcloud.kumquat.internal\t-\t-\t-\t10.8.0.7", "A\tctl.internal\t192.168.2.71\thome\t-\t10.8.0.5",
-                "A\tlime.internal\t192.168.2.9\thome\t-\t10.8.0.9", "A\tnashi.internal\t-\t-\t-\t10.8.0.8",
+        rows = ["kiwi-zone\t1\tinternal\tgate", "A\tcloud.kumquat.internal\t-\t-\t-\t10.8.0.7", "A\tctl.internal\t-\t-\t-\t10.8.0.5",
+                "A\tlime.internal\t-\t-\t-\t10.8.0.9", "A\tnashi.internal\t-\t-\t-\t10.8.0.8",
                 "TXT\t_kiwi-master.internal\t-\t-\t-\t\"gate\""]
         was = "172.18.0.5\tctl.internal\n127.0.0.1\tlocalhost\n192.168.2.9\tlime.internal lime\n10.8.0.3\tnashi.internal nas\n"
         got = zone.for_hosts("\n".join(rows) + "\n", was, {"172.18.0.5"})
-        self.assertEqual(got, "172.18.0.5\tctl.internal\n127.0.0.1\tlocalhost\n192.168.2.9\tlime.internal lime\n10.8.0.3\tnas\n"
-                         + zone.HOSTS_MARK + "\n10.8.0.7\tcloud.kumquat.internal\n10.8.0.8\tnashi.internal\n")
+        self.assertEqual(got, "172.18.0.5\tctl.internal\n127.0.0.1\tlocalhost\n192.168.2.9\tlime\n10.8.0.3\tnas\n"
+                         + zone.HOSTS_MARK + "\n10.8.0.7\tcloud.kumquat.internal\n10.8.0.9\tlime.internal\n10.8.0.8\tnashi.internal\n")
         self.assertEqual(zone.for_hosts("\n".join(rows) + "\n", got, {"172.18.0.5"}), got)        # the same again
         gone = zone.for_hosts("\n".join(r for r in rows if "nashi" not in r) + "\n", got, {"172.18.0.5"})
         self.assertNotIn("nashi", gone)                                                  # removed: its name goes
@@ -340,12 +329,12 @@ class TestZone(Base):
         self.assertEqual({re.sub(r"^(KS_FILES\[[a-z]+/|KS_[A-Z_]+=).*", r"\1", x) for x in changed},
                          {"KS_FILES[stack/", "KS_FILES[quadlet/", "KS_STACK_NAMES_VIEW=", "KS_STACK_FILES=", "KS_STACK_DIRS=", "KS_STACK_LIVE=",
                           "KS_STACK_NAMES_ASK=", "KS_STACK_HOSTS="})
-        # the site's gateway: the LAN addresses of its site, the first master's range; its own other records stay
+        # the site's gateway: every name at its one address; its own other records stay
         script, b, sh = after["m1"]
-        self.assertEqual(b.names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
-        self.assertIn("KS_STACK_NAMES_VIEW='gateway home 192.168.1.0/24 gate 10.8.0.1'", sh)
+        self.assertEqual(b.names_view, "one")
+        self.assertIn("KS_STACK_NAMES_VIEW='one'", sh)
         self.assertEqual(names_file(b), [("192.168.1.50", "nas.kiwi"), ("192.168.1.51", "printer.lan")])
-        self.assertEqual(sorted(set(names_file(b) + view(text, "m1", lan="192.168.1.6/24"))), names_file(before["m1"][1]))
+        self.assertEqual(sorted(set(names_file(b) + view(text))), names_file(before["m1"][1]))
         self.assertEqual(after["papaya"], (before["papaya"][0], after["papaya"][1], before["papaya"][2]))
         self.assertEqual(after["papaya"][1].names_view, "")
 
@@ -365,38 +354,37 @@ class TestZone(Base):
             g = self.changed(f, "m1", node=node)
             self.assertEqual(views(g, "m1"), [""])
             self.assertEqual(names_file(self.rendered(g, "m1")[1]), [("192.168.1.50", "nas.kiwi"), ("192.168.1.51", "printer.lan")])
-            # a gateway without a fixed LAN address, or at a site stack.env would not take: the records
-            self.assertEqual(views(self.changed(f, "m1", network={"dhcp": True}), "m1"), [""])
-            self.assertEqual(views(self.changed(f, "m1", network={"address": "192.168.1.6/24", "site": "my_site"}), "m1"), [""])
-            self.assertEqual(views(self.changed(f, "m1", network={"address": "192.168.1.6/24", "site": "office"}), "m1"),
-                             ["gateway office 192.168.1.0/24 gate 10.8.0.1"])
+            # a gateway on DHCP, at any site: the same view, a name has one address everywhere
+            self.assertEqual(views(self.changed(f, "m1", network={"dhcp": True}), "m1"), ["one"])
+            self.assertEqual(views(self.changed(f, "m1", network={"address": "192.168.1.6/24", "site": "office"}), "m1"), ["one"])
 
     def mesh_gateway(self):
         """Two masters in use, and the site's gateway m1 with the mesh app: a place on each master."""
-        for stem, addr in (("m1.kiwi", "10.8.0.6"), ("m1.kiwi@gate-b", "10.9.0.6")):
+        for stem, addr in (("m1.kiwi", "10.8.0.6"), ("m1.kiwi@gate-b", "10.8.0.6")):
             write(os.path.join(self.tmp, "secrets", stem + ".conf"),
                   "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\nAllowedIPs = 0.0.0.0/0\n"
                   "Endpoint = vpn.example.org:51820\n" % (addr, addr))
         f = self.network(two=True)
         return self.changed(f, "m1", node={"modules": ["mesh", "dns", "gateway"], "pub_iface": "eth0", "dns": {"pihole_password": "p"}})
 
-    def test_with_two_masters_each_answers_in_its_range_and_a_gateway_in_one_that_answers(self):
-        """docs/design/two-masters.md: each master's Pi-hole answers in its own VPN subnet. A gateway with the mesh app
-        reaches both: its view names both masters and their own addresses, and kiwi-stack answers in the range of the
-        first that answers now (test_kiwi_stack_answers_in_the_range_of_a_master_that_answers). With vpn-client it
-        reaches the first one only."""
+    def test_with_two_masters_every_server_answers_the_one_address(self):
+        """docs/design/one-address.md: both masters and a site's gateway answer a name with its one address. The second
+        master also holds the name's place in its range for phones (its column of the zone), which kiwi-stack writes
+        beside it; its own address is in the network's VPN subnet."""
         f = self.network(two=True)
         with self.holding("gate", "gate-b", "m1"):
             self.assertEqual(self.rendered(f, "gate")[1].names_view, "master gate")
             script, b, sh = self.rendered(f, "gate-b")
             self.assertEqual(b.names_view, "master gate-b")
             self.assertEqual(names_file(b), [])
-            self.assertEqual(self.rendered(f, "m1")[1].names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1")
+            self.assertEqual(self.rendered(f, "m1")[1].names_view, "one")
             g = self.mesh_gateway()
-            self.assertEqual(self.rendered(g, "m1")[1].names_view, "gateway home 192.168.1.0/24 gate 10.8.0.1 gate-b 10.9.0.1")
+            self.assertEqual(self.rendered(g, "m1")[1].names_view, "one")
         text = zone.make(g, self.roles, self.ms, self.renderer(g))
-        self.assertEqual(rows(text)[1][("A", "gate-b.kiwi")][3:], ["10.9.0.1", "10.9.0.1"])    # (its own address, in both)
+        self.assertEqual(rows(text)[1][("A", "gate-b.kiwi")][3:], ["10.8.0.2", "10.9.0.2"])    # (the one after the first master's)
         self.assertEqual(rows(text)[1][("A", "papaya.kiwi")][3:], ["10.8.0.30", "10.9.0.30"])
+        self.assertEqual(cli.master_address(g, g.hosts["gate"]), "10.8.0.1")
+        self.assertEqual(cli.master_address(g, g.hosts["gate-b"]), "10.8.0.2")
 
     def test_the_control_node_makes_the_pieces_again_when_a_server_takes_its_first_zone(self):
         f = self.network()
@@ -560,7 +548,7 @@ class TestZone(Base):
         return sorted(tuple(x.split(" ")) for x in lines[1:])
 
     @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
-    def test_kiwi_stack_answers_in_the_range_of_a_master_that_answers(self):
+    def test_kiwi_stack_answers_every_name_at_its_one_address(self):
         f = self.network(two=True)
         text = zone.make(f, self.roles, self.ms, self.renderer(f))
         z, d = os.path.join(self.tmp, "zone.tsv"), os.path.join(self.tmp, "names")
@@ -568,30 +556,21 @@ class TestZone(Base):
         os.makedirs(d)
         out = os.path.join(d, "zone.hosts")
         env = {"Z": z, "D": d}
-        lan = "192.168.1.0/24"
-        both = "gateway home %s gate 10.8.0.1 gate-b 10.9.0.1" % lan
 
         def write_view(v, answers=()):
             return self.kiwi_stack('ks_names_write "$V" "$D" "$Z"', dict(env, V=v), answers)
-        # a master: its own range, asked nothing
+        # a site's gateway and the first master: the one addresses, and nobody is asked whether it answers
+        for v in ("one", "master gate"):
+            r, pinged = write_view(v)
+            self.assertEqual((r.returncode, pinged), (0, []), r.stderr)
+            self.assertEqual(self.answered(out), view(text))
+        self.assertNotIn(("192.168.1.6", "m1.kiwi"), self.answered(out))                  # no LAN address for a name
+        # the second master: both addresses of a name (its dnsmasq answers by the range a question came in on)
         r, pinged = write_view("master gate-b")
         self.assertEqual((r.returncode, pinged), (0, []), r.stderr)
-        self.assertEqual(self.answered(out), view(text, "gate-b"))
-        self.assertRegex(r.stdout, r"^the network's names: \d+ answered here from the zone, in gate-b's range\n$")
+        self.assertEqual(self.answered(out), sorted(set(view(text) + view(text, "gate-b"))))
+        self.assertRegex(r.stdout, r"^the network's names: \d+ answered here from the zone, and at their places in gate-b's range for phones\n$")
         self.assertEqual(write_view("master gate-b")[0].stdout, "")                     # the same again: nothing
-        # a gateway: the first master while it answers, the other one while only that one does, the first when none does
-        for answers, asked, me in ((["10.8.0.1", "10.9.0.1"], ["10.8.0.1"], "gate"),
-                                   (["10.9.0.1"], ["10.8.0.1", "10.9.0.1"], "gate-b"),
-                                   ([], ["10.8.0.1", "10.9.0.1"], "gate")):
-            r, pinged = write_view(both, answers)
-            self.assertEqual((r.returncode, pinged), (0, asked), r.stderr)
-            self.assertEqual(self.answered(out), view(text, me, lan=lan))
-            self.assertEqual(self.answered(out), view(text, me, lan="192.168.1.6/24"))
-        self.assertIn(("192.168.1.6", "m1.kiwi"), self.answered(out))                     # its site's machines: their LAN address
-        # one master it reaches: no ping at all
-        r, pinged = write_view("gateway home %s gate-b 10.9.0.1" % lan)
-        self.assertEqual((r.returncode, pinged), (0, []), r.stderr)
-        self.assertEqual(self.answered(out), view(text, "gate-b", lan=lan))
         # no view: what it wrote goes, and it says so once
         r, _p = write_view("")
         self.assertEqual((r.returncode, r.stdout, os.path.exists(out)), (0, "the network's names: this machine no longer answers from the zone\n", False))
@@ -599,8 +578,7 @@ class TestZone(Base):
         # one it does not know, no zone, no names folder: it says so and writes nothing
         write_view("master gate")
         was = util.read_text(out)
-        for bad in ("master", "master a b", "gateway home", "gateway home %s gate" % lan, "gateway home %s gate 10.8.0.1;x" % lan,
-                    "gateway my/site %s" % lan, "gateway home 192.168.1.0 gate 10.8.0.1", "other x"):
+        for bad in ("master", "master a b", "one more", "gateway home 192.168.1.0/24 gate 10.8.0.1", "other x"):
             r, _p = write_view(bad)
             self.assertEqual(r.returncode, 1, bad)
             self.assertIn("is not one this kiwi-stack knows", r.stderr, bad)

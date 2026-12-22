@@ -119,20 +119,15 @@ def _block(fleet, h, first, prim, sb, subnet, endpoint):
     block = dict({"role": role}, **{k: v for k, v in merged.items() if k != "role"})
     rb = dict(block.get(role) or {})
     own = sb.get(role) if isinstance(sb.get(role), dict) else {}
-    frm = ipaddress.ip_network(fleet.mesh_of(first), strict=False)
-    to = ipaddress.ip_network(subnet)
-    for mod, keys in cli.RANGE_KEYS.items():
-        if not isinstance(rb.get(mod), dict):
-            continue
-        s, mine_s = dict(rb[mod]), own.get(mod) if isinstance(own.get(mod), dict) else {}
-        for k in keys:
-            if k in s and k not in mine_s:
-                s[k] = cli._in_range(s[k], frm, to)
-        if mod == "vpn-server":
-            for k in NOT_TAKEN + ("groups",):
-                if k not in mine_s:
-                    s.pop(k, None)
-        rb[mod] = s
+    # one VPN subnet for both masters (docs/design/one-address.md): the peers' range, the isolated subnet and Tor's allow
+    # list stay as the first master has them. Its address there is its own, the one after the first master's
+    # (cli.master_address), so the first one's is not taken along
+    if isinstance(rb.get("vpn-server"), dict):
+        s, mine_s = dict(rb["vpn-server"]), own.get("vpn-server") if isinstance(own.get("vpn-server"), dict) else {}
+        for k in NOT_TAKEN + ("groups", "server_ip"):
+            if k not in mine_s:
+                s.pop(k, None)
+        rb["vpn-server"] = s
     rb["vpn-server"] = dict(rb.get("vpn-server") or {}, wg_host=endpoint)
     rb.pop("tang", None)                # a ring has one place: its first master's
     raw = h.role_settings_raw or {}     # what it ran with as a standby master (Fleet._add_standby)
@@ -362,8 +357,8 @@ def say(rep, path):
     """The change and the steps after it, for a terminal."""
     net = util.typed_path(path)
     util.say("%s: a master in use beside %s now, no longer its standby master" % (rep["name"], rep["first"]))
-    util.say("  VPN subnet %s (%s: %s), VPN address %s, public endpoint %s"
-             % (rep["subnet"], rep["first"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
+    util.say("  range for phones %s (the VPN subnet: %s), VPN address %s, public endpoint %s"
+             % (rep["subnet"], rep["first_subnet"], rep.get("address") or "?", rep["wg_host"]))
     if rep.get("groups_moved"):
         util.say("  the VPN groups of %s are in the defaults now: both masters have them" % rep["first"])
     if not rep.get("comments_kept"):
@@ -379,7 +374,7 @@ def say(rep, path):
     for w in rep.get("warnings") or []:
         util.warn("%s: %s" % (w["machine"], w["text"]) if w["machine"] else w["text"])
         warned.add(w["machine"])
-    steps = ["kiwi-server apply %s %s      its own VPN server keys, in its own VPN subnet" % (net, rep["name"])]
+    steps = ["kiwi-server apply %s %s      its own VPN server keys; the network's VPN subnet" % (net, rep["name"])]
     places = rep.get("places") or {}
     named = ["%s (%s)" % (", ".join(v), k) for k, v in places.items() if v]
     if named:
@@ -456,5 +451,5 @@ def cmd(args):
     for x in got["standbys"]:
         print("%-14s standby master of %-26s %s" % (x["name"], x["standby_of"], x["endpoint"]))
     if len(got["masters"]) < MOST and got["standbys"]:
-        print("\nA standby master becomes a second master in use, with its own VPN subnet and VPN server keys: "
+        print("\nA standby master becomes a second master in use, with its own VPN server keys and a range for phones: "
               "kiwi-server masters %s %s --in-use" % (util.typed_path(fleet.path), got["standbys"][0]["name"]))

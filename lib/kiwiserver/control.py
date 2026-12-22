@@ -4302,8 +4302,8 @@ class Control:
                 "waits": [m["name"] for m in kit["machines"] if not m["ready"]],
                 # boot systems whose dropbear offers no hybrid post-quantum key exchange (Kiwi does not connect then)
                 "no_pq": [m["name"] for m in kit["machines"] if m.get("pq") is False],
-                # boot systems reached from outside their LAN too, through a master on the VPN (backlog 209, 18 Dec 2026)
-                "away": [m["name"] for m in kit["machines"] if m.get("tunnels")]}
+                # boot systems reached from outside their LAN too, at their boot name through a master (backlog 209, 240)
+                "away": [m["name"] for m in kit["machines"] if m.get("boot")]}
 
     def secrets_keep(self, user="admin"):
         """`secrets keep` here: the module passwords written in the fleet data into the secret store, out of the data
@@ -7616,14 +7616,22 @@ class Control:
         return got
 
     def device_info(self, name):
-        """{name, config, split, sum} of a device, or None: what the Kiwi app carries as the phone's VPN and
-        looks at again to follow a change (`sum`)."""
+        """{name, config, split, sum, address, vpn_subnet, masters} of a device, or None: what the Kiwi app carries as
+        the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
+        config is, in plain fields (wgeasy.described): one address, a peer per master in use."""
+        from . import wgeasy
         config = self.device_config(name)
         if config is None:
             return None
         allowed = re.search(r"^\s*AllowedIPs\s*=\s*(.*)$", config, re.M)
-        return {"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
-                "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}
+        try:
+            info = self.fleet_info() or {}
+        except (KiwiError, OSError, ValueError):
+            info = {}
+        masters = [x for x in info.get("masters") or [] if isinstance(x, dict) and x.get("name")]
+        plain = wgeasy.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
+        return dict({"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
+                     "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}, **plain)
 
     PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
     PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)

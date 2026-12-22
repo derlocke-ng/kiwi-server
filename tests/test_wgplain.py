@@ -23,6 +23,14 @@ class Fleet:
     def standbys(self, name):
         return [s for s in self._standbys if s.standby_of == name]
 
+    def masters(self):
+        return [h for h in self.hosts.values() if not h.standby_of]
+
+    def mesh_default(self):
+        return "10.8.0.0/16"
+
+    defaults = {}
+
 
 def master(fleet, name="gate", wg_easy=False, **vs):
     h = types.SimpleNamespace(name=name, modules=["vpn-client", "vpn-server"], standby_of=None, fleet=fleet,

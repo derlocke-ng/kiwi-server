@@ -18457,7 +18457,7 @@ class TestWeb(WebBase):
                     break
                 time.sleep(0.05)
             code, where = self.ask("/hosts/papaya/settings", {"csrf": csrf, "then": ""})[:2]
-            self.assertEqual(where, "/hosts/papaya/settings?saved=0")              # Save alone applies nothing
+            self.assertEqual(where.split("?answer=")[0], "/hosts/papaya/settings")              # Save alone applies nothing
         # machines that keep themselves current fetch the change; one only an apply carries out (its Tang servers'
         # binding, a warm standby, the runbook, the SSH port) still applies them (recovery audit, 9 Dec 2026)
         web = sys.modules["kiwiserver.web"]
@@ -23206,7 +23206,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("csrf", dict(pairs))
         for name, value in changes.items():
             pairs += [(name, v) for v in (value if isinstance(value, list) else [value])]
-        return self.ask(path, pairs, cookie)
+        status, where, *more = self.ask(path, pairs, cookie)
+        return (status, where.split("&answer=")[0], *more)       # (its token: tests/test_page_answers.py)
 
     def at_rest(self):
         """Nothing readable beside the link, after whatever the page just did."""
@@ -23311,8 +23312,9 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="%s">' % node, body)
         # the whole form sent back untouched changes nothing
         text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
-        self.assertEqual(self.change(page, cookie, {})[:2], (303, page + "?saved=0"))
-        self.assertIn("Nothing was changed.", self.ask(page + "?saved=0", cookie=cookie)[1])
+        where = self.change(page, cookie, {})[1]
+        self.assertEqual(where.split("?answer=")[0], page)
+        self.assertIn("Nothing was changed.", self.ask(where, cookie=cookie)[1])
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
         self.c.lock_store()                                                                 # a restart: it is what was saved
         self.assertTrue(self.c.login(self.PW))
@@ -23701,7 +23703,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Exit through kiwi2", body)
         status, where, _ = self.ask("/federation", {"csrf": csrf, "share.kiwi2": "cloud.papaya papaya:22", "from.kiwi2": "10.10.3.0/24",
                                                     "exit.kiwi2": "on"}, cookie=cookie)
-        self.assertEqual((status, where), (303, "/federation?saved=1"))
+        self.assertEqual((status, where.split("&answer=")[0]), (303, "/federation?saved=1"))
         got = fedmod.partners(self.dir)["kiwi2"]
         self.assertEqual((got["share"], got["from"], got["exit"], got["internet"]),
                          (["cloud.papaya", "papaya:22"], ["10.10.3.0/24"], True, False))

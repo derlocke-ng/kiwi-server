@@ -3004,27 +3004,33 @@ def make_app(control: Control):
                 response.set_cookie(COOKIE, new, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return response
 
-    answers = {}            # token -> what an action answered, for the page it leads to: {until, say, error, …}
+    answers = {}            # token -> what an action answered, for the page it leads to: {until, who, say, error, …}
 
-    def went(request, where, say="", error="", status=400, **more):
+    def went(request, where, say="", error="", status=400, who="", drawn=False, **more):
         """Back to a page after an action, with its answer at that page's top: `say`, what was done, or `error`, why it was
         not (the owner, 19 Dec 2026: "we need feedback when we did something"). Every form's way back goes through here
-        (tests/test_page_answers.py). The words stay here under a token: a link that carried them would let anyone put a
-        sentence of their own on this page. `more`: what the page itself makes of it (came). A controller gets the
-        words at once: why not as {error}, and what was done as {said} beside the address."""
+        (tests/test_page_answers.py). The words stay here under a token in the address (?answer=): a link that carried them
+        would let anyone put a sentence of their own on this page. They are for the login or controller that sent the form
+        (`who`: the one a new login is for), and for the first page asked with the token (came). A controller goes the same
+        way: the place at Location has them as `said`; why not it gets at once, as {error}. `drawn`: the page has a row of
+        its own for it, so only a controller gets the words. `more`: what the page itself makes of it."""
         say, error = plain(say)[:400], why(error)[:400]
-        if wants_json(request):
-            return JSONResponse({"error": error}, status_code=status) if error else \
-                JSONResponse({"said": say}, status_code=303, headers={"Location": where})
+        if error and wants_json(request):
+            return JSONResponse({"error": error}, status_code=status)
         now = time.time()
         for k in [k for k, a in list(answers.items()) if a["until"] < now]:
             answers.pop(k, None)
         while len(answers) >= 200:
             answers.pop(next(iter(answers)), None)
         token = pysecrets.token_urlsafe(9)
-        answers[token] = dict(more, until=now + 300, say=say, error=error)
+        answers[token] = dict(more, until=now + 300, who=who or asks(request), say=say if wants_json(request) or not drawn else "", error=error)
         path, mark, anchor = where.partition("#")
         return RedirectResponse(path + ("&" if "?" in path else "?") + "answer=" + token + mark + anchor, status_code=303)
+
+    def asks(request):
+        """Whose request this is, for an answer nobody else gets: the page's login or the controller, and the person at it."""
+        name = user(request)
+        return (name, SAID_PERSON.get()) if name else None
 
     def why(error):
         """Why an action was not done, as a sentence: a capital first, but where it starts with a name (papaya, anna-phone)."""
@@ -3034,14 +3040,18 @@ def make_app(control: Control):
         return text if first in names else uimod.capital(text)
 
     def came(request):
-        """The answer this page was reached with (went), {} for none: said once, and kept by the page's own reloads (?auto=1)
-        for a minute."""
+        """The answer this page was reached with (went), {} for none, and for anybody but the one it is for: said once, and
+        kept by the page's own reloads (?auto=1) for a minute. A controller's place has it once."""
         if request is None or request.method != "GET" or "answer" not in request.query_params:
             return {}
         if not hasattr(request.state, "answer"):
             token, now = request.query_params["answer"], time.time()
             a = answers.get(token) or {}
-            if a and (a["until"] < now or a.get("shown") and "auto" not in request.query_params):
+            if a and a["who"] != asks(request):
+                a = {}
+            elif a and wants_json(request):
+                answers.pop(token, None)
+            elif a and (a["until"] < now or a.get("shown") and "auto" not in request.query_params):
                 answers.pop(token, None)
                 a = {}
             elif a and not a.get("shown"):
@@ -3094,7 +3104,8 @@ def make_app(control: Control):
             if once:                    # (a form's answer that is no place, e.g. a device's configuration: only the code)
                 return JSONResponse({"place": None, "said": plain(kw.get("say")), "here": here(request, None), "acts": {}, "shown_once": once},
                                     headers={"Cache-Control": "no-store"})
-            return JSONResponse({"error": "this page is no place of kiwiserver.ui", "page": template}, status_code=406)
+            return JSONResponse({"error": "this page is no place of kiwiserver.ui", "page": template, "said": plain(kw.get("say"))},
+                                status_code=406)
         place = {k: v for k, v in place.items() if k != "shown_once"}
         host = (request.path_params or {}).get("name") or ""
 
@@ -4334,7 +4345,7 @@ def make_app(control: Control):
             time.sleep(1)
             return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
         control.look()
-        r = went(request, "/", "The new password is set. Log in with it from now on.")
+        r = went(request, "/", "The new password is set. Log in with it from now on.", who=(control.session(token), ""))
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
@@ -5917,7 +5928,7 @@ def make_app(control: Control):
             return RedirectResponse("/jobs/" + done["job"], status_code=303)
         keys = done["saved"]
         where = "/hosts/%s/settings" % host if host else "/settings"
-        return RedirectResponse("%s?saved=%d" % (where, 1 if keys else 0), status_code=303)
+        return went(request, where + "?saved=1", "Saved.", drawn=True) if keys else went(request, where, "Nothing was changed.")
 
     async def settings_post(request, host):
         sent = await request.form()
@@ -7847,7 +7858,7 @@ def make_app(control: Control):
             if form.get("new"):                         # its next address: the old one stops with the next apply
                 what = str(form["new"])
                 address = control.onion_new(what, user=u)
-                return went(request, "/access?saved=1#tor", tor="%s, at its new address http://%s" % (what, address))
+                return went(request, "/access?saved=1#tor", "Saved.", drawn=True, tor="%s, at its new address http://%s" % (what, address))
             if form.get("show"):                        # one person's key, shown once on the page
                 what, _, client = str(form["show"]).partition(":")
                 found = control.onion().get(what)
@@ -7859,7 +7870,7 @@ def make_app(control: Control):
             done = control.save_onion(wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
-        return went(request, "/access?saved=%d#tor" % bool(done), "" if done else "Nothing was changed.", tor=", ".join(done))
+        return went(request, "/access?saved=%d#tor" % bool(done), "Saved." if done else "Nothing was changed.", drawn=bool(done), tor=", ".join(done))
 
     @app.post("/api/onion")
     async def api_onion_do(request: Request):
@@ -7924,7 +7935,7 @@ def make_app(control: Control):
                 tor = control.save_onion(wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
-        return went(request, "/access?saved=%d" % bool(done or tor), "" if done or tor else "Nothing was changed.", saved=", ".join(done), tor=", ".join(tor))
+        return went(request, "/access?saved=%d" % bool(done or tor), "Saved." if done or tor else "Nothing was changed.", drawn=bool(done or tor), saved=", ".join(done), tor=", ".join(tor))
 
     async def api_body(request):
         try:
@@ -8193,7 +8204,7 @@ def make_app(control: Control):
             await run_in_threadpool(control.save_federation, changes, u)
         except KiwiError as e:
             return federation_page(request, error=str(e))
-        return RedirectResponse("/federation?saved=1", status_code=303)
+        return went(request, "/federation?saved=1", "Saved.", drawn=True)
 
     @app.get("/help")
     def help_page(request: Request):

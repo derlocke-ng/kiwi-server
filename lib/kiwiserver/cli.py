@@ -8188,6 +8188,21 @@ def restorable(h, ms):
     return out
 
 
+def _backup_sh(h):
+    return "%s/kiwi/backup.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
+
+
+def broke_off_from(h, parts, tgt):
+    """{app: the host name of the machine whose backups it came from} of the apps on `h` whose restore broke off while they
+    moved here (backup.sh, not-back/.APP.from; it says nothing without the mark not-back/APP)."""
+    known = [m for m in parts if re.fullmatch(r"[a-z0-9-]+", m)]
+    if not known:
+        return {}
+    said = remote.run(tgt, "cd %s/backup/not-back 2>/dev/null || exit 0; for m in %s; do [ -e \"$m\" ] && [ -s \".$m.from\" ] && echo \"$m $(head -n 1 \".$m.from\")\"; done; true" % (
+        shlex.quote(os.path.dirname(_backup_sh(h))), " ".join(known))).decode(errors="replace")
+    return {p[0]: p[1] for p in (x.split() for x in said.splitlines()) if len(p) == 2 and p[0] in known and p[1] != h.hostname}
+
+
 def cmd_backups(args):
     """A machine's own backups: what each backup server keeps of it, a backup now, or modules
     brought back. The fleet folder's backup is `backup`."""
@@ -8241,6 +8256,7 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
+        parts = list(args.modules)
         if getattr(args, "from_host", None) and not args.modules:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --restore --from-machine %s" % (h.name, args.from_host))
         if not args.modules:            # everything there is a snapshot of, of the parts it runs now
@@ -8255,8 +8271,8 @@ def cmd_backups(args):
             if kept - mine:
                 util.say("%s: not restored: %s (no longer among its apps, or not restored from a backup)"
                          % (h.name, ", ".join(sorted(kept - mine))))
-            mods = " ".join(shlex.quote(m) for m in sorted(kept & mine))
-            if not mods:
+            parts = sorted(kept & mine)
+            if not parts:
                 raise KiwiError("%s: the backup servers keep nothing of the apps it runs now" % h.name)
         at = " --at %s" % shlex.quote(args.at) if args.at else ""
         if getattr(args, "from_host", None):        # a part that moved here: the other machine's copies of it
@@ -8264,7 +8280,21 @@ def cmd_backups(args):
             sys.stdout.write(out)
             return
         wait_for_backup(h.name, tgt)
-        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods))
+        moved = {} if args.at else broke_off_from(h, parts, tgt)
+        for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
+            s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
+            if s is None:
+                raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
+                    ", ".join(m for m in parts if moved.get(m) == src), src))
+            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], tgt=tgt))
+        mods = " ".join(shlex.quote(m) for m in parts if m not in moved)
+        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods)) if mods else 0
+    elif getattr(args, "start_anyway", False):
+        if len(args.modules) != 1:
+            raise KiwiError("which app? kiwi-server backups <network> %s <app> --start-anyway" % h.name)
+        rc = remote.run_stream(tgt, "bash %s start-anyway %s" % (shlex.quote(_backup_sh(h)), mods))
+        if rc == 0:
+            util.say("%s: %s was started on what is there" % (h.name, args.modules[0]))
     else:
         servers = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json %s" % mods).decode(errors="replace"))
         if args.porcelain:
@@ -8277,7 +8307,8 @@ def cmd_backups(args):
         return
     if rc != 0:
         raise util.Worded("%s: kiwi-stack exited with %d" % (h.name, rc),
-                          "%s: the %s did not finish there (exit code %d)" % (h.name, "backup" if args.now or args.new else "restore", rc))
+                          "%s: %s (exit code %d)" % (h.name, "%s was not started" % args.modules[0] if getattr(args, "start_anyway", False) else
+                                                     "the %s did not finish there" % ("backup" if args.now or args.new else "restore"), rc))
 
 
 def cmd_sshca(args):
@@ -12024,6 +12055,7 @@ def build_parser():
     s.add_argument("modules", nargs="*", metavar="app", help="only these apps (by module name)")
     s.add_argument("--now", action="store_true", help="back up now")
     s.add_argument("--new", action="store_true", help="a rebuilt machine that waits: back up without restoring")
+    s.add_argument("--start-anyway", action="store_true", help="an app that stays down because its restore broke off: start it on what is there")
     s.add_argument("--to", metavar="MACHINE", help="back up to this machine too, from now on: both get the app they need and an apply")
     s.add_argument("--restore", action="store_true", help="restore these apps from their backups (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",

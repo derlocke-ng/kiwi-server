@@ -245,7 +245,7 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number), "timezone": str(util.zone() or ""),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
@@ -258,7 +258,7 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
 
 # ---- the spare's side ----------------------------------------------------------------------
 def received(fleet_dir):
-    """What the control node sent: {control, url, at, digest, dir, wrong}. `at`: when it last said that this is its newest;
+    """What the control node sent: {control, url, timezone, at, digest, dir, wrong}. `at`: when it last said that this is its newest;
     `wrong`: why nobody can take over with it, "" when it is whole. None: nothing came yet."""
     folder = os.path.join(fleet_dir, FOLDER)
     try:
@@ -271,6 +271,7 @@ def received(fleet_dir):
     except (OSError, ValueError):
         about = {}
     out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
+           "timezone": str(about.get("timezone") or ""),
            "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     return dict(out, wrong=wrong(out["dir"], digest))
 
@@ -347,7 +348,7 @@ def said(state, now=None):
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
     if state.get("unsent"):
         sent += "; it keeps changes of %s that never came here" % ", ".join(
-            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
+            util.at(t, "%d %b %H:%M") for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):

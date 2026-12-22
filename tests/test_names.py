@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, util  # noqa: E402
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -317,6 +317,37 @@ class TestNames(unittest.TestCase):
         conn.request.side_effect = OSError("connection refused")
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
+
+    def test_not_in_charge(self):
+        """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
+        api = controlsync.Api("https://control.kiwi")
+        with mock.patch.object(controlsync.Api, "call", lambda self, *a, **k: (421, {})):
+            self.assertEqual(self.raised(api.login, "desk", "KEY", self.tmp), "not-in-charge")
+
+    def taker(self):
+        """The spare control node's side of taking over (takeover.py), with data that no password opens."""
+        t = takeover.Taker(self.path, "sh3")
+        for what in (mock.patch.object(takeover, "ram", lambda: self.tmp),
+                     mock.patch.object(takeover.spare, "received", lambda folder: {"wrong": "", "dir": self.tmp, "control": "gate"}),
+                     mock.patch.object(takeover, "opened", side_effect=KiwiError("no identity matched"))):
+            what.start()
+            self.addCleanup(what.stop)
+        return t
+
+    def test_wrong_password(self):
+        self.assertEqual(self.raised(self.taker().start, "x", "10.8.6.2"), "wrong-password")
+
+    def test_too_many_tries(self):
+        t = self.taker()
+        for _ in range(5):
+            self.raised(t.start, "x", "10.8.6.2")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "too-many-tries")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.3"), "wrong-password")        # (counted per address)
+
+    def test_taking_over(self):
+        t = self.taker()
+        with t.lock:
+            self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "taking-over")
 
     def test_move_not_known(self):
         """A move to combined keys asked of the control node, and the node does not say how it ended."""

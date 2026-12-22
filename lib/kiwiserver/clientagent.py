@@ -30,7 +30,8 @@ LIMIT = 64 * 1024
 # 37: kiwi-killswitch's network file version 2 only, with one master as with two (it needs kiwi-killswitch 0.4.4): the masters'
 # connections are the agent's, a gateway stands in for the VPN only on a LAN the agent checked, the kill switch's status is read
 # when it signals (D-Bus), `leave` takes the file away (22 Dec 2026)
-VERSION = 37        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 38: its report says when its kill switch refused the network's file, and why, and when a managed desktop has none
+VERSION = 38        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -87,7 +88,13 @@ if [ -s /var/lib/kiwi-client/vpn-b.sum ]; then
     fi
 fi
 [ -s /var/lib/kiwi-client/auto ] && echo "auto_connect $(cat /var/lib/kiwi-client/auto)"        # on or off (agent 32; one master too: 37)
-[ -e /var/lib/kiwi-client/ks.old ] && echo "killswitch old"     # kiwi-killswitch here is older than this agent needs (agent 37)
+# its kill switch, when something is wrong with it: none on a managed desktop, which has the network's locked file and its
+# Internet beside the VPN (backlog 274, found on a freshly installed one, 22 Dec 2026); a network file it refused, with its
+# reason (its status's network_error); one older than this agent needs (agent 37; the first two: 38)
+if [ "$(cat /var/lib/kiwi-client/kind 2>/dev/null)" = managed ] && [ -s /var/lib/kiwi-client/ks.json ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then
+    echo "killswitch missing"
+elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
+elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old"; fi
 # what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
 # control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
 # its profile announced (agent 20). Public things only
@@ -577,8 +584,14 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     # through a gateway it trusts, not through that whole network card. Its status names network_gateway since 0.4.1 (the
     # file version 2, a checked LAN bound to NetworkManager's run) and no version: that is read where kiwi installed it. An
     # older one is told plainly, once here and in each report, and no LAN counts as checked with it
-    local v
+    local v e
     [ -n "$1" ] || return 0
+    # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
+    e=$(printf '%%s\n' "$1" | ks_key network_error | tr -cd ' -~' | cut -c1-160)
+    if [ -z "$e" ]; then rm -f "$st/ks.error"
+    elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
+        printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
+    fi
     v=$(sed -n 's/^VERSION=//p' /var/lib/kiwi-updater/repos/kiwi-killswitch/kiwi.manifest 2>/dev/null | head -n 1 | tr -cd '0-9.')
     if printf '%%s\n' "$1" | grep -q '^network_gateway =' && { [ -z "$v" ] || [ "$(printf '0.4.4\n%%s\n' "$v" | sort -V | head -n 1)" = 0.4.4 ]; }; then
         rm -f "$st/ks.old"; [ -e "$st/ks.ok" ] || : > "$st/ks.ok"
@@ -590,7 +603,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT=; rm -f "$st/ks.ok" "$st/ks.old"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
     fi
@@ -1569,6 +1582,20 @@ def clock_words(row):
     return None
 
 
+def killswitch_words(row):
+    """(words, level, info) when a desktop's kill switch needs a look, for its row on every surface; else None. `row`: one of
+    rows(). Its report says it (`killswitch`): none on a managed desktop, a network file it refused, one too old."""
+    said = str(((row or {}).get("facts") or {}).get("killswitch") or "")
+    if said == "missing":
+        return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: its Internet goes beside the VPN. Install it there."
+    if said.startswith("refused "):
+        return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
+                "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
+    if said == "old":
+        return "Kill switch too old", "warn", "Its machine agent needs kiwi-killswitch 0.4.4 or later for the network's policy."
+    return None
+
+
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, ca, wg, next}."""
@@ -1589,8 +1616,8 @@ def parse(text):
             out[k] = v
         elif k == "auto_connect" and v in ("on", "off"):      # Auto-connect (agent 32)
             out[k] = v
-        elif k == "killswitch" and v == "old":      # kiwi-killswitch there is older than its agent needs (agent 37)
-            out[k] = v
+        elif k == "killswitch" and (v in ("old", "missing") or re.fullmatch(r"refused [ -~]{1,160}", v)):
+            out[k] = v      # what is wrong with its kill switch (agent 37: old; 38: missing, refused with its reason)
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
         elif k == "disk" and re.fullmatch(r"[0-9a-f]{16}", v):     # which LUKS password its disk takes (agent 27)

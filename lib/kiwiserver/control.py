@@ -3522,6 +3522,8 @@ class Control:
                         else:
                             if meta["action"] in self.GOING and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
+                            if meta["user"] == "control":   # nobody asked for it: no master is "asked for by itself"
+                                env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
@@ -5561,6 +5563,8 @@ class Control:
         with open(os.path.join(self.jobs_dir, meta["id"] + ".log"), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
+        # (a master left alone because the other one is not well did not fail: no try of its own is counted)
+        kept = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
         away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep|the only master left): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
@@ -5582,7 +5586,7 @@ class Control:
                 continue                    # meanwhile (applied by a person, or given up): it stays out
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
                                 "action": "update" if meta["action"] == "update" else "apply"}
-            if own:
+            if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
                 data.pop(h, None)
@@ -5606,9 +5610,10 @@ class Control:
                     and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
             # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
             # when that one is back both go in one job, one after the other (careful.py)
+            # (the other one answering is not enough: with something wrong on it, it may carry nobody)
             masters = self._masters()
             back = [h for h in back if h not in masters
-                    or all((rows.get(m) or {}).get("state") in ("ok", "warn", "bad") for m in masters)]
+                    or all((rows.get(m) or {}).get("state") in ("ok", "warn") for m in masters if m != h)]
             if not back:
                 return None
             self._retrying |= set(back)

@@ -400,8 +400,8 @@ comes only when the first is back: its VPN server is up, its Pi-hole answers and
 that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
 one that has left by then is not waited for), and it has reported to the control node. If it is
 not back, the apply stops there. A master is skipped while the other master is unreachable or
-not back: it carries the network alone. The control node updates it once both answer again. A
-master named alone in an apply is applied in any case.
+not back: it carries the network alone. The control node updates it once both answer again and
+the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
 settings and **Apply all** on Home under "Changes not applied yet". Kiwi Server has the same

@@ -136,11 +136,12 @@ class TestAMasterIsBack(unittest.TestCase):
         self.assertEqual(careful.other_masters_gone(node, both, {"gate": "is unreachable"}, look), {})       # any other machine goes on
         self.assertEqual(careful.other_masters_gone(gate, [], {}, look), {})                                 # one master
 
-    def run_script(self, podman):
+    def run_script(self, podman, runtime="podman"):
         d = tempfile.mkdtemp()
-        with open(os.path.join(d, "podman"), "w") as f:
-            f.write("#!/bin/sh\n" + podman)
-        os.chmod(os.path.join(d, "podman"), 0o755)
+        for name, body in ((runtime, podman),) + ((("podman", "exit 0\n"),) if runtime != "podman" else ()):
+            with open(os.path.join(d, name), "w") as f:         # (under docker: podman is installed too and runs nothing)
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(os.path.join(d, name), 0o755)
         r = subprocess.run(["sh", "-c", "DOMAIN=home\nHEARD='%s %s'\n%s" % (A, B, careful.BACK_SCRIPT)], capture_output=True, text=True,
                            env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         return r.stdout.splitlines()
@@ -157,6 +158,9 @@ class TestAMasterIsBack(unittest.TestCase):
                     '  *"_kiwi-leaving.home @127.0.0.1") LEAVING ;;\nesac\n'
                     ).replace("\\tA\\t", "\\t%s\\t" % A).replace("\\tB\\t", "\\t%s\\t" % B).replace("AGO", str(ago)).replace("LEAVING", leaving)
         self.assertEqual(self.run_script(podman(30, ":")), ["bad", "started 2026-12-2217:00:01+0100CET", "shook 2"])
+        # a master whose stack runs under docker (its role's `runtime`), with podman installed as well (uCore)
+        self.assertEqual(self.run_script(podman(30, ":"), "docker"), ["bad", "started 2026-12-2217:00:01+0100CET", "shook 2"])
+        self.assertEqual(self.run_script(podman(30, "echo 192.0.2.1"), "docker")[0], "bad dns:leaving")
         self.assertEqual(self.run_script(podman(400, ":"))[2], "shook 1")                    # more than three minutes ago
         self.assertEqual(self.run_script(podman(30, "echo 192.0.2.1"))[0], "bad dns:leaving")
         gone = 'case "$*" in "ps --format {{.Names}}") echo km-nginx ;; esac\n'
@@ -168,6 +172,12 @@ class TestAMasterIsBack(unittest.TestCase):
         heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
                                env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
         self.assertEqual(heard.splitlines(), ["started -", "heard"])
+        with open(os.path.join(d, "docker"), "w") as f:                                      # ...and one under docker
+            f.write("#!/bin/sh\n" + podman(30, ":"))
+        os.chmod(os.path.join(d, "docker"), 0o755)
+        heard = subprocess.run(["sh", "-c", careful.HEARD_SCRIPT], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])).stdout
+        self.assertEqual(heard.splitlines(), ["started 2026-12-2217:00:01+0100CET", "heard %s %s " % (A, B)])
 
 
 class TestUpdateTakesThemInTurn(Base):
@@ -275,6 +285,22 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.events, ["role gate-b", "back gate-b"])            # the other one is not even asked
 
+    def test_the_control_nodes_own_job_never_counts_as_asked_for_by_itself(self):
+        """A master whose update waited, started by the control node as a job of one machine while the other one
+        answers with its VPN server down: applied and rebooted, it left nobody to carry the network (a review, 22 Dec
+        2026)."""
+        self.back["gate-b"] = ["its VPN server is not up"]
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):
+            rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.events, ["look gate-b"])                           # nothing changed on gate
+        self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is not well (its VPN server is not up);", err)
+        self.events = []
+        self.back.clear()
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):             # the other one well: it gets its update
+            rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+        self.assertEqual((rc, self.events), (0, ["look gate-b", "role gate", "back gate"]), err)
+
     def test_one_master_is_asked_nothing_new(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
         rc, _out, err = self.run_cli("apply", f.path, "--careful", "gate")
@@ -329,6 +355,25 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         new = c._apply_who_is_back({"gate": {"state": "down"}, "gate-b": {"state": "ok"}, "sh3": {"state": "ok"}})
         self.assertEqual(c.job(new)["hosts"], ["sh3"])
         eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        # the other master answers, with something wrong: it may carry nobody, and this one waits on
+        c._retrying.clear()
+        self.assertIsNone(c._apply_who_is_back({"gate": {"state": "bad"}, "gate-b": {"state": "ok"}}))
+        self.assertTrue(c._apply_who_is_back({"gate": {"state": "warn"}, "gate-b": {"state": "bad"}}))     # (itself: as any machine)
+
+    def test_its_own_job_tells_the_command_that_nobody_asked(self):
+        seen = os.path.join(self.tmp, "seen")
+        c = self.control("import os\nopen(%r, 'a').write(os.environ.get('KIWI_CONTROL_OWN', '-') + '\\n')\n"
+                         "print('warning: gate-b is the only master left: skipped, nothing changed there (gate is not well "
+                         "(its VPN server is not up); it gets its update when gate is back and well)')\nraise SystemExit(1)" % seen)
+        c._write_waiting({"gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "update"}})
+        for _ in range(c.RETRIES + 2):                                          # look after look: left alone is no failed try
+            c._retrying.clear()
+            new = c._apply_who_is_back({"gate": {"state": "ok"}, "gate-b": {"state": "ok"}})
+            eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual(c.waiting()["gate-b"]["tries"], 0)                     # it still waits for its update
+        c.start("update", ["gate-b"], user="admin", wait=True)                  # a person's job: not marked
+        with open(seen) as fh:
+            self.assertEqual(fh.read().split(), ["1"] * (c.RETRIES + 2) + ["-"])
         # one master in use: as before
         c.fleet_info = lambda *a, **k: {"hosts": [{"name": "gate-b", "phase": "applied"}], "masters": [{"name": "gate-b"}]}
         c._retrying.clear()

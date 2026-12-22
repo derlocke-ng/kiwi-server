@@ -85,36 +85,45 @@ echo "bad$bad"
 
 # ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
 GRACE = 150         # seconds the peers of a master get to shake hands with it again (WireGuard renews a session after 120)
+# the runtime its stack runs under (its role's `runtime`: podman or docker): the one that lists its VPN server or its
+# Pi-hole. A machine can have both programs (uCore), so which one is installed says nothing (a review, 22 Dec 2026)
+RUNTIME = r"""
+rt=podman
+for r in podman docker; do
+    command -v "$r" >/dev/null 2>&1 || continue
+    if "$r" ps --format '{{.Names}}' 2>/dev/null | grep -qE '^k[mn]-(vpn-server|pihole)$'; then rt=$r; break; fi
+done
+"""
 # stdin: nothing. Asked on a master before its apply: when its VPN server was started, and the public keys that shook hands
 # with it in the last three minutes (as kiwi-stack's ks_leave_heard counts who is connected)
-HEARD_SCRIPT = r"""
-v=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-server$' | head -1)
+HEARD_SCRIPT = RUNTIME + r"""
+v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
 [ -n "$v" ] || { echo "started -"; echo "heard"; exit 0; }
-echo "started $(podman inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
-echo "heard $(podman exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+echo "started $($rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
+echo "heard $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
 """
 # stdin: nothing. DOMAIN: the network's, HEARD: who shook hands before. Asked on the master: "bad …" what is not back (its
 # VPN server's interface, its Pi-hole's answer, asked as its health check asks, and that it no longer says that it stops:
 # kiwi-stack's ks_leave answers _kiwi-leaving.DOMAIN while it does), "started": its VPN server's start, "shook N": how
 # many of HEARD shook hands in the last three minutes
-BACK_SCRIPT = r"""
-v=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-vpn-server$' | head -1)
-p=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
+BACK_SCRIPT = RUNTIME + r"""
+v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
+p=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
 bad=; n=0
-if [ -z "$v" ] || ! podman exec "$v" wg show interfaces 2>/dev/null | grep -q .; then
+if [ -z "$v" ] || ! $rt exec "$v" wg show interfaces 2>/dev/null | grep -q .; then
     bad="$bad vpn-server:down"
 else
-    now=" $(podman exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+    now=" $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
     for k in $HEARD; do case $now in *" $k "*) n=$((n + 1)) ;; esac; done
 fi
 if [ -z "$p" ]; then
     bad="$bad dns:down"
 else
-    [ -n "$(podman exec "$p" dig +short +norecurse +time=2 +tries=1 pi.hole @127.0.0.1 2>/dev/null | grep -E '^[0-9.]+$')" ] || bad="$bad dns:silent"
-    [ -z "$(podman exec "$p" dig +short +time=2 +tries=1 "_kiwi-leaving.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || bad="$bad dns:leaving"
+    [ -n "$($rt exec "$p" dig +short +norecurse +time=2 +tries=1 pi.hole @127.0.0.1 2>/dev/null | grep -E '^[0-9.]+$')" ] || bad="$bad dns:silent"
+    [ -z "$($rt exec "$p" dig +short +time=2 +tries=1 "_kiwi-leaving.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || bad="$bad dns:leaving"
 fi
 echo "bad$bad"
-echo "started $([ -z "$v" ] || podman inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
+echo "started $([ -z "$v" ] || $rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "shook $n"
 """
 BACK_WORDS = {"vpn-server:down": "its VPN server is not up", "dns:down": "its Pi-hole does not run",

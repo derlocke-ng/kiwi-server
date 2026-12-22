@@ -5340,8 +5340,10 @@ def cmd_apply(args):
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
             # the other master is away or not well: this one carries everyone and is left alone. Asked for by itself, it
-            # is applied all the same (docs/design/two-masters.md)
-            gone = carefulmod.other_masters_gone(h, in_use, state, look) if mine and len(todo) > 1 else {}
+            # is applied all the same (docs/design/two-masters.md): that is a person's word, never the control node's
+            # own job for a master whose update waited (KIWI_CONTROL_OWN, control._run)
+            alone_asked = len(todo) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
+            gone = carefulmod.other_masters_gone(h, in_use, state, look) if mine and not alone_asked else {}
             if gone:
                 alone.append(h.name)
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"

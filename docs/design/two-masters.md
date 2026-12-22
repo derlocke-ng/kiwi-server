@@ -282,7 +282,10 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (150
   seconds; who has not by then has left, and when nobody has the update stops), and its machine agent reported to the
   control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
-  node starts its update when every master in use answers, as one job that takes them in turn.
+  node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
+  turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
+  master also when it names one machine, and a master it leaves alone then has no failed try counted. The checks ask
+  the runtime the master's stack runs under, podman or docker.
 - **Measured** (kiwi2, a node that opens a page by its name twice a second, each master down for 60 seconds): 2 failed tries
   and 5.7 seconds without the page before, 0 of 280 and 0 of 249 after. With the first master's DNS server silent without a
   word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.

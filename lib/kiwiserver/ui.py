@@ -541,6 +541,8 @@ def summary(net, n):
         text, level = "%s sets itself up" % next(m["name"] for m in ms if m.get("moving")), "dim"
     elif net.get("polling") or not net.get("checked"):
         text, level = "Checking your machines…", "dim"
+    elif net.get("asking") and not bad:     # (the control node just started: nothing is open before each has reported)
+        text, level, sub = "Asking the machines…", "dim", "No report yet: %s" % facts.listed(net["asking"], 40)
     elif bad:
         text, level = "%d of %d machines critical or unreachable" % (bad, total), "bad"
     elif silent:
@@ -555,7 +557,23 @@ def summary(net, n):
     return group("", [row(text, sub, icon=[icon, level, ""], lines=0, mark=("summary", level))])
 
 
+def going(down):
+    """What an open page shows when the control node itself goes down on purpose (control.down), before it goes and while it is
+    away: {title, line}, neutral; None when it stays. Another machine that restarts is a state in the lists: Restarting."""
+    x = next((x for x in down or [] if x.get("control")), None)
+    if not x:
+        return None
+    line = "Planned%s, since %s." % (" by %s" % x["by"] if x.get("by") else "", time.strftime("%H:%M", time.localtime(x["at"])))
+    if x["why"] == "poweroff":
+        return {"title": "%s is switched off" % x["name"], "line": line}
+    return {"title": "%s %s" % (x["name"], "updates" if x["why"] == "update" else "restarts"),
+            "line": line + (" Then its disk waits for its LUKS password: send it with Kiwi or Kiwi Server." if x.get("unlock")
+                            else " This page loads again when it is back.")}
+
+
 def checked_line(net):
+    if net.get("asking"):
+        return "asking the machines…"
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
     return "checked %s" % time.strftime("%H:%M:%S", time.localtime(net["checked"])) if net.get("checked") else ""

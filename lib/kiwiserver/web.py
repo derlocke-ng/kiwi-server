@@ -52,8 +52,8 @@ FAVICON = '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64
 # that says so instead. A hidden tab lets go of its stream (a browser keeps only six per address).
 LIVE = """<script>(function () {
   var meta = document.querySelector('meta[name="kiwi-mark"]'), es = null, touched = false;
-  if (!meta || !window.EventSource || !window.fetch || !window.DOMParser) return;
-  var mark = meta.content;
+  if (!window.EventSource || !window.fetch || !window.DOMParser) return;
+  var mark = meta ? meta.content : "";              /* (a page without a mark stays as it is; it hears of a restart) */
   function main() { return document.querySelector("main"); }
   /* what a person does (not "toggle": an open <details> sends one by itself as the page loads) */
   ["input", "change", "click", "keydown"].forEach(function (t) {
@@ -92,7 +92,34 @@ LIVE = """<script>(function () {
       mark = nm.content;
     }).catch(function () {}).then(function () { inflight = false; });
   }
-  function stop() { if (es) { es.close(); es = null; } }
+  function stop() { if (es) { es.close(); es = null; } clearInterval(asks); asks = 0; missed = 0; }
+  /* this node goes down on purpose: said before it goes, by whom, and kept while it is away; the page loads again when it is
+     back (the owner, 19 Dec 2026: "it is off because we restarted it ... I want that properly") */
+  var planned = null, asks = 0, missed = 0, since = 0, reopened = 0;
+  function goes(say, back) {
+    var b = document.getElementById("kiwi-down");
+    if (!say) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement("div"); b.id = "kiwi-down"; b.className = "banner"; b.setAttribute("role", "status"); document.body.appendChild(b); }
+    var t = document.createElement("strong"), l = document.createElement("span"), a = document.createElement("a");
+    t.textContent = say.title; l.textContent = say.line; a.textContent = "Reload"; a.href = "";
+    b.replaceChildren(t, l); if (back) b.append(a);
+  }
+  function ask() {
+    fetch("/healthz", {cache: "no-store"}).then(function (r) { if (!r.ok) throw 0; }).then(function () {
+      if (missed) {                                 /* it was away: what it says now, but nothing typed here is lost */
+        clearInterval(asks); asks = 0; missed = 0;
+        if (touched) goes({title: "The control node is back", line: "What you typed here is not saved."}, true); else location.reload();
+      } else if (!planned) {                        /* only the stream ended */
+        clearInterval(asks); asks = 0;
+        if (es && es.readyState === 2) { es = null; if (!reopened++) start(); else if (!touched) location.reload(); }   /* (or the login) */
+      }
+    }).catch(function () {
+      if (!missed++) since = new Date();
+      if (!planned && missed === 3) goes({title: "The control node does not answer", line: "Since " + since.toTimeString().slice(0, 5) +
+        ", not planned. Check its power, its network and your VPN."});
+    });
+  }
+  function away() { if (!asks) asks = setInterval(ask, 4000); }
   /* a machine that waits for its unlock: a browser notification, once per wait (backlog 74); the stream stays open in a
      tab in the background while notifications are allowed, and what changed is fetched when it is shown again */
   var later = false, N = window.Notification;
@@ -112,12 +139,16 @@ LIVE = """<script>(function () {
   function start() {
     if (es) return;
     es = new EventSource("/api/v1/events");
-    es.addEventListener("change", function (e) { var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; if (document.hidden) later = true; else take(); } });
+    es.addEventListener("change", function (e) { if (!meta) return; var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; if (document.hidden) later = true; else take(); } });
     es.addEventListener("waiting", function (e) { waits(JSON.parse(e.data).waiting); });
     es.addEventListener("gone", stop);
+    es.addEventListener("down", function (e) {
+      planned = JSON.parse(e.data).say; if (planned) { goes(planned); away(); } else if (!missed) goes(null);
+    });
+    es.onerror = function () { if (planned) missed = missed || 1; away(); };
   }
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) { if (!allowed()) stop(); } else { start(); if (later) { later = false; take(); } }
+    if (document.hidden) { if (!allowed() && !asks) stop(); } else { start(); if (later) { later = false; take(); } }
   });
   /* asked once per browser, at the first click (a browser asks only after one) */
   document.addEventListener("click", function () {
@@ -255,6 +286,8 @@ a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.88em}
 .banner{border-radius:12px;padding:12px 16px;margin:12px 0;font-weight:600;border:0;background:var(--btn)}
 .banner.ok{background:var(--okbg);color:var(--ok)}.banner.warn{background:var(--warnbg);color:var(--warn)}
 .banner.bad{background:var(--badbg);color:var(--bad)}
+#kiwi-down{position:fixed;z-index:60;left:50%;top:58px;transform:translateX(-50%);width:max-content;max-width:min(560px,calc(100vw - 32px));margin:0;font-weight:400;background:var(--card);color:var(--fg);box-shadow:0 0 0 1px var(--line2),0 8px 30px rgba(0,0,0,.18)}
+#kiwi-down strong{display:block}#kiwi-down a{margin-left:8px}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:var(--off)}
 .dot.ok{background:var(--okfill)}.dot.warn{background:var(--warnfill)}.dot.bad,.dot.down,.dot.failed{background:var(--badfill)}
 .dot.busy{animation:pulse 1.4s ease-in-out infinite}@keyframes pulse{50%{opacity:.35}}
@@ -452,7 +485,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 <nav class="bar">{{ links(navitems[:3], "") }}{% if not open_frame and sh.side %}<button type="button" class="adw-sidemore" data-side aria-controls="adw-side" aria-expanded="false">{{ icon("more") }}<span>More</span></button>
 {% elif navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
-{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
+{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
@@ -3210,8 +3243,9 @@ def make_app(control: Control):
         """The machines whose changes a person still has to apply: `list`'s changed (what the network says for
         them is another than at their last apply; a newer kiwi-server alone is not, see to_update), without the
         machines that keep themselves current (they fetch what changed by themselves, their whole role: a
-        machine whose agent is an older one applies its stack only, and stays in the list)."""
-        own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
+        machine whose agent is an older one applies its stack only, and stays in the list), and without those
+        that have not reported since this node started (control.asking): nobody knows it of them yet."""
+        own = {m["name"] for m in ms if m.get("asking") or (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("changed") or [] if n not in own]
 
     def to_update(ms, info):
@@ -3219,7 +3253,7 @@ def make_app(control: Control):
         a network update brings them, never Apply. Not the machines that keep themselves current: their
         pieces bring every release. A fix that lies in the role's steps or kiwi-stack alone reaches the
         others only so (a machine with an older agent or without parts, a network without a control node)."""
-        own = {m["name"] for m in ms if (m.get("engine") or {}).get("whole")}
+        own = {m["name"] for m in ms if m.get("asking") or (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("newer_release") or [] if n not in own]
 
     def as_planned(st, going):
@@ -3282,9 +3316,10 @@ def make_app(control: Control):
             out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),
                                                     h["role"], out[-1]["modules"]) if s and s.get("ok", True) else None
         ready = all(m["phase"] == "applied" for m in out if m["role"] == "master")
-        engine = control.engine()
+        engine, asking = control.engine(), set(control.asking())
         for m in out:
-            m["engine"] = engine.get(m["name"])         # keeps itself current (docs/design/engine.md), or None
+            m["asking"] = m["name"] in asking           # it has not reported since this node started
+            m["engine"] = None if m["asking"] else engine.get(m["name"])        # keeps itself current (docs/design/engine.md), or None
             m["master_ready"] = ready
             m["bars"], m["tags"] = bars(m["facts"]), tags(m["modules"], m["facts"])
             m["chips"] = [healthmod.label(x) for x in m["sites"]]
@@ -6626,7 +6661,8 @@ def make_app(control: Control):
         # what waits, as Home says it (without the machines that keep themselves current): the one judge a
         # computer that manages the network shows too (`list` there, Kiwi Server's foot)
         ms = machines()[0]
-        out["waiting"] = {"changed": to_apply(ms, info), "newer_release": to_update(ms, info)}
+        out["waiting"] = {"changed": to_apply(ms, info), "newer_release": to_update(ms, info),
+                          "asking": [m["name"] for m in ms if m.get("asking")]}         # (not known of those yet)
         return out
 
     @app.post("/api/act")
@@ -8360,6 +8396,7 @@ def make_app(control: Control):
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
         net["side"] = "page"
+        net["asking"] = [m["name"] for m in ms if m.get("asking")]
         if full:
             net["controllers"] = controller_rows()
             net["sshca"] = control.sshca()
@@ -9534,7 +9571,8 @@ def make_app(control: Control):
     async def api_events(request: Request):
         """Pushed changes (server-sent events): `change` with a mark at once and whenever something a
         page shows changed (control.changes); the page, the app and the phone then ask for what they
-        show. `gone` when the login ended. `waiting` and `down` ({"down": [...]}, control.down): at once when there is one,
+        show. `gone` when the login ended. `waiting` and `down` ({"down": [...]}, control.down, with `say`: {title, line} when
+        this node itself goes): at once when there is one,
         and whenever that list changed, an empty one too. Does not keep a login alive."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
@@ -9555,7 +9593,7 @@ def make_app(control: Control):
                     yield "event: gone\ndata: {}\n\n"        # (asked before anything is said, not only when it is quiet)
                     return
                 if going != told:
-                    yield "event: down\ndata: %s\n\n" % json.dumps({"down": going})
+                    yield "event: down\ndata: %s\n\n" % json.dumps({"down": going, "say": uimod.going(going)})
                     told, quiet = going, 0
                 if mark != last:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})

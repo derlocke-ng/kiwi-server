@@ -2025,12 +2025,12 @@ def cmd_list(args):
             c = (h.module_settings or {}).get("control") or {}
             if "control" in (h.modules or []) and c.get("play_page") and not play:
                 play = {"host": h.name, "site": c.get("play_hostname") or "play." + h.hostname, "group": c.get("play_group") or "games"}
-        changed, newer, judged = None, None, "here"
+        changed, newer, judged, asking = None, None, "here", []
         from . import controlsync
         if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
             try:                # (a network with a control node: it applies, so it says what waits)
                 got = controlsync.waiting_api(fleet.dir)
-                changed, newer, judged = got["changed"], got["newer_release"], "control"
+                changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
             except KiwiError as e:
                 util.warn("what waits, as the control node says: %s; as this computer judges it instead"
                           % str(e).splitlines()[-1][:160])
@@ -2041,6 +2041,8 @@ def cmd_list(args):
                           # machines with changes not applied yet (what the network says for them is another now),
                           # and the ones this release has only newer steps for (Update everything brings them)
                           "changed": changed, "newer_release": newer,
+                          # the machines its control node has no report of since it started: nothing is open of them yet
+                          "asking": asking,
                           # what each site is called (its module's title, or its module's own `pages:`),
                           # and the modules that sign people in with the network's accounts beyond the
                           # built-in ones (module.yaml)

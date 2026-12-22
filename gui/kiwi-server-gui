@@ -9152,6 +9152,8 @@ class Window(Adw.ApplicationWindow):
             self.content_title.set_subtitle("")
 
     def checked_line(self):
+        if self.doc.path and self.fleet_info.get("asking"):
+            return "asking the machines…"
         if self.polling and not self.checked:
             return "checking the machines…"
         return "checked %s" % time.strftime("%H:%M:%S", time.localtime(self.checked)) if self.checked else ""
@@ -11172,6 +11174,7 @@ class Window(Adw.ApplicationWindow):
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
+                "asking": self.fleet_info.get("asking") or [],
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
@@ -12911,6 +12914,7 @@ class Window(Adw.ApplicationWindow):
             self.fleet_info["changed"] = listing.get("changed") or []    # changes not applied yet
             self.fleet_info["judged"] = listing.get("judged") or "here"  # "control": as the control node says
             self.fleet_info["newer_release"] = listing.get("newer_release") or []    # a newer release's steps only
+            self.fleet_info["asking"] = listing.get("asking") or []      # no report of them since the control node started
             self.fleet_info["linked"] = listing.get("linked") or []      # networks linked to this one: in the picture
             self.fleet_info["masters"] = listing.get("masters") or []    # two masters in use: each with its range
             if isinstance(devices, DeviceDialog) and self.fleet_info["masters"] != had:

@@ -1277,7 +1277,7 @@ def clients_api(fleet_dir, key=None):
 
 
 def waiting_api(fleet_dir, key=None):
-    """What the control node says waits ({changed, newer_release}): the machines whose changes are not applied
+    """What the control node says waits ({changed, newer_release, asking}): the machines whose changes are not applied
     yet, and the ones a newer release has steps for, without those that keep themselves current (they fetch
     it by themselves). The one judge of a network with a control node: it applies, so it knows what it
     applied; a computer's own copy knows only what it applied itself (owner, 13 Dec 2026: the page said
@@ -1287,7 +1287,7 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return {k: list(said.get(k) or []) for k in ("changed", "newer_release")}
+    return {k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}
 
 
 def activity_api(fleet_dir, key=None):

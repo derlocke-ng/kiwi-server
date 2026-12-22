@@ -5681,14 +5681,15 @@ class Control:
             # (the outside review of 20 Dec 2026, C3), and a password that did not reach the secret store stayed in the file
             # (only this change's own pins go back: a rotation, a desktop's report or an enrolment write others meanwhile)
             pins_path = os.path.join(self.fleet_dir, "secrets", "pins.json")
-            mine = {self._pin_key(host, p, kept): v for p, v in changes.items() if self._pin_key(host, p, kept)}
+            took, put, had = {}, {}, {}         # pins it took out; the ones `secrets keep` puts in, and what they were
 
             def undo(pins):
-                for k, v in mine.items():
-                    if v is not None and str(pins.get(k)) == str(v):        # put there by this change (`secrets keep`)
+                for k, v in put.items():
+                    if str(pins.get(k)) == str(v):
                         del pins[k]
-                    if k in kept["pins"]:
-                        pins.setdefault(k, kept["pins"][k])
+                        pins.update({k: had[k]} if k in had else {})
+                for k, v in took.items():
+                    pins.setdefault(k, v)
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
             done = False
             try:
@@ -5707,10 +5708,12 @@ class Control:
                         raise refused
                     util.write_text(path, text, 0o600)
                 if forget:
-                    config.change_pins(pins_path, lambda pins: [pins.pop(k, None) for k in forget])
+                    config.change_pins(pins_path, lambda pins: took.update({k: pins.pop(k) for k in forget if k in pins}))
                 if secret:
                     # a password typed into the form goes into the secret store, not the fleet file, which
                     # computers that join keep on their disks (`secrets keep`; the same value)
+                    put.update({self._pin_key(host, p, kept): v for p, v in changes.items() if v is not None and self._pin_key(host, p, kept)})
+                    config.change_pins(pins_path, lambda pins: had.update({k: pins[k] for k in put if k in pins}))
                     r = subprocess.run(list(self.kiwi) + ["secrets", "keep", self.fleet_path, "--quiet"], capture_output=True,
                                        text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
                     if r.returncode != 0:
@@ -5720,7 +5723,7 @@ class Control:
             finally:
                 if not done:        # whatever went wrong: both files as they were
                     util.write_text(path, before, 0o600)
-                    if mine:
+                    if took or put:
                         config.change_pins(pins_path, undo)
             self.save_fleet()
         # which settings, never what they are now: a value may be a secret

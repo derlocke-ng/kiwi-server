@@ -5388,6 +5388,12 @@ def cmd_apply(args):
     for wave in hosts_waves:
         if len(wave) == 1 or args.ssh:
             for h in wave:
+                gone = carries_alone(h.name, [m.name for m in fleet.masters()], failed + away)
+                if gone:                        # never both down
+                    failed.append(h.name)
+                    util.error("not applied: %s is not well, and %s carries the network alone. Apply %s by itself to do it all the same"
+                               % (" and ".join(gone), h.name, h.name), h.name + ": ")
+                    continue
                 one(h, "")
             continue
         util.say("at once: %s" % ", ".join(h.name for h in wave))
@@ -5416,6 +5422,12 @@ def at_once(n, asked=None):
     except ValueError:
         limit = 0
     return max(1, min(n, limit) if limit > 0 else n)
+
+
+def carries_alone(name, masters, broken):
+    """The masters in use that this apply found away or left not well, when `name` is a master in use too: it carries everyone
+    now, and an apply may restart it. Nothing for any other machine."""
+    return [n for n in masters if n in broken and n != name] if name in masters else []
 
 
 def apply_waves(fleet, roles, hosts):

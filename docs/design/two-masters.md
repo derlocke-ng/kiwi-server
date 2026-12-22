@@ -253,6 +253,27 @@ fetch a corrected profile).
 
 Not built yet: Kiwi's tunnel (another session).
 
+### A master that stops on purpose (22 December 2026)
+
+The owner, 19 December 2026: "it works seamlessly in the background without the user getting wind of it". A master that
+fails is noticed after 15 seconds of silence; one that stops for an update need not be noticed at all.
+
+- **It says so first.** Before its VPN server or its DNS stops (a restart of the machine, an update, an apply that restarts
+  one of them, `kiwi-stack stop`), its Pi-hole answers every name with the address in the other master's VPN subnet, for 35
+  seconds. An answer is kept for 30 (`local-ttl`), so whoever asks for names is on the other master by then: machines,
+  desktops, and a phone with any WireGuard app. kiwi-stack does it (`ks_leave`), before a restart of the machine from
+  `kiwi-leave.service`, which systemd stops first and waits for.
+- **A desktop moves its Internet too.** Meanwhile the master's DNS answers `_kiwi-leaving.DOMAIN`. The machine agent (version
+  35) asks each master with every whole look of its watch (15 seconds) and takes the other one, if that one answers and does
+  not say the same. It goes back when the master answers again and no longer says it.
+- **Kiwi** can ask the same name while it is in use; not built.
+- **Not** with one master, not while nobody is connected, and never longer than half an hour (a mark that something cut off
+  left behind).
+- **Never both.** An apply takes one master after the other, and leaves the second one alone while the first is away or not
+  well: it carries everyone then. Applied by itself, it is applied.
+- What still breaks: a connection that is open through the master that stops (a download, a call). Ending that needs one
+  address per machine ([one-address.md](one-address.md), step 3).
+
 ### A LAN gateway (14 December 2026)
 
 A gateway node sends what its LAN sends into the VPN. With `vpn-client` it reaches the network's first

@@ -323,6 +323,11 @@ kiwi-killswitch, so nothing enforced it.
 - **The kill switch's release key is pinned** in `/etc/kiwi-updater/signers/` before the first
   install, and kiwi-updater runs with `--signed-only`. A key that root pinned already stays.
 - **It arms itself** from the network's file, which is there before it.
+- **Its app and Quick Settings switch are for the whole computer.** The people on a managed desktop
+  run no scripts from their own folders (the roles' fapolicyd rules), so a copy in each home does not
+  work. The agent makes `/etc/kiwi-killswitch/gui-for-all` before it installs, and kiwi-killswitch
+  (0.5.0 or later) then keeps one copy under `/usr/local`. The agent adds the extension to GNOME's
+  default list in dconf's system database.
 - **`leave` removes neither**: the kill switch may be in use with the person's own connection.
 
 ### The exit per group (8 December 2026)

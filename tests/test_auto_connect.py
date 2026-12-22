@@ -541,6 +541,7 @@ class Harness(unittest.TestCase):
                        .replace("/etc/firefox", self.t + "/sys/firefox")
                        .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
                        .replace("/usr/local/bin/kiwi", self.t + "/root-bin/kiwi")
+                       .replace("/usr/local/share/gnome-shell", self.t + "/gnome-shell")
                        .replace("/usr/share/kiwi-updater", self.t + "/share/kiwi-updater")
                        .replace("/etc/kiwi-updater", self.t + "/sys/kiwi-updater")
                        .replace("/run/kiwi-client", self.t + "/run/kiwi-client")
@@ -1904,6 +1905,7 @@ mkdir -p T/root-bin && cp T/kiwi-root T/root-bin/kiwi && chmod 755 T/root-bin/ki
 """
 KIWI_ROOT = """#!/bin/bash
 echo "kiwi $*" >> T/kiwi-ran
+[ -f T/sys/kiwi-killswitch/gui-for-all ] && echo "for everybody" >> T/gui-ran
 [ -e T/kiwi-fails ] && { echo "warning: kiwi-killswitch: v0.4.5 is signed by SHA256:x, not by the key root trusts for it" >&2; exit 1; }
 case $1 in install|update) printf '#!/bin/bash\\nexit 0\\n' > T/bin/kiwi-killswitchd; chmod 755 T/bin/kiwi-killswitchd ;; esac
 """
@@ -2037,6 +2039,39 @@ class TestAManagedDesktopsKillSwitch(Harness):
         self.assertLessEqual(len(words[2]), 140)
         os.remove(os.path.join(self.t, "kiwi-fails"))
         self.assertEqual((self.install().returncode, self.said()), (0, None))   # and it says nothing of it once it worked
+
+    def test_its_app_and_switch_are_for_everybody_on_it(self):
+        """The settings app and the Quick Settings switch once, under /usr/local: a managed desktop's people run no scripts
+        from their own folders. kiwi-killswitch's installer puts them there while the file gui-for-all is there."""
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.read("gui-ran"), "for everybody\n")               # there before the installer runs
+        mark = os.path.join(self.t, "sys/kiwi-killswitch/gui-for-all")
+        self.assertEqual((os.path.getsize(mark), oct(os.stat(mark).st_mode & 0o777)), (0, "0o644"))
+        self.w("bin/dconf", '#!/bin/bash\necho "dconf $*" >> %s/dconf-ran\n' % self.t, 0o755)
+        self.w("bin/gsettings", '#!/bin/bash\n[ "$GSETTINGS_BACKEND" = memory ] && cat %s/extensions\n' % self.t, 0o755)
+        self.w("extensions", "['appindicatorsupport@rgcjonas.gmail.com']\n")
+        shell = "sys/dconf/db/local.d/40-kiwi-killswitch"
+        self.run_agent()
+        self.assertFalse(self.there(shell))                                     # (0.4.6 brings no extension for everybody)
+        self.w("gnome-shell/extensions/kiwi-killswitch@kiwi-network.eu/metadata.json", "{}")
+        self.run_agent()
+        # on for everybody, beside the extensions that the system has on
+        self.assertIn("[org/gnome/shell]\nenabled-extensions=['appindicatorsupport@rgcjonas.gmail.com', "
+                      "'kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.assertIn("system-db:local", self.read("sys/dconf/profile/user"))
+        self.w("extensions", "@as []\n")
+        self.run_agent()
+        self.assertIn("appindicatorsupport", self.read(shell))                  # (read once for each start)
+        self.assertEqual(self.read("dconf-ran"), "dconf update\n")
+        self.w("boot_id", "boot-2\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.w("extensions", "nonsense\n")                                      # what is no list changes nothing
+        self.w("boot_id", "boot-3\n")
+        self.run_agent()
+        self.assertIn("enabled-extensions=['kiwi-killswitch@kiwi-network.eu']\n", self.read(shell))
+        self.apply()                                                            # managed no more: its person's again
+        self.assertEqual((self.there(shell), os.path.exists(mark)), (False, False))
 
     def test_one_that_stays_too_old_says_so(self):
         """Its newest release is older than this agent needs (0.4.4 while 0.4.5 was not out, 22 Dec 2026)."""

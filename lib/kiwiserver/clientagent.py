@@ -245,6 +245,10 @@ if [ "${1:-}" = apps ]; then            # a managed computer's apps as its profi
     [ -n "$left" ] || rm -f "$st/apps.want"
     exit 0
 fi
+ks_gui() {      # kiwi-killswitch's installer puts its app and its Quick Settings switch here for everybody while this file is there: made
+    # before root's kiwi installs or updates it (its own word, 22 Dec 2026; older releases than 0.5.0 take no notice)
+    [ -f /etc/kiwi-killswitch/gui-for-all ] || { mkdir -p -m 0755 /etc/kiwi-killswitch; : > /etc/kiwi-killswitch/gui-for-all; chmod 0644 /etc/kiwi-killswitch/gui-for-all; }
+}
 if [ "${1:-}" = ks-install ]; then
     # a managed computer's kiwi-killswitch from its signed release, or a newer one when the one here is too old (ks_job
     # runs this as root). kiwi (kiwi-updater) installs it: root's part of kiwi first when it is not here, from a copy in
@@ -302,6 +306,7 @@ if [ "${1:-}" = ks-install ]; then
             && mv -f /etc/kiwi-updater/signers/kiwi-killswitch.new /etc/kiwi-updater/signers/kiwi-killswitch
     fi
     # (by root itself, never through `kiwi` as a person: without a terminal that takes pkexec, and fails)
+    ks_gui
     what=install; [ -x /usr/local/sbin/kiwi-killswitchd ] && what=update
     /usr/local/bin/kiwi "$what" --system --signed-only kiwi-killswitch > "$out" 2>&1 < /dev/null || fail "kiwi-killswitch did not $what"
     : > "$out"; [ -x /usr/local/sbin/kiwi-killswitchd ] || fail "kiwi-killswitch is not there after its install"
@@ -337,6 +342,8 @@ if [ "${1:-}" = leave ]; then
         ls "$f"/kiwi-*.pem >/dev/null 2>&1 || continue
         rm -f "$f"/kiwi-*.pem; grep -q '"[^"]*/policies/kiwi-[a-z0-9-]*\.pem"\]}' "$f/policies.json" 2>/dev/null && rm -f "$f/policies.json"
     done
+    rm -f /etc/kiwi-killswitch/gui-for-all
+    if [ -f /etc/dconf/db/local.d/40-kiwi-killswitch ]; then rm -f /etc/dconf/db/local.d/40-kiwi-killswitch; dconf update 2>/dev/null; fi
     if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer \
@@ -629,6 +636,33 @@ desktop() {     # PROFILE: a managed computer's GNOME settings, and the ones its
     [ "$(cat /etc/dconf/db/local.d/50-kiwi 2>/dev/null)" = "$keys" ] || { printf '%%s\n' "$keys" > /etc/dconf/db/local.d/50-kiwi; changed=1; }
     [ "$(cat /etc/dconf/db/local.d/locks/50-kiwi 2>/dev/null)" = "$locks" ] || { printf '%%s\n' "$locks" > /etc/dconf/db/local.d/locks/50-kiwi; changed=1; }
     if [ -n "$changed" ]; then dconf update && say "its desktop settings are the network's now (dconf, locked: $(printf '%%s' "$locks" | grep -c .))"; fi
+}
+ks_shell() {    # no|yes: on a managed computer kiwi-killswitch's app and its switch in GNOME's Quick Settings are for everybody, one copy
+    # under /usr/local: its people run no scripts from their own folders. Root's installer puts it there, and again with each
+    # release, while the file gui-for-all is there (from kiwi-killswitch 0.5.0 on; ks_gui). Here the extension is turned
+    # on: GNOME's list as the system has it, with this one, in dconf's system database. Before 50-kiwi, so a list the
+    # network sets itself counts. A person with a list of their own (one switched on or off) keeps theirs
+    local f=/etc/dconf/db/local.d/40-kiwi-killswitch uuid=kiwi-killswitch@kiwi-network.eu have want
+    if [ "$1" = no ]; then
+        rm -f /etc/kiwi-killswitch/gui-for-all "$st/ks.shell"
+        [ ! -f "$f" ] || { rm -f "$f"; dconf update 2>/dev/null; }
+        return 0
+    fi
+    ks_gui
+    [ -d "/usr/local/share/gnome-shell/extensions/$uuid" ] && command -v dconf >/dev/null 2>&1 && command -v gsettings >/dev/null 2>&1 || return 0
+    # (once for each start: an update of the system may bring another list. Read without any database: not root's own)
+    [ "$(cat "$st/ks.shell" 2>/dev/null)" != "$(boot_now)" ] || [ ! -f "$f" ] || return 0
+    have=$(GSETTINGS_BACKEND=memory gsettings get org.gnome.shell enabled-extensions 2>/dev/null) || return 0
+    case $have in *"'$uuid'"*) want=$have ;; "["*"'"*"]") want="${have%%]}, '$uuid']" ;; "[]"|"@as []") want="['$uuid']" ;; *) return 0 ;; esac
+    want="# kiwi-server: the kill switch's switch in the Quick Settings
+[org/gnome/shell]
+enabled-extensions=$want"
+    if [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
+        mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+        grep -q '^system-db:local' /etc/dconf/profile/user 2>/dev/null || printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+        printf '%%s\n' "$want" > "$f"; dconf update && say "the kill switch's switch is in the Quick Settings of everybody on this computer"
+    fi
+    boot_now > "$st/ks.shell"
 }
 tailscale() {   # no|yes: a managed computer runs no Tailscale. Bluefin brings tailscaled, which tries its servers and asks the router
     # for a port (NAT-PMP) from the LAN address every few seconds: it was what left the desktop whenever the firewall was
@@ -1331,7 +1365,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     unlocked "$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null)"
     disk_network "$p"
     if [ "$(sed -n 's/^kind //p' "$p")" = managed ]; then echo managed > "$st/kind"; managed "$p"; software "$p"; desktop "$p"; roles "$p"; tailscale no
-    else rm -f "$st/kind"; roles; tailscale yes; fi
+    else rm -f "$st/kind"; roles; tailscale yes; ks_shell no; fi
     # its VPN, one at a time with Auto-connect's watch: both change the masters' connections (review of 18 Dec 2026)
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
@@ -1665,6 +1699,7 @@ apps_job() {    # its apps, last and apart: a download keeps neither its VPN nor
 ks_job() {      # a managed computer with the network's file and no kiwi-killswitch, or one too old: installed or updated apart from
     # the report (ks-install). Once an hour while it does not work (10 minutes after it could not fetch kiwi), and its report says why (ks.why)
     [ "$(cat "$st/kind" 2>/dev/null)" = managed ] && [ -s "$st/ks.json" ] || { rm -f "$st/ks.why" "$st/ks.tried"; return 0; }
+    ks_shell yes
     if [ -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/ks.old" ]; then [ ! -e "$st/ks.ok" ] || rm -f "$st/ks.why"; return 0; fi
     [ -z "$(find "$st/ks.tried" -mmin -60 2>/dev/null)" ] || return 0
     : > "$st/ks.tried"

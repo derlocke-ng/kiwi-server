@@ -906,6 +906,11 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   page gives the reason. Until the kill switch runs, nothing keeps the desktop's Internet traffic in the
   VPN. Machine agent 45 or later. On a person's own desktop,
   they install it: `kiwi install kiwi-killswitch`.
+- On a managed desktop the kill switch's settings app and its switch in GNOME's Quick Settings are
+  installed once for everybody, under `/usr/local`, and stay at the version of its service. The
+  agent asks for that with the file `/etc/kiwi-killswitch/gui-for-all`; kiwi-killswitch 0.5.0 or
+  later acts on it. The switch is on for everybody, except for a person who has turned GNOME extensions
+  on or off before: they turn it on themselves. Machine agent 45 or later.
 - *Auto-connect* is on unless you turn it off: see below.
 - On a managed desktop it stops and masks Tailscale's service (`tailscaled.service`), which
   Bluefin brings along. The service sends traffic of its own beside the VPN whenever the firewall

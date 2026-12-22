@@ -6664,10 +6664,10 @@ class TestAccess(Base):
         files = r.bundle(node, r.prepare(node)).files
         compose = files["docker-compose.yml"][0] + files.get("kiwi/env/kn-hub.env", [""])[0]
         self.assertIn("HUB_ICE=stun:vpn.example.org:3478 turn:vpn.example.org:3478?transport=udp", compose)
-        self.assertIn("HUB_ICE_USERNAME=kiwi", compose)
-        password = fleet.hosts["gate"].module_settings["turn"]["password"]
-        self.assertTrue(password)
-        self.assertIn("HUB_ICE_CREDENTIAL=" + password, compose)
+        secret = fleet.hosts["gate"].module_settings["turn"]["secret"]       # the hub signs a login for each call with it
+        self.assertTrue(secret)
+        self.assertIn("HUB_ICE_SECRET=" + secret, compose)
+        self.assertNotIn("HUB_ICE_USERNAME", compose)
         other = fleet.hosts["quince"]                       # one named by hand stays
         files = r.bundle(other, r.prepare(other)).files
         compose = files["docker-compose.yml"][0] + files.get("kiwi/env/kn-hub.env", [""])[0]

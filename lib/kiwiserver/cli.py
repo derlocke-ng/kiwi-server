@@ -439,7 +439,7 @@ class Renderer:
         self._node_lan = []
         self._needs_ca = False
         self._master_ip = ""
-        self._turn = {}         # the master's turn module as a hub elsewhere names it (ice, its login)
+        self._turn = {}         # the master's turn module as a hub elsewhere names it (ice, its shared secret)
         self._status_page = ""  # the network's status page (the control node's), where each machine's own name leads
         self._groups = {}
         # the groups of the local network (docs/design/lans.md): each node keeps them itself
@@ -692,8 +692,7 @@ class Renderer:
                         port = int(t.get("port") or 3478)
                         self._turn = {"ice": ["stun:%s:%d" % (name, port), "turn:%s:%d?transport=udp" % (name, port),
                                               "turn:%s:%d?transport=tcp" % (name, port)],
-                                      "ice_username": str(t.get("username") or "kiwi"),
-                                      "ice_credential": str(t.get("password") or "")}
+                                      "ice_secret": str(t.get("secret") or "")}
                 lan = static_lan(h)
                 if lan and role.node_type != "master":      # a master's stack lives on the mesh, not its LAN
                     # (where it reports from: a node on the LAN of a machine that moved there answers with its LAN address,

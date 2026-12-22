@@ -608,15 +608,15 @@ def marker_stop():
 
 
 def capture_stop(folder, name, mac):
-    """The capture ends: kept as QEMU wrote it on VMHOST (--capture-dir/NAME.raw.pcap), and readable in FOLDER/NAME.pcap."""
+    """The capture ends: kept as QEMU wrote it on VMHOST (--capture-dir/FOLDER's name.raw.pcap), and readable in FOLDER/NAME.pcap."""
     d = capture_dir()
     time.sleep(6)                       # (a last mark behind the last frame of the step)
     mon("object_del kscap")
     marker_stop()
     _mac, netdev, _net = card()
-    path = os.path.join(folder, name + ".pcap")
+    path, run = os.path.join(folder, name + ".pcap"), os.path.basename(folder)       # (a step run again keeps the earlier run's)
     raw = subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, "cp %s/kscap.pcap %s/%s.raw.pcap && cat %s/%s.raw.pcap"
-                          % (d, a.capture_dir, name, a.capture_dir, name)], capture_output=True).stdout if d else b""
+                          % (d, a.capture_dir, run, a.capture_dir, run)], capture_output=True).stdout if d else b""
     if d and netdev:                    # QEMU's own copy is emptied: it lies on the VM host's system disk
         mon("object_add filter-dump,id=kscap,netdev=%s,file=%s/kscap.pcap" % (netdev, d))
         mon("object_del kscap")

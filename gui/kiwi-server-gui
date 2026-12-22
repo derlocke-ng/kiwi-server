@@ -4293,6 +4293,11 @@ class LockDialog(Adw.Dialog):
         typed = Gtk.Entry(placeholder_text="its last 8 characters")
         box.append(shown)
         box.append(typed)
+        # joined to a control node: that puts it in place, with the network password
+        pw = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Network password") if os.path.isfile(
+            os.path.join(os.path.dirname(self.win.doc.path), "control", "remote")) else None
+        if pw:
+            box.append(pw)
         dlg.set_extra_child(box)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("kept", "It is kept")
@@ -4301,13 +4306,16 @@ class LockDialog(Adw.Dialog):
 
         def answer(_d, r):
             ok = r == "kept" and typed.get_text().strip().upper() == key[-8:].upper()
+            given = key + "\n" + (pw.get_text() + "\n" if pw else "")       # on stdin, never among the arguments
             shown.set_label("")
+            if pw:
+                pw.set_text("")
             if not ok:
                 self.win.toast("Nothing changed: the old recovery key is still the one")
                 return
 
             def work():
-                rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=key + "\n")
+                rc, out, err = run_cli(self.win.cli, ["secrets", "recovery", path, "--key-stdin"], input=given, timeout=300)
                 said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
                 GLib.idle_add(lambda: (self.win.toast(said[:160]), self.win.poll(), False)[-1])
             threading.Thread(target=work, daemon=True).start()
@@ -9442,6 +9450,7 @@ class Window(Adw.ApplicationWindow):
         for label, tip, then, style in (
                 ("Check now", "A status check of the ticked machines", self.poll, None),
                 ("Preview", "Shows what Apply would change on the ticked machines. Changes nothing.", self.preview_ticked, None),
+                ("Reboot", "The ticked machines restart one after the other", self.reboot_ticked, None),
                 ("Apply", "Sets the ticked machines up the way the settings say now", self.apply_ticked, None)):
             b = Gtk.Button(label=label, tooltip_text=tip, css_classes=[style] if style else [])
             b.connect("clicked", lambda _b, then=then: then())
@@ -10327,7 +10336,7 @@ class Window(Adw.ApplicationWindow):
         said = [x for x in ("%d machine%s" % (n, "" if n == 1 else "s") if n else "",
                             "%d desktop%s" % (d, "" if d == 1 else "s") if d else "") if x]
         self.m_bar_label.set_label(" and ".join(said) + " ticked:" if said else
-                                   "Tick machines to check, preview or apply several at once, desktops to update them:")
+                                   "Tick machines to check, preview, reboot or apply several at once, desktops to update them:")
         self.m_bar_label.set_css_classes(["heading"] if said else ["dim-label"])
         for b in self.m_bar_buttons:
             b.set_sensitive(bool(n))
@@ -10361,6 +10370,12 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", lambda _d, r: r == "update" and self.spawn(
             ["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating %s…" % ", ".join(names)))
         dlg.present(self)
+
+    def reboot_ticked(self):
+        """The ticked machines restarted one after the other (power.several's question), on the control node where there is one."""
+        names = sorted(self.ticked)
+        if names and self.ensure_saved():
+            self.power_ask(names, "restart", "Reboot")
 
     def apply_ticked(self):
         names = sorted(self.ticked)
@@ -11273,7 +11288,8 @@ class Window(Adw.ApplicationWindow):
             "luks": lambda: self.show_luks(host),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
-            "add-controller": self.move_dialog, "invites": lambda: InvitesDialog(self).present(self),
+            "add-controller": self.move_dialog,
+            "invites": lambda: self.select_scope(":controllers"),       # (they are a group there)
             "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),
             "sync": lambda: self.sync(True), "diff": lambda: self.activate_action("win.diff", None),
             "store-dialog": lambda: LockDialog(self).present(self),
@@ -11357,7 +11373,7 @@ class Window(Adw.ApplicationWindow):
                                             "%s backs up to %s from now on…" % (host, rest.split(":")[0])),
             "prune": lambda: self.spawn(["prune", path, host], "Pruning %s…" % host),
             "ticked": lambda: {"status": self.poll, "plan": self.preview_ticked, "apply": self.apply_ticked,
-                               "update": self.update_ticked,
+                               "update": self.update_ticked, "reboot": self.reboot_ticked,
                                "desk-update": lambda: self.desk_order(sorted(self.ticked_desks), "update"),
                                "desk-restart": lambda: self.desk_order(sorted(self.ticked_desks), "restart"),
                                "desk-profile": lambda: self.desk_order(sorted(self.ticked_desks), "profile")}[rest]()}
@@ -12351,8 +12367,12 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def power_ask(self, name, act, label):
+        """`name`: a machine, or several to restart one after the other."""
+        names = [name] if isinstance(name, str) else list(name)
+        what = names[0] if len(names) == 1 else "%d machines" % len(names)
+
         def work():
-            rc, out, err = run_cli(self.cli, ["power", self.doc.path, name, act, "--porcelain"])
+            rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"])
             try:
                 words = json.loads(out)["what"] if rc == 0 else None
             except (ValueError, KeyError):
@@ -12363,13 +12383,14 @@ class Window(Adw.ApplicationWindow):
             if words is None:
                 self.alert("Not possible", (err or "no answer").strip().replace("error: ", ""))
                 return False
-            dlg = Adw.AlertDialog(heading="%s %s?" % (label, name), body=" ".join(words))
+            dlg = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words))
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", label)
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path, name, act, "--yes"], "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", name)))
+                ["power", self.doc.path] + names + [act, "--yes"],
+                "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
         threading.Thread(target=work, daemon=True).start()

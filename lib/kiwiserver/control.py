@@ -3022,9 +3022,9 @@ class Control:
     OWN_FOR = 3600          # seconds from the join's yes in which the phone makes its place
 
     def _own_new(self, meta):
-        """{name, group, tunnel: "full" or "split", may_change, until}; and once the phone made it `key`, its public key."""
+        """{name, group, tunnel: "full" or "split", tunnel_choice, until}; and once the phone made it `key`, its public key."""
         return {"name": str(meta["as"]), "group": str(meta.get("group") or ""), "tunnel": meta["tunnel"],
-                "may_change": bool(meta.get("may_change")), "until": int(self.clock()) + self.OWN_FOR}
+                "tunnel_choice": bool(meta.get("tunnel_choice")), "until": int(self.clock()) + self.OWN_FOR}
 
     def own_device(self, controller, whose=None):
         """The record of this controller's own phone, or None."""
@@ -3064,7 +3064,7 @@ class Control:
             return bool(role or waits) and name == addone.bootstrap_name(own["name"])
         if name != own["name"] or not own.get("key") or not role:
             return False
-        return method == "GET" or (method == "PUT" and own.get("may_change") is True)
+        return method == "GET" or (method == "PUT" and own.get("tunnel_choice") is True)
 
     def may_split(self, controller, name):
         """May this controller change the tunnel of the device? An admin's any; else its own, where its record allows it."""
@@ -3086,7 +3086,7 @@ class Control:
                     raise util.NamedError("device-exists", "a device called %s exists already" % name)
                 got = self.device_info(name)
                 return {"config": got["config"], "split": got["split"]}
-            if not admin and not own.get("may_change"):
+            if not admin and not own.get("tunnel_choice"):
                 split = own["tunnel"] == "split"
             with self.lock:                     # (first: an answer lost in a restart finds whose key it was)
                 self._own_put(name, key=public_key)
@@ -3113,7 +3113,7 @@ class Control:
             self.remove_device(name, controller)
         self._phone_code_drop(name)
 
-    def set_may_change(self, name, on, user="admin"):
+    def set_tunnel_choice(self, name, on, user="admin"):
         """May the person of this phone change its tunnel? An admin's choice; an admin's own phone always may."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
@@ -3121,9 +3121,9 @@ class Control:
             has = [e["device"] for e in (self._whose() or {"controllers": {}})["controllers"].values() if (e.get("device") or {}).get("name") == name]
             if not has:
                 raise util.NamedError("no-such-device", "there is no controller's own device called %s" % name)
-            if all(bool(d.get("may_change")) == bool(on) for d in has):
+            if all(bool(d.get("tunnel_choice")) == bool(on) for d in has):
                 return
-            self._own_put(name, may_change=bool(on))
+            self._own_put(name, tunnel_choice=bool(on))
         self.audit(user, "%s: the person may %s" % (name, "change its tunnel" if on else "not change its tunnel"))
 
     def join(self, code, name, key, address="?", client=""):
@@ -8449,7 +8449,7 @@ class Control:
 
     PLACE_LIFE = 3600       # a joined phone's one-time place, at most: the master ends it too, at the code's end + this
 
-    def phone_code(self, base_url, name, group="", user="admin", split=False, may_change=False):
+    def phone_code(self, base_url, name, group="", user="admin", split=False, tunnel_choice=False):
         """The one QR code of a phone that may be a controller (addone.phone_link): an invite for the name, and
         where the network has a VPN a one-time place on it (NAME-join, only the network through it, in the group
         access.JOIN_GROUP that reaches only this control page) whose config rides in the code, so the Kiwi app
@@ -8457,8 +8457,8 @@ class Control:
         made in part is found and taken off, or used again by the next try). It goes when the invite runs out
         unused, two minutes after the phone made its own place, an hour after the join at the latest
         (sweep_phone_codes), and each master ends it by itself as well (backup.end_key_at), also while this
-        page is locked. `split`: the tunnel of the phone's own place; `may_change`: its person may change that (_own_new).
-        Returns {name, link, until, vpn, tunnel, may_change}."""
+        page is locked. `split`: the tunnel of the phone's own place; `tunnel_choice`: its person may change that (_own_new).
+        Returns {name, link, until, vpn, tunnel, tunnel_choice}."""
         from . import access as accessmod, addone
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
@@ -8495,12 +8495,12 @@ class Control:
                 raise util.failed(r.stderr or r.stdout, "the master made no VPN config for %s" % place)
             self.audit(user, "made the one-time VPN key %s, for the phone %s" % (place, name))
         link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else "",
-                                                     "tunnel": "split" if split else "full", "may_change": bool(may_change)})
+                                                     "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice)})
         until = self._joins_until(link)
         if config:          # the place's time is the invite's, set now that both are made
             self._phone_code_put(place, until=until)
         return {"name": name, "link": addone.phone_link(base_url, link.partition("#join=")[2], name, group, config),
-                "until": until, "vpn": bool(config), "tunnel": "split" if split else "full", "may_change": bool(may_change)}
+                "until": until, "vpn": bool(config), "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice)}
 
     def _joins_until(self, link):
         h = hashlib.sha256(link.partition("#join=")[2].encode()).hexdigest()
@@ -8582,7 +8582,7 @@ class Control:
                 self._sweeping.release()
         threading.Thread(target=run, daemon=True).start()
 
-    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True, may_change=False):
+    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True, tunnel_choice=False):
         """Add a phone or computer (addone.py), the page's, the app's and the API's one way:
         phone   with `manage` (a controller): phone_code; without: its VPN config.
         vpn     a PC or laptop with only its VPN config; with `manage` also an invite link for Kiwi Server.
@@ -8591,7 +8591,7 @@ class Control:
         managed the same as a managed desktop (a company's computer).
         `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a phone and only its
         VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
-        pages, and whether it does must be known (fail closed). `may_change`: the person of a phone that is a
+        pages, and whether it does must be known (fail closed). `tunnel_choice`: the person of a phone that is a
         controller may change its tunnel (an admin always may).
         Returns {kind, name, ...}: link and until (a controller phone), config (phone, vpn), join_code
         (desktop, managed), invite (manage on vpn and desktop). KiwiError says why not."""
@@ -8611,7 +8611,7 @@ class Control:
                                       % name)
         if kind == "phone" and manage:
             return dict(self.phone_code(base_url, name, group, user, split=addone.traffic_split(traffic or addone.traffic_default(kind)),
-                                        may_change=may_change), kind=kind)
+                                        tunnel_choice=tunnel_choice), kind=kind)
         split = addone.traffic_split(traffic or addone.traffic_default(kind))
         if kind in ("phone", "vpn"):
             out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}

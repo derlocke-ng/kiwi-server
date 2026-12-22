@@ -138,6 +138,38 @@ class TestHelp(unittest.TestCase):
                     want = {SUBS[cmd]._option_string_actions[o].option_strings[0] for o in opts.split()} | {"--quiet"}
                     self.assertEqual(shown, want)
 
+    def test_the_arguments_texts_are_in_the_help_of_the_actions_that_take_them(self):
+        """Every text the parser has on an argument of such a command is in the help of at least one of its actions
+        (before, `kiwi-server desktop -h` showed them all at once). Not the action word's own text: it is the list
+        of the actions, which the command's help gives a line each."""
+        for cmd, rows in actions.ACTIONS.items():
+            sub = SUBS[cmd]
+            helps = {a: main(cmd, a, "--help")[1] for a in rows if a}
+            flat = {a: " ".join(text.split()) for a, text in helps.items()}
+            for place in sub._actions:
+                if place.option_strings or place.dest in actions.ACTION_WORD or not place.help:
+                    continue
+                takes = actions.ARGUMENTS.get(cmd, {}).get(place.dest, "").split()
+                with self.subTest(cmd=cmd, argument=place.dest):
+                    self.assertTrue(takes, "the text of %s %s is in no action's help" % (cmd, place.dest))
+                    self.assertEqual([a for a in takes if a not in rows], [])
+                    for a in rows:
+                        if a:
+                            self.assertEqual(" ".join(place.help.split()) in flat[a], a in takes, a)
+            for dest in actions.ARGUMENTS.get(cmd, {}):                 # none named that the parser has no text for
+                self.assertTrue(next(a for a in sub._actions if a.dest == dest and not a.option_strings).help)
+        out = main("secrets", "show", "--help")[1]
+        self.assertIn("arguments:\n  setting", out)
+        self.assertIn("e.g. vpn-server.wg_password, or wg_password", out)
+        self.assertNotIn("arguments:", main("secrets", "open", "--help")[1])       # it takes none with a text
+        self.assertNotIn("wg_password", main("secrets", "add", "--help")[1])       # (its second word is a key)
+        self.assertIn("arguments: machine|server a machine of the network, or a server's id, address, name or nickname",
+                      " ".join(main("vps", "revert", "--help")[1].split()))        # under the word its usage has
+        self.assertIn("A name is its id, id:QUANT, or a part of the id that only one model has",
+                      " ".join(main("ai", "bench", "--help")[1].split()))
+        self.assertIn("  file ", main("device", "qr", "--help")[1])                # (in the network's place: a file)
+        self.assertIn("(old name: enroll)", main("device", "--help")[1])
+
     def test_the_action_is_found_wherever_the_help_is_asked(self):
         want = main("secrets", "open", "--help")[1]
         self.assertEqual(main("secrets", "unlock", "--help")[1], want)                 # its old name

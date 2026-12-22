@@ -18,6 +18,7 @@ WORDS = (
     (r"network password: emergency only", "Network password restricted", "For an emergency only"),
     (r"network password: daily login", "Network password allowed", "For the daily login"),
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
+    (r"login refused: being offboarded", "Login refused", "Being offboarded"),
     (r"ended the logins of (.+?)(?:: (.+))?", "{0} logged out", "Account {1}"),
     (r"signed in on the game page", "Game page login", ""),
     (r"first admin account", "First admin created", "{name}"),
@@ -46,6 +47,7 @@ WORDS = (
     (r"(.+) is the control node now, (.+) its spare", "Control node moved", "To {0}; {1} is its spare"),
     (r"(.+) is the control node now", "Control node moved", "To {0}"),
     (r"said that this is the control node: (.+)", "Control node confirmed", "{0}"),
+    (r"this spare control node took over", "Spare took over", "It is the control node now"),
     (r"(.+) took over: this machine is the spare control node now", "Now the spare", "{0} took over"),
     # controllers
     (r"made a controller invite(?: for (.+))?", "Controller invite made", "For {0}"),
@@ -133,7 +135,7 @@ WORDS = (
     (r"gave (.+) a new onion address", "New onion address", "For {0}"),
     (r"showed the client authorization key of (.+) for (.+)", "Authorization key shown", "Of {0}, for {1}"),
     (r"linked with another network .*", "Network linked", ""), (r"linked networks changed", "Linked networks changed", ""),
-    (r"SSH CA created", "SSH CA created", ""), (r"an SSH key signed for (\d+) days", "SSH key signed", "For {0} days"),
+    (r"an SSH key signed for (\d+) days", "SSH key signed", "For {0} days"),
     (r"added the device (.+?)( with the WireGuard key made on it)?", "Device {0} added", ""),
     (r"removed the device (.+)", "Device {0} removed", ""),
     (r"(.+): traffic through the VPN: (split tunnel|full tunnel)", "{0}: {1}", ""),
@@ -157,6 +159,11 @@ WORDS = (
     (r"accounts: (?:XMPP )?enable", "Account enabled", "{name}"), (r"accounts: (?:XMPP )?(?:member|group)", "Account groups changed", "{name}"),
     (r"accounts: (?:XMPP )?jabber", "XMPP account changed", "{name}"), (r"accounts: (?:XMPP )?desktop", "Desktop login changed", "{name}"),
     (r"accounts: (?:XMPP )?connect", "Single sign-on set", "{name}"),
+    # a person who managed the network leaves (offboard.py)
+    (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),
+    (r"offboarding: retry (.+)", "Offboarding step retried", "{name}: {0}"),
+    (r"offboarding: skip (.+)", "Offboarding step skipped", "{name}: {0}"),
+    (r"offboarding: done (.+)", "Offboarding step done", "{name}: {0}"),
     (r"(.+): (.+)'s", "Controller {0}", "Belongs to {1}"),          # (last: whose a controller is, two names)
 )
 _WORDS = tuple((re.compile(w[0], re.S), w[1], w[2], w[3] if len(w) > 3 else "") for w in WORDS)

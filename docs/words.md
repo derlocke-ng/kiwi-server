@@ -240,7 +240,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | recovery key | the secret store's emergency key (never a LUKS key) | |
 | hybrid keys | classical and post-quantum keys combined; classic stays the default | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |
-| SSH CA | short-lived SSH certificates (*Create SSH CA*, *Sign SSH key*, *Trust SSH CA*) | (same source) |
+| SSH CA | short-lived SSH certificates (*Sign SSH key*, *Trust SSH CA*) | (same source) |
 | CA certificate, fingerprint | the network's CA certificate, and the hash that identifies it | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) |
 | service secrets | the passwords inside apps | |
 | console password | the password at a machine's console | |

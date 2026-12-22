@@ -23,6 +23,7 @@ BOTH = {
     "accounts": ["accounts", F, "erase", "anna"], "switchover": ["switchover", F, "vault"],
     "move": ["move", F, "vault", "papaya", "fig"], "netboot": ["netboot", F, "papaya"],
     "power": ["power", F, "papaya", "off"], "firmware": ["firmware", F, "papaya"], "prune": ["prune", F],
+    "control": ["control", "offboard", F, "carla"],
 }
 
 
@@ -66,6 +67,14 @@ class TestTheSameWordEverywhere(unittest.TestCase):
         for name in ("remove", "apply", "update", "runbook", "prune"):          # without it they change things: asked
             self.assertFalse(front.reads(name, ["papaya"], set()), name)
         self.assertFalse(front.reads("netboot", ["papaya"], {"dry_run", "cancel"}))
+        self.assertFalse(front.reads("control", ["offboard", "carla"], {"dry_run", "mark"}))
+        self.assertFalse(front.reads("control", ["push"], {"dry_run"}))
+
+    def test_control_takes_a_dry_run_only_where_it_only_lists(self):
+        for words in (["push", F], ["offboard", F, "carla", "--mark", "skip=seed"]):
+            rc, _out, err = run_cli("control", *words, "--dry-run")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("nothing is done", err)
 
 
 class TestNothingIsChanged(Base):

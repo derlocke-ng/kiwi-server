@@ -565,6 +565,12 @@ address too: on the VPN its name is its VPN server, where no ssh answers. Withou
 printed. It works while the network's secret store is open, and is made again after
 machines or addresses change.
 
+`kiwi-server ssh ~/kiwi/fleet.yaml papaya` opens a shell on one machine directly, and
+`kiwi-server ssh ~/kiwi/fleet.yaml papaya uptime` runs one command there. It logs in with
+a certificate that names your controller, so the control node's audit log says who
+logged in
+([SSH logins in the audit log](security-reference.md#ssh-logins-in-the-audit-log)).
+
 ## Wake a machine that is off
 
 A machine on site that is powered off can be started over the LAN

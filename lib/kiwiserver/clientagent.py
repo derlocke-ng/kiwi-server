@@ -1986,9 +1986,10 @@ def disk_by_network(block):
 
 
 def with_range(data, mesh):
-    """A config whose AllowedIPs name its master's range too: with two masters, a connection that sends
-    everything keeps the route to its own range when the other one carries the Internet (the agent moves it,
-    pick), so its master can be asked whether it answers again."""
+    """A config whose AllowedIPs name its master's range too: a connection that sends everything keeps the
+    route to its own range while it does not carry the Internet (the other master does, the network's gateway
+    on its LAN does, or the kill switch is set to the network only: the agent decides, looked), so the network
+    stays reachable and its master can be asked whether it answers."""
     if not mesh:
         return data
     out = []
@@ -2029,7 +2030,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     if os.path.isfile(first):
         data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
-        if len(every) > 1:
+        if order:
             data = with_range(data, fleet.mesh_of(order[0]))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),
                   "search " + ",".join(["~" + domain] + ["~" + d for d in sorted(set(linked)) if d and d != domain])]
@@ -2059,8 +2060,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
         conn = connectmod.connection_name(domain)
         mine = [m for m in list(order)[:2] if os.path.isfile(at(m))]
         if mine:
-            texts = [(with_range(util.read_bytes(at(m)), fleet.mesh_of(m)) if len(every) > 1 else util.read_bytes(at(m)))
-                     .decode(errors="replace") for m in mine]
+            texts = [with_range(util.read_bytes(at(m)), fleet.mesh_of(m)).decode(errors="replace") for m in mine]
             try:
                 checks = gateway_checks(fleet, list(gateways))
             except (AttributeError, KeyError, TypeError, ValueError):

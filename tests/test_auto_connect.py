@@ -1136,7 +1136,9 @@ class TestOneMaster(Harness):
         self.apply()
         self.assertEqual(self.policy(), ONE)
         conf = self.read("imported.kiwi-home")
-        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0\n", conf)
+        # its master's range beside the Internet: the kill switch adds no route of its own under version 2, and with the
+        # network only, or the gateway carrying the Internet, the network would not be reached at all
+        self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0, ::/0\n", conf)
         self.assertEqual(conf.count("PersistentKeepalive"), 1)
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
                       "ipv6.method disabled wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", self.read("nm"))

@@ -161,6 +161,10 @@ def _check(cid, ok, say, text, fix="", do=(), info=""):
     return {"id": cid, "ok": ok, "title": say[0], "line": say[1], "info": info, "text": text, "fix": fix, "do": [{"label": label, "do": d} for label, d in do]}
 
 
+# a machine's Disk unlock section in its Settings, and the button that leads there
+UNLOCK_SETTINGS, UNLOCK_SECTION = "Disk unlock settings", "base:Disk+unlock"
+
+
 def _settings(name, section):
     return "/hosts/%s?tab=settings&section=%s" % (name, section)
 
@@ -482,8 +486,8 @@ def unlock_checks(fleet, hosts, fleet_arg, new=()):
         elif missing:
             out.append(_check(cid, False, (title, "Tang server %s runs nowhere" % factsmod.listed(missing, 24)), "No machine runs the Tang server %s of %s: its disk does not unlock automatically."
                               % (names(missing), h.name),
-                              "Give a machine the tang app with that Tang server, or take the Tang server out of its NBDE settings.",
-                              (("NBDE settings", _settings(h.name, "base:NBDE")),)))
+                              "Give a machine the tang app with that Tang server, or take the Tang server out of its Disk unlock settings.",
+                              ((UNLOCK_SETTINGS, _settings(h.name, UNLOCK_SECTION)),)))
         elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines
                            and unlockmod._site(x) in {unlockmod._site(fleet.hosts[m]) for m in machines}]:
             # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine on site)
@@ -495,7 +499,7 @@ def unlock_checks(fleet, hosts, fleet_arg, new=()):
             out.append(_check(cid, False, (title, "Depends on %s alone" % " or ".join(weak)), "If %s is lost, %s waits for unlock at its next start until someone types its LUKS password."
                               % (" or ".join(weak), h.name),
                               "Give %s a Tang server on one more machine, then apply it. Until then Unlock disk opens it." % h.name,
-                              (("NBDE settings", _settings(h.name, "base:NBDE")), ("Unlock disk", "run:unlock:" + h.name)), info=alone))
+                              ((UNLOCK_SETTINGS, _settings(h.name, UNLOCK_SECTION)), ("Unlock disk", "run:unlock:" + h.name)), info=alone))
         elif machines:
             out.append(_check(cid, True, (title, "Automatic, also with one Tang server lost"), "The disk of %s still unlocks automatically when one of %s is lost."
                               % (h.name, names(machines))))
@@ -592,9 +596,9 @@ def power_cut_checks(fleet, hosts, fleet_arg, new=()):
         return [_check("power-cut", None, ("Power cut", "%s wait%s for %s" % (
             factsmod.listed(first, 22), "s" if one else "", "its LUKS password" if one else "LUKS passwords")), "After a power cut that stops every machine, %s wait%s for %s%s." % (
             names(first), "s" if one else "", "its LUKS password" if one else "their LUKS passwords",
-            "; then %s auto-unlock%s" % (names(rest), "s" if len(rest) == 1 else "") if rest else ""),
+            "; then %s unlock%s automatically" % (names(rest), "s" if len(rest) == 1 else "") if rest else ""),
             fix, tuple(("Unlock disk" if one else "Unlock %s" % n, "run:unlock:" + n) for n in first if unlockmod.takes_password(fleet.hosts[n]))
-            or (("NBDE settings", _settings(first[0], "base:NBDE")),),
+            or ((UNLOCK_SETTINGS, _settings(first[0], UNLOCK_SECTION)),),
             info="Then %s unlock%s automatically." % (names(rest), "s" if len(rest) == 1 else "") if rest else "")]
     # the machines that hold it together: with one of them off, others stay locked
     ringed = {s[0].name for s in servers.values() if not isinstance(s[0], unlockmod.OperatorRing)}
@@ -609,7 +613,7 @@ def power_cut_checks(fleet, hosts, fleet_arg, new=()):
             m, factsmod.listed(lost, 22), "s" if len(lost) == 1 else "")), "After a power cut every machine comes back automatically, as long as %s starts too. "
                        "If it is off or broken then, %s wait%s for unlock." % (m, names(lost), "s" if len(lost) == 1 else ""),
                        "Give %s a Tang server on one more machine that starts without one itself." % names(lost),
-                       (("NBDE settings", _settings(sorted(lost)[0], "base:NBDE")),))]
+                       ((UNLOCK_SETTINGS, _settings(sorted(lost)[0], UNLOCK_SECTION)),))]
     return [_check("power-cut", True, ("Power cut", "Every machine comes back automatically"), "After a power cut every machine comes back automatically, also with one of the "
                    "machines that run a Tang server off.")]
 
@@ -655,7 +659,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                               "after %d minutes. It does nothing else automatically." % (n, after),
                               "It can reboot the server at its hosting provider: the runbook's unreachable master, restart. "
                               "It has to be logged in there, in the master's settings.",
-                              (("Runbook", "/settings?section=base:When+a+machine+is+gone"), ("Its settings", _settings(n, "base:Machine")))))
+                              (("Runbook", "/settings?section=base:Runbook"), ("Its settings", _settings(n, "base:Machine")))))
         elif n in applied:
             known = os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
             out.append(_check("master-gone:" + n, True if known else False, ("Outage of %s" % n, "Rebooted at its provider after %d minutes" % after if known
@@ -783,7 +787,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "once it is installed anew."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),
                 "you": "Install it anew under the same name: make its install media, start the machine from them (its "
-                       "disk is erased), then Set it up. An app needed before that comes from the machine's newest "
+                       "disk is erased), then Set up. An app needed before that comes from the machine's newest "
                        "backup onto another machine of its kind (what came after that backup is lost). A machine that only waits for unlock at start is not "
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
                 "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
@@ -806,8 +810,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
         you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
                    "is set up as the first time." % names(by_provider))
     if [h for h, p in at if p not in providers.PROVIDERS]:
-        you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set "
-                   "it up.")
+        you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
     out.append({"id": "master", "title": "Master lost", "auto": "Machines keep running, devices have no VPN",
@@ -842,12 +845,12 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer on site and, through "
                              "the master, only the address it last connected from. Away from your network it waits for its "
                              "LUKS password.",
-                "you": "Switch off automated unlocking for it under NBDE at once, then rotate its Tang servers' keys. Count "
+                "you": "Turn off network unlock for it under Disk unlock at once, then rotate its Tang servers' keys. Count "
                        "what it held while it ran as known: the passwords of its apps, a warm standby's way to another "
                        "machine's data, on a backup server the key of the copy at another place. So rotate the SSH keys and "
                        "the service secrets too. Then install a new machine under its name: it brings its data back from "
                        "its backups.",
-                "how": [_how("Turn off NBDE", "", "/unlock", None, "For this machine, at once"),
+                "how": [_how("Turn off network unlock", "", "/unlock", None, "For this machine, at once"),
                         _how("Rotate keys", "kiwi-server rotate %s ring all\nkiwi-server rotate %s ssh\nkiwi-server rotate %s seed"
                              % (f, f, f), "/controllers", "rotate", "Tang keys, SSH keys and service secrets",
                              "Count what it held while it ran as known, app passwords too."),
@@ -968,7 +971,7 @@ def human(rep, width=96):
     gaps = sum(1 for c in rep["checks"] if c["ok"] is False)
     lines.append("  %s" % ("%d gap%s: the lines marked gap say what to do." % (gaps, "" if gaps == 1 else "s")
                            if gaps else "No gaps."))
-    lines += ["", "Scenarios: what happens automatically in each case is on the control page (Recovery), in Kiwi Server, or --porcelain."]
+    lines += ["", "Scenarios: what happens automatically in each case is on the control page (Recovery plan), in Kiwi Server, or --porcelain."]
     for k in rep["cases"]:
         lines += ["", "  " + k["title"]]
         for h in k["how"]:

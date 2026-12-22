@@ -200,6 +200,11 @@ class TestControllers(Net):
                 asked.append(self.address)
                 if self.address not in answers:
                     raise util.NamedError("control-node-silent", "%s does not answer" % self.url)
+
+            def call(self, method, path, body=None, timeout=None):
+                if self.address not in answers:
+                    raise util.NamedError("control-node-silent", "%s does not answer" % self.url)
+                return 200, {"role": "acting"}
         with mock.patch.object(controlsync, "Api", Api), mock.patch.object(util, "note", lambda *a, **k: None):
             self.assertEqual(controlsync.api_for(self.tmp, "key")[0].address, "192.168.1.30")
             self.assertEqual(asked, [None, "192.168.1.30"])

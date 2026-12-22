@@ -53,8 +53,11 @@ few seconds, and `waits` says it.
 | the other master | a job that takes a master in use down (`reboot`, `poweroff`, `firmware-now`) while the other one is down on purpose or about to go ([two-masters.md](two-masters.md)) | that master has reported again | after the time a planned restart may take (10 minutes) the job fails and nothing is done; asked again, it goes |
 | after a job | a job that names the one it follows (`after`) | that job ended `ok`, and the machines it took down have reported again with their disks unlocked | when the job before fails or is stopped, this one and the ones after it end `stopped`: "not begun" |
 
-"After a job" is the chain: Restart for several ticked machines becomes one job per machine, in the order an update takes
-them (`careful.order`), each after the one before. A machine that does not come back stops the chain there.
+"After a job" is the chain: one that does not end well stops it there.
+
+Restart for several ticked machines is one job (`careful.reboot`), in the order an update takes them. It says of each
+machine when it goes down, and stops at one that does not come back. While it runs with one of two masters in it, no other job
+takes the other master: the queue counts both as its machines.
 
 ## A restart of the control node
 
@@ -93,7 +96,7 @@ It gets a place of its own:
 
 1. The queue: order, priority, `position` and `waits`, Stop takes a job out; `GET /api/jobs` with `queue`.
 2. The queue on the disk, and what a restart does with it.
-3. Holds: the other master (the rest of backlog 211), then `after` and Restart for several machines.
+3. Holds: the other master (the rest of backlog 211), then `after`.
 4. Preview's place.
 
 Each step with tests for a restart of the control node in its middle and for a machine that does not come back.

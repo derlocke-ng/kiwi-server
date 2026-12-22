@@ -150,7 +150,7 @@ class TestSteps(WebBase):
             self.assertEqual(got, want, name)
 
     def test_the_first_machine_while_it_sets_itself_up(self):
-        """"Set it up" of the machine this page runs on ends at once and goes on by itself for minutes: Home said
+        """"Set up" of the machine this page runs on ends at once and goes on by itself for minutes: Home said
         "Everything runs" and offered Apply for it (the first-use walk, 15 Dec 2026)."""
         self.login()
         hosts = [dict(h, phase="applied", here=h["name"] == "kiwi") for h in FIRST["hosts"]]
@@ -192,9 +192,9 @@ class TestSteps(WebBase):
             "text": "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from "
                     "your computer afterwards.\n2. Start the machine from them. It erases its disk, installs itself and powers "
                     "itself off: take the ISO or USB stick out and power it on again.\n3. When it is on again:",
-            "actions": [{"label": "Fetch the install media", "href": "/hosts/sorbet/media"},
-                        {"label": "Remove them from here", "href": "/hosts/sorbet"},
-                        {"label": "Set it up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
+            "actions": [{"label": "Fetch install media", "href": "/hosts/sorbet/media"},
+                        {"label": "Remove install media", "href": "/hosts/sorbet"},
+                        {"label": "Set up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
             "media_mb": 812, "here": False,
             # the same file for Kiwi, fetched with its token (GET /api/machines/sorbet/media; the SHA-256 once a build took it)
             "media": {"state": "ready", "size": 812 * MB, "kind": "iso", "file": "sorbet.iso", "sha256": None,
@@ -219,51 +219,51 @@ class TestSteps(WebBase):
                                   "mango": "install", "lime": "install", "pear": "install", "nashi": "install", "ringo": "install", "lychee": "build"})
         # installed over the VPN: the password its disk asks for at another site, and no address to look up (17 Dec 2026)
         self.assertIn("3. At its first start its disk asks for a LUKS password: somebody types it at the machine.", steps["nashi"]["text"])
-        self.assertEqual([a["label"] for a in steps["nashi"]["actions"]], ["Fetch the install media", "Remove them from here", "Show its LUKS password", "Set it up"])
+        self.assertEqual([a["label"] for a in steps["nashi"]["actions"]], ["Fetch install media", "Remove install media", "Show LUKS password", "Set up"])
         self.assertNotIn("needs", steps["nashi"]["actions"][-1])
         # one whose disk asks for nothing at its first start (uCore): no word of a password
         self.assertIn("3. At its first start it comes onto the VPN by itself.", steps["ringo"]["text"])
-        self.assertEqual([a["label"] for a in steps["ringo"]["actions"]], ["Fetch the install media", "Remove them from here", "Set it up"])
+        self.assertEqual([a["label"] for a in steps["ringo"]["actions"]], ["Fetch install media", "Remove install media", "Set up"])
         self.assertEqual((steps["bad"]["title"], steps["bad"]["text"]),
                          ("Its settings are not complete", "fix the fleet file: bad: disk is not set"))
-        self.assertEqual(steps["bad"]["actions"], [{"label": "Open its settings", "href": "/hosts/bad/settings"}])
-        self.assertEqual(steps["empty"]["actions"], [{"label": "Open its settings", "href": "/hosts/empty/settings"}])
-        self.assertEqual(steps["fig"]["actions"], [{"label": "Give it its VPN",
+        self.assertEqual(steps["bad"]["actions"], [{"label": "Open settings", "href": "/hosts/bad/settings"}])
+        self.assertEqual(steps["empty"]["actions"], [{"label": "Open settings", "href": "/hosts/empty/settings"}])
+        self.assertEqual(steps["fig"]["actions"], [{"label": "Connect to VPN",
                                                     "job": {"action": "setup", "hosts": ["fig"]}}])
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
-        self.assertEqual(steps["vps"]["actions"], [{"label": "Install it at netcup", "job": {"action": "setup", "hosts": ["vps"]},
+        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"]},
                                                     "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
-        self.assertEqual(steps["plain"]["actions"], [{"label": "Make its install media", "job": {"action": "build", "hosts": ["plain"]}}])
+        self.assertEqual(steps["plain"]["actions"], [{"label": "Make install media", "job": {"action": "build", "hosts": ["plain"]}}])
         self.assertNotIn("provider", steps["plain"])
         # one whose adoption did not work (a wrong password): once more, and never install media, which erase it
         self.assertEqual((steps["lychee"]["title"], steps["lychee"]["actions"]), (
             "It runs Debian already and is not adopted yet.",
-            [{"label": "Adopt it", "href": "/machines/add?kind=home&way=debian&address=192.168.1.41&name=lychee"}]))
+            [{"label": "Adopt machine", "href": "/machines/add?kind=home&way=debian&address=192.168.1.41&name=lychee"}]))
         # the machine this page runs on: set up in place, and the page moves to its control name
         mango = steps["mango"]
         self.assertEqual((mango["here"], mango["moves_to"]), (True, "https://control.home"))
-        self.assertEqual(mango["actions"][0], {"label": "Set it up", "job": {"action": "setup", "hosts": ["mango"], "only": True},
+        self.assertEqual(mango["actions"][0], {"label": "Set up", "job": {"action": "setup", "hosts": ["mango"], "only": True},
                                                "confirm": "Set up mango now? The control page moves to https://control.home, on "
                                                           "your VPN."})
         self.assertNotIn("moves_to", steps["lime"])
         self.assertNotIn("media_mb", mango)
-        # a node the router gives its address: its stick, a restart, and its address asked for at Set it up
+        # a node the router gives its address: its stick, a restart, and its address asked for at Set up
         lime = steps["lime"]
         self.assertEqual(lime["media_mb"], 1500)
         self.assertIn("2. Start the machine from the USB stick. It erases its disk, installs itself and reboots.", lime["text"])
         self.assertEqual(lime["title"], "1. Fetch its install media (1500 MB) and write them to a USB stick.")
         self.assertEqual(lime["actions"][-1], {
-            "label": "Set it up", "job": {"action": "setup", "hosts": ["lime"], "only": True}, "needs": ["at"],
+            "label": "Set up", "job": {"action": "setup", "hosts": ["lime"], "only": True}, "needs": ["at"],
             "ask": {"at": {"label": "IP address",
                            "help": "The router's page lists it under the name lime."}}})
-        # its media gone: Set it up at its fixed address, or the media made again
+        # its media gone: Set up at its fixed address, or the media made again
         pear = steps["pear"]
         self.assertEqual((pear["standby_of"], pear["title"], pear["text"]),
                          ("lime", "Its install media are not here any more (they are kept in memory only).",
                           "When the machine is installed and on:"))
-        self.assertEqual(pear["actions"], [{"label": "Set it up", "job": {"action": "setup", "hosts": ["pear"], "only": True}},
-                                           {"label": "Make the install media again", "job": {"action": "build", "hosts": ["pear"]}}])
+        self.assertEqual(pear["actions"], [{"label": "Set up", "job": {"action": "setup", "hosts": ["pear"], "only": True}},
+                                           {"label": "Make install media", "job": {"action": "build", "hosts": ["pear"]}}])
         self.same_as_the_page(steps, home)
 
     def test_the_lost_first_machine_on_other_hardware(self):
@@ -299,12 +299,12 @@ class TestSteps(WebBase):
             papaya = self.get("/api/steps?machine=papaya", "tok")[1]["steps"]
             page = self.ask("/hosts/kumquat")[1]
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in sorbet],
-                         [("install", True, "Fetch the install media")])             # its media are made already
+                         [("install", True, "Fetch install media")])             # its media are made already
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in papaya],
-                         [("build", True, "Make its install media")])
+                         [("build", True, "Make install media")])
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in kumquat],
-                         [("build", True, "Install it at netcup")])
-        self.assertIn(">Install it at netcup</button>", page.split('<details id="rebuild"', 1)[1])
+                         [("build", True, "Install at netcup")])
+        self.assertIn(">Install at netcup</button>", page.split('<details id="rebuild"', 1)[1])
 
     def test_each_button_starts_what_the_cards_form_starts(self):
         """Every job of /api/steps posted to POST /api/jobs starts what the card's form on Home starts at /run."""
@@ -353,7 +353,7 @@ class TestSteps(WebBase):
             self.assertEqual(self.c.not_taken_in(), {"plain", "sorbet"})
             steps, _order, home = self.steps(dict(LATER, hosts=hosts))
         self.assertEqual((steps["plain"]["title"], steps["plain"]["actions"]), ("It is not adopted yet: the last try failed.", [
-            {"label": "Adopt it again", "job": {"action": "adopt", "hosts": ["plain"], "at": "192.168.2.44"}}]))
+            {"label": "Adopt again", "job": {"action": "adopt", "hosts": ["plain"], "at": "192.168.2.44"}}]))
         self.assertNotIn("sorbet", steps)                   # (set up since: nothing is said)
         self.same_as_the_page(steps, home)
         with mock.patch.object(self.c, "jobs", lambda n=20: [dict(tasks[0], state="ok")] + tasks):

@@ -1,0 +1,523 @@
+"""Roles of the people who manage a network (backlog 184, step 2; docs/design/controllers.md, Roles). The owner: an
+operator starts jobs and updates, changes no settings and no accounts, sees no secrets; a viewer reads only. One table
+(lib/kiwiserver/may.py) and one gate before every route (web.py). A wrong rule lets somebody in or locks an admin out:
+every route and every job is walked here, in both directions, for every role."""
+import json
+import os
+import re
+import sys
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
+from kiwiserver import clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
+
+JOB = "20261222-101010-abcdef"          # a job's id, as Control.start makes it
+MADE_UP = {"jid": JOB, "rest:path": "Users", "mac": "aa-bb-cc-dd-ee-ff", "kind": "role"}
+
+
+class WordsTest(unittest.TestCase):
+    def test_each_role_has_all_of_the_one_before(self):
+        self.assertEqual(may.may("viewer"), ["read"])
+        self.assertEqual(may.may("operator"), ["read", "jobs", "updates"])
+        self.assertEqual(may.may("admin"), ["read", "jobs", "updates", "settings", "accounts", "controllers", "secrets"])
+        self.assertEqual((may.may(""), may.may("root"), may.may(None)), ([], [], []))
+        for lower, higher in zip(may.ROLES, may.ROLES[1:]):
+            self.assertLess(set(may.may(lower)), set(may.may(higher)))
+
+    def test_what_the_owner_said(self):
+        """An operator starts jobs and updates, changes no settings and no accounts, sees no secrets; a viewer reads only."""
+        for word in ("settings", "accounts", "controllers", "secrets"):
+            self.assertFalse(may.allows("operator", word), word)
+            self.assertEqual(may.needs(word), "admin")
+        self.assertTrue(may.allows("operator", "jobs") and may.allows("operator", "updates"))
+        self.assertFalse(may.allows("viewer", "jobs") or may.allows("viewer", "updates"))
+        self.assertEqual((may.needs("read"), may.needs("jobs"), may.needs("updates")), ("viewer", "operator", "operator"))
+
+    def test_two_ways_in_count_as_the_lesser(self):
+        self.assertEqual(may.least_of(["admin", "viewer"]), "viewer")
+        self.assertEqual(may.least_of(["operator", "admin"]), "operator")
+        self.assertEqual(may.least_of(["admin"]), "admin")
+        self.assertEqual((may.least_of(["admin", ""]), may.least_of([]), may.least_of(["admin", "root"])), ("", "", ""))
+
+    def test_the_highest_group_gives_the_role(self):
+        self.assertEqual(may.role_of_groups(["admins@id.papaya.example", "viewers@id.papaya.example", "games"]), "admin")
+        self.assertEqual(may.role_of_groups(["operators", "viewers"]), "operator")
+        self.assertEqual(may.role_of_groups(["viewers@id.papaya.example"]), "viewer")
+        self.assertEqual((may.role_of_groups(["games", "tech", "idm_admins"]), may.role_of_groups([]), may.role_of_groups(None)), ("", "", ""))
+
+    def test_every_job_and_every_order_has_its_rule(self):
+        orders = set(machineagent.ORDERS) | set(clientagent.ORDERS)
+        self.assertEqual(may.problems(list(may.ROUTES), controlmod.ACTIONS, orders), [])
+        self.assertEqual(may.problems(list(may.ROUTES), list(controlmod.ACTIONS) + ["new-job"], orders), ["no rule for the job new-job"])
+        self.assertEqual(may.problems(list(may.ROUTES), controlmod.ACTIONS, orders | {"reinstall"}), ["no rule for the order reinstall"])
+        self.assertEqual(may.problems(list(may.ROUTES) + [("POST", "/api/new")], controlmod.ACTIONS, orders), ["no rule for POST /api/new"])
+
+    def test_a_job_by_what_it_does(self):
+        # both directions for every action: who may start it, who may not
+        operators = {a for a in controlmod.ACTIONS if may.allows("operator", may.job_needs(a))}
+        self.assertEqual(operators, {"status", "plan", "apply", "check", "watch", "doctor", "tell-test", "backup", "save", "unlock", "wake",
+                                     "reboot", "poweroff", "vps-restart", "vps-snapshot", "mtu", "service", "update", "self-update",
+                                     "firmware", "firmware-now"})
+        for a in controlmod.ACTIONS:
+            self.assertTrue(may.allows("admin", may.job_needs(a)), a)
+            self.assertFalse(may.allows("viewer", may.job_needs(a)), a)
+        # an apply goes where the network's data says the machine is; to an address the asker names: settings
+        self.assertEqual([may.job_needs("apply", at) for at in ("", "192.168.1.30", "203.0.113.66", "x")],
+                         ["jobs", "settings", "settings", "settings"])
+        # a container: its restart is a job, back to the image before an update is an update's
+        self.assertEqual([may.job_needs("service", at) for at in ("restart", "stop", "start", "logs", "go-back", "forget")],
+                         ["jobs", "jobs", "jobs", "jobs", "updates", "updates"])
+        # a restore brings older data back over what is there (the accounts as they were): an admin's
+        self.assertEqual((may.job_needs("restore"), may.job_needs("vps-revert"), may.job_needs("rotate-luks")),
+                         ("settings", "settings", "controllers"))
+        self.assertIsNone(may.job_needs("no-such-job"))
+
+    def test_the_place_a_browser_is_shown(self):
+        place = ui.refused_place("admin", "operator")
+        self.assertEqual((place["parts"][0]["title"], place["parts"][0]["desc"]), ("Needs an admin", "Your role is operator."))
+        self.assertEqual(ui.refused_place("viewer")["parts"][0]["desc"], "You have no role.")
+
+
+def filled(path, what="x"):
+    """A route's path with made-up words for its parameters."""
+    return re.sub(r"\{([^}]+)\}", lambda m: what if m.group(1) == "what" else MADE_UP.get(m.group(1), "olive"), path)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class GateTest(WebBase):
+    """The gate before every route, with the route's own work left out: a twin of the control page whose routes are the
+    same paths and methods under the same gate, each answering only that it ran. So every route can be asked as every
+    role without doing what it does."""
+
+    def setUp(self):
+        super().setUp()
+        from fastapi import FastAPI
+        from kiwiserver import web
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.app = web.make_app(self.c)
+        self.routes = [r for r in self.app.routes if hasattr(r, "dependant")]
+        self.gate = self.app.router.dependencies[0].dependency
+        twin = FastAPI(dependencies=self.app.router.dependencies, exception_handlers=self.app.exception_handlers)
+        for r in self.routes:
+            twin.add_api_route(r.path, lambda: {"ran": True}, methods=sorted(r.methods))
+        _server, port = serve_app(self, twin, log_level="error")
+        self.twin = "http://127.0.0.1:%d" % port
+        self.c.store.add("pixel", storemod.keygen(self.c.store.pq())[1])
+
+    def send(self, method, path, headers=None):
+        headers = dict({"Cookie": self.cookie, "Accept": "application/json"} if headers is None else headers)
+        req = urllib.request.Request(self.twin + path, data=b"" if method != "GET" else None, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"{}")
+
+    def test_every_route_has_a_rule_and_the_gate(self):
+        served = [(m, r.path) for r in self.routes for m in r.methods]
+        self.assertGreater(len(served), 280)
+        self.assertEqual(may.problems(served, controlmod.ACTIONS, set(machineagent.ORDERS) | set(clientagent.ORDERS)), [])
+        for r in self.routes:
+            self.assertTrue(any(d.call is self.gate for d in r.dependant.dependencies), r.path)
+        # nothing is served beside them (FastAPI's own list of the routes was, without a login)
+        self.assertEqual([getattr(r, "path", r) for r in self.app.routes if r not in self.routes], [])
+        self.assertEqual(self.ask("/openapi.json")[0], 404)
+
+    def walk(self):
+        """(method, path asked, the rule it falls under) for every route; a route with a rule by {what}: each of them."""
+        for r in self.routes:
+            for method in sorted(r.methods - {"HEAD"}):
+                rule = may.ROUTES[(method, r.path)]
+                for what in (rule if isinstance(rule, dict) else ["x"]):
+                    yield method, filled(r.path, what or "x"), may.route_rule(method, r.path, {"what": what})
+
+    def expected(self, rule, role):
+        """Whether the gate lets `role` through to a route of this rule, and the least role it names when not."""
+        if rule in (may.OPEN, may.SELF, may.WATCH, may.JOB, may.ORDER):
+            return True, None       # (the watch: by its own token, test_the_watch; a job, an order: the route, RoutesTest)
+        return may.allows(role, rule), may.needs(rule)
+
+    def test_every_route_as_every_role(self):
+        counts = {}
+        for role in ("admin", "operator", "viewer", ""):
+            with mock.patch.object(self.c, "role_of", lambda who, role=role: role):
+                for method, path, rule in self.walk():
+                    passes, needs = self.expected(rule, role)
+                    status, body = self.send(method, path)
+                    if passes:
+                        self.assertEqual((status, body), (200, {"ran": True}), "%s %s as %r" % (method, path, role))
+                    else:
+                        self.assertEqual((status, body), (403, {"error": "role", "needs": needs}), "%s %s as %r" % (method, path, role))
+                    counts[role, passes] = counts.get((role, passes), 0) + 1
+        self.assertEqual(counts.get(("admin", False)), None)                # an admin is refused nothing
+        self.assertGreater(counts["operator", False], 100)
+        self.assertGreater(counts["viewer", False], counts["operator", False])
+        self.assertGreater(counts["", False], counts["viewer", False])
+        self.assertGreater(counts["viewer", True], 100)                     # (what a viewer reads, and what is open)
+
+    def test_nobody_logged_in_gets_the_routes_own_answer(self):
+        with mock.patch.object(self.c, "role_of", lambda who: ""):
+            for method, path, _rule in self.walk():
+                self.assertEqual(self.send(method, path, {}), (200, {"ran": True}), path)
+                self.assertEqual(self.send(method, path, {"Cookie": "kiwi_session=made|up|1|x"})[0], 200, path)
+                self.assertEqual(self.send(method, path, {"Authorization": "Bearer made-up"})[0], 200, path)
+
+    def test_a_controller_by_its_token_and_two_ways_in(self):
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel")}
+        roles = {"admin": "admin", "pixel": "viewer"}
+        with mock.patch.object(self.c, "role_of", lambda who: roles[who]):
+            self.assertEqual(self.send("GET", "/api/machines", token), (200, {"ran": True}))
+            self.assertEqual(self.send("POST", "/api/check", token), (403, {"error": "role", "needs": "operator"}))
+            self.assertEqual(self.send("GET", "/api/fleet", token), (403, {"error": "role", "needs": "admin"}))
+            # the page's login beside it is an admin's: the request counts as the lesser of the two
+            both = dict(token, Cookie=self.cookie)
+            self.assertEqual(self.send("GET", "/api/fleet", both), (403, {"error": "role", "needs": "admin"}))
+            self.assertEqual(self.send("GET", "/api/fleet", {"Cookie": self.cookie}), (200, {"ran": True}))
+            roles.update(admin="viewer", pixel="admin")
+            self.assertEqual(self.send("GET", "/api/fleet", both), (403, {"error": "role", "needs": "admin"}))
+            self.assertEqual(self.send("GET", "/api/fleet", token), (200, {"ran": True}))
+
+    def test_the_watch_by_its_own_token(self):
+        watch = {"Authorization": "Bearer " + self.c.watch_token("pixel")}
+        for role, said in (("viewer", (200, {"ran": True})), ("admin", (200, {"ran": True})),
+                           ("", (403, {"error": "role", "needs": "viewer"}))):
+            with mock.patch.object(self.c, "role_of", lambda who, role=role: role):
+                self.assertEqual(self.send("GET", "/api/watch", watch), said, role)
+        # (no token, or one that is none: the route's own 401)
+        with mock.patch.object(self.c, "role_of", lambda who: ""):
+            self.assertEqual(self.send("GET", "/api/watch", {"Authorization": "Bearer made-up"}), (200, {"ran": True}))
+
+    def test_a_role_that_changed_counts_at_the_next_request(self):
+        now = ["admin"]
+        with mock.patch.object(self.c, "role_of", lambda who: now[0]):
+            self.assertEqual(self.send("POST", "/api/settings")[0], 200)
+            now[0] = "operator"                     # (the same login)
+            self.assertEqual(self.send("POST", "/api/settings"), (403, {"error": "role", "needs": "admin"}))
+            self.assertEqual(self.send("POST", "/api/check")[0], 200)
+            now[0] = "viewer"
+            self.assertEqual(self.send("POST", "/api/check"), (403, {"error": "role", "needs": "operator"}))
+            now[0] = "admin"
+            self.assertEqual(self.send("POST", "/api/settings")[0], 200)
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class RoutesTest(WebBase):
+    """What a rule leaves to its route, on the control page itself: a job by its action, a secret shown only when asked
+    for. And that nothing changed for an admin."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.csrf = self.c.csrf(self.cookie.split("=", 1)[1])
+        self.c.store.add("pixel", storemod.keygen(self.c.store.pq())[1])
+        self.machine = "papaya"
+        self.info = {"hosts": [{"name": n, "hostname": n + ".home", "role": "node", "phase": "applied", "modules": [], "sites": []}
+                               for n in ("papaya", "lime")]}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(self.info))
+
+    def as_role(self, role):
+        return mock.patch.object(self.c, "role_of", lambda who: role)
+
+    def call(self, method, path, body=None, cookie=False):
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers.update({"Cookie": self.cookie} if cookie else {"Authorization": "Bearer " + self.c._controller_token("pixel")})
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
+                                     headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read()
+                return r.status, json.loads(raw) if raw[:1] in (b"{", b"[") else raw
+        except urllib.error.HTTPError as e:
+            with e:
+                raw = e.read()
+                return e.code, json.loads(raw) if raw[:1] in (b"{", b"[") else raw
+
+    def test_every_route_that_asks_by_itself_is_walked_here(self):
+        """A rule that leaves the asking to its route (a job by its action, an order): a new such route fails here until
+        the tests below ask it as every role."""
+        left = sorted(k for k, rule in may.ROUTES.items() if rule in (may.JOB, may.ORDER))
+        self.assertEqual(left, [("POST", "/api/jobs"), ("POST", "/api/jobs/{jid}/again"), ("POST", "/api/jobs/{jid}/stop"),
+                                ("POST", "/api/orders"), ("POST", "/jobs/{jid}/again"), ("POST", "/jobs/{jid}/stop"),
+                                ("POST", "/run"), ("POST", "/run-many")])
+
+    def refused(self, answer, needs):
+        self.assertEqual(answer, (403, {"error": "role", "needs": needs}))
+
+    def test_every_job_as_every_role_on_the_page_and_the_api(self):
+        started = []
+
+        def start(action, hosts=(), user="admin", **kw):
+            started.append((action, user))
+            return JOB
+        with mock.patch.object(self.c, "start", start), mock.patch.object(self.c, "desk_media", lambda name, who: JOB):
+            for role in may.ROLES:
+                for action in controlmod.ACTIONS:
+                    ats = [{"*": "192.168.1.30"}.get(k, k) for k in may.JOBS[action]] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
+                    for at in ats:
+                        word = may.job_needs(action, at)
+                        with self.as_role(role):
+                            del started[:]
+                            page = self.ask("/run", {"action": action, "host": self.machine, "at": at, "csrf": self.csrf})
+                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": [self.machine], "at": at})
+                        if may.allows(role, word):
+                            self.assertEqual(page, (303, "/jobs/" + JOB), "%s %s as %s" % (action, at, role))
+                            self.assertNotEqual(api[0], 403, "%s %s as %s" % (action, at, role))
+                            self.assertIn((action, "admin"), started)
+                        else:
+                            self.assertEqual(page[0], 403, "%s %s as %s" % (action, at, role))
+                            self.assertIn("Needs %s" % ui.ROLE_WORDS[may.needs(word)], page[1])
+                            self.refused(api, may.needs(word))
+                            self.assertEqual(started, [], "%s %s as %s" % (action, at, role))
+
+    def test_several_machines_and_the_ticked_desktops(self):
+        ordered = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: JOB), \
+                mock.patch.object(self.c, "order", lambda name, what, target="", user="control": ordered.append(what) or {"id": "1"}):
+            form = lambda action: urllib.parse.urlencode({"action": action, "host": self.machine, "desk": "office-pc", "csrf": self.csrf})  # noqa: E731
+            for action, word in (("apply", "jobs"), ("status", "jobs"), ("plan", "jobs"), ("update", "updates"),
+                                 ("desk-update", "updates"), ("desk-profile", "jobs"), ("desk-restart", "jobs")):
+                for role in may.ROLES:
+                    with self.as_role(role):
+                        status, said = self.raw_post("/run-many", form(action))
+                    self.assertEqual(status == 403, not may.allows(role, word), "%s as %s" % (action, role))
+            # an order through the API, and a desktop's page
+            for what, word in (("restart", "jobs"), ("update", "updates"), ("held", "updates"), ("again", "jobs")):
+                for role in may.ROLES:
+                    with self.as_role(role):
+                        del ordered[:]
+                        got = self.call("POST", "/api/orders", {"host": self.machine, "what": what, "target": "kn-vault"})
+                    if may.allows(role, word):
+                        self.assertEqual((got[0], ordered), (200, [what]), "%s as %s" % (what, role))
+                    else:
+                        self.refused(got, may.needs(word))
+                        self.assertEqual(ordered, [])
+            for what, word in (("update", "updates"), ("restart", "jobs"), ("profile", "jobs"), ("remove", "settings"), ("join", "settings")):
+                for role in may.ROLES:
+                    with self.as_role(role), mock.patch.object(self.c, "remove_computer", lambda *a: None), \
+                            mock.patch.object(self.c, "client_invite", lambda *a, **kw: ("", "", "code")):
+                        status, _said = self.raw_post("/desktops/office-pc/" + what, urllib.parse.urlencode({"csrf": self.csrf}))
+                    self.assertEqual(status == 403, not may.allows(role, word), "%s as %s" % (what, role))
+
+    def raw_post(self, path, data):
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        req = urllib.request.Request(self.url + path, data=data.encode(), headers={"Cookie": self.cookie, "Origin": "null"})
+        try:
+            with urllib.request.build_opener(Stay).open(req) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read().decode()
+
+    def test_a_jobs_stop_and_retry_take_what_starting_it_takes(self):
+        jobs = {JOB: {"id": JOB, "action": "rotate-seed", "hosts": [], "state": "running", "ask": {}},
+                JOB[:-1] + "0": {"id": JOB[:-1] + "0", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {}},
+                JOB[:-1] + "1": {"id": JOB[:-1] + "1", "action": "service", "hosts": [self.machine], "state": "failed", "ask": {"at": "go-back"}},
+                JOB[:-1] + "2": {"id": JOB[:-1] + "2", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {"at": "192.168.1.30"}}}
+        done = []
+        with mock.patch.object(self.c, "job", lambda jid: jobs.get(jid)), \
+                mock.patch.object(self.c, "stop", lambda jid, user="admin": done.append(("stop", jid)) or True), \
+                mock.patch.object(self.c, "again", lambda jid, user="admin", skip=False: done.append(("again", jid)) or JOB):
+            for jid, word in ((JOB, "controllers"), (JOB[:-1] + "0", "jobs"), (JOB[:-1] + "1", "updates"), (JOB[:-1] + "2", "settings")):
+                for role in may.ROLES:
+                    with self.as_role(role):
+                        del done[:]
+                        got = [self.call("POST", "/api/jobs/%s/stop" % jid, {}), self.call("POST", "/api/jobs/%s/again" % jid, {}),
+                               self.ask("/jobs/%s/stop" % jid, {"csrf": self.csrf}), self.ask("/jobs/%s/again" % jid, {"csrf": self.csrf})]
+                    if may.allows(role, word):
+                        self.assertEqual([g[0] for g in got], [200, 200, 303, 303], "%s as %s" % (jid, role))
+                        self.assertEqual(done, [("stop", jid), ("again", jid)] * 2)
+                    else:
+                        self.assertEqual([g[0] for g in got], [403] * 4, "%s as %s" % (jid, role))
+                        self.refused(got[0], may.needs(word))
+                        self.refused(got[1], may.needs(word))
+                        self.assertEqual(done, [])
+
+    def test_a_jobs_log_is_for_who_may_start_jobs(self):
+        """What a machine printed: a viewer sees how a job ended, not its log."""
+        job = {"id": JOB, "action": "apply", "hosts": [self.machine], "user": "admin", "state": "ok", "started": 1, "ended": 2, "rc": 0}
+        with mock.patch.object(self.c, "job", lambda jid: dict(job) if jid == JOB else None), \
+                mock.patch.object(self.c, "log", lambda jid, offset=0: ("the machine said so\n", 20)), \
+                mock.patch.object(self.c, "retry", lambda j: None):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    state = self.call("GET", "/api/jobs/" + JOB)
+                    page = self.ask("/jobs/" + JOB)
+                    log = self.call("GET", "/api/jobs/%s/log" % JOB)
+                    text = self.call("GET", "/api/jobs/%s/log?text=1" % JOB)
+                self.assertEqual((state[0], state[1]["state"], page[0]), (200, "ok", 200), role)
+                self.assertNotIn("the machine said so", page[1])
+                if role == "viewer":
+                    self.refused(log, "operator")
+                    self.refused(text, "operator")
+                else:
+                    self.assertEqual((log[0], log[1]["text"], text), (200, "the machine said so\n", (200, b"the machine said so\n")), role)
+
+    def test_a_secret_shown_only_when_asked_for(self):
+        shown = lambda: [e["what"] for e in self.c.audit_tail(3) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
+        with mock.patch.object(self.c, "machine_password", lambda name: "luks-of-" + name), \
+                mock.patch.object(self.c, "vps_server", lambda name: {"rescue_password": True, "snapshots": []}), \
+                mock.patch.object(self.c, "rescue_password", lambda name: "rescue-of-" + name), \
+                mock.patch.object(self.c, "device_info", lambda name: {"name": name, "config": "[Interface]", "vpn_next": None}), \
+                mock.patch.object(self.c, "note_phone", lambda *a: None):
+            for role in ("operator", "viewer"):
+                with self.as_role(role):
+                    # its page, and the same page asked for its LUKS password
+                    status, body = self.ask("/hosts/%s?look=shared" % self.machine)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("luks-of-", body)
+                    status, body = self.ask("/hosts/%s?look=shared&show=luks" % self.machine)
+                    self.assertEqual(status, 403)
+                    self.assertNotIn("luks-of-", body)
+                    self.assertIn("Needs an admin", body)
+                    self.refused(self.call("GET", "/hosts/%s?show=luks" % self.machine), "admin")
+                    self.refused(self.call("GET", "/api/hosts/%s/luks-password" % self.machine), "admin")
+                    self.refused(self.call("GET", "/api/hosts/%s/logins" % self.machine), "admin")
+                    # its server at the hosting provider, and its rescue password
+                    self.assertEqual(self.ask("/hosts/%s/server" % self.machine)[0], 200)
+                    status, body = self.ask("/hosts/%s/server?show=rescue" % self.machine)
+                    self.assertEqual(status, 403)
+                    self.assertNotIn("rescue-of-", body)
+                    self.refused(self.call("GET", "/api/hosts/%s/rescue-password" % self.machine), "admin")
+                    # install media: what there is, never the file
+                    self.assertEqual(self.call("GET", "/api/machines/%s/media?info=1" % self.machine)[0], 200)
+                    self.refused(self.call("GET", "/api/machines/%s/media" % self.machine), "admin")
+                    self.refused(self.call("GET", "/hosts/%s/media" % self.machine, cookie=True), "admin")
+                    # a device's VPN configuration: its keys are in it
+                    self.refused(self.call("GET", "/api/devices/annas-phone"), "admin")
+                    self.refused(self.call("GET", "/api/devices/pixel"), "admin")
+                    # the network's data, its backup, the unlock kit, a certificate for SSH
+                    self.refused(self.call("GET", "/api/fleet"), "admin")
+                    self.refused(self.call("GET", "/backups/network.tar", cookie=True), "admin")
+                    self.refused(self.call("GET", "/api/unlock/kit"), "admin")
+                    self.refused(self.call("POST", "/api/sshca/sign", {"public_key": "ssh-ed25519 AAAA"}), "admin")
+            self.assertEqual(shown(), [])                   # nothing was shown, so the audit log has nothing of it
+            with self.as_role("admin"):
+                status, body = self.ask("/hosts/%s?look=shared&show=luks" % self.machine)
+                self.assertEqual(status, 200)
+                self.assertIn("luks-of-" + self.machine, body)
+                self.assertIn("rescue-of-", self.ask("/hosts/%s/server?show=rescue" % self.machine)[1])
+                self.assertEqual(self.call("GET", "/api/devices/annas-phone")[0], 200)
+                self.assertEqual(self.call("GET", "/api/fleet")[0], 200)
+            self.assertEqual(sorted(shown()), ["LUKS password shown", "fetched the fleet", "rescue password shown"])
+
+    def test_a_desktops_page_without_its_luks_password(self):
+        """A desktop's page has its LUKS password in its Overview, in both looks: only for who may see secrets."""
+        with open(self.f.path, "a") as f:
+            f.write("clients:\n  office-pc: {kind: desktop}\n")
+        with mock.patch.object(self.c, "desk_password", lambda name: "luks-of-" + name), \
+                mock.patch.object(self.c, "desk_luks", lambda name: ("luks-of-" + name, True)):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    pages = [self.ask("/desktops/office-pc?look=%s" % look) for look in ("classic", "shared")]
+                    place = self.call("GET", "/desktops/office-pc")
+                for status, body in pages:
+                    self.assertEqual((status, "luks-of-office-pc" in body), (200, role == "admin"), role)
+                self.assertEqual((place[0], "luks-of-office-pc" in json.dumps(place[1])), (200, False), role)   # (a controller asks for it)
+
+    def test_no_secret_on_anything_a_viewer_or_an_operator_reads(self):
+        """Every route of the rule `read`, in both looks and as a controller draws it, with each thing the control node
+        could show marked: none of the marks is in any answer (the owner: a viewer reads only, no secrets)."""
+        import contextlib
+        with open(self.f.path, "a") as f:
+            f.write("clients:\n  office-pc: {kind: desktop}\n")
+        info = dict(self.info, module_sources=[{"name": "own", "url": "https://MARK-source@git.example/own.git", "path": "/x"}])
+        info["hosts"] = [dict(info["hosts"][0], games=[{"server": "world", "password": "MARK-game"}], provider="netcup")] + info["hosts"][1:]
+        marked = {"machine_password": lambda name: "MARK-luks", "desk_password": lambda name: "MARK-desk",
+                  "desk_luks": lambda name: ("MARK-desk-luks", True), "rescue_password": lambda name: "MARK-rescue",
+                  "logins": lambda name: [{"module": "vault", "label": "Vault", "address": "https://vault.x", "password": "MARK-login"}],
+                  "device_config": lambda name: "[Interface]\nPrivateKey = MARK-device\n",
+                  "device_info": lambda name: {"name": name, "config": "MARK-device-info", "vpn_next": None},
+                  "export": lambda: ("rev", {"secrets.age": b"MARK-fleet"}), "network_copy": lambda u: ("net.tar", b"MARK-copy"),
+                  "unlock_kit": lambda who, address: (b"MARK-kit", "sum"),
+                  "first_admin": lambda: {"name": "anna", "link": "https://id.x/ui/reset?token=MARK-link", "until": 9e12},
+                  "vps_server": lambda name: {"rescue_password": True, "snapshots": []},
+                  "fleet_info": lambda fresh=False: info}
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Accept": "application/json"}
+
+        def fetch(path, headers):
+            req = urllib.request.Request(self.url + path, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read()
+        asked = answered = 0
+        with contextlib.ExitStack() as stack:
+            for name, made in marked.items():
+                stack.enter_context(mock.patch.object(self.c, name, made))
+            for role in ("viewer", "operator", "admin"):
+                seen = set()
+                with self.as_role(role):
+                    for (method, path), rule in sorted(may.ROUTES.items()):
+                        if method != "GET" or rule != "read" or path == "/api/v1/events":       # (a stream of marks: it never ends)
+                            continue
+                        name = "office-pc" if "desktops" in path else "partner" if "federation" in path else "papaya"
+                        url = re.sub(r"\{[^}]+\}", lambda m: JOB if m.group(0) == "{jid}" else name, path)
+                        more = ["?show=luks", "?show=rescue", "?tab=services", "?tab=backups", "?tab=history", "?tab=settings", "?info=1"] \
+                            if "{name}" in path and role != "admin" else []
+                        for q in [""] + more:
+                            ways = [(token, "")] if path.startswith("/api/") else [({"Cookie": self.cookie}, "look=shared"), (token, "")]
+                            if not path.startswith("/api/") and not q:
+                                ways.append(({"Cookie": self.cookie}, "look=classic"))
+                            for way, look in ways:
+                                look = ("&" if q else "?") + look if look else ""
+                                status, body = fetch(url + q + look, way)
+                                asked += 1
+                                answered += status == 200
+                                found = sorted(set(re.findall(rb"MARK-[a-z-]+", body)))
+                                if role == "admin":
+                                    seen.update(found)
+                                else:
+                                    self.assertEqual(found, [], "%s %s%s%s as %s" % (method, url, q, look, role))
+                if role == "admin":         # the marks are where an admin reads them: this test would see one
+                    self.assertLessEqual({b"MARK-desk", b"MARK-desk-luks", b"MARK-game", b"MARK-source"}, seen)
+        self.assertGreater(answered, 150)
+
+    def test_the_machines_list_without_a_game_servers_password(self):
+        info = dict(self.info, module_sources=[{"name": "own", "url": "https://token@git.example/own.git", "path": "/x"}])
+        info["hosts"] = [dict(info["hosts"][0], games=[{"server": "world", "password": "join-me"}])] + info["hosts"][1:]
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: info):
+            for role, password in (("viewer", ""), ("operator", ""), ("admin", "join-me")):
+                with self.as_role(role):
+                    status, got = self.call("GET", "/api/machines")
+                    one = self.call("GET", "/api/machines/" + self.machine)[1]
+                self.assertEqual((status, got["hosts"][0]["games"][0]["password"]), (200, password), role)
+                self.assertEqual(one["machine"]["games"][0]["password"], password, role)
+                self.assertEqual("module_sources" in got, role == "admin")
+
+    def test_the_page_says_it_to_a_browser(self):
+        with self.as_role("viewer"):
+            status, body = self.ask("/settings")
+            self.assertEqual(status, 403)
+            self.assertIn("Needs an admin", body)
+            self.assertIn("Your role is viewer.", body)
+            self.assertEqual(self.ask("/")[0], 200)
+            self.assertEqual(self.ask("/refresh", {"csrf": self.csrf, "back": "/"})[0], 403)
+            self.assertEqual(self.ask("/logout", {"csrf": self.csrf}), (303, "/login"))
+
+    def test_nothing_changed_for_an_admin(self):
+        # (the role every login has today: no route's answer is the gate's)
+        for path in ("/", "/machines", "/services", "/devices", "/accounts", "/access", "/controllers", "/settings", "/activity",
+                     "/backups", "/unlock", "/compliance", "/help", "/recovery", "/federation", "/modules", "/hosts/" + self.machine,
+                     "/hosts/%s/settings" % self.machine):
+            self.assertEqual(self.ask(path)[0], 200, path)
+        for path in ("/api/machines", "/api/status", "/api/controllers", "/api/accounts", "/api/settings", "/api/fleet", "/api/jobs"):
+            self.assertNotIn(self.call("GET", path)[0], (401, 403), path)
+        self.assertEqual(self.c.role_of("admin"), "admin")
+        self.assertEqual(self.c.role_of("pixel"), "admin")
+        self.assertEqual(self.c.role_of("account:anna"), "admin")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -121,6 +121,9 @@ ACTIONS = {
         "requests": ("", "who asks to join as controller through the synced folder", "--dir --porcelain"),
         "accept": ("<name>", "that controller may open the network data (a synced folder)", "--dir"),
         "deny": ("<name>", "that controller is denied (a synced folder)", "--dir"),
+        "spare": ("[machine|off]", "the spare control node: which machine it is and how old its data is; set or end it",
+                  "--identity --porcelain"),
+        "spare-send": ("", "the control node's own step: its data to the spare, every minute", ""),
     },
     "desktop": {
         "add": ("<name>", "a desktop: a person's computer with Kiwi Agent, which reports to the control node",

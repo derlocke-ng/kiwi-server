@@ -3304,6 +3304,10 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
         if action in ("rotate", "rotate-seed"):
             argv = list(self.kiwi) + ["rotate", self.fleet_path, "ssh" if action == "rotate" else "seed"]
+            if action == "rotate-seed":     # (pressed twice, or Skip as it ends: no second new seed after this one)
+                from . import config, rotate as rotatemod
+                asked = rotatemod.seed_asked(config.Fleet.load(self.fleet_path))
+                argv += ["--asked", asked] if asked else []
             for h in hosts:                 # left out: gone for good, or about to be installed anew
                 argv += ["--waive", h]
             return argv
@@ -5657,7 +5661,7 @@ class Control:
         change brings a mistake, the file stays as it was and KiwiError says the first one.
         What was wrong before is not held against the change, or two machines with a mistake
         each could never be put right. Returns the paths that changed."""
-        from . import form
+        from . import config, form
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
@@ -5675,8 +5679,16 @@ class Control:
             text = doc.dump()
             # the fleet file and the pins go together, or neither: a refused save forgot a kept password before
             # (the outside review of 20 Dec 2026, C3), and a password that did not reach the secret store stayed in the file
+            # (only this change's own pins go back: a rotation, a desktop's report or an enrolment write others meanwhile)
             pins_path = os.path.join(self.fleet_dir, "secrets", "pins.json")
-            pins_before = util.read_text(pins_path) if os.path.isfile(pins_path) else None
+            mine = {self._pin_key(host, p, kept): v for p, v in changes.items() if self._pin_key(host, p, kept)}
+
+            def undo(pins):
+                for k, v in mine.items():
+                    if v is not None and str(pins.get(k)) == str(v):        # put there by this change (`secrets keep`)
+                        del pins[k]
+                    if k in kept["pins"]:
+                        pins.setdefault(k, kept["pins"][k])
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
             done = False
             try:
@@ -5695,9 +5707,7 @@ class Control:
                         raise refused
                     util.write_text(path, text, 0o600)
                 if forget:
-                    for k in forget:
-                        kept["pins"].pop(k, None)
-                    util.write_text(pins_path, json.dumps(kept["pins"], indent=1, sort_keys=True) + "\n", 0o600)
+                    config.change_pins(pins_path, lambda pins: [pins.pop(k, None) for k in forget])
                 if secret:
                     # a password typed into the form goes into the secret store, not the fleet file, which
                     # computers that join keep on their disks (`secrets keep`; the same value)
@@ -5710,10 +5720,8 @@ class Control:
             finally:
                 if not done:        # whatever went wrong: both files as they were
                     util.write_text(path, before, 0o600)
-                    if pins_before is not None:
-                        util.write_text(pins_path, pins_before, 0o600)
-                    elif os.path.isfile(pins_path):
-                        os.remove(pins_path)
+                    if mine:
+                        config.change_pins(pins_path, undo)
             self.save_fleet()
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)

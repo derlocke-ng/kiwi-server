@@ -11963,8 +11963,8 @@ class TestManage(Base):
         """A network with two masters in use (gate 10.8, gate-b 10.9), a gateway sh3 and a node papaya, both with a
         place on each master (NAME.conf, NAME@gate-b.conf)."""
         sec = os.path.join(self.tmp, "secrets")
-        for stem, addr in (("sh3.kiwi", "10.8.0.2"), ("sh3.kiwi@gate-b", "10.9.0.2"),
-                           ("papaya.kiwi", "10.8.0.25"), ("papaya.kiwi@gate-b", "10.9.0.25")):
+        for stem, addr in (("sh3.kiwi", "10.8.0.3"), ("sh3.kiwi@gate-b", "10.8.0.3"),
+                           ("papaya.kiwi", "10.8.0.25"), ("papaya.kiwi@gate-b", "10.8.0.25")):
             write(os.path.join(sec, stem + ".conf"), "[Interface]\nPrivateKey = K%s\nAddress = %s/24\n[Peer]\nPublicKey = P\n"
                   "AllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n" % (addr, addr))
             os.chmod(os.path.join(sec, stem + ".conf"), 0o600)
@@ -11994,7 +11994,7 @@ class TestManage(Base):
         b = r.bundle(h, r.prepare(h))
         got = h.module_settings["gateway"]["lan_groups"]
         for rule in ("192.168.20.0/24 to 10.8.0.25 tcp:443,tcp:80,tcp:22", "192.168.20.0/24 to 10.8.0.1 tcp:53",
-                     "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.8.0.2 any"):
+                     "192.168.40.0/24 to 10.8.0.25 any", "192.168.40.0/24 to 10.8.0.3 any"):
             self.assertIn(rule, got)
         self.assertNotIn("10.9.", " ".join(got))            # the second master's range for phones is nothing a LAN is sent to
         self.assertEqual(got[-1], "192.168.40.0/24 drop")

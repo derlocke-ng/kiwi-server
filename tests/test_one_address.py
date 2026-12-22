@@ -1,5 +1,7 @@
 """One address per machine and device (docs/design/one-address.md), what kiwi-server works out for it: where each master is
 reached, the free address a second master gets, the range the boot names have, and what GET /api/devices/NAME says."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -74,8 +76,12 @@ class TestNobodyElseHasIt(OneAddress):
     FAMILY = {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}, "far": {"subnet": "10.8.6.0/24", "reach": ["all"], "exit": "gate-b"}}
 
     def enroll(self, f, *argv):
-        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn"):
-            cli.main(["enroll", f.path] + list(argv))
+        err = io.StringIO()
+        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn"), \
+                contextlib.redirect_stderr(err):
+            rc = cli.main(["enroll", f.path] + list(argv))
+        if rc:
+            raise KiwiError(err.getvalue())
 
     def address(self, f, stem):
         return cli._conf_address(f, stem)

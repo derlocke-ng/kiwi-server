@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, util
+from . import areas, facts, health, machtable, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -493,6 +493,14 @@ def home(net):
         parts.append(group("Update", [row("kiwi-server %s is out" % rel["newest"], "This network runs %s" % rel["running"],
                                           dot="warn", buttons=[button("Update network", "update-all", "suggested")])],
                            key="release"))
+    if rel.get("major"):            # a later major: said, and never taken by Update network (a person starts it)
+        parts.append(group("Update", [row("kiwi-server %s is out" % rel["major"],
+                                          "A new major release. Update network stays on %s.x." % rel["running"].split(".")[0],
+                                          dot="warn", lines=2)], key="release-major"))
+    if rel.get("silent"):           # nobody says which release is the newest: a problem, with since when
+        parts.append(group("Update", [row("Newest release unknown", "%s (%s). Update network stays on %s." % (
+            "No answer for %s" % short(time.time() - rel["answered"]) if rel.get("answered") else "No answer since this page started",
+            "ghcr.io, api.github.com", rel["running"]), dot="bad", lines=2)], key="release-unknown"))
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
@@ -532,8 +540,8 @@ def home(net):
 def incident_row(e):
     """An incident: a machine the network needs is gone, since when, who acknowledged it, else its Acknowledge; what the
     look at it found behind the ⓘ."""
-    at = time.localtime(e.get("since") or 0)
-    since = "Since %s" % time.strftime("%H:%M" if at[:3] == time.localtime()[:3] else "%d %b %H:%M", at) if e.get("since") else ""
+    at = e.get("since") or 0
+    since = "Since %s" % util.at(at, "%H:%M" if util.local(at).date() == util.local(time.time()).date() else "%d %b %H:%M") if at else ""
     return row("%s is unreachable" % str(e.get("key") or "").partition(":")[2], " · ".join(x for x in (
         since, "acknowledged by %s" % e["by"] if e.get("by") else "") if x), info=info_of(e.get("text")), dot="bad",
                buttons=[] if e.get("by") else [button("Acknowledge", "ack:%s" % (e.get("key") or ""))])
@@ -570,7 +578,7 @@ def summary(net, n):
 def checked_line(net):
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
-    return "checked %s" % time.strftime("%H:%M:%S", time.localtime(net["checked"])) if net.get("checked") else ""
+    return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""
 
 
 # ---- a machine ----
@@ -689,9 +697,7 @@ def netboot_entry(m):
 def clock_at(t, now=None):
     """HH:MM of a time ahead, "tomorrow HH:MM" when it is not today."""
     now = now or time.time()
-    at = time.localtime(t)
-    hhmm = time.strftime("%H:%M", at)
-    return hhmm if time.localtime(now)[:3] == at[:3] else "tomorrow " + hhmm
+    return util.at(t) if util.local(now).date() == util.local(t).date() else "tomorrow " + util.at(t)
 
 
 def netboot_banner(m, now=None):
@@ -1344,6 +1350,8 @@ def backup_rows(m, listed=False, places=()):
                 button("Back up without restoring", "start-new:%s" % name, "", [
                     "Back up without restoring?", "%s keeps what it has now and backs that up; the old backups stay until "
                                                   "pruned." % name, "Back up without restoring"])]))
+    if not listed:                      # (Backups' one list has a machine a line: its page and Home say it)
+        rows += problem_rows([(name, p) for p in m["problems"] if p.get("key") == "restore-broke"], False)
     return rows
 
 
@@ -1673,7 +1681,7 @@ def server_place(name, server, shown=None):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
-        when = str(s.get("creationTime") or "")[:16].replace("T", " ")
+        when = timeline.said_at(s.get("creationTime"))
         rows.append(row(str(s.get("name") or ""), " · ".join(x for x in (when, str(s.get("description") or "")) if x),
                         buttons=[button("Go back…", "vps-revert:%s:%s" % (s.get("name"), name))]))
     parts.append(group("", rows))
@@ -1998,10 +2006,12 @@ def desktop_row(d, masters=(), now=None):
         words, level = DESKTOP_STATES.get(rep.get("state"), (rep.get("state") or "?", "dim"))
         state = cell(words, pill=level, tip="Last report %s ago" % duration(now - rep["seen"]) if rep.get("seen") else "")
         from . import clientagent
-        clock = clientagent.clock_words(rep)
+        clock, ks = clientagent.clock_words(rep), clientagent.killswitch_words(rep)
         if clock:
             state = cell(clock[0], pill=clock[1], tip="Set its date and time to automatic" + (
                 ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
+        elif ks:        # (its kill switch: missing on a managed desktop, a file it refused, too old)
+            state = cell(ks[0], pill=ks[1], tip=ks[2])
     exit_ = machtable.desk_exit(f, masters)
     vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
     if f.get("crypt"):
@@ -2217,6 +2227,10 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
+    ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
+    if ks:
+        what = ks[0].replace("Kill switch ", "", 1)
+        rows.append(row("Kill switch", what[0].upper() + what[1:], property=True, lines=0, dot=ks[1], info=ks[2]))
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))
@@ -2229,6 +2243,11 @@ def desktop_overview(v, said, now):
                            desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
+
+
+# (the classic drawing of Kiwi Server says the same)
+AUTO_CONNECT_INFO = ("Moves its VPN to the master that answers, and to the network's gateway on a LAN it checked. Off: its first "
+                     "master, everywhere.")
 
 
 def desk_apps(block):
@@ -2247,12 +2266,10 @@ def desktop_settings(v):
             row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
                 else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
-    # Auto-connect (backlog 196, 18 Dec 2026): with two masters in use, or while it is off (to be turned on again)
+    # Auto-connect (backlog 196, 18 Dec 2026): with a place on the VPN, or while it is off (to be turned on again)
     auto = block.get("auto_connect", True) is not False
-    if (v.get("masters") or 0) > 1 or not auto:
-        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is",
-                       info="Within seconds after a Wi-Fi, cable or resume: through the master that answers, or the gateway of a "
-                            "checked LAN. Off: once a minute."),
+    if v.get("on_vpn") or not auto:
+        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is", info=AUTO_CONNECT_INFO),
                  field("", "auto_shown", "hidden", "1")]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     if managed:
@@ -2357,7 +2374,7 @@ def desktop_jobs(v):
         return [{"kind": "status", "icon": "document-open-recent-symbolic", "title": "Not known",
                  "desc": v.get("why") or "The control node did not answer."}]
     rows = [row(ORDER_WORDS.get(o.get("what"), o.get("what") or "?"),
-                " · ".join(x for x in (time.strftime("%d %b %H:%M", time.localtime(int(o.get("at") or 0))),
+                " · ".join(x for x in (util.at(int(o.get("at") or 0), "%d %b %H:%M"),
                                        ORDER_STATES.get(o.get("state"), o.get("state") or ""), o.get("said") or "") if x),
                 lines=0, pills=[("failed", "bad")] if o.get("state") == "failed" else [])
             for o in orders]
@@ -2470,7 +2487,6 @@ def audit_log(items, show="all", missing=(), host=None):
     """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
     journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
     thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
-    from . import timeline
     shown = timeline.keep(items, show)
     parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
               "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
@@ -2982,7 +2998,7 @@ def scim_place(v, shown=None):
     rows = [row("Tenant URL", url, copy=True, lines=0, gap=bool(made),
                 buttons=[button("Copy", "copy:" + url, icon="edit-copy-symbolic")] if url else [])]
     if made:
-        rows.append(row("Token", "Made %s by %s" % (time.strftime("%d %b %Y", time.localtime(made.get("made") or 0)), made.get("by") or "?"),
+        rows.append(row("Token", "Made %s by %s" % (util.at(made.get("made") or 0, "%d %b %Y"), made.get("by") or "?"),
                         buttons=[button("New token", "scim-make", "", ["Replace the SCIM token?", "The current token stops working.",
                                                                        "Replace"])],
                         menu=[{"label": "Withdraw…", "line": "Provisioning stops", "do": "scim-drop", "apart": True,
@@ -3271,7 +3287,7 @@ def controllers(net):
     if inv:
         parts.append(group("Controller invites", [
             row(i.get("for") or "a controller",
-                " · ".join(x for x in ("until %s" % time.strftime("%H:%M", time.localtime(int(i.get("expires") or 0))),
+                " · ".join(x for x in ("until %s" % util.at(int(i.get("expires") or 0)),
                                        "made by %s" % (i.get("by") or "?"), "a phone's QR code" if i.get("phone") else "") if x),
                 mark=("invite", i["id"]),
                 menu=[{"label": "Revoke…", "line": "Invalidated" + (", with its one-time VPN" if i.get("phone") else ""),
@@ -3386,7 +3402,7 @@ def rotate_job(rest):
 
 
 def _day(t):
-    return (t or "")[:10]
+    return timeline.said_at(t, "%Y-%m-%d")
 
 
 def _names(xs, n=4):
@@ -3440,7 +3456,9 @@ def rotate_keys(net, rot):
         "Inter-app passwords; some apps restart",
         ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
                                         "updated. Some apps restart for a moment.", "Rotate"],
-        "It takes the new secrets at its next update.")],
+        "It takes the new secrets at its next update.")]
+        + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
+                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else []),
         info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. App admin and DB passwords unchanged."))
     rings = rot.get("rings") or []
     if rings:

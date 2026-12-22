@@ -133,6 +133,8 @@ ROUTES.update(_routes(
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
+    # which machine is the control node: its spare asks before anything acts there again (charge.py)
+    "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
@@ -173,6 +175,8 @@ ROUTES.update(_routes(
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
     "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
+    # the spare control node: which machine it is and what it was sent (a controller asks here when the page is away)
+    "GET:/api/spare",
     # install media: what there is (?info=1); the file itself: secrets
     "GET:/api/machines/{name}/media GET:/api/desktops/{name}/media",
     # what a button does (it does nothing), a controller's own watch token, the store opened with the network password
@@ -224,6 +228,8 @@ ROUTES.update(_routes(
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
+    # the spare control node chosen, and "this is the control node" said again after another one took over
+    "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
     "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",
     # the secret store
     "POST:/lock POST:/api/store/lock POST:/api/store/close GET:/api/store POST:/api/store/delete-old",

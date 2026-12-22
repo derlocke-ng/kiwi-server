@@ -6191,6 +6191,15 @@ class Control:
 
     def _netboot_said(self, node, rec, what):
         host, mac = rec.get("name") or "?", rec.get("mac") or "?"
+        if what in ("again", "refused"):
+            # somebody asked for a machine's own install file: after it went, or with another MAC (the scan of 20 Dec
+            # 2026). In the audit log by a fixed name (odd: a closed Kiwi says it), with the address that asked
+            self.audit("control", "install file asked for again" if what == "again" else "install file refused to another device",
+                       host=host, hosts=[h for h in (host, node) if h and h != "?"][:1 if host == node else 2],
+                       address=rec.get("peer") or "", mac=mac)
+            util.warn("control: %s's install file (%s) was asked for %s from %s" % (
+                host, mac, "again after it went" if what == "again" else "by another device", rec.get("peer") or "?"))
+            return
         text = {
             "held": "%s holds %s's installer (%s): %s installs itself at its next network boot" % (node, host, mac, host),
             "fetched": "%s fetched its installer from %s (%s): it installs itself" % (host, node, mac),
@@ -7006,7 +7015,9 @@ class Control:
     ODD = {"joined as controller with a controller invite": "A new controller joined the network",
            "changed the control password": "The control page's password was changed",
            "the recovery key set a new control password": "The control page's password was changed with the recovery key",
-           "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key"}
+           "disk password refused": "%s refused a LUKS password at boot", "boot key differs": "The boot system of %s shows another SSH key",
+           "install file asked for again": "Somebody else may have %s's install file: it was asked for again after it went",
+           "install file refused to another device": "Another device asked for %s's install file and was refused"}
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 

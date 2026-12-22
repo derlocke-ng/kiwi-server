@@ -273,6 +273,21 @@ class TestNetbootApi(StoreBase):
         got = self.call("GET", "/api/machines/fig/netboot")[1]
         self.assertEqual((got["state"], got["node"], got["can"]), ("fetched", "lime", True))
         self.assertNotIn("secret", json.dumps(got))
+        # asked for again after it went, and another one refused (the scan of 20 Dec 2026): said once each, also when
+        # the netboot node says it at every report; what the node says of a name or an address is checked
+        said = ("kiwi-netboot listed\nkiwi-netboot fetched %s abc fig 1\nkiwi-netboot again %s abc fig 1700000100 192.168.2.99\n"
+                "kiwi-netboot refused %s abc fig 1700000050 192.168.2.98\nkiwi-netboot again %s abc $(x) 1700000200 a;b\n"
+                % (MAC, MAC, MAC, MAC))
+        for _ in range(2):
+            self.c.netboot_answer("lime", said.encode())
+        alarms = [e for e in self.c.audit_tail(50) if e["what"].startswith("install file")]
+        self.assertEqual(sorted((e["what"], e.get("address"), tuple(e["hosts"])) for e in alarms),
+                         [("install file asked for again", "192.168.2.99", ("fig", "lime")),
+                          ("install file refused to another device", "192.168.2.98", ("fig", "lime"))])
+        self.assertEqual(sorted(x["text"] for x in self.c.odd("laptop")),
+                         ["Another device asked for fig's install file and was refused",
+                          "Somebody else may have fig's install file: it was asked for again after it went"])
+        self.assertEqual(self.call("GET", "/api/machines/fig/netboot")[1]["state"], "fetched")     # its reinstall's word stays
 
     def form(self, path, fields, cookie=""):
         """(status, Location) of a page's form, posted as a browser posts it."""

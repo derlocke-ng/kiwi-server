@@ -522,13 +522,21 @@ def network_zone(path):
         _network.update(path=path, read=None, zone=None)
 
 
+def zone_named(name):
+    """The time zone of that name, or None."""
+    import zoneinfo
+    try:
+        return zoneinfo.ZoneInfo(str(name or ""))
+    except (OSError, ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return None
+
+
 def zone():
     """The network's time zone; None (this computer's own) without one in the file, or with a name nobody knows. A file that
     is not there now (the secret store is closed): the zone it had."""
     if not _network["path"]:
         return None
     import yaml
-    import zoneinfo
     path = os.path.realpath(_network["path"])
     try:
         st = os.stat(path)
@@ -537,8 +545,8 @@ def zone():
             found = None
             try:
                 data = yaml.safe_load(read_text(path)) or {}
-                found = zoneinfo.ZoneInfo(str((data.get("defaults") or {}).get("timezone") or ""))
-            except (ValueError, AttributeError, yaml.YAMLError, zoneinfo.ZoneInfoNotFoundError):
+                found = zone_named((data.get("defaults") or {}).get("timezone"))
+            except (ValueError, AttributeError, yaml.YAMLError):
                 pass
             _network.update(zone=found, read=read)
     except (OSError, KiwiError):
@@ -546,15 +554,15 @@ def zone():
     return _network["zone"]
 
 
-def local(t):
-    """A moment (seconds) as the network's clocks have it: a datetime."""
-    return datetime.datetime.fromtimestamp(t, zone())
+def local(t, tz=None):
+    """A moment (seconds) as the network's clocks have it: a datetime. `tz`: its zone, where its file is not to be had."""
+    return datetime.datetime.fromtimestamp(t, tz or zone())
 
 
-def at(t, form="%H:%M"):
+def at(t, form="%H:%M", tz=None):
     """A moment (seconds) as people read it, in the network's time zone. Every time shown goes through here: the control
     node's container runs in UTC, and a restart of 09:32 stood at 08:32 on its page (20 Dec 2026)."""
-    return local(t).strftime(form)
+    return local(t, tz).strftime(form)
 
 
 def count(n, word, many=None):

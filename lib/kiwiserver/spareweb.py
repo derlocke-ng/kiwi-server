@@ -30,7 +30,7 @@ def state(fleet_dir, now=None):
     at = got.get("at") or 0
     return {"spare": True, "machine": os.environ.get("KIWI_CONTROL_HOST") or "", "control": got.get("control") or "",
             "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now), "old": not at or now - at > spare.OLD,
-            "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "",
+            "when": util.at(at, "%d %b %H:%M", util.zone_named(got.get("timezone"))) if at else "", "wrong": got.get("wrong") or "",
             "ready": bool(got) and not got.get("wrong")}
 
 

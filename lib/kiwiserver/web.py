@@ -2237,7 +2237,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
-<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
+<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
@@ -4476,6 +4476,7 @@ def make_app(control: Control):
         pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # (with the admin pages for a network's first device only)
         title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
         return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
+                    android="Android" in (request.headers.get("user-agent") or ""),
                     manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
                     missing=addone.missing(way, (control.fleet_info() or {}).get("hosts")) if way else "",
                     error=kw.pop("error", None) or q.get("error"), name=kw.pop("name", ""), **kw)

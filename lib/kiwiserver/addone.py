@@ -153,11 +153,19 @@ def phone_link(url, code, name, group="", config=""):
     return "%s/#%s" % (url.rstrip("/"), "&".join(parts))
 
 
-def app_link(link):
+KIWI_PACKAGE = "io.github.derlocke_ng.kiwi"
+
+
+def app_link(link, android=False):
     """The phone's code as a link that opens the Kiwi app (it registers kiwi://): the same text with the scheme
-    kiwi:// in place of https://, so the app takes it straight into joining as a controller."""
-    rest = str(link).split("://", 1)
-    return "kiwi://" + rest[-1]
+    kiwi:// in place of https://, so the app takes it straight into joining as a controller. `android`: for a browser on the
+    phone itself, a link that names Kiwi's package: any app can register kiwi://, and the code is a controller's. An
+    intent: link keeps the # for itself, so what stands after it comes as `f` (Kiwi reads it since 0.1.344)."""
+    rest = str(link).split("://", 1)[-1]
+    host, _, fragment = rest.partition("/#")
+    if android and fragment:
+        return "intent://%s/?f=%s#Intent;scheme=kiwi;package=%s;end" % (host, urllib.parse.quote(fragment, safe=""), KIWI_PACKAGE)
+    return "kiwi://" + rest
 
 
 def read_phone_link(link):

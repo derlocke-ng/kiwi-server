@@ -542,7 +542,8 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
   not reach the control page over the VPN. When the page cannot read what a group reaches,
   it makes no controller.
   - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
-    (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
+    (`kiwi://…`, for the phone itself; in a browser on Android a link that only the Kiwi app
+    can open, from Kiwi 0.1.344 on). In Kiwi on the phone, *Join as controller*, scan
     it. It puts the phone on the VPN and joins it as a controller, in one go and from
     anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine

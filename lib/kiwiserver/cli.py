@@ -7791,6 +7791,27 @@ def parse_snapshots(text):
     return servers
 
 
+BACKUP_WAIT = 900       # seconds a job waits for a backup, a restore or a restore test that runs on the machine
+# "runs" while one holds the lock of the machine's backup script (a restore test its timer started does not count: a backup
+# or a restore stops that one)
+BACKUP_RUNS = """[ ! -r /etc/kiwi-server/stack.env ] || . /etc/kiwi-server/stack.env
+d=${STACK_DIR:-}/kiwi/backup; [ -e "$d/lock" ] && command -v flock >/dev/null 2>&1 || exit 0
+if [ -f "$d/test-running" ] && systemctl is-active -q kn-backup-test.service 2>/dev/null; then exit 0; fi
+flock %s "$d/lock" true || echo runs"""
+
+
+def wait_for_backup(name, tgt):
+    """A job that backs up or restores on a machine waits for the backup, the restore or the restore test that runs there,
+    and says so, instead of failing at its script's lock (kiwi2, 18 Dec 2026: a move met the first backup, the nightly
+    one and a restore test in a row)."""
+    if remote.run(tgt, BACKUP_RUNS % "-n").strip() != b"runs":
+        return
+    util.say("%s: a backup or a restore is running there: waiting for it, up to %d minutes" % (name, BACKUP_WAIT // 60))
+    sys.stdout.flush()
+    if remote.run(tgt, BACKUP_RUNS % ("-w %d" % BACKUP_WAIT)).strip() == b"runs":
+        raise KiwiError("%s: a backup or a restore still runs there after %d minutes: try again when it is done" % (name, BACKUP_WAIT // 60))
+
+
 def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None):
     """`parts` on `dst` from the copies `src` made of them (a part that moved, partmove.py): `src`'s
     way into its backups goes to `dst` on standard input for this one run and is not kept there.
@@ -7803,9 +7824,11 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
     env = partmove.way_in(src.module_settings.get("backup"), src)
     when = (" --after %d" % after if after else "") + (" --at %s" % shlex.quote(at) if at else "")
     script = "kiwi-stack restore --from %s%s %s" % (shlex.quote(src.hostname), when, " ".join(shlex.quote(m) for m in parts))
+    tgt = tgt or remote.reach(dst, None)
+    wait_for_backup(dst.name, tgt)
     # everything it says, and its exit status in the last line: when it fails, the reason is in the
     # lines before the last one (restic's own), which a plain run would drop
-    out = remote.run(tgt or remote.reach(dst, None), script + ' 2>&1; echo "kiwi-rc=$?"', env.encode()).decode(errors="replace")
+    out = remote.run(tgt, script + ' 2>&1; echo "kiwi-rc=$?"', env.encode()).decode(errors="replace")
     body, _sep, rc = out.rstrip("\n").rpartition("kiwi-rc=")
     if rc.strip() != "0":
         raise KiwiError("%s: the restore ended with %s:\n%s" % (dst.name, rc.strip() or "?",
@@ -7874,6 +7897,7 @@ def cmd_backups(args):
     tgt = remote.reach(h, args.ssh)
     mods = " ".join(shlex.quote(m) for m in args.modules)
     if args.now or args.new:
+        wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
         if getattr(args, "from_host", None) and not args.modules:
@@ -7898,6 +7922,7 @@ def cmd_backups(args):
             out = restore_from(fleet, roles, ms, h, fleet.select([args.from_host])[0], args.modules, at=args.at, tgt=tgt)
             sys.stdout.write(out)
             return
+        wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods))
     else:
         servers = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json %s" % mods).decode(errors="replace"))
@@ -9465,6 +9490,9 @@ def _move_part(args, part, src_name, dst_name, held=None):
     if gone:
         services = []           # nothing to stop or start there again: it is gone
         util.say("%s is lost: %s comes from its newest backup" % (src_name, part))
+    if p["carry"]:              # before anything stops: the last backup and the restore need the backup script on both
+        for name, tgt in ([] if gone else [(src_name, s_tgt)]) + [(dst_name, d_tgt)]:
+            wait_for_backup(name, tgt)
     # 1. it stops where it is, and that machine makes its last copy of it
     hold_agents(held, *([] if gone else [(src_name, s_tgt)]), (dst_name, d_tgt))
     stop_app(src_name, s_tgt, part, services)

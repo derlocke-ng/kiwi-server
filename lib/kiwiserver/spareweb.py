@@ -56,12 +56,13 @@ def state(fleet_dir, now=None, taker=None):
     """What the screen says."""
     now = time.time() if now is None else now
     got = spare.received(fleet_dir) or {}
+    zone = util.zone_named(got.get("timezone"))
     at, left = got.get("at") or 0, takeover.unsent(fleet_dir)
     return dict({"control": got.get("control") or in_charge(fleet_dir), "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now),
                  "old": not at or now - at > spare.OLD,
-                 "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "", "newer": bool(got.get("newer")),
+                 "when": util.at(at, "%d %b %H:%M", zone) if at else "", "wrong": got.get("wrong") or "", "newer": bool(got.get("newer")),
                  "ready": bool(got) and not got.get("wrong"), "unsent": left,
-                 "unsent_words": ", ".join(time.strftime("%d %b %H:%M", time.localtime(t)) for t in left[:5])},
+                 "unsent_words": ", ".join(util.at(t, "%d %b %H:%M", zone) for t in left[:5])},
                 **(taker.state() if taker else {"taking": False, "step": "", "error": "", "busy": ""}))
 
 

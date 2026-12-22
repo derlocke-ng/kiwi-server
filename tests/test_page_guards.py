@@ -316,7 +316,31 @@ class WhatARestoreLeft(unittest.TestCase):
         _state, problems, _notes = facts.assess(got)
         said = [p for p in problems if p["key"] == "restore-broke"]
         self.assertEqual([(p["level"], p["text"]) for p in said], [("bad", "%s stays down: its restore broke off" % n) for n in ("paperless", "cloud")])
-        self.assertTrue(all(p["hint"] for p in said))
+        self.assertTrue(all(p["hint"] and "backup.sh" not in p["hint"] for p in said))
+
+    def test_its_services_are_down_on_purpose_and_said_once(self):
+        """Home named each container of the app as a fault of its own, with a Restart that systemd refuses (masked)."""
+        from kiwiserver import facts
+        raw = ("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_back=paperless \nbackup_kept_down=kn-paperless kn-paperless-db \n"
+               "service=kn-paperless inactive\nservice=kn-paperless-db inactive\nservice=kn-vault inactive\n")
+        got = facts.parse(raw, local_now=100000)
+        self.assertEqual(got["kept_down"], ["kn-paperless", "kn-paperless-db"])
+        _state, problems, _notes = facts.assess(got)
+        self.assertEqual([(p["key"], p["target"]) for p in problems if p["key"] in ("service", "restore-broke")],
+                         [("service", "kn-vault"), ("restore-broke", "paperless")])
+
+    def test_home_and_its_backups_offer_both_ways_out(self):
+        from kiwiserver import facts, ui
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_back=paperless \n", local_now=100000)
+        problems = [p for p in facts.assess(got)[1] if p["key"] == "restore-broke"]
+        (row,) = ui.problem_rows([("papaya", p) for p in problems], False)
+        self.assertEqual((row["title"], row["sub"]), ("paperless stays down", "Its restore broke off"))
+        self.assertEqual([(b["label"], b["do"], b["ask"][0]) for b in row["buttons"]], [
+            ("Restore again", "restore-app:paperless:papaya", "Restore paperless again?"),
+            ("Start anyway", "start-anyway:paperless:papaya", "Start paperless on half of its data?")])
+        machine = {"name": "papaya", "facts": got, "problems": problems}
+        self.assertIn(row, ui.backup_rows(machine))
+        self.assertNotIn("paperless stays down", [r["title"] for r in ui.backup_rows(machine, listed=True)])
 
 
 class WhereTheAgentListens(unittest.TestCase):

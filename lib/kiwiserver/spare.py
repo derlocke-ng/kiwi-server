@@ -31,7 +31,7 @@ SUMS = "SUMS"
 STATE_FILE = "state.age"
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
-KNOWN = (".kiwi-state.json", ".kiwi-state-times.json")
+KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
@@ -209,6 +209,7 @@ tar -xz --no-same-owner -C spare/.in; mv spare/.in/about.json spare/about.new
 find spare/.in -type f -exec sync {} +; sync spare/about.new
 was=$(cat spare/now 2>/dev/null || true); rm -rf spare/%(digest)s; mv spare/.in spare/%(digest)s; sync -f spare
 echo %(digest)s > spare/now.new; sync spare/now.new; mv -f spare/now.new spare/now; mv -f spare/about.new spare/about.json; sync -f spare
+r=$(sha256sum < spare/%(digest)s/secrets.recipients); { [ "$(sha256sum < "spare/$was/secrets.recipients")" = "$r" ]; } 2>/dev/null || was=          # (a key that opens it no more opened the one before)
 for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm -rf "$d" ;; esac; done
 echo kept'''
 
@@ -247,6 +248,7 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, pag
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
     about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number), "shape": mark,
+                        "timezone": str(util.zone() or ""),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
@@ -268,7 +270,7 @@ def about(fleet_dir):
 
 
 def received(fleet_dir):
-    """What the control node sent: {control, url, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
+    """What the control node sent: {control, url, timezone, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
     `wrong`: why nobody can take over with it, "" when it is whole; `newer`: because a newer release wrote it. None: nothing
     came yet."""
     folder = os.path.join(fleet_dir, FOLDER)
@@ -278,6 +280,7 @@ def received(fleet_dir):
         return None
     word = about(fleet_dir)
     out = {"control": str(word.get("control") or ""), "url": str(word.get("url") or ""), "digest": digest, "number": int(word.get("number") or 0),
+           "timezone": str(word.get("timezone") or ""),
            "at": int(word.get("at") or 0) if word.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     # (a mark sent later than the folder is no way around this: takeover.readable looks at the one in the folder too)
     newer = shapemod.unread(str(word.get("shape") or ""), str(word.get("spare") or ""))
@@ -356,7 +359,7 @@ def said(state, now=None):
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
     if state.get("unsent"):
         sent += "; it keeps changes of %s that never came here" % ", ".join(
-            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
+            util.at(t, "%d %b %H:%M") for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):

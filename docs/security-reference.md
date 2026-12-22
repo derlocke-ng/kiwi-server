@@ -398,7 +398,9 @@ signs its report with a key of its own,
 (root only, on its encrypted disk). The key does two things: it says how that machine is, and
 it opens the settings and secrets made for that machine. A machine that was broken into can
 lie about itself and about nothing else. When a machine or desktop is removed, its key counts
-no longer, and one that you add later under the same name gets another key. The report is the
+no longer, and one that you add later under the same name gets another key. A desktop's reports are
+signed with a key pair that the desktop makes when it is enrolled: the control node keeps the public
+half only ([its signing key](design/clients.md#its-signing-key)). The report is the
 output of the same script the control node runs over SSH for its status check; it holds no
 password and no private key. It travels over HTTPS with the network's CA certificate, on the
 VPN or the LAN. The machine agent takes no jobs from the answer: it changes nothing on the

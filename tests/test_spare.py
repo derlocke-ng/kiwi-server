@@ -36,7 +36,8 @@ class TestData(StoreBase):
         self.dir, self.there = os.path.join(self.tmp, "node"), os.path.join(self.tmp, "kn-control")
         os.makedirs(self.dir)
         os.makedirs(self.there)
-        write(os.path.join(self.dir, "fleet.yaml"), "hosts: {}\n")
+        write(os.path.join(self.dir, "fleet.yaml"), "defaults: {timezone: Pacific/Auckland}\nhosts: {}\n")
+        self.addCleanup(util.network_zone, util._network["path"])
         write(os.path.join(self.dir, "secrets", "seed"), "S" * 32)
         self.store = storemod.Store(self.dir)
         self.store.init()
@@ -72,7 +73,8 @@ class TestData(StoreBase):
         self.assertIsNone(spare.received(self.there))
         self.assertEqual(self.send(), "sent")
         got = spare.received(self.there)
-        self.assertEqual((got["control"], got["url"], got["at"], got["wrong"]), ("papaya", "https://control.kiwi", 1000, ""))
+        self.assertEqual((got["control"], got["url"], got["timezone"], got["at"], got["wrong"]),
+                         ("papaya", "https://control.kiwi", "Pacific/Auckland", 1000, ""))
         for name in controlsync.ON_NODE:
             here = os.path.join(self.dir, name)
             if os.path.isfile(here):
@@ -104,6 +106,20 @@ class TestData(StoreBase):
         kept = [d for d in os.listdir(os.path.join(self.there, "spare")) if spare.DIGEST.fullmatch(d)]
         self.assertEqual(len(kept), 2)
         self.assertNotIn(first, kept)
+
+    def test_after_a_new_recovery_key_the_old_one_opens_nothing_there(self):
+        old = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.send()
+        new = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.assertEqual(self.send(2000.0), "sent")
+        found = [os.path.join(base, f) for base, _d, fs in os.walk(os.path.join(self.there, "spare")) for f in fs if f.endswith(".age")]
+        self.assertEqual(sorted(os.path.basename(p) for p in found), ["fleet.yaml.age", "secrets.age", "state.age"])
+        for path in found:
+            storemod.decrypt_file(new, path)
+            with self.assertRaises(KiwiError):
+                storemod.decrypt_file(old, path)
 
     def test_the_audit_log_goes_every_ten_minutes_and_with_a_change_at_once(self):
         self.send(1000.0)
@@ -526,6 +542,13 @@ class TestPage(unittest.TestCase):
         self.received(at=4000)
         self.assertIn('<td class="warn">16 min ago', self.ask("GET", "/")[1])
         self.assertEqual(copy_at(), 4000)
+        # its time is the network's: the spare's container runs in UTC, and the network's file is closed there
+        path = os.path.join(self.tmp, "spare", "about.json")
+        about = json.loads(util.read_text(path))
+        for zone, when in (("Pacific/Auckland", "01 Jan 13:06"), ("Nowhere/None", None)):
+            write(path, json.dumps(dict(about, timezone=zone)))
+            text = self.ask("GET", "/")[1]
+            self.assertIn("as of %s" % (when or ""), text)
         # a word about another state than the one here is no word about this one
         self.received(digest="0" * 64)
         self.assertIsNone(copy_at())

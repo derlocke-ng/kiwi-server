@@ -1519,7 +1519,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 {% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}
 <div class="scroll"><table class="tbl"><thead><tr><th>Desktop</th><th>State</th><th>VM host</th><th>Operating system</th><th>VPN</th><th>Disk</th><th>OS updates</th><th></th></tr></thead><tbody>
 {% for c in clients %}{% set f = c.facts %}<tr><td><b>{{ c.name }}</b>{% if f.hostname and f.hostname != c.name %}<br><span class="sm">{{ f.hostname }}</span>{% endif %}</td>
-<td>{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
+<td>{% set ck = clock_words(c) %}{% if ck %}<span class="badge {{ ck[1] }}" title="Set its date and time to automatic.">{{ ck[0] }}</span><br>{% endif %}{% set kw = killswitch_words(c) %}{% if kw %}<span class="badge {{ kw[1] }}" title="{{ kw[2] }}">{{ kw[0] }}</span><br>{% endif %}<span class="badge {{ 'ok' if c.state == 'on' else '' }}" {% if c.seen %}title="Last report {{ age(now - c.seen) }} ago"{% endif %}>{{
 {"on": "Reporting", "away": "Away", "never": "Not enrolled"}[c.state] }}</span></td>
 <td>{{ c.box_of if c.box_of else ("bare metal" if f.box else "-") }}</td>
 <td>{{ f.os or "-" }}{% if f.profile %}<br><span class="sm" title="The profile it applied: the network's CA, its VPN">profile {{ f.profile[:7] }}</span>{% endif %}</td>
@@ -1587,9 +1587,9 @@ time: <strong>what it has now is replaced.</strong> The app stops for a moment.<
 {% if snaps %}{% if snaps.missed %}<div class="card"><p><span class="dot warn"></span>Nothing found on {{ snaps.missed|join(", ") }}.
 <span class="muted">It is unreachable, or it holds no repository of this machine.</span></p></div>{% endif %}
 {% for part, times in snaps.parts.items() %}<h2>{{ part }}</h2><div class="list">
-{% for at, servers in times %}<div class="row"><span class="rt">{{ at[:16]|replace("T", " ") }}
+{% for at, servers in times %}<div class="row"><span class="rt">{{ said_at(at) }}
 <small>repository on {{ servers|join(", ") }}</small></span>
-<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore {{ part }} on {{ host }} to {{ at[:16]|replace("T", " ") }}? What it has now is replaced.')">{{ tok }}
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore {{ part }} on {{ host }} to {{ said_at(at) }}? What it has now is replaced.')">{{ tok }}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <input type="hidden" name="module" value="{{ part }}"><input type="hidden" name="at" value="{{ at }}">
 <button>Restore</button></form></div>{% endfor %}</div>
@@ -1784,7 +1784,7 @@ onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret st
 <div class="gh" id="lost"><h2>Lost controller</h2><span>{{ info("Removing a controller stops it from getting anything new. It still knows the secrets it saw: rotate them here, one after the other.") }}</span></div>
 <div class="card list">
 <details class="lf"{% if rot.pending %} open{% endif %}><summary class="li"><span><b>1. SSH keys</b><small>{% if rot.pending %}Under way: {{ rot.pending|join(", ") }} still on the old SSH keys
-{%- elif rot.last %}Last rotated {{ rot.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.last %}Last rotated {{ said_at(rot.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.pending %}Power them on, then press again. {% endif %}Every machine gets a new SSH key; the old one stops working when the last machine has changed. Nothing restarts.</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the SSH keys on every machine now?')">{{ tok }}
 <input type="hidden" name="action" value="rotate"><button class="primary">Rotate SSH keys</button></form>
@@ -1795,10 +1795,11 @@ onsubmit="return confirm('Skip {{ n }}? Its old SSH key stops working when the o
 <p class="muted small">Something outside this network that you gave the network's SSH key by hand (a PC, a NAS) is not
 reached: it needs the new SSH key.</p></div></details>
 <details class="lf"{% if rot.seed_pending %} open{% endif %}><summary class="li"><span><b>2. Service secrets</b><small>{% if rot.seed_pending %}Under way: {{ rot.seed_pending|join(", ") }} still on the old ones
-{%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
+admin passwords of Nextcloud, Immich and the like stay as they are for now.{% if rot.seed_desktops %}
+Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -1810,7 +1811,7 @@ onsubmit="return confirm('Skip {{ n }}? It takes the new service secrets at its 
 machine has changed. A machine that is off meanwhile still unlocks with the old ones: power it on, then press again.
 Nothing restarts.</p>
 {% for r in rot.rings %}<div style="margin:6px 0"><strong>{{ r.name }}</strong> <span class="muted small">·
-{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ r.last[:10] }}{% else %}never rotated{% endif %}</span>
+{% if r.pending %}under way: {{ r.pending|join(", ") }} still on the old Tang keys{% elif r.last %}last rotated {{ said_at(r.last, "%Y-%m-%d") }}{% else %}never rotated{% endif %}</span>
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Rotate the Tang keys of {{ r.name }}, and bind every disk bound to it again?')">{{ tok }}
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><button class="small">Rotate</button></form>
 {% for n in r.pending %}<form class="inline" method="post" action="/run"
@@ -1818,8 +1819,8 @@ onsubmit="return confirm('Skip {{ n }}? It unlocks with the old Tang keys until 
 <input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="{{ r.name }}"><input type="hidden" name="host" value="{{ n }}">
 <button class="small">Skip {{ n }}</button></form>{% endfor %}</div>{% endfor %}</div></details>{% endif %}
 {% set n0 = 3 if rot.rings else 2 %}
-{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ (rot.ca.begun or "")[:10] }}: the old and the new CA are trusted
-{%- elif rot.ca.last %}Last rotated {{ rot.ca.last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
+{% if rot.ca %}<details class="lf"{% if rot.ca.under_way %} open{% endif %}><summary class="li"><span><b>{{ n0 + 1 }}. CA certificate</b><small>{% if rot.ca.under_way %}Under way since {{ said_at(rot.ca.begun, "%Y-%m-%d") }}: the old and the new CA are trusted
+{%- elif rot.ca.last %}Last rotated {{ said_at(rot.ca.last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">A new CA beside the old one. Every machine gets a certificate from the new CA at once; machines, desktops and
 controllers trust both with their next update, and a device that has only the old CA certificate still reaches every machine.
 A day after every machine and desktop trusts the new CA, and the apps that read it at their start have restarted in their
@@ -1844,7 +1845,7 @@ and linked networks, need the new one: <a href="/api/client/ca" download="kiwiCA
 Switch, in the master's maintenance window once they all have it: its VPN server takes the new key and starts again; machines and
 desktops follow by themselves within a few minutes. Finish, a day after they all answer through the new key: the announcement goes.</p>
 {% for w in rot.wireguard %}<div style="margin:6px 0"><strong>{{ w.name }}</strong> <span class="muted small">·
-{% if w.switched %}switched {{ w.switched[:16]|replace("T", " ") }}{% elif w.begun %}announced {{ w.begun[:16]|replace("T", " ") }}, not switched{% elif w.last %}last rotated {{ w.last[:10] }}{% else %}never rotated{% endif %}</span>
+{% if w.switched %}switched {{ said_at(w.switched) }}{% elif w.begun %}announced {{ said_at(w.begun) }}, not switched{% elif w.last %}last rotated {{ said_at(w.last, "%Y-%m-%d") }}{% else %}never rotated{% endif %}</span>
 {% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until it switches.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><button class="small">Announce new key</button></form>
 {% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
@@ -2525,7 +2526,7 @@ def ago(t):
 
 
 def hhmm(t):
-    return time.strftime("%H:%M", time.localtime(int(t or 0)))
+    return util.at(int(t or 0))
 
 
 def checked_line(t, looking=False):
@@ -2592,11 +2593,8 @@ def machine_chips(m, mine):
         out.append({"text": "not installed", "level": "warn"})
     last = next((e for e in mine if e.get("result") and e.get("what") in ("apply", "update", "setup", "restore")), None)
     if last:
-        when = ""
-        try:
-            when = " %s ago" % age(time.time() - time.mktime(time.strptime(last["time"][:19], "%Y-%m-%dT%H:%M:%S")))
-        except (ValueError, KeyError):
-            pass
+        at = timeline._ts(last.get("time"))
+        when = " %s ago" % age(time.time() - at) if at else ""
         out.append({"text": "last %s: %s%s" % ({"update": "apply"}.get(last["what"], last["what"]),
                                                 JOBWORD.get(last["result"], last["result"]), when),
                     "level": "ok" if last["result"] == "ok" else "bad"})
@@ -2848,7 +2846,7 @@ def make_app(control: Control):
     from .facts import QUIETABLE
     env.globals.update(quietable=QUIETABLE)
     from . import clientagent as clientagentmod
-    env.globals.update(clock_words=clientagentmod.clock_words)
+    env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words)
 
     env.globals.update(engine_words=uimod.engine_words)
 
@@ -2937,7 +2935,7 @@ def make_app(control: Control):
     env.globals.update(version=VERSION, ago=ago, age=age, hint=hint, words=lambda s: WORDS.get(s, s),
                        kind=lambda r, standby_of="": ("Standby master of %s" % standby_of) if standby_of else KIND.get(r, r), verb=lambda a: VERB.get(a, a), jobword=lambda s: JOBWORD.get(s, s),
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
-    env.globals.update(hhmm=hhmm, checked_line=checked_line, place_name=place_name)
+    env.globals.update(hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
 
     # ---- roles (may.py; docs/design/controllers.md, Roles): one gate before every route. It only ever refuses: who is
     # not logged in gets each route's own answer, as before. -------------------------------------------------------------
@@ -3016,7 +3014,7 @@ def make_app(control: Control):
     BODY_LIMITS = [("/setup/restore", None),                    # counts for itself (upload)
                    ("/api/report", machineagent.LIMIT), ("/api/machines/report", machineagent.LIMIT),
                    ("/api/client-report", clientagentmod.LIMIT), ("/api/desktops/report", clientagentmod.LIMIT),
-                   ("/api/client/report", clientagentmod.LIMIT),
+                   ("/api/client/report", clientagentmod.LIMIT), ("/api/client/first-key", 1024),
                    ("/api/fleet", COPY_MAX), ("/api/state", COPY_MAX),      # a controller's, read once its token is checked
                    ("/scim/", 2 << 20), ("/accounts/import", 4 << 20)]      # (each says in its own words what is too much)
     app.add_middleware(bodylimit.BodyLimit, limits=BODY_LIMITS)
@@ -3053,7 +3051,8 @@ def make_app(control: Control):
         or changed by anybody, or the change would be lost. A program gets who is in charge and where (charge.refusal), an
         agent 421. Right after a start nobody knows yet whether one took over meanwhile: that is waited for."""
         path = request.url.path.replace("/api/v1/", "/api/", 1)
-        program = path.startswith(("/api/", "/scim/")) or wants_json(request)
+        # (one that shows its token is a program too, as in programs_log_in: old pages, documents and backups would be read)
+        program = path.startswith(("/api/", "/scim/")) or "authorization" in request.headers or wants_json(request)
         # (a page may be read and says it; the game page's jobs are refused where they start, Control.start)
         reads = not program and (request.method in ("GET", "HEAD") or path.startswith("/play/"))
         if path in STAYS_OPEN or reads or getattr(control, "public_only", False):
@@ -3349,8 +3348,8 @@ def make_app(control: Control):
             x = by.get(h.get("host"))
             if x and not h.get("locked") and (h.get("state") == "down" or not h.get("ok")):
                 h = dict(h, state="off" if x["why"] == "poweroff" else "restarting", problems=[], notes=["Planned%s, %s" % (
-                    ", by %s" % x["by"] if x["by"] else "", time.strftime("%H:%M", time.localtime(x["at"])))], details=[
-                        {"title": "Planned", "line": " · ".join(y for y in (time.strftime("%H:%M", time.localtime(x["at"])),
+                    ", by %s" % x["by"] if x["by"] else "", util.at(x["at"]))], details=[
+                        {"title": "Planned", "line": " · ".join(y for y in (util.at(x["at"]),
                                                                               "by %s" % x["by"] if x["by"] else "") if y), "info": ""}])
             rows.append(h)
         return dict(st, hosts=rows) if by else st
@@ -3860,7 +3859,7 @@ def make_app(control: Control):
     def code_waits(until, wrong=None):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
-        why = "Five wrong setup codes: the next try is taken at %s." % time.strftime("%H:%M", time.localtime(at))
+        why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
         body = {"error": why, "locked_until": at}
         if wrong:
             body["wrong"] = {"code": why}
@@ -5418,7 +5417,7 @@ def make_app(control: Control):
                     exit_master=machtable.desk_exit(f, machtable.masters_in_use(_info)),
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
                     luks_password=control.desk_password(name) if tab == "overview" and allowed(request, "secrets") else None,
-                    when=lambda at: time.strftime("%d %b %H:%M", time.localtime(int(at or 0))),
+                    when=lambda at: util.at(int(at or 0), "%d %b %H:%M"),
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
@@ -6223,7 +6222,7 @@ def make_app(control: Control):
             jid = control.start(action, hosts, user=u,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-ca",
                                                     "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "ai-load") else "",
-                                module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
+                                module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
                                                             "ring-on", "ring-off", "ring-window") else "",
                                 only=bool(only) and action == "setup")
         except KiwiError as e:
@@ -6321,7 +6320,7 @@ def make_app(control: Control):
             return RedirectResponse("/activity", status_code=303)
         what = " ".join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
-        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
                "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
@@ -6368,7 +6367,7 @@ def make_app(control: Control):
         if j["action"] in ("rotate", "rotate-seed", "rotate-ring"):      # a machine that is off is no failure: it waits
             say["failed"] = ("Not every machine could be changed. The ones that wait are listed under Controllers, Rotate keys; "
                              "the lines below say why.")
-        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
+        back = ("/" if j["action"] == "remove" else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
@@ -6462,7 +6461,7 @@ def make_app(control: Control):
             jid = control.start(action, hosts, user=who,
                                 at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
                                                     "rotate-ca", "rotate-wireguard", "ai-load") else "",
-                                module=module if action in ("restore", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
+                                module=module if action in ("restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
                                                             "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
                                 only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
         except KiwiError as e:
@@ -6559,18 +6558,31 @@ def make_app(control: Control):
     @app.post("/api/client-report")         # (2.329.0's name)
     async def client_report(request: Request):
         """A person's computer says how it is (clientagent.py). No login: signed with the client's
-        own key, which only the seed gives. With X-Kiwi-Orders: which profile is its own, and its
+        own key, whose public half its enrolment brought. With X-Kiwi-Orders: which profile is its own, and its
         orders, one line each."""
         body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
-        why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
+        held = h.get("x-kiwi-answers") or ""
+        why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if control.charge.holds():
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":
-            return PlainTextResponse("".join(line + "\n" for line in control.client_answer(name, body)))
+            return PlainTextResponse("".join(line + "\n" for line in control.client_answer(name, held, body)))
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/client/first-key")
+    async def client_first_key(request: Request):
+        """A computer that was just enrolled registers the public half of the signing key it made. No login: signed with the
+        one-time key its enrolment code brought (Control.client_enrol)."""
+        body = await request.body()
+        h = request.headers
+        why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
+        if why:
+            return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
+                                     503 if "locked" in why or "now" in why else 400)
         return JSONResponse({"ok": True})
 
     @app.get("/api/client/ca")
@@ -6589,12 +6601,11 @@ def make_app(control: Control):
     @app.get("/api/desktops/enrol/{code}")          # the word list of 8 Dec 2026; the old name stays
     def client_join(code: str):
         """The agent for a computer that joins by its one-time command (no login: the code is the
-        permission, once, for a day). The script carries the computer's key: it goes straight into
+        permission, once, for a day). The script carries a one-time key: it goes straight into
         `sudo sh` on that computer."""
         script = control.client_join(code[:64]) if re.fullmatch(r"[A-Za-z0-9_-]{16,64}", code or "") else None
         if script is None:
-            return PlainTextResponse("kiwi-server: this enrolment code is used up, too old or unknown: make a new one on the "
-                                     "control page (the desktop's page, Enrolment code)\n", status_code=410)
+            return PlainTextResponse("kiwi-server: %s\n" % clientagentmod.CODE_USED, status_code=410)
         return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/client/code/{code_id}")
@@ -6630,20 +6641,21 @@ def make_app(control: Control):
 
     @app.get("/api/client/agent")
     def client_agent(request: Request):
-        """The newest agent for a person's computer, signed with its own key, asked with that key."""
+        """The newest agent for a person's computer, asked for with its own key, signed with the key of its answers."""
         h = request.headers
-        body, sig = control.client_agent(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "")
+        body, sig = control.client_agent(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "",
+                                         h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
 
     @app.get("/api/client/profile")
     def client_profile(request: Request):
-        """A person's computer's profile (the network's CA, its VPN), signed with its own key: asked
-        for with that key, no login."""
+        """A person's computer's profile (the network's CA, its VPN), asked for with its own key, no login; signed with the key
+        of its answers."""
         h = request.headers
         name = h.get("x-kiwi-client") or ""
-        body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "")
+        body, sig = control.client_profile(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
         if body is None:
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return PlainTextResponse(body.decode(), headers={"X-Kiwi-Sign": sig, "Cache-Control": "no-store"})
@@ -7634,6 +7646,7 @@ def make_app(control: Control):
         return {"controllers": controller_rows(who), "admins": admins,
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
+                             "seed_desktops": list(rot.get("seed_desktops") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],
@@ -8480,8 +8493,7 @@ def make_app(control: Control):
             return shared_controllers(request, **kw)
         return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
-                    old_store=bool(control.store.old_files()), invites=control.invites_out(),
-                    hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))), **kw)
+                    old_store=bool(control.store.old_files()), invites=control.invites_out(), **kw)
 
     # ---- the places said once in kiwiserver.ui (Kiwi Server is the reference, the owner, 8 Dec 2026): every place and
     # Kiwi Server's frame around every page, drawn from the same definition as Kiwi Server's. The page's own templates
@@ -8671,6 +8683,7 @@ def make_app(control: Control):
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": {"href": "/backups/%s" % host},
                 "start-new": run("start-new"), "prune": run("prune"),
+                "restore-app": run("restore", module=rest.split(":")[0]), "start-anyway": run("start-anyway", module=rest.split(":")[0]),
                 "backup-to": {"post": "/run", "fields": {"action": "backup-to", "host": host, "module": rest.split(":")[0]}},
                 "revoke-invite": {"post": "/controllers/withdraw", "fields": {"name": rest}}, "rekey": {"href": "/controllers/move"},
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "page-password": {"post": "/controllers/password"},
@@ -8891,7 +8904,7 @@ def make_app(control: Control):
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
-                      show=request.query_params.get("show", ""), hhmm=lambda t: time.strftime("%H:%M", time.localtime(int(t or 0))))
+                      show=request.query_params.get("show", ""))
         slots = {"sshca-sign": lambda p: slot_group(p, env.get_template("ctl-sign.html").render(**common))}
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/controllers"))
         say = ("The password is changed." if kw.get("changed") else
@@ -8954,10 +8967,17 @@ def make_app(control: Control):
     def api_charge(request: Request):
         """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
-        spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url)."""
+        spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url). Another
+        machine took over and this one's last jobs still end: the spare's answer already, and `ending` says what it still
+        is, for the one that took over, which acts by itself only once this one stopped (charge.ask)."""
         charge, over = control.charge.now(), control.charge.over
-        return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(),
-                                   "unsent": []}, control.page_url() if over is None else chargemod.other(control.pages(), request.headers.get("host")))
+        mine = {"role": charge["role"], "number": charge["number"], "name": charge["name"]}
+        said = dict(mine, acts=not control.charge.holds(), unsent=[])
+        if over is None:
+            return chargemod.with_url(said, control.page_url())
+        if charge["role"] == chargemod.ACTING:
+            said.update(role=chargemod.SPARE, number=over[0], name=over[1], ending=mine)
+        return chargemod.with_url(said, chargemod.other(control.pages(), request.headers.get("host")))
 
     @app.post("/controllers/act-again")
     def act_again(request: Request, csrf: str = Form("")):

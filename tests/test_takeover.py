@@ -618,8 +618,8 @@ class TestEveryFile(unittest.TestCase):
     GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
             "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
-            "pieces", "offboard.json", "roles.json",
-            "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
+             "pieces", "offboard.json", "roles.json", "keys-change",
+             "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod
     def written():
@@ -1310,6 +1310,10 @@ class TestAReplacedControlNode(Two):
         status, text = self.ask("GET", "/machines", Accept="application/json")          # (what the phone app draws)
         self.assertEqual((status, json.loads(text)["error"]), (409, "not-in-charge"))
         self.assertEqual(self.ask("GET", "/play/", Accept="application/json")[0], 409)
+        # a program that only shows its token gets no old page, document or backup either; a browser may read and is told
+        for path in ("/machines", "/settings/documents.zip", "/backups/network.tar"):
+            status, text = self.ask("GET", path, Host="control.kiwi")
+            self.assertEqual((status, json.loads(text)), (409, self.REFUSED), path)
         form = {"Content-Type": "application/x-www-form-urlencoded"}
         for path in ("/run", "/hosts/gate/settings", "/controllers/spare", "/refresh"):
             self.assertEqual(self.ask("POST", path, "x=1", "", **form)[0], 303, path)       # to Controllers, which says why
@@ -1326,6 +1330,22 @@ class TestAReplacedControlNode(Two):
                 self.assertEqual(self.ask("GET", path, "", token, **head), (401, '{"error":"log in"}'), (path, token, head))
         self.assertEqual(self.ask("GET", "/machines", token="", Accept="text/html")[0], 303)             # a browser: to the login page
         self.assertEqual(self.ask("GET", "/machines", Accept="application/json")[0], 200)
+
+    def test_while_its_last_jobs_end_it_says_who_is_in_charge_and_has_not_stood_down(self):
+        """A program hears the spare's answer at once. quince, which took over, must not: it acts by itself as soon as papaya
+        says that it is the spare, and papaya's last jobs still run."""
+        mine = json.loads(self.ask("GET", "/api/charge", token="", Host="control.kiwi")[1])
+        self.assertEqual((mine["role"], mine["name"], "ending" in mine), (charge.ACTING, "papaya", False))
+        self.replaced()
+        said = json.loads(self.ask("GET", "/api/charge", token="", Host="control.kiwi")[1])
+        still = {k: mine[k] for k in ("role", "number", "name")}
+        self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "ending": still,
+                                "url": "https://control-spare.kiwi"})
+        with mock.patch.object(controlsync.Api, "call", lambda *a, **k: (200, said)):
+            heard = charge.ask(["https://control.kiwi"], [], None)
+        self.assertEqual({k: heard[k] for k in still}, still)
+        with mock.patch.object(controlsync.Api, "call", lambda *a, **k: (200, dict(said, ending="x"))):
+            self.assertIsNone(charge.ask(["https://control.kiwi"], [], None))
 
     def test_a_person_can_still_say_that_the_other_one_is_gone(self):
         self.replaced()

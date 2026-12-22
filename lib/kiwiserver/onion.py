@@ -44,26 +44,31 @@ def _mul(n, point):
     return out
 
 
-def _derive(seed, what):
-    return hmac.new(seed, what.encode(), hashlib.sha256).digest()
+def _derive(fleet, what):
+    """32 bytes from the fleet's seed, or as they were kept before a new one (secrets/pins.json, rotate.seed_begin)."""
+    kept = fleet.pins().get(what)
+    return bytes.fromhex(kept) if kept else hmac.new(fleet.seed(), what.encode(), hashlib.sha256).digest()
 
 
-_KEYS = {}      # (seed, host, service, round): the key, worked out once per process (70 ms each in Python)
+def _what(host, service, round=1):
+    return "onion/%s/%s" % (host, service) if int(round) <= 1 else "onion/%s/%s/round%d" % (host, service, int(round))
 
 
-def service_key(seed, host, service, round=1):
+_KEYS = {}      # what it derives from: the key, worked out once per process (70 ms each in Python)
+
+
+def service_key(fleet, host, service, round=1):
     """(expanded secret key, public key) of a hidden service: 64 and 32 bytes, as Tor keeps them.
     Each round (`kiwi-server onion … --new-address`) is another key, so another address; the
     first is the one every service had before rounds."""
-    k = (bytes(seed), host, service, int(round))
+    k = _derive(fleet, _what(host, service, round))
     if k not in _KEYS:
-        _KEYS[k] = _service_key(seed, host, service, round)
+        _KEYS[k] = _service_key(k)
     return _KEYS[k]
 
 
-def _service_key(seed, host, service, round=1):
-    what = "onion/%s/%s" % (host, service) if int(round) <= 1 else "onion/%s/%s/round%d" % (host, service, int(round))
-    h = bytearray(hashlib.sha512(_derive(seed, what)).digest())
+def _service_key(raw):
+    h = bytearray(hashlib.sha512(raw).digest())
     h[0] &= 248
     h[31] &= 127
     h[31] |= 64
@@ -77,10 +82,10 @@ def address(public):
     return base64.b32encode(public + check + b"\x03").decode().lower() + ".onion"
 
 
-def client_key(seed, host, service, client):
+def client_key(fleet, host, service, client):
     """(private, public) of a named person for one service, in base32 without padding, as
     Tor Browser and `authorized_clients` take them."""
-    raw = bytearray(_derive(seed, "onion/%s/%s/%s" % (host, service, client)))
+    raw = bytearray(_derive(fleet, "onion/%s/%s/%s" % (host, service, client)))
     raw[0] &= 248
     raw[31] &= 127
     raw[31] |= 64
@@ -113,19 +118,35 @@ def rounds(host):
     return {str(n): int((spec or {}).get("round", 1)) if isinstance(spec or {}, dict) else 1 for n, spec in found.items()}
 
 
-def for_host(seed, host):
+def services_raw(host):
+    """{service: its settings} as the fleet file has them, also before the machine's settings are resolved."""
+    found = ((getattr(host, "role_settings_raw", None) or {}).get("onion") or {}).get("services") or {}
+    return {str(n): x if isinstance(x, dict) else {} for n, x in found.items()} if isinstance(found, dict) else {}
+
+
+def kept(fleet, host):
+    """{pin: value}: what this machine's services and their clients derive from, before a new seed: somebody has the
+    addresses and keys. The next address of a service (its next round) derives from the new seed."""
+    out = {}
+    for name, x in services_raw(host).items():
+        for what in [_what(host.name, name, x.get("round") or 1)] + ["onion/%s/%s/%s" % (host.name, name, c) for c in x.get("clients") or []]:
+            out[what] = _derive(fleet, what).hex()
+    return out
+
+
+def for_host(fleet, host):
     """What the machine needs: [{service, address, secret, public, clients: [{name, public}]}],
     the keys base64 for the files Tor reads."""
     out = []
     for name, clients in services(host).items():
-        secret, public = service_key(seed, host.name, name, rounds(host).get(name, 1))
+        secret, public = service_key(fleet, host.name, name, rounds(host).get(name, 1))
         out.append({"service": name, "address": address(public),
                     "secret": base64.b64encode(SECRET_HEAD + secret).decode(),
                     "public": base64.b64encode(PUBLIC_HEAD + public).decode(),
-                    "clients": [{"name": c, "public": client_key(seed, host.name, name, c)[1]} for c in clients]})
+                    "clients": [{"name": c, "public": client_key(fleet, host.name, name, c)[1]} for c in clients]})
     return out
 
 
-def browser_line(seed, host, service, client):
+def browser_line(fleet, host, service, client):
     """What a named person gives Tor Browser when it asks for the key of this address."""
-    return client_key(seed, host, service, client)[0]
+    return client_key(fleet, host, service, client)[0]

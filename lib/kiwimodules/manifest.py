@@ -58,6 +58,10 @@ def stack_vars(host, bundle):
             _bash_var("KS_STACK_DNS_IP", getattr(bundle, "dns_ip", "") or ""),
             _bash_var("KS_STACK_AUTO_UPDATE", getattr(bundle, "auto_update", "registry") or "registry"),
             _bash_var("KS_SEED_ID", host.secrets.seed_id() if host.secrets.has_seed() else ""),
+            # what of the bundle is each app's, "APP|its containers|its files|its host units": an app whose backup fails stays
+            # as it is on the machine while the rest of an apply goes on (kiwi-stack, ks_stack_keep_app)
+            _bash_var("KS_STACK_APPS", ["|".join([m] + [" ".join(of.get(m) or []) for of in (
+                bundle.module_services, bundle.module_files, bundle.module_units)]) for m in bundle.modules]),
         ]
     leased = getattr(bundle, "leased_parts", None) or {}
     if leased:

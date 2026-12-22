@@ -45,7 +45,14 @@ LSBLK = {"blockdevices": [
     {"name": "sdg", "path": "/dev/sdg", "size": 500107862016, "type": "disk", "tran": "sata", "rm": False, "model": "Table",
      "serial": "TBL123", "id-link": "wwn-0x5000c500a1b2c3d4", "ptuuid": "bbbbbbbb-2222"},
 ]}
-DRIVES = {d["name"]: d for d in facts.disks_of(json.dumps(LSBLK), {"/dev/vdb": "virtio-pci-0000:04:00.0"})}
+# /dev/disk/by-id as the machine has it: (a link's name, its device); the fixture's "id-link" is the one to be picked
+BYID_LINKS = [(d["id-link"], d["path"]) for d in LSBLK["blockdevices"] if d.get("id-link")] + [
+    ("ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R-part1", "/dev/sdb1"), ("wwn-0x5002538f00000000000000000000001", "/dev/sdb"),
+    ("scsi-SATA_Table_TBL123_a_longer_one", "/dev/sdg")]
+BYID = facts.by_id(BYID_LINKS)
+for _d in LSBLK["blockdevices"]:
+    _d.pop("id-link", None)                 # (lsblk is not asked for it: util-linux before 2.39 has no such column)
+DRIVES = {d["name"]: d for d in facts.disks_of(json.dumps(LSBLK), {"/dev/vdb": "virtio-pci-0000:04:00.0"}, None, BYID)}
 SSD = "ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R"
 
 
@@ -63,6 +70,21 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         self.assertEqual((DRIVES["sda"]["mark"], DRIVES["sdf"]["mark"]), ("", ""))      # nothing on it that has a UUID
         self.assertRegex(DRIVES["sdb"]["mark"], r"^[0-9a-f]{16}$")
         self.assertNotEqual(DRIVES["sdb"]["mark"], DRIVES["sdc"]["mark"])
+
+    def test_the_name_that_stays_comes_from_the_directory_not_from_lsblk(self):
+        """lsblk's ID-LINK column needs util-linux 2.39: a Debian 12 machine answered with an error and showed no disk at
+        all. The report asks for no such column; the name is the shortest link of /dev/disk/by-id, no partition's."""
+        self.assertNotIn("ID-LINK", facts.DRIVES_LSBLK)
+        self.assertIn("/dev/disk/by-id/*", facts.PROBE)
+        self.assertEqual(BYID["/dev/sdb"], SSD)                                 # the shorter of its two links
+        self.assertEqual(BYID["/dev/sdg"], "wwn-0x5000c500a1b2c3d4")
+        self.assertNotIn("/dev/sdb1", BYID)
+        self.assertEqual(DRIVES["sdb"]["id"], "/dev/disk/by-id/" + SSD)
+        self.assertEqual(facts.by_id([("b-1", "/dev/sdx"), ("a-1", "/dev/sdx"), ("a-1-part2", "/dev/sdx2")]), {"/dev/sdx": "a-1"})
+        report = "blockdevs=%s\nbyid=%s /dev/sdb\nbyid=%s-and-a-longer-name-of-it /dev/sdb\nbypath=pci-1 /dev/sdb\n" % (
+            json.dumps({"blockdevices": [LSBLK["blockdevices"][2]]}, separators=(",", ":")), SSD, SSD)
+        self.assertEqual(facts.parse(report)["drives"][0]["id"], "/dev/disk/by-id/" + SSD)      # as the agent sends it
+        self.assertEqual(facts.disks_of(json.dumps({"blockdevices": [LSBLK["blockdevices"][2]]}))[0]["id"], "")
 
     def test_a_person_is_shown_model_serial_and_size_beside_the_name(self):
         """The name that stays is lsblk's shortest by-id link, which may be wwn-0x… or nvme-eui.…: nobody knows a
@@ -86,10 +108,10 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "is not empty"):
             datadisk.line(d, [], "use")
         # and what only wipefs finds (asked on the machine by `disks`): not empty either
-        bare = {"blockdevices": [{"name": "sdh", "path": "/dev/sdh", "size": 1, "type": "disk", "id-link": "ata-H"}]}
-        self.assertEqual(facts.disks_of(json.dumps(bare))[0]["is"], "empty")
-        self.assertEqual(facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 0})[0]["is"], "empty")
-        found = facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 2})[0]
+        bare, name = {"blockdevices": [{"name": "sdh", "path": "/dev/sdh", "size": 1, "type": "disk"}]}, {"/dev/sdh": "ata-H"}
+        self.assertEqual(facts.disks_of(json.dumps(bare), None, None, name)[0]["is"], "empty")
+        self.assertEqual(facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 0}, name)[0]["is"], "empty")
+        found = facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 2}, name)[0]
         self.assertEqual(found["is"], "has-data")
         self.assertIn("nothing on it has a UUID", datadisk.ways(found, [])[1])          # not erased from here: no mark
 
@@ -301,7 +323,7 @@ class TestOnTheMachine(unittest.TestCase):
             self.run_erase()
         self.assertEqual(self.said(), ["wipefs -a /dev/fake2", "wipefs -a /dev/fake1"])
         left = facts.disks_of(json.dumps({"blockdevices": [dict(LSBLK["blockdevices"][2], children=[
-            dict(c, fstype=None, uuid=None, label=None) for c in LSBLK["blockdevices"][2]["children"]])]}))[0]
+            dict(c, fstype=None, uuid=None, label=None) for c in LSBLK["blockdevices"][2]["children"]])]}), None, None, BYID)[0]
         self.assertEqual((left["is"], datadisk.ways(left, [])), ("has-data", (["erase"], "")))     # offered again
         self.assertNotEqual(left["mark"], DRIVES["sdb"]["mark"])                # with the mark of what is left
         os.remove(os.path.join(self.t, "cut"))

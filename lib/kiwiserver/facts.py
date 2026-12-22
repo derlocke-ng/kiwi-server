@@ -34,8 +34,11 @@ esac
 kv swap "$kiwi_swap"
 """
 
-# a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks
-DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK,UUID,PTUUID"
+# a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
+# No ID-LINK: that column came with util-linux 2.39, and with an older lsblk (Debian 12) the whole answer was an
+# error and the machine showed no disk at all. The by-id names are read from /dev/disk/by-id (DRIVES_BYID).
+DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,UUID,PTUUID"
+DRIVES_BYID = 'for p in /dev/disk/by-id/*; do [ -e "$p" ] && %s "${p##*/} $(readlink -f "$p")"; done 2>/dev/null'
 
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
@@ -137,6 +140,7 @@ kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: e
 if command -v lsblk >/dev/null 2>&1; then
     kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
+    """ + DRIVES_BYID % "kv byid" + r"""
 fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
@@ -381,7 +385,18 @@ SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", 
                  "/home/user", "[SWAP]")
 
 
-def disks_of(text, bypath=None, signs=None):
+def by_id(pairs):
+    """{/dev/NAME: its by-id name} from (name, device) pairs of /dev/disk/by-id: for each whole disk the shortest
+    name, as lsblk's ID-LINK picks it (of two as short, the first in the alphabet). No partition's name."""
+    out = {}
+    for name, dev in pairs:
+        if name and dev.startswith("/dev/") and "-part" not in name and (
+                dev not in out or (len(name), name) < (len(out[dev]), out[dev])):
+            out[dev] = name
+    return out
+
+
+def disks_of(text, bypath=None, signs=None, byid=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
     serial, wwn, tran, usb, is, mounts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
@@ -420,7 +435,7 @@ def disks_of(text, bypath=None, signs=None):
             is_ = "empty"           # (as the role tells an empty disk: no filesystem, and nothing for wipefs)
         else:
             is_ = "has-data"
-        ident = ("/dev/disk/by-id/" + d["id-link"]) if d.get("id-link") else (
+        ident = ("/dev/disk/by-id/" + byid[path]) if path in (byid or {}) else (
             "/dev/disk/by-path/" + (bypath or {})[path]) if path in (bypath or {}) else ""
         out.append({"name": d.get("name") or "", "path": path, "id": ident, "size": int(d.get("size") or 0),
                     "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
@@ -512,6 +527,7 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
+    byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
     for line in data.splitlines():
         key, sep, value = line.partition("=")
         if not sep:
@@ -527,6 +543,9 @@ def parse(data, local_now=None):
         elif key == "service":
             name, _, state = value.partition(" ")
             units.append((name, state.strip() or "unknown"))
+        elif key == "byid":
+            name, _, dev = value.partition(" ")
+            byid_pairs.append((name, dev))
         elif key == "bypath":
             name, _, dev = value.partition(" ")
             if name and dev.startswith("/dev/") and dev not in bypath and "-part" not in name:
@@ -711,7 +730,7 @@ def parse(data, local_now=None):
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
-        out["drives"] = disks_of(raw["blockdevs"], bypath)
+        out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there

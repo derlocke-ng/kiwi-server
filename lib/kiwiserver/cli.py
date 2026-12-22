@@ -9027,20 +9027,23 @@ def cmd_disks(args):
     # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
     out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
                                    "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
-                                   "done 2>/dev/null; for d in $(lsblk -dnpo NAME 2>/dev/null); do "
+                                   "done 2>/dev/null; %s; for d in $(lsblk -dnpo NAME 2>/dev/null); do "
                                    "echo \"signs $d $(wipefs -n \"$d\" 2>/dev/null | grep -c .)\"; done; true"
-                                   % (DRIVES_MARK, facts.DRIVES_LSBLK)).decode().partition(DRIVES_MARK)
+                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid")).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     set_up = {m[0]: m[1] for m in mounts}
-    bypath, signs = {}, {}
+    bypath, signs, byid = {}, {}, []
     for ln in whole.splitlines():
         if ln.startswith("bypath ") and len(ln.split()) == 3 and "-part" not in ln.split()[1]:
             bypath.setdefault(ln.split()[2], ln.split()[1])
+        elif ln.startswith("byid ") and len(ln.split()) == 3:
+            byid.append(tuple(ln.split()[1:]))
         elif ln.startswith("signs ") and len(ln.split()) == 3 and ln.split()[2].isdigit():
             signs[ln.split()[1]] = int(ln.split()[2])       # (what the role's own test of an empty disk looks at)
-    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs "))), bypath, signs)
+    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
+                            bypath, signs, facts.by_id(byid))
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),

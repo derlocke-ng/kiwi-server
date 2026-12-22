@@ -14613,7 +14613,9 @@ class TestFacts(Base):
             disk("sdc", 1 << 40, model="Crucial", children=[part("sdc1", "xfs", ["/var/mnt/data"])], idl="ata-Crucial"),
             disk("sdd", 32 << 30, tran="usb", model="SanDisk", children=[part("sdd1", "vfat")], idl="usb-SanDisk"),
             disk("vdb", 20 << 30, tran="virtio")]}, separators=(",", ":"))
-        got = {d["name"]: d for d in facts.disks_of(report, {"/dev/vdb": "pci-0000:00:09.0"})}
+        # (the by-id names: read from /dev/disk/by-id, not asked of lsblk, whose column for it is too new for Debian 12)
+        ids = {"/dev/" + d["name"]: d["id-link"] for d in json.loads(report)["blockdevices"] if d.get("id-link")}
+        got = {d["name"]: d for d in facts.disks_of(report, {"/dev/vdb": "pci-0000:00:09.0"}, None, ids)}
         self.assertNotIn("zram0", got)
         self.assertEqual({n: d["is"] for n, d in got.items()},
                          {"nvme0n1": "system", "sda": "empty", "sdb": "has-data", "sdc": "data", "sdd": "usb", "vdb": "empty"})

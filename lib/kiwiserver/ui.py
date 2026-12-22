@@ -1505,6 +1505,16 @@ def no_answer(key, title, error):
                                                               "title": "No answer", "desc": error or ""}]}
 
 
+ROLE_WORDS = {"admin": "an admin", "operator": "an operator", "viewer": "a viewer"}
+
+
+def refused_place(needs, role=""):
+    """What the role of who asks may not do, said in place of the page asked for (may.py: the gate's 403)."""
+    return {"key": "refused", "title": "Not allowed", "sub": "", "parts": [
+        {"kind": "status", "icon": "dialog-warning-symbolic", "title": "Needs %s" % ROLE_WORDS.get(needs, needs),
+         "desc": "Your role is %s." % role if role else "You have no role."}]}
+
+
 def recovery(rep, error="", now=None):
     """Recovery as Kiwi Server has it (`recovery --porcelain`, recovery.report): the readiness checks with their icon,
     the gaps first, each with what to do; then each scenario to open: what happens by itself, your steps, and a button

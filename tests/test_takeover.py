@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import charge, control as controlmod, controlsync, fleetstate, modules as modmod, spare, store as storemod, takeover, util  # noqa: E402
+from kiwiserver import charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, spare, store as storemod, takeover, util  # noqa: E402
 
 PASSWORD = "seven words for a test only"
 # the command line, with the machines beside it: one that is "off" does not answer, the others run the script here, in
@@ -183,6 +183,14 @@ class TestTakingOver(Two):
         self.assertIn("control-spare", data["papaya"]["node"]["modules"])
         self.assertNotIn("control", data["papaya"]["node"]["modules"])
         self.assertEqual(data["quince"]["node"]["control"], {"allow_from": "192.168.1.0/24"})
+        # one machine has the page, so its name stays the network's (names.plan: two of them would each get their machine's)
+        from kiwiserver import config, names
+        fleet = config.Fleet.load(c.fleet_path)
+        ms = modmod.discover()
+        self.assertEqual([n for n, h in sorted(data.items()) if "control" in ((h.get(h.get("role") or "") or {}).get("modules") or [])], ["quince"])
+        names.assign(fleet, ms)
+        self.assertEqual(agent.url(fleet, ms), "https://control.kiwi")
+        self.assertEqual(spare.url(fleet, ms), "https://control-spare.kiwi")
         self.assertEqual(data["gate"]["master"]["vpn-server"]["groups"]["phones"]["reach"], ["control.quince"])
         self.assertTrue(os.path.isfile(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")))
         self.assertFalse(c.name_me())                       # once

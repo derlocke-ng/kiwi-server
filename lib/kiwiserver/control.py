@@ -475,6 +475,7 @@ class Control:
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
+        self._spare_net = None                # the network data it was sent last, encrypted (_spare_files)
         self._forgot = {}                     # a machine that was the spare -> when it was last told to forget
         # which of the two is the control node, and whether this one may act by itself (charge.py)
         self.charge = chargemod.Charge(self.fleet_dir, os.environ.get("KIWI_CONTROL_HOST") or "control", self._masters_told,
@@ -3990,6 +3991,14 @@ class Control:
         was = self.spare_name()
         if name == was:
             return None
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+        if self.charge.over is not None:
+            raise util.NamedError("not-in-charge", self.charge.holds())
+        may = (self.fleet_info(fresh=True) or {}).get("spare_choices") or []
+        if name and name not in may:        # (before it is anybody's argument, and before the audit log names it)
+            raise KiwiError("%s cannot be the spare control node: %s" % (name, "it can be %s" % ", ".join(may) if may else
+                                                                         "that takes a second node with containers"))
         with self.lock:
             r = subprocess.run(list(self.kiwi) + ["control", "spare", self.fleet_path, name or "off", "--porcelain"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
@@ -4004,6 +4013,20 @@ class Control:
         self.fleet_info(fresh=True)
         return self.start("apply", [n for n in (name, was) if n], user=user)
 
+    def _spare_files(self):
+        """The network data for the spare, all of one moment: read with the lock, as export() does. While a job holds it: the
+        files on the disk if they are still those of the last time, else None (a job writes the secret store and the network
+        file one after the other, and the spare would keep the pair if this node died between the two)."""
+        if self.lock.acquire(timeout=self.EXPORT_WAIT):
+            try:
+                if not self.locked() and not self._pushed():
+                    self.save_fleet()
+                self._spare_net = spare.net_files(self.fleet_dir)
+                return self._spare_net
+            finally:
+                self.lock.release()
+        return self._spare_net if spare.net_files(self.fleet_dir) == self._spare_net else None
+
     def spare_tick(self):
         """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
         not sent: nobody could take over with it."""
@@ -4014,11 +4037,14 @@ class Control:
             return
         work = os.path.join(self.run, "spare")
         os.makedirs(work, mode=0o700, exist_ok=True)
+        files = self._spare_files()
+        if files is None:                   # a job is at it: the spare keeps what it has until that ended
+            return
         got = {}
         try:
             info = self.fleet_info() or {}
             chargemod.note_holder(self.fleet_dir, name, self._page_urls(info), info.get("spare_at") or [])
-            spare.stage(self.fleet_dir, work, self._key(), self.clock())
+            spare.stage(self.fleet_dir, work, self._key(), self.clock(), files)
             r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work,
                                                   "--number", str(self.charge.now()["number"])], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
@@ -4146,19 +4172,24 @@ class Control:
         until = time.monotonic() + self.STOP_WAIT + 5
         while self._procs and time.monotonic() < until:
             time.sleep(0.2)
-        with contextlib.suppress(KiwiError, OSError):
-            if not self.locked():
-                self.save_fleet()
-                self.store.sync()
-        self.audit("control", "%s took over: this machine is the spare control node now" % theirs["name"])
-        has = os.path.join(self.dir, "spare-has")
-        work = os.path.join(self.run, "spare")
-        os.makedirs(work, mode=0o700, exist_ok=True)
-        with contextlib.suppress(OSError):
-            takeover.keep_unsent(self.fleet_dir, work, util.read_text(has).strip() if os.path.isfile(has) else "", self.clock())
-        chargemod.write(self.fleet_dir, chargemod.SPARE, *chargemod.rank(theirs))
-        with contextlib.suppress(KiwiError, OSError):
-            takeover.tidy(self.fleet_dir)
+        alone = self.lock.acquire(timeout=self.STOP_WAIT + 5)       # (a person's change under way ends first; never for ever)
+        try:
+            with contextlib.suppress(KiwiError, OSError):
+                if not self.locked():
+                    self.save_fleet()
+                    self.store.sync()
+            self.audit("control", "%s took over: this machine is the spare control node now" % theirs["name"])
+            has = os.path.join(self.dir, "spare-has")
+            work = os.path.join(self.run, "spare")
+            os.makedirs(work, mode=0o700, exist_ok=True)
+            with contextlib.suppress(OSError):
+                takeover.keep_unsent(self.fleet_dir, work, util.read_text(has).strip() if os.path.isfile(has) else "", self.clock())
+            chargemod.write(self.fleet_dir, chargemod.SPARE, *chargemod.rank(theirs))
+            with contextlib.suppress(KiwiError, OSError):
+                takeover.tidy(self.fleet_dir)
+        finally:
+            if alone:
+                self.lock.release()
         self.start_anew()
 
     @staticmethod

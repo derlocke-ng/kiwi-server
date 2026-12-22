@@ -9,6 +9,7 @@ CMD is a shell command that switches the machine off or on from outside, for a V
 `ssh sh3 sudo virsh destroy NAME`, `… start NAME`, `… reset NAME`. Asks for the control page's password (or reads one line).
 Both machines are asked every 2 s which of them is the control node and which one starts automatic jobs: never both, and
 at the end exactly one. A SPARE that lost its power after the deciding step has its store closed: the drill logs in there.
+CONTROL, back as the spare, must refuse a read and a change by name (409 not-in-charge).
 Then SPARE, CONTROL and the masters are applied, so that every name leads to the new one.
 `--back` hands over to CONTROL again at the end. One PASS or FAIL line per check.
 """
@@ -24,7 +25,7 @@ import time
 import urllib.parse
 
 from drill import ROOT, kiwi, say, setup, wait
-from kiwiserver import charge, config, controlsync, machineagent, modules as modmod, spare
+from kiwiserver import charge, config, controlsync, machineagent, modules as modmod, spare, util
 from kiwiserver.util import KiwiError
 
 LONGEST = charge.LEASE + charge.MARGIN + 180        # until the new one starts automatic jobs when nobody confirms it
@@ -69,6 +70,7 @@ class Drill:
         self.path, self.old, self.new, self.others, self.password, self.fails = path, old, new, others, password, 0
         self.folder, self.urls = os.path.dirname(os.path.abspath(path)), places["urls"]
         self.ca = os.path.join(self.folder, controlsync.CA)
+        self.places = places
         self.ask = lambda name: charge.ask(places["urls"], places[name], self.ca, timeout=4)
 
     def check(self, ok, what):
@@ -114,6 +116,17 @@ class Drill:
             say("  %s" % e)
             return False
 
+    def refuses(self, name):
+        """Who still reaches `name` can read and change nothing there: it says which machine is in charge."""
+        def one(method, path, url, at):
+            try:
+                controlsync.Api(url, self.ca, at).call(method, path, None if method == "GET" else {}, timeout=20)
+            except KiwiError as e:
+                return util.named(e, "not-in-charge")
+            return False
+        return all(any(one(method, path, url, at) for url in self.urls for at in self.places[name])
+                   for method, path in (("GET", "/api/status"), ("POST", "/api/jobs")))
+
     def by_name(self):
         """The control page's own name leads to the new one. A computer that does not resolve the name cannot tell."""
         host = urllib.parse.urlsplit(self.urls[0]).hostname if self.urls else ""
@@ -154,6 +167,7 @@ class Drill:
             self.outside(up, "%s is switched on again" % self.old)
         took = wait(lambda: (self.ask(self.old) or {}).get("role") == charge.SPARE, 1200)
         self.check(took is not None, "%s runs as the spare (%s s)" % (self.old, took))
+        self.check(self.refuses(self.old), "%s refuses a read and a change: it is not in charge" % self.old)
         rc, _out = kiwi("control", "pull", self.path)
         self.check(rc == 0, "a controller gets the network data from %s" % self.new)
         rc, out = kiwi("control", "run", self.path, "apply", self.new, self.old, *self.others)

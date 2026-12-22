@@ -30,6 +30,7 @@ import tempfile
 import sys
 import threading
 import time
+import urllib.parse
 import yaml
 
 from . import VERSION, charge as chargemod, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
@@ -480,6 +481,8 @@ class Control:
         # which of the two is the control node, and whether this one may act by itself (charge.py)
         self.charge = chargemod.Charge(self.fleet_dir, os.environ.get("KIWI_CONTROL_HOST") or "control", self._masters_told,
                                        self.stand_down, clock)
+        self._looked = False                  # did it ask since its start whether another one took over (looks_first)
+        self._named = False                   # the masters' DNS servers lead the control page's name here (names_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
@@ -3965,6 +3968,7 @@ class Control:
     # ---- the spare control node (spare.py, docs/design/control-twice.md) ---------------
     SPARE_EVERY = 60        # seconds between two words to the spare; a change of the network data goes within SPARE_LOOK
     SPARE_LOOK = 5
+    GLANCE = 10             # seconds between two looks whether the other one took over (charge.Charge.glance), and at the names
 
     def spare_name(self):
         """The spare control node's machine, or ""."""
@@ -4064,17 +4068,26 @@ class Control:
 
     def spare_loop(self, stop):
         """The spare's own timer: the look at the machines may take minutes, and a change should not wait for it."""
-        seen, at, asked = None, 0, None
+        seen, at, asked, glanced = None, 0, None, time.monotonic()
         while not stop.is_set():
             try:
-                if (asked is None or time.monotonic() - asked >= self.SPARE_EVERY) and self.restored() is None:
-                    asked = time.monotonic()        # (also while the store is closed: the spare is asked without a key)
+                shut = self.locked()        # (the masters are asked with the store open only: then it asks again at once)
+                if (asked is None or time.monotonic() - asked >= self.SPARE_EVERY or not (self._looked or shut)) and self.restored() is None:
+                    asked = glanced = time.monotonic()      # (also while the store is closed: the spare is asked without a key)
                     self.ca_pem()
-                    self.charge.tick(os.path.join(self.dir, "ca.pem"))
+                    try:
+                        self.charge.tick(os.path.join(self.dir, "ca.pem"))
+                    finally:
+                        self._looked = self._looked or not shut or not self.charge.holds()
+                elif time.monotonic() - glanced >= self.GLANCE and self.charge.over is None and self.restored() is None:
+                    glanced = time.monotonic()
+                    self.charge.glance(os.path.join(self.dir, "ca.pem"))
+                    self.names_tick()
                 if self.locked() or self.charge.over is not None:
                     stop.wait(self.SPARE_LOOK)
                     continue
-                self.name_me()
+                if self.name_me():
+                    self.publish()          # (the new names are made now, and offered once this node acts)
                 mark = self._rev_disk()
                 if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
                     seen, at = mark, time.monotonic()
@@ -4082,6 +4095,41 @@ class Control:
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the spare control node: %s" % e)
             stop.wait(self.SPARE_LOOK)
+
+    def looks_first(self):
+        """Must it still ask, after its start, whether another machine took over meanwhile (its own files do not know)? Not
+        without a spare, not right after it took over itself, and not while nothing is open here: then nothing can be read or
+        changed either."""
+        if self._looked or not self.charge.asks() or 0 <= self.clock() - (self.charge.now().get("since") or 0) < chargemod.LEASE:
+            return False
+        return not self.locked() and self.restored() is None
+
+    def pages(self):
+        """(the control page's address, the spare's page's), "" for one that is not known; no command runs for it."""
+        page, other = chargemod.pages(self.fleet_dir)
+        if not page and not self.locked() and os.path.isfile(os.path.join(self.run, "fleet.json")):
+            page = next((h["control_url"] for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
+        return page, other
+
+    def page_url(self):
+        """Where this control node's page answers now: after a takeover at the spare's name, where it still runs in the
+        spare's container (its web server has both names) and the masters lead the control page's name elsewhere."""
+        page, spare_page = self.pages()
+        return spare_page if spare_page and os.environ.get("KIWI_CONTROL_SPARE") and not self._named else page
+
+    def names_tick(self):
+        """After a takeover: do the masters' DNS servers lead the control page's name here by now? They take the names with
+        their agent's next report once this node acts (zone.py), or with an apply. One that is off does not count."""
+        from . import names
+        if self._named or self.locked() or not os.environ.get("KIWI_CONTROL_SPARE"):
+            return
+        info, me = self.fleet_info() or {}, os.environ.get("KIWI_CONTROL_HOST") or ""
+        page, row = self.pages()[0], next((h for h in info.get("hosts") or [] if h["name"] == me), {})
+        mine = {row.get("vpn_ip")} | {p.get("address") for p in row.get("places") or []} - {"", None}
+        at = [m["address"] for m in info.get("masters") or [] if m.get("address")] or [info["master_ip"]] * bool(info.get("master_ip"))
+        said = [names.asked(a, urllib.parse.urlsplit(page).hostname or "") for a in at] if page else []
+        said = [x for x in said if x is not None]
+        self._named = bool(said) and all(mine & set(x) for x in said)
 
     @staticmethod
     def _page_urls(info):

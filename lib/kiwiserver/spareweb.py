@@ -1,7 +1,8 @@
 """The page of a spare control node (spare.py): whose spare it is, how old its network data is, and Take over.
 
-An app of its own, not the control page's: nothing of that runs here, no timer, no job, no login. Whatever asks this
-machine for the control page gets 421, "not the control node": a machine agent then asks at its next address."""
+An app of its own, not the control page's: nothing of that runs here, no timer, no job, no login. An agent that asks this
+machine for the control node gets 421 and asks at its next address; a person's program gets who is in charge, and where
+(charge.refusal)."""
 import hmac
 import ipaddress
 import os
@@ -37,16 +38,27 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 <p><button class="primary">Take over</button></p></form>{% endif %}{% endblock %}"""
 
 
+def pages(fleet_dir):
+    """(the control page's address, this page's): as the control node said last, or as this machine noted them while it was
+    the control node."""
+    word, noted = spare.about(fleet_dir), chargemod.pages(fleet_dir)
+    return str(word.get("url") or "") or noted[0], str(word.get("page") or "") or noted[1]
+
+
+def in_charge(fleet_dir):
+    """The control node's machine, "" while this one never heard of one."""
+    charge = chargemod.read(fleet_dir)
+    # (just replaced: nothing came from the one that took over yet, and its name is in the charge)
+    return charge["name"] if charge["number"] else str(spare.about(fleet_dir).get("control") or "")
+
+
 def state(fleet_dir, now=None, taker=None):
-    """What the screen and GET /api/spare say."""
+    """What the screen says."""
     now = time.time() if now is None else now
     got = spare.received(fleet_dir) or {}
-    charge = chargemod.read(fleet_dir)
     at, left = got.get("at") or 0, takeover.unsent(fleet_dir)
-    # (just replaced: nothing came from the one that took over yet, and its name is in the charge)
-    control = got.get("control") or (charge["name"] if charge["number"] else "")
-    return dict({"spare": True, "machine": os.environ.get("KIWI_CONTROL_HOST") or "", "control": control,
-                 "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now), "old": not at or now - at > spare.OLD,
+    return dict({"control": got.get("control") or in_charge(fleet_dir), "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now),
+                 "old": not at or now - at > spare.OLD,
                  "when": time.strftime("%d %b %H:%M", time.localtime(at)) if at else "", "wrong": got.get("wrong") or "",
                  "ready": bool(got) and not got.get("wrong"), "unsent": left,
                  "unsent_words": ", ".join(time.strftime("%d %b %H:%M", time.localtime(t)) for t in left[:5])},
@@ -60,7 +72,11 @@ def make_app(fleet_path, clock=time.time, taker=None):
     env.globals.update(nav=None, navitems=web.NAV, brand_name="", brand_accent="", version=VERSION, alone=True)
     app = FastAPI(title="Kiwi spare control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
     csrf = pysecrets.token_hex(16)          # in this page's form: another page cannot read it
+    ticket = [""]                           # who started a takeover over the API asks with it how that goes
     lans = [ipaddress.ip_network(n, strict=False) for n in os.environ.get("KIWI_CONTROLLER_LANS", "").split()]
+
+    def plain(request):
+        return request.url.path.replace("/api/v1/", "/api/", 1)
 
     def from_lan(request):
         try:
@@ -72,10 +88,9 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.middleware("http")
     async def lan(request: Request, call_next):
         """The page and its password on the VPN only, as the control page (web.make_app, lan_token_only)."""
-        path = request.url.path.replace("/api/v1/", "/api/", 1)
-        if from_lan(request) and not (request.method == "GET" and path in ("/healthz", "/api/spare", "/api/charge")):
-            taking = path in ("/api/spare/take", "/take") or not path.startswith("/api/")
-            return JSONResponse({"error": "on the VPN only" if taking else "not the control node"}, status_code=403 if taking else 421)
+        path = plain(request)
+        if from_lan(request) and path != "/healthz" and (path == "/api/spare/take" or not path.startswith("/api/")):
+            return JSONResponse({"error": "on the VPN only"}, status_code=403)
         return await call_next(request)
 
     @app.middleware("http")
@@ -102,15 +117,25 @@ def make_app(fleet_path, clock=time.time, taker=None):
 
     @app.get("/api/spare")
     @app.get("/api/v1/spare")
-    def api_spare():
-        return state(fleet_dir, clock(), taker)
+    def api_spare(request: Request):
+        """Without a login, as nothing here could check one: {spare: true, name, copy_at}, this machine and when its copy of
+        the network data is from (null: it has none it could take over with). With the ticket that POST /api/spare/take
+        gave: how that goes too, {taking, step, error, busy}."""
+        got = spare.received(fleet_dir) or {}
+        out = {"spare": True, "name": os.environ.get("KIWI_CONTROL_HOST") or "", "copy_at": None if got.get("wrong") else got.get("at") or None}
+        asks = (request.headers.get("authorization") or "").encode()
+        if ticket[0] and hmac.compare_digest(asks, b"Bearer " + ticket[0].encode()):
+            out.update(taker.state())
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/charge")
     @app.get("/api/v1/charge")
-    def api_charge():
-        """Public: {role, number, name, acts, unsent}, for the control node, which asks each minute (charge.ask)."""
+    def api_charge(request: Request):
+        """Public: {role, number, name, acts, unsent, url}, for the control node, which asks each minute (charge.ask). `url`: where
+        the control node's page is."""
         charge = chargemod.read(fleet_dir)
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False, "unsent": takeover.unsent(fleet_dir)}
+        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False, "unsent": takeover.unsent(fleet_dir),
+                "url": chargemod.other(pages(fleet_dir), request.headers.get("host"))}
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)
@@ -133,8 +158,9 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.post("/api/spare/take")
     @app.post("/api/v1/spare/take")
     async def api_take(request: Request):
-        """{password, anyway}: this spare becomes the control node. 202, then GET /api/spare says each step (`taking`, `step`,
-        `error`) until the control page answers here. 403 a wrong password, 429 too many, 409 it cannot, 415 not sent as JSON."""
+        """{password, anyway}: this spare becomes the control node. 202 {taking, url, ticket}: `url` is where its page answers
+        now, and GET /api/spare with the ticket (Authorization: Bearer) says each step (`taking`, `step`, `error`) until
+        the control page answers here. 403 a wrong password, 429 too many, 409 it cannot, 415 not sent as JSON."""
         if (request.headers.get("content-type") or "").partition(";")[0].strip().lower() != "application/json":
             return JSONResponse({"error": "Content-Type: application/json"}, status_code=415)
         try:
@@ -147,13 +173,16 @@ def make_app(fleet_path, clock=time.time, taker=None):
             await run_in_threadpool(take, request, body["password"], body.get("anyway") is True)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=code(e))
-        return JSONResponse({"taking": True}, status_code=202)
+        ticket[0] = pysecrets.token_urlsafe(32)
+        return JSONResponse({"taking": True, "url": pages(fleet_dir)[1], "ticket": ticket[0]}, status_code=202, headers={"Cache-Control": "no-store"})
 
-    @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "DELETE"])
+    @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
     def not_here(path: str, request: Request):
-        if request.method == "GET" and not path.startswith("api/"):
+        if chargemod.AGENTS.fullmatch(plain(request)):
+            return JSONResponse({"error": "this is the spare control node: not in charge"}, status_code=421)
+        if request.method == "GET" and not path.startswith(("api/", "scim/")) and not web.wants_json(request):
             return RedirectResponse("/", status_code=303)
-        return JSONResponse({"error": "this is the spare control node: not in charge"}, status_code=421)
+        return JSONResponse(chargemod.refusal(in_charge(fleet_dir), pages(fleet_dir), request.headers.get("host")), status_code=409)
     return app
 
 

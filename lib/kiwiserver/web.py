@@ -30,7 +30,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control
 
@@ -2829,6 +2829,11 @@ def with_logins(tiles, info):
     return tiles
 
 
+def wants_json(request):
+    return request is not None and ("application/json" in (request.headers.get("accept") or "")
+                                    or request.query_params.get("format") == "json")
+
+
 def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
@@ -2947,6 +2952,37 @@ def make_app(control: Control):
             request.scope["path"] = "/api/" + path[8:]
             request.scope["raw_path"] = request.scope["path"].encode()
         return await call_next(request)
+
+    # what a node that another one replaced goes on answering: whether it is one, a login, and a person's word that the
+    # other one is gone (Control.act_again)
+    STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/account", "/logout", "/lock", "/controllers/act-again")
+
+    @app.middleware("http")
+    async def in_charge_only(request: Request, call_next):
+        """Another machine is the control node (docs/design/control-twice.md): nothing of the network is read here by a program
+        or changed by anybody, or the change would be lost. A program gets who is in charge and where (charge.refusal), an
+        agent 421. Right after a start nobody knows yet whether one took over meanwhile: that is waited for."""
+        path = request.url.path.replace("/api/v1/", "/api/", 1)
+        program = path.startswith(("/api/", "/scim/")) or wants_json(request)
+        # (a page may be read and says it; the game page's jobs are refused where they start, Control.start)
+        reads = not program and (request.method in ("GET", "HEAD") or path.startswith("/play/"))
+        if path in STAYS_OPEN or reads or getattr(control, "public_only", False):
+            return await call_next(request)
+        agent = bool(chargemod.AGENTS.fullmatch(path))
+        if control.charge.over is None and not agent and await run_in_threadpool(control.looks_first):
+            until = time.monotonic() + LOOK_WAIT
+            while control.charge.over is None and not control._looked:
+                if time.monotonic() > until:
+                    return JSONResponse({"error": "starting"}, status_code=503, headers={"Retry-After": "5"})
+                await asyncio.sleep(0.1)
+        over = control.charge.over
+        if over is None:
+            return await call_next(request)
+        if agent:
+            return JSONResponse({"error": control.charge.holds()}, status_code=421)
+        if not program:
+            return RedirectResponse("/controllers", status_code=303)
+        return JSONResponse(chargemod.refusal(over[1], await run_in_threadpool(control.pages), request.headers.get("host")), status_code=409)
 
     # networks from which a controller reaches this node when the VPN is away (control module's controller_lans; the
     # research of 13 Dec 2026, B6): the proxy lets them in, and here only a controller's token counts from there, never
@@ -3165,10 +3201,6 @@ def make_app(control: Control):
         if getattr(request.state, "lan_only", False):
             return bearer(request) if "authorization" in request.headers else None
         return control.session(request.cookies.get(COOKIE)) or (bearer(request) if "authorization" in request.headers else None)
-
-    def wants_json(request):
-        return request is not None and ("application/json" in (request.headers.get("accept") or "")
-                                        or request.query_params.get("format") == "json")
 
     def address(request):
         return util.client_address(request)
@@ -6312,9 +6344,7 @@ def make_app(control: Control):
                              h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        if control.charge.over is not None:     # another machine is the control node: this agent asks at its next address
-            return JSONResponse({"error": control.charge.holds()}, status_code=421)
-        if control.charge.holds():              # it may be: the report is taken, and nothing is told to do
+        if control.charge.holds():              # another machine may be the control node: it is taken, and nothing is told to do
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
             lines = list(control.answer(h.get("x-kiwi-host") or "", body))
@@ -6394,8 +6424,6 @@ def make_app(control: Control):
         why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        if control.charge.over is not None:
-            return JSONResponse({"error": control.charge.holds()}, status_code=421)
         if control.charge.holds():
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":
@@ -8760,11 +8788,13 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/" + jid if jid else "/controllers", status_code=303)
 
     @app.get("/api/charge")
-    def api_charge():
-        """Public: {role, number, name, acts} of this machine (charge.py). Its spare asks before anything acts there again.
-        `acts`: automatic jobs run here now."""
-        charge = control.charge.now()
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(), "unsent": []}
+    def api_charge(request: Request):
+        """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
+        again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
+        spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url)."""
+        charge, over = control.charge.now(), control.charge.over
+        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(), "unsent": [],
+                "url": control.page_url() if over is None else chargemod.other(control.pages(), request.headers.get("host"))}
 
     @app.post("/controllers/act-again")
     def act_again(request: Request, csrf: str = Form("")):
@@ -9238,6 +9268,9 @@ def make_app(control: Control):
             body = await request.json()
         except ValueError:
             body = {}
+        over = control.charge.over
+        if over is not None and not (isinstance(body, dict) and body.get("again") is True):     # (again: to say that the other one is gone)
+            return JSONResponse(chargemod.refusal(over[1], await run_in_threadpool(control.pages), request.headers.get("host")), status_code=409)
         # an `age` of its own each time, for anyone on the controllers' network: not in the loop every page waits for, a few
         # at a time for one address, and not more of them than leave threads for the pages. One too many waits for its turn:
         # Kiwi up to 0.1.340 took any refusal here for "this phone is not known, join again"
@@ -9574,7 +9607,7 @@ def make_app(control: Control):
 
         async def stream():
             last, quiet, waited, told = None, 0, [], []
-            while not await request.is_disconnected():
+            while not await request.is_disconnected() and control.charge.over is None:
                 if quiet >= EVENT_QUIET:
                     if not (user(request) or bearer(request)):
                         yield "event: gone\ndata: {}\n\n"
@@ -9721,6 +9754,7 @@ def serve_public(folder, listen="0.0.0.0:8741"):
                 proxy_headers=True, forwarded_allow_ips=util.forwarded_allow())
 
 
+LOOK_WAIT = 10      # seconds a request waits for a starting node's look whether another one took over (Control.looks_first)
 STOP_WAIT = 3       # seconds a stopping page waits for open requests: a page's event stream never ends by itself
 
 

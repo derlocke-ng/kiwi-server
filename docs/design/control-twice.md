@@ -29,13 +29,16 @@ One more node of the network keeps the control node's work ready. A person start
      there it refuses, unless the person says to go on without its newest changes,
    - writes the data beside its own, whole, and then one small file that decides (`control/charge`): it is the control node,
      with a higher number than any before,
-   - puts the data in its place, tells the one before, and starts as the control node. The network file names it then. An apply
-     of the two machines and the masters makes `control.DOMAIN` lead there.
+   - puts the data in its place, tells the one before, and starts as the control node. The network file names it then, and the
+     masters take the new names with their agents' next report (names.md) or an apply: `control.DOMAIN` leads there.
 5. **The old one comes back.** It asks the other machine and the masters for the number before it does anything. A higher one
-   means it was replaced: it runs as the spare then. Changes it had and did not send are kept and shown, never merged.
+   means it was replaced: it runs as the spare then. Changes it had and did not send are kept and shown, never merged. Until it
+   has asked it answers no program, and once it knows it says who is in charge (409 `not-in-charge`): a phone that still reaches
+   it changes nothing there.
 6. **One name.** `control.DOMAIN` leads to the control node, wherever it is, and is its only name: Kiwi, the desktops and the
    machines use it, so after a takeover nothing has to be set on a phone. The spare's own page is `control-spare.DOMAIN`. Its
-   certificate has both names already, and the machine agents know its addresses.
+   certificate has both names already, and the machine agents know its addresses. After a takeover the two names change places in
+   the same moment, so whoever reaches the wrong machine at one of them finds the control node at the other.
 
 ## Never two, never none
 
@@ -73,7 +76,9 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
 
 The spare holds what a controller holds: encrypted data and nothing that opens it. Two machines now show a login to the control
 page, on the VPN only, with the same limits on tries. Taking over needs that password also where it is set to emergencies only:
-a takeover is one, and the accounts may be down with the machine. Where the control node opens its store by itself at boot (its disk is
+a takeover is one, and the accounts may be down with the machine. Without a login the spare
+says that it is one, its name and how old its copy is (`GET /api/spare`), and which machine is in charge (`GET /api/charge`: the
+two machines ask each other that). How a takeover goes is for who started it. Where the control node opens its store by itself at boot (its disk is
 encrypted), the spare does **not** until it took over.
 
 ## Steps

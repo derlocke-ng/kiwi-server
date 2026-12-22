@@ -239,13 +239,14 @@ def net_digest(folder):
     return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
 
 
-def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
-    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", "none": its
+def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, page=""):
+    """What `stage` laid out to the spare `host`, when it does not have it. `url`: the control page's address; `page`: the
+    spare's own. "kept" (it had it), "sent", "none": its
     container is not there yet, or "acting": it is a control node by its own file (charge.py)."""
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
@@ -257,6 +258,15 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
 
 
 # ---- the spare's side ----------------------------------------------------------------------
+def about(fleet_dir):
+    """The control node's last word (ABOUT), {} without one."""
+    try:
+        got = json.loads(util.read_text(os.path.join(fleet_dir, FOLDER, ABOUT)))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def received(fleet_dir):
     """What the control node sent: {control, url, at, digest, dir, wrong}. `at`: when it last said that this is its newest;
     `wrong`: why nobody can take over with it, "" when it is whole. None: nothing came yet."""
@@ -265,13 +275,9 @@ def received(fleet_dir):
         digest = util.read_text(os.path.join(folder, "now")).strip()
     except OSError:
         return None
-    try:
-        about = json.loads(util.read_text(os.path.join(folder, ABOUT)))
-        about = about if isinstance(about, dict) else {}
-    except (OSError, ValueError):
-        about = {}
-    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
-           "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
+    word = about(fleet_dir)
+    out = {"control": str(word.get("control") or ""), "url": str(word.get("url") or ""), "digest": digest, "number": int(word.get("number") or 0),
+           "at": int(word.get("at") or 0) if word.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
     return dict(out, wrong=wrong(out["dir"], digest))
 
 

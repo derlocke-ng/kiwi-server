@@ -65,7 +65,7 @@ class TestData(StoreBase):
 
     def send(self, now=1000.0):
         spare.stage(self.dir, self.work, self.key, now)
-        return spare.send(Host, None, self.work, "https://control.kiwi", "papaya", now, run=self.run_there)
+        return spare.send(Host, None, self.work, "https://control.kiwi", "papaya", now, run=self.run_there, page="https://control-spare.kiwi")
 
     def test_it_gets_everything_once_and_then_only_the_word(self):
         self.assertIsNone(spare.received(self.there))
@@ -477,7 +477,7 @@ class TestPage(unittest.TestCase):
             util.write_bytes(os.path.join(self.tmp, "spare", d, n), data)
         write(os.path.join(self.tmp, "spare", "now"), d + "\n")
         write(os.path.join(self.tmp, "spare", "about.json"), json.dumps(
-            {"control": "papaya", "url": "https://control.kiwi", "digest": digest or d, "at": at}))
+            {"control": "papaya", "url": "https://control.kiwi", "page": "https://control-spare.kiwi", "digest": digest or d, "at": at}))
         return d
 
     def test_it_says_whose_spare_it_is_and_how_old_its_data_is(self):
@@ -488,21 +488,24 @@ class TestPage(unittest.TestCase):
         _status, text = self.ask("GET", "/")
         self.assertIn("of papaya", text)
         self.assertIn("10 s ago", text)
-        got = json.loads(self.ask("GET", "/api/spare")[1])
-        self.assertEqual((got["spare"], got["control"], got["ready"], got["old"], got["at"]), (True, "papaya", True, False, 4990))
+        copy_at = lambda: json.loads(self.ask("GET", "/api/spare")[1])["copy_at"]       # noqa: E731
+        self.assertEqual(copy_at(), 4990)
         self.received(at=4000)
-        self.assertTrue(json.loads(self.ask("GET", "/api/v1/spare")[1])["old"])
+        self.assertIn('<td class="warn">16 min ago', self.ask("GET", "/")[1])
+        self.assertEqual(copy_at(), 4000)
         # a word about another state than the one here is no word about this one
         self.received(digest="0" * 64)
-        self.assertEqual(json.loads(self.ask("GET", "/api/spare")[1])["at"], 0)
+        self.assertIsNone(copy_at())
         d = self.received()
         write(os.path.join(self.tmp, "spare", d, "secrets.age"), "y")
         self.assertIn("secrets.age is damaged", self.ask("GET", "/")[1])
+        self.assertIsNone(copy_at())
 
     def test_it_is_not_the_control_node(self):
-        for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/client-report"), ("GET", "/api/status"),
-                             ("GET", "/api/ca"), ("POST", "/login")):
+        for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/client-report")):
             self.assertEqual(self.ask(method, path)[0], 421, path)
+        for method, path in (("GET", "/api/status"), ("GET", "/api/ca"), ("POST", "/login")):
+            self.assertEqual(self.ask(method, path)[0], 409, path)
         self.assertEqual(json.loads(self.ask("GET", "/healthz")[1])["spare"], True)
         self.assertEqual(self.ask("GET", "/machines")[0], 303)
 

@@ -18,6 +18,7 @@ import re
 import shlex
 import threading
 import time
+import urllib.parse
 
 from . import controlsync, util
 from .util import KiwiError
@@ -115,9 +116,35 @@ def forget_holder(fleet_dir, name):
         _settled(os.path.join(fleet_dir, HOLDERS), got)
 
 
+def pages(fleet_dir):
+    """(the control page's address, the spare's page's) as this control node noted them for its spare (note_holder: the
+    spare's first); "" for one that is not known."""
+    urls = max((v.get("urls") or [] for v in holders(fleet_dir).values()), key=len, default=[])
+    return (urls[1], urls[0]) if len(urls) > 1 else (urls[0] if urls else "", "")
+
+
+# What the agents of machines and computers ask of the control node (web.py). One that is not in charge answers 421, and they
+# go on to their next address (machineagent.WAYS)
+AGENTS = re.compile(r"/api/(report|machines/report|client-report|client/report|desktops/report|client/(ca|agent|profile)|client/(join|code)/.*"
+                    r"|desktops/enrol/.*|(pieces|bundle|netboot|agent)/.*)")
+
+
+def refusal(name, known, host):
+    """What a machine that is not in charge answers a person's program, with status 409. `name`: the one that is; `known`:
+    pages(); `host`: the name it was asked at. Of the two names one leads to each machine, and both change in the same
+    moment (the network's zone): so the one in charge answers at the other name than this one was asked at."""
+    return {"error": "not-in-charge", "charge": name, "url": other(known, host)}
+
+
+def other(known, host):
+    page, spare = known
+    asked = urllib.parse.urlsplit("//" + (host or "")).hostname
+    return spare if spare and page and asked == urllib.parse.urlsplit(page).hostname else page
+
+
 def ask(urls, at, ca_file, timeout=8):
     """What the machine at `at` says of itself (GET /api/charge), over HTTPS with the network's CA: {role, number, name,
-    acts, unsent}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have."""
+    acts, unsent, url}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have."""
     for url in urls:
         for address in list(at) or [None]:
             try:
@@ -125,7 +152,7 @@ def ask(urls, at, ca_file, timeout=8):
                     "GET", "/api/charge", timeout=timeout)
                 if status == 200 and got.get("role") in (ACTING, SPARE) and NUMBER.fullmatch("%d %s" % (got["number"], got["name"])):
                     return {"role": got["role"], "number": int(got["number"]), "name": got["name"], "acts": got.get("acts") is True,
-                            "unsent": [int(x) for x in got.get("unsent") or []][:20]}
+                            "unsent": [int(x) for x in got.get("unsent") or []][:20], "url": str(got.get("url") or "")}
             except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
     return None
@@ -206,6 +233,17 @@ class Charge:
         """Once a minute, and at the start. True when something was asked."""
         with self.lock:
             return self._tick(ca_file)
+
+    def glance(self, ca_file):
+        """Between two ticks: did a machine that has the data take over? Only that; what confirms this node is tick()'s."""
+        with self.lock:
+            charge, data = self.now(), holders(self.dir)
+            if charge["role"] != ACTING or charge.get("restored"):
+                return
+            heard = [self.ask(v.get("urls") or [], v.get("at") or [], ca_file, timeout=2) for v in data.values()]
+            higher = [h for h in heard if h and h["role"] == ACTING and rank(h) > rank(charge)]
+            if higher:
+                self.replaced(max(higher, key=rank))
 
     def _tick(self, ca_file):
         charge, data = self.now(), holders(self.dir)

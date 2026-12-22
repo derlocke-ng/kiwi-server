@@ -1,0 +1,1040 @@
+"""A person makes the spare control node the control node (takeover.py), with both machines as folders here: their ssh,
+systemctl and systemd-run are stand-ins, the command line, the store and the scripts are the real ones. A restart after each
+step leaves exactly one that can act (backlog 16, docs/design/control-twice.md)."""
+import contextlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
+from test_control_name import Net  # noqa: E402
+
+from kiwiserver import charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, spare, store as storemod, takeover, util  # noqa: E402
+
+PASSWORD = "seven words for a test only"
+# the command line, with the machines beside it: one that is "off" does not answer, the others run the script here, in
+# their own folder in place of the paths of a real machine
+SHIM = '''import os, sys
+sys.path.insert(0, %(lib)r)
+from kiwiserver import cli, remote
+from kiwiserver.util import KiwiError
+def reach(host, override=None):
+    if os.path.exists(os.path.join(%(tmp)r, host.name, "off")):
+        raise KiwiError("%%s does not answer" %% host.name)
+    return "core@" + host.name
+remote.reach = reach
+sys.exit(cli.main(sys.argv[1:]))
+'''
+SSH = '''#!/bin/bash
+host=${@: -2:1}; host=${host#core@}; here=%(tmp)s/$host
+[ -e "$here/off" ] && exit 255
+script=${@: -1}; script=${script//\\/dev\\/shm\\/kn-control/$here/ram}; script=${script//\\/var\\/lib\\/kiwi-server\\/control/$here/register}
+script=${script//\\/etc\\/kiwi-server\\/stack.env/$here/stack.env}
+HERE=$here eval "$script"
+'''
+SYSTEMCTL = '''#!/bin/bash
+echo "systemctl $*" >> "$HERE/did"
+case "$*" in *kn-control.service) grep -qs docker "$HERE/stack.env" && { echo "Unit kn-control.service not loaded." >&2; exit 5; } ;; esac
+[ -e "$HERE/broken" ] && [ "$1" = "$(cat "$HERE/broken")" ] && exit 1
+case "$1 $2" in
+    "stop kn-control.service") rm -f "$HERE/runs" ;;
+    "start kn-control.service"|"restart kn-control.service") : > "$HERE/runs" ;;
+    "is-active --quiet") [ -e "$HERE/runs" ] ;;
+    "stop kiwi-control-back.timer") rm -f "$HERE/back" ;;
+esac
+'''
+DOCKER = '''#!/bin/bash
+echo "docker $*" >> "$HERE/did"
+grep -qs docker "$HERE/stack.env" || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+[ "${@: -1}" = kn-control ] || { echo "No such container" >&2; exit 1; }
+case "$1" in
+    inspect) if [ -e "$HERE/runs" ]; then echo true; else echo false; fi ;;
+    stop) rm -f "$HERE/runs"; echo kn-control ;;
+    start|restart) : > "$HERE/runs"; echo kn-control ;;
+esac
+'''
+SYSTEMD_RUN = '''#!/bin/bash
+echo "systemd-run $*" >> "$HERE/did"; : > "$HERE/back"
+'''
+
+
+def modules_with_spare(tmp):
+    """The modules folder; with a control-spare made of the control app's files while the vendored modules have none."""
+    if spare.MODULE in modmod.discover().modules:
+        return None
+    folder = os.path.join(tmp, "modules")
+    shutil.copytree(os.path.join(ROOT, "modules"), folder)
+    shutil.copytree(os.path.join(folder, "control"), os.path.join(folder, spare.MODULE))
+    path = os.path.join(folder, spare.MODULE, "module.yaml")
+    data = yaml.safe_load(util.read_text(path))
+    data["module"]["name"] = spare.MODULE
+    data["named_by"] = {"setting": "spare_hostname", "word": spare.MODULE}
+    data.pop("pages", None)
+    for key in ("spare_hostname", "control_hostname"):
+        data["settings"] = [s for s in data["settings"] if s["key"] != key] + [{"key": key, "label": key, "help": "x", "default": ""}]
+    util.write_text(path, yaml.safe_dump(data, sort_keys=False))
+    return folder
+
+
+class Cut(BaseException):
+    """The machine lost its power."""
+
+
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class Two(Net):
+    """papaya is the control node, quince its spare, gate a master."""
+
+    def setUp(self):
+        super().setUp()
+        folder = modules_with_spare(self.tmp)
+        ram = os.path.join(self.tmp, "store-ram")
+        os.makedirs(ram)
+        shim, bin_ = os.path.join(self.tmp, "shim.py"), os.path.join(self.tmp, "bin")
+        write(shim, SHIM % {"lib": os.path.join(ROOT, "lib"), "tmp": self.tmp})
+        for name, text in (("ssh", SSH % {"tmp": self.tmp}), ("systemctl", SYSTEMCTL), ("docker", DOCKER), ("systemd-run", SYSTEMD_RUN), ("sudo", '#!/bin/bash\nexec "$@"\n')):
+            write(os.path.join(bin_, name), text)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        env = {"PATH": bin_ + ":" + os.environ["PATH"], "KIWI_STORE_RAM": ram, "KIWI_CONTROL_HOST": "papaya"}
+        if folder:
+            env["KIWI_SERVER_MODULES"] = folder
+        self.enterContext(mock.patch.dict(os.environ, env))
+        self.kiwi = [sys.executable, shim]
+        self.enterContext(mock.patch.object(controlmod.Control, "arm_auto", lambda self: None))
+        f = self.net(papaya={"docker_dir": self.at("papaya", "docker"), "control": {"allow_from": "192.168.1.0/24"}},
+                     quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
+                             "node": self.node("10.8.0.40", "control-spare", docker_dir=self.at("quince", "docker"))},
+                     groups={"phones": {"subnet": "10.8.6.0/24", "reach": ["control.papaya"]}})
+        self.old, self.new = (self.at(n, "docker", "kn-control") for n in ("papaya", "quince"))
+        for folder in (self.old, self.new, self.at("gate")):
+            os.makedirs(folder)
+        shutil.copy(f.path, os.path.join(self.old, "fleet.yaml"))
+        shutil.copytree(os.path.join(self.tmp, "secrets"), os.path.join(self.old, "secrets"))
+        write(os.path.join(self.old, "secrets", "accounts", "papaya-control-page.json"), "{}")
+        write(self.at("papaya", "runs"), "")
+        st = storemod.Store(self.old)
+        st.init()
+        c = self.control("papaya")
+        c.set_password(PASSWORD)
+        util.write_bytes(os.path.join(self.old, "fleet.yaml.age"), storemod.encrypt_bytes(st.recipients, util.read_bytes(f.path)), 0o600)
+        c.store.lock()
+        self.assertIsNotNone(c.login(PASSWORD))
+        self.assertTrue(os.path.islink(c.fleet_path))       # (as on a control node: the open file lies in RAM)
+        self.c = c
+        self.starts = []
+
+    def at(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def control(self, name):
+        os.environ["KIWI_CONTROL_HOST"] = name
+        return controlmod.Control(self.at(name, "docker", "kn-control", "fleet.yaml"), kiwi_cmd=self.kiwi, run_dir=self.at(name, "run"))
+
+    def did(self, name):
+        path = self.at(name, "did")
+        return util.read_text(path).splitlines() if os.path.exists(path) else []
+
+    def sent(self):
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        self.c.spare_tick()
+        self.assertEqual(self.c._spare.get("why"), "", self.c._spare)
+        self.assertEqual(spare.received(self.new)["wrong"], "")
+
+    def close_old(self):
+        """papaya's process is gone and its RAM with it."""
+        self.c.store.lock()
+
+    def taker(self):
+        os.environ["KIWI_CONTROL_HOST"] = "quince"
+        return takeover.Taker(os.path.join(self.new, "fleet.yaml"), "quince", kiwi=self.kiwi, again=lambda: self.starts.append(1))
+
+    def take(self, password=PASSWORD, **more):
+        t = self.taker()
+        th = t.start(password, "10.8.6.2", **more)
+        th.join(120)
+        self.assertFalse(th.is_alive())
+        return t
+
+    def who(self):
+        return {n: charge.read(d, spare=n == "quince") for n, d in (("papaya", self.old), ("quince", self.new))}
+
+
+class TestTakingOver(Two):
+    def test_the_control_node_answers_and_hands_over(self):
+        self.sent()
+        # a change the spare has not got yet goes along
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# the last change\n")
+        self.c.save_fleet()
+        self.close_old()
+        t = self.take()
+        self.assertEqual((t.error, self.starts), ("", [1]))
+        roles = self.who()
+        self.assertEqual((roles["quince"]["role"], roles["quince"]["number"], roles["quince"]["before"]), (charge.ACTING, 1, "papaya"))
+        self.assertTrue(roles["quince"]["free"])            # it said so itself: nobody waits
+        self.assertEqual((roles["papaya"]["role"], charge.rank(roles["papaya"])), (charge.SPARE, (1, "quince")))
+        did = self.did("papaya")
+        self.assertLess(next(i for i, x in enumerate(did) if x.startswith("systemd-run")), did.index("systemctl stop kn-control.service"))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it runs again, as the spare
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))     # and its way back is not needed any more
+        self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))
+        # the next process on quince: the store is open, the network's settings name it
+        c = self.control("quince")
+        c._adopt_open()
+        self.assertFalse(c.locked())
+        self.assertIn("# the last change", util.read_text(c.fleet_path))
+        self.assertTrue(c.name_me())
+        data = yaml.safe_load(util.read_text(c.fleet_path))["hosts"]
+        self.assertIn("control", data["quince"]["node"]["modules"])
+        self.assertNotIn("control-spare", data["quince"]["node"]["modules"])
+        self.assertIn("control-spare", data["papaya"]["node"]["modules"])
+        self.assertNotIn("control", data["papaya"]["node"]["modules"])
+        self.assertEqual(data["quince"]["node"]["control"], {"allow_from": "192.168.1.0/24"})
+        # one machine has the page, so its name stays the network's (names.plan: two of them would each get their machine's)
+        from kiwiserver import config, names
+        fleet = config.Fleet.load(c.fleet_path)
+        ms = modmod.discover()
+        self.assertEqual([n for n, h in sorted(data.items()) if "control" in ((h.get(h.get("role") or "") or {}).get("modules") or [])], ["quince"])
+        names.assign(fleet, ms)
+        self.assertEqual(agent.url(fleet, ms), "https://control.kiwi")
+        self.assertEqual(spare.url(fleet, ms), "https://control-spare.kiwi")
+        self.assertEqual(data["gate"]["master"]["vpn-server"]["groups"]["phones"]["reach"], ["control.quince"])
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")))
+        self.assertFalse(c.name_me())                       # once
+        self.assertEqual(fleetstate.read(self.new)["control_number"], 1)
+        self.assertEqual(c.spare_name(), "papaya")
+        self.assertIn("quince is the control node now, papaya its spare", [e["what"] for e in c.audit_tail(10)])
+        # and papaya gets the data from now on
+        c.spare_tick()
+        self.assertEqual((c._spare.get("did"), c._spare.get("why")), ("sent", ""))
+        got = spare.received(self.old)
+        self.assertEqual((got["control"], got["number"], got["wrong"]), ("quince", 1, ""))
+
+    def test_nothing_readable_stays_in_ram_or_on_the_disk(self):
+        self.sent()
+        self.close_old()
+        self.take()
+        self.assertEqual([n for n in os.listdir(os.environ["KIWI_STORE_RAM"]) if n.startswith("take-")], [])
+        for name in ("fleet.yaml.age", "secrets.age", "control/salt", "control/password.json", ".kiwi-state.json"):
+            path = os.path.join(self.new, name)
+            if os.path.exists(path):
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o077, 0, name)
+        self.assertTrue(os.path.islink(os.path.join(self.new, "fleet.yaml")))       # (it lies in RAM)
+
+    def test_the_control_node_is_off(self):
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "off"), "")
+        t = self.take()
+        self.assertEqual((t.error, self.starts), ("", [1]))
+        roles = self.who()
+        self.assertEqual((roles["quince"]["role"], roles["quince"]["number"], roles["quince"]["free"]), (charge.ACTING, 1, False))
+        self.assertEqual(roles["papaya"]["role"], charge.ACTING)            # it does not know yet
+        c = self.control("quince")
+        c._adopt_open()
+        self.assertIn("no master knows", c.charge.holds())
+        with self.assertRaisesRegex(util.KiwiError, "no master knows"):
+            c.start("apply", ["quince"], user="certificate")
+        c.charge.tick(None)
+        self.assertEqual(util.read_text(self.at("gate", "register", "charge")).strip(), "1 quince")
+        self.assertIn("papaya may still run", c.charge.holds())
+        self.assertEqual(c.emergencies()[0]["key"], "control:charge")
+        # papaya comes back: its first question gets the higher number, and it becomes the spare
+        os.remove(self.at("papaya", "off"))
+        old = self.control("papaya")
+        old.charge.ask = lambda urls, at, ca, timeout=8: dict(charge.read(self.new), unsent=[])
+        with mock.patch.object(old, "start_anew", lambda: self.starts.append("papaya")):
+            self.assertNotEqual(old.charge.holds(), "")
+            old.charge.tick(None)
+        self.assertEqual(self.starts, [1, "papaya"])
+        self.assertEqual(charge.read(self.old)["role"], charge.SPARE)
+        self.assertTrue(old.locked())
+
+    def test_changes_the_spare_never_got_are_kept_and_said(self):
+        self.sent()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# never sent\n")
+        self.c.save_fleet()
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        with mock.patch.object(self.c, "start_anew", lambda: None):
+            self.c.stand_down({"role": charge.ACTING, "number": 1, "name": "quince"})
+        self.assertEqual(len(takeover.unsent(self.old)), 1)
+        kept = os.path.join(self.old, takeover.UNSENT, os.listdir(os.path.join(self.old, takeover.UNSENT))[0])
+        self.assertIn(b"# never sent", storemod.decrypt_file(self.c._password_key(PASSWORD), os.path.join(kept, "fleet.yaml.age")))
+        self.assertNotIn(b"never sent", util.read_bytes(os.path.join(kept, "fleet.yaml.age")))
+
+    def test_nothing_is_kept_when_the_spare_has_it_all(self):
+        self.sent()
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        with mock.patch.object(self.c, "start_anew", lambda: None):
+            self.c.stand_down({"role": charge.ACTING, "number": 1, "name": "quince"})
+        self.assertEqual(takeover.unsent(self.old), [])
+        self.assertTrue(self.c.locked())
+
+    KEPT = {"kiwi-phones.json": '{"annas-phone": {"seen": 1, "told": []}}', "moves.json": '{"cancelled": ["%s"]}' % ("ab" * 16),
+            "restored.json": '{"at": 1000}', "offboard.json": '[{"person": "x"}]', "a-later-release.json": "{}", "pieces/papaya/sums": "{}"}
+    STAY = {"auto.key": "x", "health.json": "{}", "handed-over.json": "{}", "spare-has": "x", "jobs/1.json": "{}", "exports/a.zip": "x"}
+
+    def on_the_spare(self):
+        """The names in control/ that the spare could bring back without the control node."""
+        got, tmp = spare.received(self.new), self.at("ram-look")
+        shutil.rmtree(tmp, ignore_errors=True)
+        takeover.opened(tmp, {n: util.read_bytes(os.path.join(got["dir"], n)) for n in controlsync.ON_NODE + (spare.STATE_FILE,)
+                              if os.path.isfile(os.path.join(got["dir"], n))}, PASSWORD)
+        top = os.path.join(tmp, "control")
+        return {os.path.relpath(os.path.join(base, n), top) for base, _d, files in os.walk(top) for n in files}
+
+    def test_what_the_control_node_knows_goes_along(self):
+        """The phones that do not know a master's new WireGuard key yet, a rekey somebody gave up, the pause of a network
+        restored from a network backup, which bundle each machine had (without it a change is applied at once, not in its window), and a file that
+        only a later release writes: all but what is named in STAYS."""
+        for name, text in dict(self.KEPT, **self.STAY).items():
+            write(os.path.join(self.old, "control", name), text)
+        write(os.path.join(self.old, "control", "roles.json.1-2.tmp"), "half")
+        self.sent()
+        there = self.on_the_spare()                     # for the day the control node is gone
+        self.assertEqual((there & set(self.KEPT), there & set(self.STAY)), (set(self.KEPT), set()))
+        self.assertFalse([n for n in there if n.endswith(".tmp")])
+        self.close_old()
+        self.assertEqual(self.take().error, "")         # and handed over by the control node itself
+        for name, text in self.KEPT.items():
+            self.assertEqual(util.read_text(os.path.join(self.new, "control", name)), text)
+        for name in list(self.STAY)[1:]:                # (auto.key: this machine makes its own)
+            self.assertFalse(os.path.exists(os.path.join(self.new, "control", name)), name)
+        c = self.control("quince")
+        self.assertEqual((c.restored(), c._given_up()), ({"at": 1000}, ["ab" * 16]))
+
+    def test_what_a_machine_knew_from_its_own_time_before_is_gone(self):
+        """quince was the control node once: a restored network it had not published then, and an offboarding that ended since."""
+        for name in ("restored.json", "offboard.json", "kiwi-phones.json"):
+            write(os.path.join(self.new, "control", name), '{"at": 1}')
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        self.assertEqual([n for n in ("restored.json", "offboard.json", "kiwi-phones.json") if os.path.exists(os.path.join(self.new, "control", n))], [])
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "control", "audit.jsonl")))
+        # an update that waited for the restart of the one before starts nothing when that one is in charge again
+        write(os.path.join(self.old, "control", "handed-over.json"), '{"user": "x", "from": "1.0.0", "to": "9.9.9", "at": %d}' % time.time())
+        takeover.tidy(self.old)
+        self.assertFalse(os.path.exists(os.path.join(self.old, "control", "handed-over.json")))
+
+    def test_a_wrong_password_changes_nothing_and_five_wait(self):
+        self.sent()
+        t = self.taker()
+        for _ in range(5):
+            with self.assertRaisesRegex(util.KiwiError, "wrong password"):
+                t.start("not it", "10.8.6.2")
+        with self.assertRaisesRegex(util.KiwiError, "wait ten minutes"):
+            t.start(PASSWORD, "10.8.6.2")
+        self.assertEqual(self.did("papaya"), [])
+        self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
+        self.assertEqual([n for n in os.listdir(os.environ["KIWI_STORE_RAM"]) if n.startswith("take-")], [])
+
+    def test_a_job_that_runs_there_is_not_cut_off(self):
+        self.sent()
+        write(self.at("papaya", "ram", "working"), "apply gate\n")
+        t = self.take()
+        self.assertIn("papaya answers and does not hand over: apply gate", t.error)
+        self.assertEqual((t.busy, self.starts), ("busy", []))
+        self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+        self.close_old()
+        self.assertEqual(self.take(anyway=True).error, "")
+        self.assertEqual(self.who()["quince"]["role"], charge.ACTING)
+
+    def test_a_command_beside_the_page_leaves_the_mark_of_a_running_job(self):
+        """`kiwi-server` on the control node opens the same folder: the page's job still counts for a handover."""
+        mark = os.path.join(os.environ["KIWI_STORE_RAM"], "working")
+        with self.c._working_on({"id": "1", "action": "apply", "hosts": ["gate"]}):
+            self.control("papaya")
+            self.assertEqual(util.read_text(mark), "apply gate\n")
+        self.assertFalse(os.path.exists(mark))
+        write(mark, "apply gate\n")                 # the page's process ended in the middle of it
+        self.control("papaya").forget_working()
+        self.assertFalse(os.path.exists(mark))
+
+    def test_without_data_there_is_nothing_to_take(self):
+        with self.assertRaisesRegex(util.KiwiError, "no network data came here yet"):
+            self.taker().start(PASSWORD)
+
+    def test_a_number_a_master_knows_is_outranked(self):
+        self.sent()
+        self.close_old()
+        write(self.at("gate", "register", "charge"), "7 papaya\n")
+        self.take()
+        self.assertEqual(self.who()["quince"]["number"], 8)
+
+
+    def test_a_master_with_a_number_out_of_reach_is_not_believed(self):
+        """A rented machine that says 999999999: the number after it cannot be kept, and both would be spares."""
+        self.sent()
+        self.close_old()
+        write(self.at("gate", "register", "charge"), "999999999 nobody\n")
+        self.assertEqual(self.take().error, "")
+        got = self.who()
+        self.assertEqual((got["quince"]["role"], got["quince"]["number"], got["papaya"]["role"]), (charge.ACTING, 1, charge.SPARE))
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "fleet.yaml.age")))
+
+    def test_a_number_that_cannot_be_kept_is_never_written(self):
+        with self.assertRaises(ValueError):
+            charge.write(self.new, charge.ACTING, 10 ** 9, "quince")
+        self.assertFalse(os.path.exists(os.path.join(self.new, charge.FILE)))
+
+    def test_a_command_that_hangs_ends_it_with_a_word(self):
+        import subprocess
+        self.sent()
+        t = self.taker()
+        real = t._cli
+        t._cli = lambda net, what, *more: real(net, what, *more) if what != "hand" else (
+            real(net, what, *more), (_ for _ in ()).throw(subprocess.TimeoutExpired("kiwi-server", 900)))
+        t.start(PASSWORD, "10.8.6.2").join(120)
+        self.assertIn("timed out", t.error)
+        self.assertEqual((self.who()["quince"]["role"], self.starts), (charge.SPARE, []))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it had stopped for the handover: it runs again
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+
+
+class TestUnderDocker(Two):
+    """The control node's stack under docker (`runtime: docker`): one compose project, no unit per container."""
+
+    def setUp(self):
+        super().setUp()
+        write(self.at("papaya", "stack.env"), "STACK_DIR=/x\nSTACK_RUNTIME=docker\n")
+        self.sent()
+
+    def test_it_hands_over_as_under_podman(self):
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# the last change\n")
+        self.c.save_fleet()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        got, did = self.who(), self.did("papaya")
+        self.assertEqual((got["quince"]["role"], got["quince"]["free"], got["papaya"]["role"]), (charge.ACTING, True, charge.SPARE))
+        self.assertTrue(any(x.startswith("systemd-run") and x.endswith("docker start kn-control") for x in did), did)
+        self.assertIn("docker stop kn-control", did)
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # as the spare
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+        c = self.control("quince")
+        c._adopt_open()
+        self.assertIn("# the last change", util.read_text(c.fleet_path))
+
+    def test_a_running_job_is_seen(self):
+        write(self.at("papaya", "ram", "working"), "apply gate\n")
+        t = self.take()
+        self.assertEqual((t.busy, self.who()["quince"]["role"]), ("busy", charge.SPARE))
+        self.assertIn("apply gate", t.error)
+        self.assertNotIn("docker stop kn-control", self.did("papaya"))
+
+    def test_an_error_lets_it_go_on(self):
+        self.close_old()
+        with mock.patch.object(takeover, "lay_out", side_effect=OSError("no space left")):
+            self.assertIn("no space left", self.take().error)
+        self.assertIn("docker stop kn-control", self.did("papaya"))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+
+
+class TestEveryFile(unittest.TestCase):
+    """Everything in the control node's folder (control/) goes to the spare but what spare.STAYS names. Whoever adds a file
+    decides, and writes it down: here, or there with the reason."""
+    GOES = {"audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
+            "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
+            "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
+            "pieces", "offboard.json", "roles.json"}
+
+    @staticmethod
+    def written():
+        """{name: module} of what the code keeps there, as it is written in the source."""
+        import re
+        found = {}
+        for name in sorted(os.listdir(os.path.join(ROOT, "lib", "kiwiserver"))):
+            if not name.endswith(".py"):
+                continue
+            text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name))
+            here = re.findall(r"self\.dir, ([^)]+?)\)", text) if name == "control.py" else re.findall(r"self\.c\.dir, ([^)]+?)\)", text)
+            here += re.findall(r"""["']control/([a-z0-9.-]+)["']""", text) if name != "control.py" else []
+            here += re.findall(r"""os\.path\.join\((?:\w+, |\w+\.\w+, )?"control", "([a-z0-9.-]+)"\)""", text)
+            if name in ("selfupdate.py", "shape.py"):       # (they get the folder as `d`)
+                here += re.findall(r"os\.path\.join\(d, ([A-Z]+)\)", text)
+            for x in here:
+                m = re.fullmatch(r'"([\w.-]+)"(, .*)?', x) or re.fullmatch(r"([a-z0-9][a-z0-9.-]*)", x)
+                if m:
+                    found.setdefault(m.group(1), name)
+                    continue
+                m = re.fullmatch(r"(?:self\.)?([A-Z_]+)", x)       # a name of the class or the module
+                value = re.search(r'(?m)^\s*%s = "([\w.-]+)"' % m.group(1), text) if m else None
+                if value:
+                    found.setdefault(value.group(1), name)
+        return found
+
+    def test_every_file_is_decided(self):
+        found = self.written()
+        for known in ("audit.jsonl", "restored.json", "kiwi-phones.json", "moves.json", "acks.json", "charge", "remote", "handed-over.json"):
+            self.assertIn(known, found)             # (the search finds each way they are written)
+        self.assertEqual({n: w for n, w in found.items() if n not in self.GOES and n not in spare.STAYS}, {},
+                         "a new file in the control node's folder goes to the spare (add it to GOES here), or it stays there: spare.STAYS, "
+                         "with the reason")
+        self.assertEqual(self.GOES & set(spare.STAYS), set())
+        self.assertTrue(all(spare.STAYS.values()))
+
+    def test_only_plain_names_go(self):
+        for name in ("control/audit.jsonl", "control/a-later-release.json", "control/pieces/papaya/sums", ".kiwi-state.json"):
+            self.assertTrue(spare.travels(name), name)
+        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/.pull.age", "control/x.json.12-3.tmp",
+                     "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt"):
+            self.assertFalse(spare.travels(name), name)         # (the salt is part of the network data)
+
+
+class TestItWaits(Two):
+    """A control node that does not know whether another one took over: one round of its timers looks and tells, no more."""
+
+    def round(self, why):
+        """What one round of the loop did."""
+        did, c = [], self.c
+
+        class Stop:                         # (one round: its wait at the end sets it)
+            over = False
+
+            def is_set(self):
+                return self.over
+
+            def wait(self, _seconds):
+                self.over = True
+        names = [n for n in dir(c) if n.endswith("_tick")]
+        names += [n for n in ("sweep_soon", "recover", "start", "riseup_due", "certificates_due", "backups_due", "offboarding",
+                              "refresh_status", "tell", "coming_back") if hasattr(c, n)]
+        with contextlib.ExitStack() as on:
+            for n in names:
+                on.enter_context(mock.patch.object(c, n, lambda *a, _n=n, **k: did.append(_n) or mock.MagicMock()))
+            on.enter_context(mock.patch.object(c.charge, "holds", lambda: why))
+            on.enter_context(mock.patch.object(c, "has_ram_masters", lambda: False))
+            c.loop(Stop())
+        return did
+
+    def test_no_timer_starts_anything_before_it_is_confirmed(self):
+        self.assertEqual(sorted(set(self.round("quince may be the control node"))), ["refresh_status", "tell"])
+        did = self.round("")                # the same round once it is sure: they all run
+        self.assertTrue({"rotation_tick", "roles_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+
+
+class TestCutOff(Two):
+    """The spare's machine loses its power after each step; then it starts again."""
+
+    def cut_at(self, module, name, after=False, nth=1):
+        real, calls = getattr(module, name), []
+
+        def cut(*a, **k):
+            calls.append(1)
+            if len(calls) == nth and not after:
+                raise Cut()
+            out = real(*a, **k)
+            if len(calls) == nth:
+                raise Cut()
+            return out
+        t = self.taker()
+        # a power cut undoes nothing: no way back is sent
+        with mock.patch.object(module, name, cut), mock.patch("threading.excepthook", lambda a: None):
+            th = t.start(PASSWORD, "10.8.6.2")
+            th.join(120)
+        self.assertTrue(calls, name)
+        self.assertEqual(self.starts, [])
+
+    def start_quince(self):
+        """What `serve` does first (cli.cmd_serve)."""
+        takeover.settle(self.new)
+        return charge.read(self.new, spare=True)["role"]
+
+    def one_can(self):
+        """Exactly one goes on as the control node: papaya starts by its own timer, and asks."""
+        self.assertTrue(os.path.exists(self.at("papaya", "back")) or os.path.exists(self.at("papaya", "runs")))
+        new = self.start_quince()
+        old = charge.read(self.old, spare=False)
+        if new == charge.ACTING:
+            for name in ("fleet.yaml.age", "secrets.age", "secrets.recipients", "control/salt"):
+                self.assertTrue(os.path.isfile(os.path.join(self.new, name)), name)
+            self.assertGreater(charge.rank(charge.read(self.new)), charge.rank(old) if old["role"] == charge.ACTING else (0, ""))
+            c = self.control("quince")
+            self.assertIsNotNone(c.login(PASSWORD))
+            self.assertIn("hosts", yaml.safe_load(util.read_text(c.fleet_path)))
+        else:
+            self.assertEqual(old["role"], charge.ACTING)
+            self.assertEqual(spare.received(self.new)["wrong"], "")
+        self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))
+        return new
+
+    def test_before_the_step_that_decides(self):
+        self.sent()
+        self.close_old()
+        for at in ((takeover, "lay_out"), (takeover, "lay_out", True)):
+            self.cut_at(*at)
+            self.assertEqual(self.one_can(), charge.SPARE, at)
+        self.cut_at(charge, "write")
+        self.assertEqual(self.one_can(), charge.SPARE)
+
+    def test_right_after_it(self):
+        self.sent()
+        self.close_old()
+        self.cut_at(charge, "write", after=True)
+        self.assertTrue(os.path.isdir(os.path.join(self.new, takeover.TAKING)))
+        self.assertEqual(self.one_can(), charge.ACTING)
+
+    def test_right_after_it_and_off_for_longer_than_the_way_back(self):
+        """papaya's timer starts it, no master knows a higher number, and it works on. Then quince is back: it counts, with the
+        data of the handover, and what papaya got in between is kept as changes that never came."""
+        self.sent()
+        self.close_old()
+        self.cut_at(charge, "write", after=True)
+        old = self.control("papaya")
+        self.assertIsNotNone(old.login(PASSWORD))
+        old.charge.ask = lambda urls, at, ca, timeout=8: None           # (quince is off)
+        clock = [1000.0]
+        old.charge.ticks = lambda: clock[0]
+        for _ in range(4):
+            old.charge.tick(None)
+            clock[0] += 60
+        self.assertEqual(old.charge.holds(), "")
+        path = os.path.realpath(old.fleet_path)
+        util.write_text(path, util.read_text(path) + "# changed in between\n")
+        old.save_fleet()
+        self.assertEqual(self.start_quince(), charge.ACTING)
+        old.charge.ask = lambda urls, at, ca, timeout=8: dict(charge.read(self.new), unsent=[])
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        with mock.patch.object(old, "start_anew", lambda: None):
+            old.charge.tick(None)
+        self.assertEqual(charge.read(self.old, spare=False)["role"], charge.SPARE)
+        self.assertNotEqual(old.charge.holds(), "")
+        self.assertEqual(len(takeover.unsent(self.old)), 1)
+        new = self.control("quince")
+        self.assertIsNotNone(new.login(PASSWORD))
+        self.assertNotIn("changed in between", util.read_text(new.fleet_path))
+
+    def test_while_the_files_go_to_their_place(self):
+        self.sent()
+        self.close_old()
+        real, moved = util.settle, []
+
+        def settle(src, path):
+            if (os.sep + takeover.TAKING + os.sep) in src and (os.sep + takeover.TAKING + os.sep) not in path:
+                moved.append(path)
+                if len(moved) == 3:
+                    raise Cut()
+            return real(src, path)
+        with mock.patch.object(util, "settle", settle), mock.patch("threading.excepthook", lambda a: None):
+            self.taker().start(PASSWORD, "10.8.6.2").join(120)
+        self.assertEqual(len(moved), 3)
+        self.assertEqual(self.one_can(), charge.ACTING)
+
+    def test_before_the_one_before_is_told(self):
+        self.sent()
+        self.close_old()
+        self.cut_at(takeover, "settle", after=True)
+        self.assertEqual(self.one_can(), charge.ACTING)
+        self.assertEqual(charge.read(self.old, spare=False)["role"], charge.ACTING)       # it asks when its timer starts it
+        self.assertFalse(charge.read(self.new)["free"])
+
+    def test_an_error_before_it_lets_the_control_node_go_on(self):
+        self.sent()
+        self.close_old()
+        with mock.patch.object(takeover, "lay_out", side_effect=OSError("no space left")):
+            t = self.take()
+        self.assertIn("no space left", t.error)
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+        self.assertFalse(os.path.exists(self.at("papaya", "back")))
+        self.assertEqual(self.start_quince(), charge.SPARE)
+
+    def test_an_error_right_after_the_step_that_decides_is_no_way_back(self):
+        """The file is in its place and the disk then says an error: this machine is the control node, whatever was said."""
+        self.sent()
+        self.close_old()
+        real = charge.write
+
+        def write_(*a, **k):
+            real(*a, **k)
+            raise OSError("input/output error")
+        with mock.patch.object(charge, "write", write_):
+            self.taker().start(PASSWORD, "10.8.6.2").join(120)
+        self.assertEqual(self.starts, [1])
+        self.assertEqual(self.one_can(), charge.ACTING)
+
+    def test_the_control_nodes_own_restart_in_the_middle_of_standing_down(self):
+        """Its charge says spare, and the open store is still in RAM: the start closes it."""
+        self.sent()
+        charge.write(self.old, charge.SPARE, 1, "quince")
+        write(os.path.join(self.old, "control", "auto.key"), "x")
+        takeover.settle(self.old)
+        takeover.tidy(self.old)
+        self.assertFalse(os.path.exists(os.path.join(self.old, "control", "auto.key")))
+        self.assertTrue(self.c.locked())
+        self.assertFalse(os.path.lexists(os.path.join(self.old, "fleet.yaml")))
+
+    def test_an_old_takeover_folder_on_a_spare_goes(self):
+        takeover.lay_out(self.new, {"fleet.yaml.age": b"x"})
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_SPARE": "1"}):
+            self.assertFalse(takeover.settle(self.new))
+        self.assertEqual([n for n in os.listdir(self.new) if n != "control"], [])
+
+
+class TestAController(Net):
+    """A desktop app or a command line whose network data still names papaya, after quince took over."""
+
+    def setUp(self):
+        super().setUp()
+        self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
+                         "node": self.node("10.8.0.40", "control-spare")})
+        write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "desk", "store": "s1"}))
+        self.enterContext(mock.patch.object(storemod, "keyring_key", return_value="KEY"))
+        self.asked = []
+
+    def there(self, answers):
+        """{address: "acts", "spare" or "unknown"}; every other one is silent. None: where the name leads."""
+        def login(api, name, key, scratch):
+            self.asked.append(api.address)
+            said = answers.get(api.address, "silent")
+            if said != "acts":
+                raise util.NamedError(*{"silent": ("control-node-silent", "it does not answer"), "spare": ("not-in-charge", "it is not the control node now"),
+                                        "unknown": ("unknown-controller", "it does not know desk")}[said])
+
+        def call(api, method, path, body=None, timeout=None):
+            self.assertEqual((method, path), ("GET", "/api/charge"))
+            self.assertLessEqual(timeout, 8)            # (a machine that is off costs seconds, not the minute of a login)
+            if api.address not in answers:
+                raise util.NamedError("control-node-silent", "it does not answer")
+            return 200, {"role": charge.ACTING if answers[api.address] == "acts" else charge.SPARE, "number": 1, "name": "x"}
+        return mock.patch.multiple(controlsync.Api, login=login, call=call)
+
+    def test_it_finds_the_one_that_took_over(self):
+        for before in ("silent", "spare"):          # papaya is off, or it is the spare now and its name still leads there
+            self.asked.clear()
+            said = {"10.8.0.40": "acts"} if before == "silent" else {None: before, "192.168.1.30": before, "10.8.0.40": "acts"}
+            with self.there(said):
+                api, _key = controlsync.api_for(self.tmp)
+            self.assertEqual((api.address, api.u.hostname), ("10.8.0.40", "control.kiwi"))
+            self.assertEqual(self.asked, [None, "10.8.0.40"])       # the name first, then only where the control node is
+
+    def test_it_finds_it_from_the_vpn_once_its_own_data_names_it(self):
+        """The network file came from quince, and the name still leads to papaya: until the masters are applied, which goes
+        through the control node."""
+        self.net(papaya=self.node("10.8.0.30", "control-spare"),
+                 quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"}, "node": self.node("10.8.0.40", "control")})
+        with self.there({None: "spare", "10.8.0.30": "spare", "10.8.0.40": "acts"}):        # (not at home: no LAN address answers)
+            self.assertEqual(controlsync.api_for(self.tmp)[0].address, "10.8.0.40")
+
+    def test_a_controller_with_an_address_of_its_own_finds_it_too(self):
+        write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "desk", "store": "s1", "address": "192.168.1.30"}))
+        with self.there({"192.168.1.40": "acts"}):
+            self.assertEqual(controlsync.api_for(self.tmp)[0].address, "192.168.1.40")
+
+    def test_a_spare_that_did_not_take_over_is_no_control_node(self):
+        with self.there({"10.8.0.40": "spare", "192.168.1.40": "spare"}), self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            controlsync.api_for(self.tmp)
+        self.assertEqual(self.asked, [None])
+
+    def test_an_unknown_controller_asks_nobody_else(self):
+        with self.there({None: "unknown"}), self.assertRaisesRegex(util.KiwiError, "does not know"):
+            controlsync.api_for(self.tmp)
+        self.assertEqual(self.asked, [None])
+
+    def test_a_machine_that_is_not_in_charge_says_so(self):
+        api = controlsync.Api("https://control.example.net")
+        with mock.patch.object(api, "call", return_value=(421, {})), self.assertRaisesRegex(util.KiwiError, "is not the control node now"):
+            api.login("desk", "KEY", self.tmp)
+
+    def test_the_spare_speaks_for_a_silent_control_node(self):
+        """What Kiwi Server's Controllers draws while the control node is off: Take over."""
+        import contextlib
+        import io
+        from kiwiserver import cli
+        args = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), link=None, gone=False, porcelain=True)
+        silent = util.NamedError("control-node-silent", "the control node does not answer")
+        env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
+
+        def asked(says):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(cli, "to_control_node", return_value=True), \
+                    mock.patch.object(controlsync, "spare_api", side_effect=silent), mock.patch.object(controlsync, "spare_way"), \
+                    mock.patch.object(controlsync, "spare_says", return_value=says), contextlib.redirect_stdout(out):
+                cli.control_spare(args, self.tmp, None)
+            return json.loads(out.getvalue())
+        got = asked({"spare": True, "ready": True, "heard": "5 min ago"})
+        self.assertEqual((got["machine"], got["silent"], got["ready"], got["url"]), ("quince", True, True, "https://control-spare.kiwi"))
+        self.assertIn("last heard from it 5 min ago", got["words"])
+        self.assertFalse(asked({"spare": True, "ready": True, "taking": True})["ready"])
+        self.assertFalse(asked({"spare": True, "ready": False})["ready"])
+        args.link = "off"                           # a change is the control node's to make
+        with self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            asked({"spare": True, "ready": True})
+
+    def test_take_over_believes_only_the_spares_own_word(self):
+        """The connection that breaks while it takes over is no success."""
+        from kiwiserver import cli
+        args = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), force=False)
+        said = {"role": charge.SPARE, "number": 0, "name": "quince", "acts": False, "unsent": []}
+        clock = iter(range(0, 100000, 50))
+        env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False, readline=lambda: "x\n")), \
+                mock.patch.object(controlsync, "spare_way"), mock.patch.object(controlsync, "take_over"), \
+                mock.patch.object(controlsync, "spare_says", return_value={}), mock.patch.object(cli.time, "sleep"), \
+                mock.patch.object(cli.time, "monotonic", lambda: next(clock)), mock.patch.object(charge, "ask", lambda *a, **k: said):
+            with self.assertRaisesRegex(util.KiwiError, "quince does not say that it is the control node"):
+                cli.control_take_over(args, self.tmp, None)
+            said = {"role": charge.ACTING, "number": 1, "name": "quince", "acts": False, "unsent": []}
+            cli.control_take_over(args, self.tmp, None)
+
+
+class TestTheDrill(unittest.TestCase):
+    """tests/drills/control-takeover.py against two made-up machines: it passes when one acts, and sees when both do."""
+
+    def setUp(self):
+        import importlib.util
+        sys.path.insert(0, os.path.join(ROOT, "tests", "drills"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "tests", "drills"))
+        at = importlib.util.spec_from_file_location("control_takeover", os.path.join(ROOT, "tests", "drills", "control-takeover.py"))
+        self.mod = importlib.util.module_from_spec(at)
+        at.loader.exec_module(self.mod)
+        self.says = {"papaya": self.word(charge.ACTING, 0, "papaya", True), "quince": self.word(charge.SPARE, 0, "papaya", False)}
+        self.done, self.taken, self.opened = [], [], []
+
+    @staticmethod
+    def word(role, number, name, acts):
+        return {"role": role, "number": number, "name": name, "acts": acts}
+
+    def over(self, acts=True):
+        self.says.update(quince=self.word(charge.ACTING, 1, "quince", acts), papaya=self.word(charge.SPARE, 1, "quince", False))
+
+    def drill(self, take, lost=False, **how):
+        mod, test = self.mod, self
+
+        def kiwi(*args, **_k):
+            test.done.append(args)
+            state = {"machine": "quince", "sent": time.time() - 20}         # (as Control.spare_state says it)
+            state["level"], state["words"] = spare.said(state)
+            note = ":: the control node answers at 10.8.0.40: its name does not lead there"
+            return (0, [json.dumps(state), note]) if args[1] == "spare" else (1 if lost else 0, [])
+
+        def takes(_self):
+            test.taken.append(1)
+            return take(len(test.taken))
+
+        def opens(api, method, path, body=None, timeout=None):
+            test.opened.append((method, path, body))
+            test.over()                     # (it asks the others once its data is open)
+            return 200, {"open": True}
+        d = mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": ["https://control.kiwi"], "papaya": [], "quince": []})
+        d.ask = lambda n: self.says.get(n)
+        with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", takes), \
+                mock.patch.object(mod.controlsync, "api_for", lambda folder: (mock.Mock(call=lambda *a, **k: opens(None, *a, **k)), "KEY")), \
+                mock.patch.object(mod.socket, "getaddrinfo"), mock.patch.object(mod.charge, "ask", lambda urls, at, ca, **k: self.says["quince"]), \
+                mock.patch.object(mod, "wait", lambda check, limit, every=5: 1 if check() else None), mock.patch.object(mod.time, "sleep"):
+            d.run(**how)
+        return d.fails
+
+    def ends(self, code=0):
+        return mock.Mock(wait=lambda *a: code)
+
+    def test_it_passes_and_fails(self):
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 0)
+        self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), self.done)
+        self.setUp()
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 2)
+
+    def test_it_sees_two_that_act(self):
+        def both(_n):
+            self.says["quince"] = self.word(charge.ACTING, 1, "quince", True)
+            return self.ends()
+        self.assertGreaterEqual(self.drill(both), 3)
+
+    def test_two_answers_of_different_moments_are_not_two_that_act(self):
+        watch = self.mod.Watch(None, ("papaya", "quince"))
+        turns = iter(["papaya", "quince", "", "quince"])      # (papaya answered, handed over, then quince answered; then both again)
+
+        def ask(name):
+            return self.word(charge.ACTING, 1, name, True) if next(turns) == name else self.word(charge.SPARE, 1, "quince", False)
+        watch.ask = ask
+        with mock.patch.object(self.mod, "say"):
+            watch.look()
+        self.assertEqual(watch.both, [])
+
+    def test_a_power_cut_before_the_deciding_step_is_followed_by_a_second_takeover(self):
+        def take(n):
+            if n == 1:
+                return self.ends(1)         # cut off: papaya goes on
+            self.over()
+            return self.ends()
+        self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
+        self.assertEqual((len(self.taken), self.opened), (2, []))
+
+    def test_a_power_cut_after_it_takes_a_login_there(self):
+        def take(_n):
+            self.over(acts=False)           # it is the control node, and its store is closed: it starts nothing
+            return self.ends(1)
+        self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
+        self.assertEqual((len(self.taken), self.opened), (1, [("POST", "/api/store/open", {"password": "pw"})]))
+
+    def test_a_command_that_hangs_is_ended(self):
+        p = mock.Mock(wait=mock.Mock(side_effect=subprocess.TimeoutExpired("x", 1)))
+        d = self.mod.Drill("/x/fleet.yaml", "papaya", "quince", [], "pw", {"urls": []})
+        self.assertIsNone(d.ended(p, 1))
+        p.kill.assert_called_once_with()
+
+
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
+class TestTheSparesPage(unittest.TestCase):
+    """Take over on the spare's own page and over its API (what the phone app calls)."""
+
+    def setUp(self):
+        import tempfile
+        from kiwiserver import spareweb
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.taken, self.raises = [], None
+
+        def start(password, address, anyway=False):
+            if self.raises:
+                raise self.raises
+            self.taken.append((password, anyway))
+        self.taker = mock.Mock(start=start, state=lambda: {"taking": bool(self.taken), "step": "Asking papaya", "error": "", "busy": ""})
+        self.enterContext(mock.patch.dict(os.environ, {"KIWI_CONTROLLER_LANS": ""}))
+        got = {"control": "papaya", "url": "https://control.kiwi", "at": int(time.time()), "wrong": "", "dir": self.tmp}
+        self.enterContext(mock.patch.object(spare, "received", lambda folder: got))
+        self.make = lambda: serve_app(self, spareweb.make_app(os.path.join(self.tmp, "fleet.yaml"), taker=self.taker), log_level="error")[1]
+        self.port = self.make()
+
+    def ask(self, method, path, body=None, kind="application/json", head=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        c.request(method, path, body, dict({"Content-Type": kind}, **(head or {})))
+        r = c.getresponse()
+        return r.status, r.read().decode()
+
+    def test_over_the_api(self):
+        for wrong in ("x", "[]", "{}", json.dumps({"password": 5})):
+            self.assertEqual(self.ask("POST", "/api/spare/take", wrong)[0], 400, wrong)
+        for name, status in (("wrong-password", 403), ("too-many-tries", 429), ("taking-over", 409)):
+            self.raises = util.NamedError(name, "no: " + name)
+            code, text = self.ask("POST", "/api/spare/take", json.dumps({"password": "x"}))
+            self.assertEqual((code, json.loads(text)["error"]), (status, "no: " + name))
+        self.raises = util.KiwiError("no network data came here yet")
+        self.assertEqual(self.ask("POST", "/api/v1/spare/take", json.dumps({"password": "x"}))[0], 409)
+        self.assertEqual(self.taken, [])
+        self.raises = None
+        self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "pw", "anyway": "yes"}))[0], 202)
+        self.assertEqual(self.taken, [("pw", False)])                       # (only true is true)
+        got = json.loads(self.ask("GET", "/api/spare")[1])
+        self.assertEqual((got["taking"], got["step"]), (True, "Asking papaya"))
+
+    def test_on_the_page(self):
+        form = "application/x-www-form-urlencoded"
+        self.raises = util.NamedError("wrong-password", "wrong password")
+        status, text = self.ask("POST", "/take", "password=x&csrf=" + self.token(), form)
+        self.assertEqual(status, 403)
+        self.assertIn("Wrong password", text)
+        self.raises = None
+        self.assertEqual(self.ask("POST", "/take", "password=pw&anyway=1&csrf=" + self.token(), form)[0], 303)
+        self.assertEqual(self.taken, [("pw", True)])
+        self.assertIn("Taking over: Asking papaya", self.ask("GET", "/")[1])
+
+    def token(self):
+        import re
+        got = re.search(r'name="csrf" value="(\w{20,})"', self.ask("GET", "/")[1])
+        self.assertIsNotNone(got, "the form has no token")
+        return got.group(1)
+
+    def test_a_takeover_is_asked_for_on_its_own_page(self):
+        """As the control page: a form of its own with its token, and nothing that another page sends."""
+        form, js, own = "application/x-www-form-urlencoded", json.dumps({"password": "pw", "anyway": True}), "127.0.0.1:%d" % self.port
+        token = self.token()
+        good = "password=pw&csrf=" + token
+        for site, origin in (("cross-site", "https://news.example"), ("same-site", "https://paste.kiwi"), ("cross-site", "null"),
+                             (None, "https://news.example")):
+            head = {k: v for k, v in (("Sec-Fetch-Site", site), ("Origin", origin)) if v}
+            self.assertEqual(self.ask("POST", "/take", good, form, head)[0], 403, head)
+            self.assertEqual(self.ask("POST", "/api/spare/take", js, head=head)[0], 403, head)
+        for body in ("password=pw", "password=pw&csrf=", "password=pw&csrf=" + "0" * len(token)):
+            self.assertEqual(self.ask("POST", "/take", body, form, {"Origin": "null"})[0], 403, body)       # (a browser that names no site)
+        for kind in ("text/plain", form, "application/json-x", ""):
+            self.assertEqual(self.ask("POST", "/api/spare/take", js, kind)[0], 415, kind)
+        self.assertEqual(self.taken, [])
+        # its own page: the proxy's "no-referrer" makes the Origin of its own form "null"
+        for head in ({"Sec-Fetch-Site": "same-origin", "Origin": "null"}, {"Origin": "http://" + own}, {"Origin": "null"}, {}):
+            self.assertEqual(self.ask("POST", "/take", good, form, head)[0], 303, head)
+        self.assertEqual(self.ask("POST", "/api/spare/take", js, "application/json; charset=utf-8")[0], 202)
+
+    def test_no_password_from_the_lan(self):
+        """As on the control page: the page and its password on the VPN only. How it is may be read (a controller asks)."""
+        with mock.patch.dict(os.environ, {"KIWI_CONTROLLER_LANS": "127.0.0.0/8"}):
+            self.port = self.make()
+        self.assertEqual(self.ask("POST", "/api/spare/take", json.dumps({"password": "pw"}))[0], 403)
+        self.assertEqual(self.ask("POST", "/take", "password=pw", "application/x-www-form-urlencoded")[0], 403)
+        self.assertEqual(self.ask("GET", "/")[0], 403)
+        self.assertEqual(self.ask("POST", "/api/report", "x")[0], 421)      # (an agent goes on to its next address)
+        self.assertEqual([self.ask("GET", x)[0] for x in ("/api/charge", "/api/spare", "/healthz")], [200, 200, 200])
+        self.assertEqual(self.taken, [])
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestAReplacedControlNode(Two):
+    """The control page of papaya, from the moment it knows that quince took over."""
+
+    def setUp(self):
+        super().setUp()
+        from kiwiserver import web
+        self.enterContext(mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None))
+        self.enterContext(mock.patch.object(self.c, "report", lambda *a: ""))
+        self.enterContext(mock.patch.object(self.c, "client_report", lambda *a: ""))
+        _server, self.port = serve_app(self, web.make_app(self.c), log_level="error")
+
+    def ask(self, method, path, body="", token="tok"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(c.close)
+        c.request(method, path, body, {"Authorization": "Bearer " + token} if token else {})
+        r = c.getresponse()
+        return r.status, r.read().decode()
+
+    def test_it_tells_nobody_anything_and_starts_nothing(self):
+        said = json.loads(self.ask("GET", "/api/charge", token="")[1])
+        self.assertEqual((said["role"], said["acts"]), (charge.ACTING, True))
+        self.c.charge.over = (1, "quince")
+        self.assertFalse(json.loads(self.ask("GET", "/api/charge", token="")[1])["acts"])
+        for path in ("/api/report", "/api/client-report"):
+            status, text = self.ask("POST", path)
+            self.assertEqual(status, 421, path)
+            self.assertIn("quince is the control node now", text)
+        with self.assertRaisesRegex(util.KiwiError, "quince is the control node now"):
+            self.c.start("apply", ["gate"], user="admin")
+
+    def test_while_nobody_confirms_it_a_person_still_can(self):
+        """The spare does not answer and a master neither: what starts by itself waits, what a person starts runs."""
+        charge.note_holder(self.old, "quince", ["https://control-spare.kiwi"], ["10.8.0.40"])
+        self.assertIn("quince, the other control node, does not answer", self.c.charge.holds())
+        self.assertEqual(self.ask("POST", "/api/report"), (200, ""))        # taken, and nothing told to do
+        with self.assertRaisesRegex(util.KiwiError, "does not answer"):
+            self.c.start("apply", ["gate"], user="certificate")
+        with mock.patch.object(self.c, "_run", create=True), mock.patch("threading.Thread"):
+            self.assertTrue(self.c.start("status", [], user="admin"))
+        self.assertEqual(self.ask("POST", "/api/charge/again", token="")[0], 401)
+        self.assertEqual(json.loads(self.ask("POST", "/api/charge/again")[1]), {"again": True})
+        self.assertEqual(self.c.charge.holds(), "")
+        self.assertEqual(json.loads(self.ask("POST", "/api/charge/again")[1]), {"again": False})
+
+
+class TestUnpack(unittest.TestCase):
+    def test_only_the_known_files_are_taken_from_the_other_machine(self):
+        import tempfile
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        takeover.unpack(controlsync.pack({"fleet.yaml.age": b"x", "../evil": b"x", "control/auto.key": b"x", "control/salt": b"s"}), out)
+        self.assertEqual(sorted(os.path.relpath(os.path.join(b, f), out) for b, _d, fs in os.walk(out) for f in fs), ["control/salt", "fleet.yaml.age"])
+
+
+if __name__ == "__main__":
+    unittest.main()

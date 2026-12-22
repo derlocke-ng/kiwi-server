@@ -441,6 +441,23 @@ class MachineKeyTest(Case):
         self.w.pieces()                                     # until it is installed anew it runs, with either
         self.assertNobodyOut()
 
+    def test_install_media_from_before_are_outdated(self):
+        import time
+        at = lambda: rotate.load(self.f)                                             # noqa: E731
+        now = time.time()
+        self.assertFalse(rotate.media_outdated(at(), "deb", now - 60))
+        self.rotate("deb")
+        self.assertTrue(rotate.media_outdated(at(), "deb", now - 60))
+        self.assertFalse(rotate.media_outdated(at(), "sky", now - 60))               # (its key is as it was)
+        self.assertFalse(rotate.media_outdated(at(), "deb", now + 60))
+        machinekey.for_media(self.f, self.deb, keep=self.w.keep)                     # the new ones bring a key made here
+        self.assertFalse(rotate.media_outdated(at(), "deb", time.time()))
+        self.assertTrue(any("install media you have not used yet again" in x for x in self.said), self.said)
+        # a new seed: under way, then done
+        for state in ({"seed": {"started": "2026-12-22T10:00:00"}}, {"last": {"seed": "2026-12-24T10:00:00", "seed_started": "2026-12-22T10:00:00"}}):
+            t = time.mktime(time.strptime("2026-12-22T10:00:00", "%Y-%m-%dT%H:%M:%S"))
+            self.assertEqual([rotate.media_outdated(state, "deb", t + x) for x in (-1, 0, 86400)], [True, False, False])
+
     def test_what_has_no_key_to_rotate(self):
         self.deb.target = "coreos-ram"
         with self.assertRaisesRegex(KiwiError, "runs in RAM"):
@@ -501,8 +518,8 @@ class TextTest(unittest.TestCase):
         self.assertIn("[Peer]\nPresharedKey = p4\n", wgeasy.with_own_key(conf.replace("PresharedKey = p1\n", ""), own, "p4"))
 
     def test_what_the_agent_says(self):
-        self.assertEqual(machinekey.told_own("kiwi-engine agent 6\nkiwi-engine own A= B=\n"), ["A=", "B="])
-        self.assertEqual(machinekey.told_own("kiwi-engine agent 6\n"), [])
+        self.assertEqual(machinekey.told_own("kiwi-engine agent 7\nkiwi-engine own A= B=\n"), ["A=", "B="])
+        self.assertEqual(machinekey.told_own("kiwi-engine agent 7\n"), [])
         self.assertIn('kiwi-engine own$("$stack" wg-key state', machineagent.SCRIPT)
         f = types.SimpleNamespace(hosts={"deb": 1, "sky": 1})
         state = {"machine_key": {"pending": {"deb": {"at": {"gate": {"new": "A=", "given": "2026"}}},

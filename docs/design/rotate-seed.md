@@ -51,6 +51,8 @@ Steps 1 to 4 happen in the open store, in memory. A power cut before step 5 brin
 as it was before the rotation. No desktop has anything of the new seed then: the control node writes
 the store to the disk before it gives out a profile.
 
+The control page shows install media made before the rotation as *Outdated*.
+
 "The next call" is *Rotate* again, on the page, in Kiwi Server or on the command line. *Rotate
 keys* names the machines that wait until then.
 

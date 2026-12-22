@@ -222,6 +222,7 @@ class Rotation:
         text = util.read_text(path)
         if wgeasy.config_public(text) != e["new"]:
             util.write_text(path, wgeasy.with_own_key(text, e["new"], psk, e.get("private") or ""), 0o600)
+            self.state[WHAT].setdefault("named", {})[host.name] = _now()    # (install media from before: rotate.media_outdated)
         if not e.get("given"):
             e["given"] = _now()
         self.save()                     # on the disk before the machine hears of it: its masters' next pieces come from there
@@ -386,7 +387,8 @@ def rotate(fleet, apply, names=(), waive=(), why="", keep=lambda: None, reach=No
         say("still on their old WireGuard keys: %s. Run this again when they are reachable; both keys work until then"
             % ", ".join(left))
     else:
-        say("make a network backup now: one from before names the old keys, and a machine does not get onto the VPN with it")
+        say("make a network backup now, and install media you have not used yet again: the ones from before have the old "
+            "keys, and a machine does not get onto the VPN with them")
     return left
 
 

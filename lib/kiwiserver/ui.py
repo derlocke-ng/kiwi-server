@@ -1609,7 +1609,7 @@ def submenu(key):
 
 def media_place(name, media, disk="", target="", job=""):
     """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
-    here. `media`: control.media_state ({state: none, building or ready, size, file}); `disk`, `target`: its
+    here. `media`: control.media_state ({state: none, building or ready, size, file, outdated}); `disk`, `target`: its
     settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
     that makes them now. Kiwi Server makes them on the computer and opens their folder instead."""
     title, _line, words = submenu("media")
@@ -1618,7 +1618,9 @@ def media_place(name, media, disk="", target="", job=""):
     if state == "building":
         rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
     elif state == "ready":
-        rows.append(row(media.get("file") or name, "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+        rows.append(row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
+                        "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+                        icon=["dialog-warning-symbolic", "warn", "Make it again"] if media.get("outdated") else None,
                         buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
     if state != "building":
         wipes = target not in ("armbian", "coreos-ram")
@@ -2099,8 +2101,10 @@ def desktop_overview(v, said, now):
     f = (rep or {}).get("facts") or {}
     parts = []
     if v.get("media"):
+        old = v.get("media_old")
         parts.append(group("Install media", [
-            row("Its install media, %d MB" % round(v["media"] / 1048576), "For a USB stick to start %s from" % name, lines=0,
+            row("Its install media, %d MB" % round(v["media"] / 1048576), "Outdated: made before its keys were rotated" if old else
+                "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
                 info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
                 buttons=[button("Download", "/desktops/%s/media" % name, "suggested"),
                          button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "

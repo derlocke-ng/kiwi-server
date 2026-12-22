@@ -405,6 +405,21 @@ def in_place(fleet, h, tgt, roles, ms, say=util.say, run=None, keep=lambda: None
     return changed
 
 
+def media_outdated(state, name, made):
+    """Were install media made (`made`: the file's time) before a key they carry was replaced? The machine's WireGuard key
+    (machinekey.py notes when the network's data named another one), or the seed: the one-time key they report with, a
+    desktop's LUKS password."""
+    seed, last = state.get("seed") or {}, state.get("last") or {}
+    for at in (((state.get("machine_key") or {}).get("named") or {}).get(name), seed.get("started"),
+               last.get("seed_started") or last.get("seed")):
+        try:
+            if at and made < time.mktime(time.strptime(at, "%Y-%m-%dT%H:%M:%S")):
+                return True
+        except (ValueError, OverflowError):
+            pass
+    return False
+
+
 def seed_kept_words(fleet):
     """What is left when every machine runs with a new seed, said once at the end: [line]."""
     from . import clientagent, onion
@@ -455,7 +470,8 @@ def seed(fleet, ms, apply, names=(), waive=(), why="", say=util.say, before=None
         old = fleet.resolve_path("secrets/seed") + OLD
         if os.path.isfile(old):
             os.remove(old)
-        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=fleet.seed_from())
+        state.setdefault("last", {}).update(seed=time.strftime("%Y-%m-%dT%H:%M:%S"), seed_from=fleet.seed_from(),
+                                            seed_started=state["seed"].get("started"))
         state["seed"] = None
         _save(fleet, state)
         keep()

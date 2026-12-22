@@ -55,6 +55,9 @@ next run must finish.
   say, nothing changes.
 - **A network backup from before the rotation** names the old keys. A network restored from it does not let the
   machine onto the VPN: reach it over the LAN and apply. Make a network backup after a rotation.
+- **Install media made before the rotation** carry the old key: a machine installed from them does not get onto the VPN.
+  Make them again before you use them. The control page shows them as *Outdated*. When one was installed from old media
+  all the same, reach it over the LAN and apply.
 - **Skip** leaves a machine as it is. When it was told of its new key already, its masters keep both.
 - **Not covered:** a machine in RAM (its boot medium brings its key), a master that still runs wg-easy, and the
   WireGuard keys of desktops and devices (a phone with Kiwi makes its own).

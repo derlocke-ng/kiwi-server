@@ -504,8 +504,8 @@ from your computer afterwards.</span></p>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove them from here</button></form></div>
 <p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
 {{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
-<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>Its install media are not here any more (they are kept in memory
-only). When the machine is installed and on:</p>{% endif %}
+<p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
+only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show its LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
@@ -1076,7 +1076,9 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 <p class="lead"><span class="badge {{ d.level if d.level != 'dim' }}">{{ deskword(d.state) }}</span><span>{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</span></p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if join %}{{ join_card(d.name, join) }}{% endif %}{% if invite %}{{ invite_card(d.name, invite) }}{% endif %}
-{% if media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
+{% if media_old %}<div class="card"><p>{{ media_old_words }}</p>
+<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove them from here</button></form></div></div>
+{% elif media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch the install media</a>
@@ -3259,7 +3261,8 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("seen") or (st.get("time") if s else 0) or 0,
-                        "media": (control.media(h["name"]) or (None, 0))[1], "on_done": h.get("on_done") or "poweroff",
+                        "media": 0 if control.media_outdated(h["name"]) else (control.media(h["name"]) or (None, 0))[1],
+                        "media_old": control.media_outdated(h["name"]), "on_done": h.get("on_done") or "poweroff",
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
@@ -5248,6 +5251,7 @@ def make_app(control: Control):
         agent = str(f.get("agent") or "0")
         from . import clientiso
         kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        kw.setdefault("media_old", control.media_outdated(name))
         inst = control.desk_install_now(name)
         sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
         inst_words = "%s, keyboard %s, %s, %s%s" % (
@@ -5260,7 +5264,7 @@ def make_app(control: Control):
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
-                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0}
+                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
             luks = control.desk_luks(name) if tab == "overview" else None
             v.update(luks=luks[0] if luks else None, luks_waits=bool(luks) and not luks[1])
             if tab == "settings" and v["on_vpn"]:     # its VPN group, and the ones it may be moved to (vpn_group_form)
@@ -6336,6 +6340,13 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
+                # a machine whose mesh app listens for the machines at its site: its neighbours (near.py)
+                try:
+                    near = await run_in_threadpool(control.near_line, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    near = None
+                if near:
+                    lines.append(near)
                 # a machine whose disk this node opens at boot: it may restart for its updates while this comes
                 try:
                     opens = await run_in_threadpool(control.opens_line, h.get("x-kiwi-host") or "")
@@ -6666,6 +6677,7 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
+    MEDIA_OLD = "Its install media are outdated: they were made before its keys were rotated."
     OVER_VPN = "3. At its first start it comes onto the VPN by itself. A few minutes later:"
     # (Debian: installed with a one-time password. Fedora CoreOS and uCore get theirs with the first apply)
     OVER_VPN_KEY = ("3. At its first start its disk asks for a LUKS password: somebody types it at the machine. Then it comes onto the VPN by "
@@ -6694,7 +6706,7 @@ def make_app(control: Control):
                                                           "name": m["name"]})
 
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
-                       over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -6780,7 +6792,7 @@ def make_app(control: Control):
                     {"label": "Remove them from here", "href": "/hosts/%s" % name}] + (
                 [{"label": "Show its LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
         elif ph == "install":
-            title = "Its install media are not here any more (they are kept in memory only)."
+            title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
             acts = [setup, {"label": "Make the install media again", "job": job("build")}]     # /hosts/NAME/media/make: a build
         else:

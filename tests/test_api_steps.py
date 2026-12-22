@@ -183,7 +183,7 @@ class TestSteps(WebBase):
         self.assertEqual(steps["kiwi"], {"machine": "kiwi", "role": "node", "standby_of": "", "phase": "enroll",
                                          "title": "Its turn comes when the master is set up.", "text": "", "actions": [],
                                          "here": False, "media": {"state": "none", "size": 0, "kind": None, "file": None,
-                                                                  "sha256": None, "url": "/api/machines/kiwi/media"}})
+                                                                  "sha256": None, "outdated": False, "url": "/api/machines/kiwi/media"}})
         # the master's media: an ISO for its hoster; started from them, it switches itself off; no address asked
         self.assertEqual(steps["sorbet"], {
             "machine": "sorbet", "role": "master", "standby_of": "", "phase": "install",
@@ -198,7 +198,16 @@ class TestSteps(WebBase):
             "media_mb": 812, "here": False,
             # the same file for Kiwi, fetched with its token (GET /api/machines/sorbet/media; the SHA-256 once a build took it)
             "media": {"state": "ready", "size": 812 * MB, "kind": "iso", "file": "sorbet.iso", "sha256": None,
-                      "url": "/api/machines/sorbet/media"}})
+                      "outdated": False, "url": "/api/machines/sorbet/media"}})
+        self.same_as_the_page(steps, home)
+
+    def test_media_made_before_a_rotation_are_not_offered(self):
+        self.login()
+        with mock.patch.object(self.c, "media_outdated", lambda name: name == "sorbet"):
+            steps, _order, home = self.steps(FIRST)
+        self.assertEqual(steps["sorbet"]["title"], "Its install media are outdated: they were made before its keys were rotated.")
+        self.assertEqual([a["label"] for a in steps["sorbet"]["actions"]], ["Set it up", "Make the install media again"])
+        self.assertEqual((steps["sorbet"]["media"]["state"], steps["sorbet"]["media"]["outdated"]), ("ready", True))
         self.same_as_the_page(steps, home)
 
     def test_every_other_branch_as_the_page_has_it(self):

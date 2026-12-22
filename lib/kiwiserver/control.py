@@ -4657,13 +4657,14 @@ class Control:
         return h.hexdigest()
 
     def media_state(self, name, sha=False, building=None):
-        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256}. `state`:
+        """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256, outdated}. `state`:
         none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
-        only when it was taken already (None then). `building`: building(), when asked for many at once."""
+        only when it was taken already (None then). `outdated`: made before keys they carry were rotated. `building`:
+        building(), when asked for many at once."""
         busy = name in (self.building() if building is None else building)
         m = self.media(name)
         if m is None or busy:
-            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None}
+            return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         path, size = m
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
@@ -4677,8 +4678,19 @@ class Control:
             else:
                 digest = None
         except OSError:                 # dropped this moment
-            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None}
-        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest}
+            return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
+        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
+                "outdated": self.media_outdated(name)}
+
+    def media_outdated(self, name):
+        """Has it install media that were made before a key they carry was rotated (rotate.media_outdated)?"""
+        from . import rotate as rotatemod
+        m = self.media(name)
+        try:
+            state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json"))) if m else {}
+            return bool(m) and rotatemod.media_outdated(state or {}, name, os.path.getmtime(m[0]))
+        except (OSError, ValueError):       # (never rotated, the secret store closed, or dropped this moment)
+            return False
 
     def desk_media(self, name, user="admin"):
         """Install media for a person's computer, made here: a job; its id. Fedora's installer (fetched once,
@@ -5828,6 +5840,57 @@ class Control:
         at = int(self.clock())
         return "names %s %d %s" % (zone["sum"], at, pieces.names_signature(key, name, zone["sum"], at))
 
+    def _near_data(self):
+        """What the neighbours are worked out from besides the reports, kept while the fleet's files stay: the fleet, the
+        VPN groups (the first master's) and the groups of the local network."""
+        from . import config
+        key = (self._gen, self._rev())
+        hit = self.__dict__.get("_near_kept")
+        if hit and hit[0] == key:
+            return hit[1]
+        fleet = config.Fleet.load(self.fleet_path)
+        first = (fleet.masters() or [None])[0]
+        raw = (getattr(first, "role_settings_raw", None) or {}) if first is not None else {}
+        groups = dict(((fleet.defaults.get("master") or {}).get("vpn-server") or {}).get("groups") or {})
+        groups.update((raw.get("vpn-server") or {}).get("groups") or {})
+        value = (fleet, groups, dict((fleet.defaults.get("lan") or {}).get("groups") or {}))
+        self._near_kept = (key, value)
+        return value
+
+    def near_text(self, name):
+        """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
+        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN. "" without one."""
+        from . import near
+        fleet, groups, lan_groups = self._near_data()
+        told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
+        return near.text(near.neighbours(fleet, told, name, groups, lan_groups))
+
+    def near_line(self, name):
+        """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
+        (near.py; docs/design/one-address.md). SUM `-`: none, and the machine drops the ones it had. None for a machine
+        whose mesh app listens for nobody (its report names no port): nothing is said to it. What the line names is kept
+        until the machine fetched it: another machine's report in between must not change it under its checksum."""
+        from . import near
+        if self.locked():
+            return None
+        fleet, _groups, _lan = self._near_data()
+        got = self._fresh_said(name)
+        if name not in fleet.hosts or not got or not got["port"]:
+            return None
+        key = self._agent_keys().get(name)
+        if not key:
+            return None
+        text = self.near_text(name)
+        total = near.total(text)
+        self.__dict__.setdefault("_near_told", {})[name] = (total, text)
+        at = int(self.clock())
+        return "near %s %d %s" % (total, at, near.signature(key, name, total, at))
+
+    def _fresh_said(self, name):
+        from . import machineagent as agent, near
+        got = agent.fresh_report_at(self.reports_dir, name, self.clock())
+        return near.said(got[0]) if got else None
+
     TANG_ASK = 60       # a Tang server's answer counts this many seconds (opens_line; every machine reports once a minute)
 
     def opens_line(self, name):
@@ -5977,7 +6040,7 @@ class Control:
             if blob is None:
                 return None, "no zone yet"
             return (blob, pieces.signature(key, blob)), None
-        if kind == "secret":
+        if kind in ("secret", pieces.NEAR):     # (its neighbours hold pre-shared keys: where its secrets go, and nowhere else)
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)
                 said = facts.parse(util.read_text(os.path.join(self.reports_dir, name + ".txt"))).get("encryption")
@@ -5989,6 +6052,12 @@ class Control:
             why = atrest.refusal(host, state)
             if why:
                 return None, why
+        if kind == pieces.NEAR:             # sealed with its key, as its secrets bundle is; the ones its last line named
+            total, text = self.__dict__.get("_near_told", {}).get(name) or ("-", "")
+            if not text:
+                return None, "no neighbours for this machine now"
+            blob = pieces.seal(key, text.encode())
+            return (blob, pieces.signature(key, blob)), None
         blob = pieces.read(self.pieces_dir, name, kind)
         if blob is None:
             return None, "no bundle for this machine yet"

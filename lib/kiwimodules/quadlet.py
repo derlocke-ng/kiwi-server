@@ -40,6 +40,11 @@ def _esc(value):
     return v
 
 
+def _json(words):
+    """A command as a JSON array, for a key quadlet passes on as it stands."""
+    return json.dumps([str(w).replace("$$", "$") for w in words], separators=(",", ":")).replace("%", "%%")
+
+
 def _seconds(value):
     s = str(value).strip()
     m = re.match(r"^(\d+)\s*(ms|s|m|h)?$", s)
@@ -239,11 +244,12 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         if isinstance(test, list) and test[:1] == ["CMD"] and test[1:]:
             # as a JSON array podman runs it directly; as a string it goes through /bin/sh,
             # which not every image has. Quadlet passes this value on as it stands: no quoting.
-            health = json.dumps([str(a).replace("$$", "$") for a in test[1:]], separators=(",", ":")).replace("%", "%%")
+            health = _json(test[1:])
         else:
             if isinstance(test, list):
                 test = " ".join(test[1:] if test[:1] == ["CMD-SHELL"] else test)
-            health = _esc(test) if test else ""
+            # quotes inside: podman 5.4 (Debian 13) takes off the outer ones and leaves the backslashes, and the check never ran
+            health = _json(["/bin/sh", "-c", test]) if re.search(r'["\\]', test or "") else _esc(test) if test else ""
         if health:
             container.append("HealthCmd=%s" % health)
             for key, opt in (("interval", "HealthInterval"), ("timeout", "HealthTimeout"),
@@ -265,6 +271,8 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
     if restart != "no":
         svc.append("RestartSec=15")
     svc.append("TimeoutStartSec=900")
+    if body.get("stop_grace_period"):       # systemd's own limit is 90 s: it ended podman's stop, and then the container, before that time
+        svc.append("TimeoutStopSec=%d" % (_seconds(body["stop_grace_period"]) + 15))
     for d in body.get("x-kiwi-host-dirs") or []:
         d = str(d)
         if not d.startswith("/") or any(c.isspace() for c in d) or ".." in d.split("/"):

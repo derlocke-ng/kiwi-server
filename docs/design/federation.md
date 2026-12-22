@@ -279,7 +279,8 @@ move.py): it lists each machine's new VPN address and name, the groups' new VPN 
 passwords and data disks' LUKS keys that would be kept (pinned first), the devices that need a
 new WireGuard config, the linked networks that link again, whether the CA needs replacing (its
 name constraint), and refuses a VPN subnet that overlaps a LAN at home or a domain that cannot
-work. It changes nothing. The apply is not built yet. What it has to carry:
+work. It changes nothing. The apply is not built yet; how it would run is in
+[renumber.md](renumber.md). What it has to carry:
 
 - **VPN subnet:** every node's and device's VPN address in it, the groups' VPN subnets, the
   access rules written as addresses. While it moves, the master's VPN server serves both VPN

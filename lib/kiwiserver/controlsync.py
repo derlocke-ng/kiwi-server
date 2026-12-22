@@ -877,7 +877,12 @@ def remember(fleet_dir, url, key=None):
         {"url": url, "name": name, "store": st.store_id()}) + "\n", 0o600)
 
 
+KEYS_NOTE = os.path.join("control", "keys-change")      # there while the network's files are not encrypted for the store's new keys
+
+
 def _blobs(fleet_dir, fleet_name, st):
+    if os.path.exists(st.changing):         # (closed, else its sync had finished it: the other side would get a list and a store that do not fit)
+        raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
     blobs = {}
     for name in PLAIN:
         path = _local(fleet_dir, fleet_name, name)
@@ -887,6 +892,23 @@ def _blobs(fleet_dir, fleet_name, st):
         if os.path.isfile(os.path.join(fleet_dir, name)):      # (control/salt: only a fleet with a control node)
             blobs[name] = util.read_bytes(os.path.join(fleet_dir, name))
     return blobs
+
+
+def seals(fleet_dir, fleet_name):
+    """Before the store's keys change: a note, when the network's files lie encrypted beside it (seal). A power cut before that,
+    and the control node's next opening does it (Control._open)."""
+    if any(os.path.isfile(_local(fleet_dir, fleet_name, name) + ".age") for name in PLAIN):
+        util.write_text(os.path.join(fleet_dir, KEYS_NOTE), "", 0o600)
+
+
+def seal(fleet_dir, fleet_name, st):
+    """The network's files that lie encrypted beside the store (on the control node), encrypted again for the store's keys of now."""
+    for name in PLAIN:
+        path = _local(fleet_dir, fleet_name, name)
+        if os.path.isfile(path) and os.path.isfile(path + ".age"):
+            util.write_bytes(path + ".age", storemod.encrypt_bytes(st.recipients, util.read_bytes(path)), 0o600)
+    if os.path.exists(os.path.join(fleet_dir, KEYS_NOTE)):
+        os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
 def _take(fleet_dir, fleet_name, st, got, key):

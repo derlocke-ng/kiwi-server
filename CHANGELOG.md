@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The control node's image holds releases only:** `kiwi-server-control:2`, which every control node follows, was pushed again with every merge, so a weekly update could bring code that was in no release. It is a release's now, and rebuilt every Saturday for the newest Debian packages; unreleased code is under `:main`.
 - **Install media that cannot encrypt the disk** say what helps: with too little memory they told people to switch the TPM on.
 - **The control node's own machine, an apply that fails:** it counted as applied from the moment its apply started, and stayed so when that failed later. Now it counts as changed again, and its next apply is a whole one (the outside review of 20 Dec 2026).
 

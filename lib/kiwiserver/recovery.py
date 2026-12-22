@@ -187,6 +187,10 @@ def copy_check(fleet, state, applied, fleet_arg, now):
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
         return _check("copy", False, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
+    gone = backupmod.missing(fleet)
+    if gone:
+        return _check("copy", False, "The network backup is without %s: named in backup.extra, and not there." % names(gone),
+                      "Put it back, or take it out of backup.extra in the fleet file.", do)
     fetch = fetch_from(fleet, state)
     from . import copylogin
     alone = any("control" in (h.modules or []) for h in fleet.hosts.values()) and not copylogin.read(fleet.resolve_path("secrets"))

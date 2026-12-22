@@ -7674,6 +7674,8 @@ def auto_backup(fleet):
     except KiwiError as e:
         util.warn("network backup skipped: %s" % e)
         return
+    for said in backupmod.shortfalls(fleet, data):
+        util.warn("network backup: %s" % said)
     name = backupmod.archive_name(fleet)
     for h in fleet.select(targets):
         try:
@@ -7727,6 +7729,8 @@ def cmd_backup(args):
         pw = backupmod.passphrase(fleet, args.passphrase_file, confirm=not args.passphrase_file)
         data = backupmod.create(fleet, pw)
         n = len(backupmod.fleet_files(fleet))
+    for said in backupmod.shortfalls(fleet, data):
+        util.warn("network backup: %s" % said)
     name = backupmod.archive_name(fleet)
     if args.local:
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))

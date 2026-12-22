@@ -135,6 +135,8 @@ ROUTES.update(_routes(
     # for everyone on the network, and for the Internet where the network says so
     "GET:/healthz GET:/status GET:/start GET:/status/public GET:/start/public GET:/api/registry GET:/api/registry/public",
     "GET:/api/ca GET:/api/client/ca GET:/ack GET:/audit",
+    # which of the control node and its spare is the control node: they ask each other
+    "GET:/api/charge",
     # machines and desktops, signed with their own keys; a desktop's enrolment code
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
@@ -227,7 +229,7 @@ ROUTES.update(_routes(
     "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     # the spare control node: the machine that gets the network's data
-    "POST:/controllers/spare POST:/api/spare",
+    "POST:/controllers/spare POST:/api/spare POST:/controllers/act-again POST:/api/charge/again",
     "POST:/api/controllers/password GET:/api/controllers/waiting POST:/api/controllers/waiting/{name}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/control/password",
     "POST:/api/invite GET:/api/invites DELETE:/api/invites/{invite_id} POST:/api/sshca",

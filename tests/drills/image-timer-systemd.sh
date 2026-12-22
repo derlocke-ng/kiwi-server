@@ -11,7 +11,16 @@
 #                                          (what systemd does: the fault);
 #                                       2. the same drop-in written by this checkout's window step (roles.window_lines):
 #                                          it does not start, and its next run is the next time in the window.
-#                                     Ends with 1 when 1 did not start it (nothing proven) or 2 did. Touches no machine.
+#                                     Then a timer that is NOT persistent, the window's restart as install media write
+#                                     it (kiwi-reboot-if-required.timer): it ran a moment ago, and its calendar is set to
+#                                     a time between that run and now. systemd counts such a timer from its last run
+#                                     (or from when it was started) and keeps that across a stop:
+#                                       3. by hand, the unit written, daemon-reload, try-restart: the restart starts at once;
+#                                       4. stop, the unit written, daemon-reload, start: at once as well;
+#                                       5. disable, the unit written, daemon-reload, enable: it does not start;
+#                                       6. written by this checkout's window step: it does not start.
+#                                     Ends with 1 when 1 or 3 did not start it (nothing proven), or 2 or 6 did.
+#                                     Touches no machine. About three minutes.
 set -uo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 image=${1:-ghcr.io/derlocke-ng/kiwi-server-control:2}
@@ -58,7 +67,50 @@ PY
 bash /step.sh
 if ran; then echo "   the update STARTED AT ONCE ($(cat /ran))"; two=started; else echo "   it did not start; its next run: $(next)"; two=not; fi
 [ "$one" = started ] || { echo "1 did not start the update here: nothing proven (this systemd counts otherwise?)"; exit 1; }
-[ "$two" = not ]
+[ "$two" = not ] || exit 1
+
+# ---- a timer that is not persistent: the restart of the maintenance window ------------------------------------------
+unit=kiwi-reboot-if-required
+printf '[Service]\nType=oneshot\nExecStart=/bin/sh -c "date +%%%%T >> /restarted"\n' > $d/$unit.service
+timer() { printf '[Unit]\nDescription=Kiwi Server: update reboot window\n\n[Timer]\nOnCalendar=%s\nPersistent=false\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n' "$1"; }
+runs() { if [ -f /restarted ]; then wc -l < /restarted; else echo 0; fi; }
+fresh() {       # the timer as it has run for weeks: its last run a moment ago (every 20 s until then); the new time: 1 s after it
+    systemctl disable -q --now $unit.timer 2>/dev/null; rm -f /restarted; timer '*:*:0/20' > $d/$unit.timer; systemctl daemon-reload
+    systemctl enable -q --now $unit.timer
+    for _ in $(seq 50); do [ "$(runs)" -ge 1 ] && break; sleep 0.5; done
+    [ "$(runs)" -ge 1 ] || { echo "the timer did not run once: this drill proves nothing"; exit 2; }
+    last=$(systemctl show -p LastTriggerUSec --value $unit.timer)
+    new=$(date -d "$last + 1 sec" '+%Y-%m-%d %H:%M:%S'); before=$(runs); sleep 2
+}
+again() { sleep 3; if [ "$(runs)" -gt "$before" ]; then echo "   the restart STARTED AT ONCE ($(tail -1 /restarted))"; return 0; fi; echo "   it did not start"; return 1; }
+
+fresh; echo "3. not persistent, by hand: the unit with OnCalendar=$new (its last run: $last), daemon-reload, try-restart"
+timer "$new" > $d/$unit.timer; systemctl daemon-reload; systemctl try-restart $unit.timer
+if again; then three=started; else three=not; fi
+fresh; echo "4. the same with stop before and start after"
+systemctl stop $unit.timer; timer "$new" > $d/$unit.timer; systemctl daemon-reload; systemctl start $unit.timer
+if again; then four=started; else four=not; fi
+fresh; echo "5. the same with disable before and enable after"
+systemctl disable -q --now $unit.timer; timer "$new" > $d/$unit.timer; systemctl daemon-reload; systemctl enable -q --now $unit.timer
+if again; then five=started; else five=not; fi
+fresh; echo "6. the window step of this checkout writes the unit"
+NEW=$new PYTHONPATH=/src/lib python3 - > /step.sh <<'PY'
+import os
+from kiwiserver import roles
+path = "/etc/systemd/system/kiwi-reboot-if-required.timer"
+text = ("[Unit]\nDescription=Kiwi Server: update reboot window\n\n[Timer]\nOnCalendar=%s\nPersistent=false\nAccuracySec=1s\n\n"
+        "[Install]\nWantedBy=timers.target\n" % os.environ["NEW"])
+print("\n".join(["set -uo pipefail", "declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()", "KS_WINDOW_ORDER=(%s)" % path,
+                 "KS_WINDOW_HOW[%s]='0644 kiwi-reboot-if-required.timer -'" % path, "KS_WINDOW_FILES[%s]=%s" % (path, roles._ansi_c(text)),
+                 "KS_WINDOW_TIMER=kiwi-reboot-if-required.timer", "KS_WINDOW_ON=1",
+                 "ks_say() { echo \"   $*\"; }"] + roles.window_lines() + ["ks_update_window"]))
+PY
+bash /step.sh
+if again; then six=started; else six=not; fi
+echo "   the timer after the step: $(systemctl is-enabled $unit.timer), $(systemctl is-active $unit.timer)"
+echo "by hand $three, stop and start $four, disable and enable $five, the window step $six"
+[ "$three" = started ] || { echo "3 did not start the restart here: nothing proven"; exit 1; }
+[ "$six" = not ] && [ "$(systemctl is-enabled $unit.timer)" = enabled ] && [ "$(systemctl is-active $unit.timer)" = active ]
 IN
 rc=$?
 echo "image-timer-systemd: $([ $rc = 0 ] && echo passed || echo "FAILED ($rc)")"

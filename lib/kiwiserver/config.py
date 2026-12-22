@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import re
+import time
 
 import yaml
 
@@ -1129,6 +1130,23 @@ class Fleet:
             return {}
         return json.loads(util.read_text(p))
 
+    def change_pins(self, change):
+        """secrets/pins.json changed by `change(pins)`, one writer at a time: a rotation's job, a command and the control
+        node that hears a desktop with its new key write at once, and the last one put back what the other had taken out."""
+        path = self.resolve_path("secrets/pins.json")
+        with util.dir_lock(os.path.dirname(path)):
+            pins = self.pins()
+            was = dict(pins)
+            change(pins)
+            if pins != was:
+                util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+        return pins
+
+    def old_keys(self, kind, name):
+        """The report keys a machine ("machine", its host name) or desktop ("desktop", its name) may still have from before a
+        new seed (rotate.seed_begin), until it reported with the one of now."""
+        return [v for k, v in sorted(self.pins().items()) if k.startswith(".old-key/%s/%s/" % (kind, name))]
+
     def seed_from(self):
         """The id of the seed this one replaced, or "": a machine takes a changed seed from
         that one only."""
@@ -1143,8 +1161,8 @@ class Fleet:
         the derivation lives in kiwimodules.machine, shared with the
         standalone render. A pinned one keeps its value."""
         from kiwimodules.machine import derive_secret
-        pin = self.pins().get("/".join(str(x) for x in parts)) if length == 32 else None
-        return pin or derive_secret(self.seed(), *parts, length=length)
+        pin = self.pins().get("/".join(str(x) for x in parts))
+        return pin[:length] if pin else derive_secret(self.seed(), *parts, length=length)
 
     def name_mark(self, kind, name):
         """What the report key of a machine ("machine", its host name) or desktop ("desktop", its name) is derived with besides
@@ -1154,12 +1172,17 @@ class Fleet:
         return (mark,) if mark else ()
 
     def name_is_free(self, kind, name):
-        """One of that name leaves the network: the next one gets another report key (name_mark)."""
+        """One of that name leaves the network: the next one gets another report key (name_mark), and the keys it had before a
+        new seed count no more. A desktop's LUKS passwords from before one are set aside with the date, as a machine's are."""
         import secrets
-        path, pins = self.resolve_path("secrets/pins.json"), self.pins()
-        pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+
+        def free(pins):
+            pins[".again/%s/%s" % (kind, name)] = secrets.token_hex(16)
+            for k in [k for k in pins if k.startswith(".old-key/%s/%s/" % (kind, name))]:
+                del pins[k]
+            for k in [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)]:
+                pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = pins.pop(k)
+        self.change_pins(free)
 
     def names(self):
         return list(self.hosts)

@@ -1832,7 +1832,27 @@ class Control:
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
-                "machine_last": last.get("machine-key"), "rings": rings, "ca": ca, "wireguard": masters}
+                "machine_last": last.get("machine-key"), "seed_desktops": self._seed_desktops(),
+                "rings": rings, "ca": ca, "wireguard": masters}
+
+    def _seed_desktops(self):
+        """The desktops that still have their report key or LUKS password from before a new seed (rotate.seed_desktops); not one
+        that reports no LUKS password of the network's: it has none to change."""
+        from . import clientagent, config, rotate as rotatemod
+        if self.locked():
+            return []
+
+        def read():
+            fleet = config.Fleet.load(self.fleet_path)
+            return rotatemod.seed_desktops(fleet.pins(), clientagent.names(fleet))
+
+        def none(name):
+            facts = self._desk_facts(name)
+            return bool(facts) and not facts.get("disk") and ".old-key/desktop/" + name not in self._from_before()
+        try:
+            return [n for n in self._read_once("seed-desktops", read) if not none(n)]
+        except (KiwiError, OSError, ValueError):
+            return []
 
     # ---- who a rotation of the CA or a master's WireGuard key waits for, and its steps the control node takes by
     # itself (docs/design/rotate-ca-vpn.md): a master's new key switched in its maintenance window once every machine
@@ -5983,6 +6003,15 @@ class Control:
             return {h.name: agent.key(fleet, h) for h in fleet.hosts.values()}
         return self._read_once("agent-keys", read)
 
+    def _agent_was(self, name):
+        """(a machine's host name, the report keys it may still have from before a new seed)."""
+        from . import config
+
+        def read():
+            fleet = config.Fleet.load(self.fleet_path)
+            return {h.name: (h.hostname, fleet.old_keys("machine", h.hostname)) for h in fleet.hosts.values()}
+        return self._read_once("agent-was", read).get(name) or ("", [])
+
     # ---- people's computers (docs/design/clients.md): their agents' reports -------------------
     def _client_keys(self):
         """{client: its key for reports}, from the seed, for the clients the fleet file lists."""
@@ -5993,8 +6022,61 @@ class Control:
             return {n: clientagent.key(fleet, n) for n in clientagent.names(fleet)}
         return self._read_once("client-keys", read)
 
+    def _from_before(self):
+        """What the secret store keeps from before a new seed until a machine or desktop has the new one (rotate.seed_begin):
+        {".old-key/machine/HOSTNAME" or ".old-key/desktop/NAME": True, "NAME/client-disk": True}."""
+        from . import config
+
+        def read():
+            out = {}
+            for k in config.Fleet.load(self.fleet_path).pins():
+                if k.startswith(".old-key/"):
+                    out[k.rpartition("/")[0]] = True
+                elif k.split("/")[1:2] == ["client-disk"]:
+                    out["/".join(k.split("/")[:2])] = True
+            return out
+        return self._read_once("from-before", read)
+
+    def _has_new(self, kind, name, key, disk=""):
+        """A machine ("machine", its host name) or desktop ("desktop", its name) reported with `key`: the older ones the
+        secret store kept for it go. A desktop whose disk has the LUKS password the network wants (`disk`: its sum): the
+        ones from before go too. An old report key goes from the disk with the store's next change: until then a power cut
+        brings it back, and the next report drops it again."""
+        from . import clientagent, config
+        kept = self._from_before()
+        old = ".old-key/%s/%s" % (kind, name)
+        if old not in kept and not (disk and name + "/client-disk" in kept):
+            return
+        try:
+            fleet = config.Fleet.load(self.fleet_path)
+            has = kind == "desktop" and disk and disk == clientagent.disk_sum(clientagent.disk_password(fleet, name))
+
+            def drop(pins):
+                # (never the one it just used: in the moment between the pins and the new seed that is the old one)
+                for k in [k for k, v in pins.items() if k.startswith(old + "/") and v != key]:
+                    del pins[k]
+                for k in clientagent.disk_pins(pins, name) if has else []:
+                    del pins[k]
+            fleet.change_pins(drop)
+            if has:             # on the disk before the agent hears that its report was taken: it takes the old one off then
+                self.store.sync()
+        except (KiwiError, OSError, ValueError) as e:       # (its next report drops them)
+            util.warn("control: the old keys of %s: %s" % (name, e))
+
+    def _new_client_key(self, name, when, sign, body):
+        """The line that gives a desktop its new report key, when it signs with one from before a new seed; else None. The
+        store is on the disk first: a key given out that a power cut takes back would lock the desktop out."""
+        from . import clientagent, config
+        if ".old-key/desktop/" + name not in self._from_before():
+            return None
+        line = clientagent.new_key_line(config.Fleet.load(self.fleet_path), name, when, sign, body, self.clock())
+        if line:
+            self.store.sync()
+        return line
+
     def client_report(self, name, when, sign, body):
-        """A client's agent says how its computer is. None when taken; else why not."""
+        """A client's agent says how its computer is. None when taken; else why not, or the line with its new report key
+        (`kiwi-key …`) for one that signs with a key from before a new seed."""
         from . import clientagent
         if self.locked():
             return "the control node is locked"
@@ -6014,10 +6096,18 @@ class Control:
                 os.makedirs(os.path.dirname(off), mode=0o700, exist_ok=True)
                 self._put(off, "%d\n" % ahead)
                 os.utime(off, (self.clock(), self.clock()))
-            return why
+                return why
+            try:
+                return self._new_client_key(name, when, sign, body) or why
+            except (KiwiError, OSError, ValueError) as e:       # (it asks again in a minute)
+                util.warn("control: the new report key of %s: %s" % (name, e))
+                return "its new report key could not be given now"
         if os.path.exists(off):
             os.remove(off)
-        if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
+        disk = clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""
+        self._has_new("desktop", name, key, disk)
+        # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now)
+        if self.clock() - self._reported_at.get("client:" + name, 0) < 10 and disk == (self._desk_facts(name).get("disk") or ""):
             return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
@@ -6846,8 +6936,15 @@ class Control:
         if not key:
             return "no such machine"
         why = agent.check(key, name, when, boot, sign, body, now=self.clock())
+        hostname, was = self._agent_was(name)
         if why:
+            # with a key from before a new seed: nothing of it is taken. Whoever knew the old seed can sign with it, and a
+            # report can name an SSH host key; an apply over SSH brings the machine the new one
+            if any(agent.check(k, name, when, boot, sign, body, now=self.clock()) is None for k in was):
+                return "it still has its report key from before the service secrets were rotated: its next apply brings the new one"
             return why
+        if was:
+            self._has_new("machine", hostname, key)
         if name in self._media_open:
             self._media_settled(name)
         if body.startswith(b"kiwi-last "):

@@ -83,6 +83,11 @@ def vpn_rules(files):
         groups = groups.replace("-A %s " % chain, "iptables %s " % words)
     return start.replace("# the groups, and what each may reach: groups.rules beside this script.", groups, 1)
 
+def seeded(seed):
+    """A fleet that is only its seed, nothing of it kept from one before (kiwiserver.onion)."""
+    return types.SimpleNamespace(seed=lambda: seed, pins=lambda: {})
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-server-test-")
@@ -6935,16 +6940,16 @@ class TestOnion(Base):
         public = (y | ((x & 1) << 255)).to_bytes(32, "little")
         self.assertEqual(public.hex(), "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
         # Tor itself made this address from this key (tests/drills: the image's tor, with no network)
-        secret, public = onionmod.service_key(b"T" * 32, "papaya", "git")
+        secret, public = onionmod.service_key(seeded(b"T" * 32), "papaya", "git")
         self.assertEqual(onionmod.address(public), "uxruen5i33qijpevq7smwx6i4d42zw4ls2fydv2avjp5nwnk33rrklqd.onion")
         self.assertEqual((len(secret), len(public)), (64, 32))
-        self.assertEqual(onionmod.service_key(b"T" * 32, "papaya", "git"), (secret, public))        # every render the same
-        self.assertNotEqual(onionmod.service_key(b"T" * 32, "lychee", "git")[1], public)             # per machine
-        self.assertNotEqual(onionmod.service_key(b"U" * 32, "papaya", "git")[1], public)             # per fleet
-        private, pub = onionmod.client_key(b"T" * 32, "papaya", "git", "anna")
+        self.assertEqual(onionmod.service_key(seeded(b"T" * 32), "papaya", "git"), (secret, public))        # every render the same
+        self.assertNotEqual(onionmod.service_key(seeded(b"T" * 32), "lychee", "git")[1], public)             # per machine
+        self.assertNotEqual(onionmod.service_key(seeded(b"U" * 32), "papaya", "git")[1], public)             # per fleet
+        private, pub = onionmod.client_key(seeded(b"T" * 32), "papaya", "git", "anna")
         self.assertRegex(private, r"^[A-Z2-7]{52}$")
         self.assertRegex(pub, r"^[A-Z2-7]{52}$")
-        self.assertNotEqual(onionmod.client_key(b"T" * 32, "papaya", "git", "ben")[0], private)
+        self.assertNotEqual(onionmod.client_key(seeded(b"T" * 32), "papaya", "git", "ben")[0], private)
 
     def test_one_value_changes_in_the_fleet_file_and_the_comments_stay(self):
         text = ("# mine\nhosts:\n  papaya:\n    role: node   # at home\n    node:\n"
@@ -7018,7 +7023,7 @@ class TestOnion(Base):
         torrc = b.files["kn-onion/etc/torrc"][0]
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/xmpp", torrc)
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/jabber", torrc)
-        tor = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "xmpp")[1])
+        tor = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "xmpp")[1])
         at = nginx.index("server_name %s;" % tor)
         self.assertIn("proxy_set_header Host chat.example.org;", nginx[at:at + 900])
         # https at the addresses: Tor hands 443 over, the proxy has one certificate of the fleet's CA for them
@@ -7028,7 +7033,7 @@ class TestOnion(Base):
         write(pem, b.files["kn-nginx/onion-fullchain.pem"][0] if isinstance(b.files["kn-nginx/onion-fullchain.pem"][0], str)
               else b.files["kn-nginx/onion-fullchain.pem"][0].decode())
         self.assertEqual(sorted(certs.cert_names(pem)),
-                         sorted(onionmod.address(onionmod.service_key(b"T" * 32, "papaya", s)[1]) for s in ("xmpp", "jabber")))
+                         sorted(onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", s)[1]) for s in ("xmpp", "jabber")))
         self.assertEqual(b.files["kn-nginx/onion-privkey.pem"][1], 0o600)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "--porcelain")
         rows = {x["service"]: x["site"] for x in json.loads(out)["services"]}
@@ -7210,10 +7215,10 @@ class TestOnion(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("no onion service", out + err)
         TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--anyway", "--client", "anna")
-        first = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault")[1])
+        first = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault")[1])
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--new-address")
         self.assertEqual(rc, 0, err)
-        second = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault", 2)[1])
+        second = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault", 2)[1])
         self.assertNotEqual(first, second)
         self.assertIn("has a new onion address: http://%s. The old one (%s) stops answering" % (second, first), out + err)
         node = config.Fleet.load(f.path).hosts["papaya"].cfg["node"]
@@ -7239,7 +7244,7 @@ class TestOnion(Base):
         self.assertIn("--force", out + err)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--anyway")
         self.assertEqual(rc, 0, err)
-        address = onionmod.address(onionmod.service_key(b"T" * 32, "papaya", "vault")[1])
+        address = onionmod.address(onionmod.service_key(seeded(b"T" * 32), "papaya", "vault")[1])
         self.assertIn("vault.papaya is an onion service: http://%s" % address, out + err)
         self.assertIn("anyone with the onion address", out + err)
         node = config.Fleet.load(f.path).hosts["papaya"].cfg["node"]
@@ -7258,7 +7263,7 @@ class TestOnion(Base):
         # only named people
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--client", "anna")
         self.assertEqual(rc, 0, err)
-        line = onionmod.browser_line(b"T" * 32, "papaya", "vault", "anna")
+        line = onionmod.browser_line(seeded(b"T" * 32), "papaya", "vault", "anna")
         self.assertIn(line, out + err)
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--show", "anna")
         self.assertIn(line, out)
@@ -7270,7 +7275,7 @@ class TestOnion(Base):
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
         h = fleet.hosts["papaya"]
         start = r.bundle(h, r.prepare(h)).files["kn-onion/etc/start.sh"][0]
-        self.assertIn("descriptor:x25519:%s" % onionmod.client_key(b"T" * 32, "papaya", "vault", "anna")[1], start)
+        self.assertIn("descriptor:x25519:%s" % onionmod.client_key(seeded(b"T" * 32), "papaya", "vault", "anna")[1], start)
         self.assertNotIn(line, start)                                # the person's private key never goes to the machine
         # what is none is said; taking away
         for bad, why in ((["mail.papaya"], "no service called mail"), (["vault.grape"], "which service of which machine"),
@@ -16837,13 +16842,13 @@ class TestControl(StoreBase):
         self.assertIsNone(c.login(self.PW, "1.1.1.1"))           # the old one opens nothing
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
-        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "rings": [],
+        self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "seed_desktops": [], "rings": [],
                                         "ca": None, "wireguard": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
             self.assertEqual(c.rotation(), {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-5:], ["rotate", self.f.path, "seed", "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -20002,7 +20007,7 @@ class TestWeb(WebBase):
             self.assertEqual(rc, 0, err)
             self.assertIn("vault.papaya is an onion service: http://new.onion (saved on the control node", out + err)
             self.assertIn("authorized clients: ben, anna", out + err)
-            self.assertIn(onionmod.browser_line(b"T" * 32, "papaya", "vault", "anna"), out + err)
+            self.assertIn(onionmod.browser_line(seeded(b"T" * 32), "papaya", "vault", "anna"), out + err)
             rc, out, err = self.run_cli("onion", f.path, "vault.papaya", "--remove", "--client", "ben")
             self.assertIn("no authorized client is left", out + err)
             self.assertEqual(self.run_cli("onion", f.path, "vault.papaya", "--remove")[0], 0)     # (not one here: the node's)
@@ -28154,7 +28159,7 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(first), "agent": "27"}), (first, False))
         self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(new), "agent": "27"}), (new, True))
         self.assertEqual(now(f, "desk", {"agent": "26"}), (first, False))           # an older agent keeps the one it has
-        self.assertEqual(now(f, "desk", {}), (new, True))                            # no report yet: its install media's
+        self.assertEqual(now(f, "desk", {}), (first, False))         # no report here (the control node started): the one it last had
         self.assertEqual(now(f, "desk", {"disk": "0" * 16, "agent": "27"}), (new, False))     # one the network never knew
         # its profile: the new one to an agent that gives it to its disk, the one it has to an older one
         self.assertEqual((clientagent.disk_password_for(f, "desk", 27), clientagent.disk_password_for(f, "desk", 26),

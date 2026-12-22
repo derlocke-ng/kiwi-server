@@ -1794,7 +1794,8 @@ reached: it needs the new SSH key.</p></div></details>
 {%- elif rot.seed_last %}Last rotated {{ rot.seed_last[:10] }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. Database and
-admin passwords of Nextcloud, Immich and the like stay as they are for now.</p>
+admin passwords of Nextcloud, Immich and the like stay as they are for now.{% if rot.seed_desktops %}
+Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -6393,7 +6394,9 @@ def make_app(control: Control):
         body = await request.body()          # (clientagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
         name = h.get("x-kiwi-client") or ""
-        why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
+        why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
+        if (why or "").startswith("kiwi-key "):     # signed with a key from before a new seed: its new one, sealed with that one
+            return PlainTextResponse(why + "\n", status_code=409, headers={"Cache-Control": "no-store"})
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if h.get("x-kiwi-orders") == "1":
@@ -7450,6 +7453,7 @@ def make_app(control: Control):
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),
+                             "seed_desktops": list(rot.get("seed_desktops") or []),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],

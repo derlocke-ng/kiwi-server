@@ -1132,7 +1132,7 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(all(r.get("off") for r in never["parts"][1]["rows"]))       # (no report: nothing to order yet)
         sheet = ui.desktop_place(made_up_desktop(), "settings")["parts"][1]
         self.assertEqual(sheet["kind"], "sheet")
-        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Disk", "Installation"])
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Tunnel", "Disk", "Installation"])
         # the form sent back as the page draws it: nothing changed; then one switch and the disk
         page = str(uihtml.draw([sheet], SheetCtx()))
         typed = {k: v[0] for k, v in sent_by(page).items()}
@@ -1145,10 +1145,16 @@ class PlacesTest(unittest.TestCase):
         # a managed one has its apps too: ticked, or by their ids
         block = {"kind": "managed", "apps": ["org.gimp.GIMP", "org.inkscape.Inkscape"]}
         sheet = ui.desktop_place(dict(made_up_desktop(), block=block), "settings")["parts"][1]
-        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Kill switch", "Apps", "Disk", "Installation"])
+        self.assertEqual([g["title"] for g in sheet["parts"]], ["This desktop", "Tunnel", "Apps", "Disk", "Installation"])
         typed = {k: v[0] for k, v in sent_by(str(uihtml.draw([sheet], SheetCtx()))).items()}
         self.assertEqual(typed["apps_more"], "org.inkscape.Inkscape")
         self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]), ({}, {}))
+        # its tunnel, and whether its person may change it (the owner, 22 Dec 2026)
+        self.assertEqual((typed["tunnel"], "tunnel_choice" in typed), ("full", False))
+        self.assertEqual(ui.desktop_changes(block, v["install"], dict(typed, tunnel="split", tunnel_choice="yes"), v["rings"]),
+                         ({"tunnel": "split", "choice": True}, {}))
+        may = dict(block, tunnel="split", tunnel_choice=True)
+        self.assertEqual(ui.desktop_changes(may, v["install"], typed, v["rings"]), ({"tunnel": "full", "choice": False}, {}))
         typed.pop("app.org.gimp.GIMP")
         typed.update({"app.org.mozilla.firefox": "yes"})
         self.assertEqual(ui.desktop_changes(block, v["install"], typed, v["rings"]),

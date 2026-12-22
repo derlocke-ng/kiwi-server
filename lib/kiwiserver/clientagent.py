@@ -42,7 +42,9 @@ LIMIT = 64 * 1024
 # again on a managed computer; no move to the other master when neither answers; a managed computer runs no Tailscale; its
 # watch runs with Auto-connect off too, and Auto-connect only decides whether its VPN is moved
 # 45: a managed desktop's agent installs kiwi-killswitch itself, from its signed release, and updates one that is too old
-VERSION = 45        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 46: a managed desktop's tunnel is full or split as an admin set it, with or without its person's choice; its report names the
+# tunnel in force and whether its person may change it (kiwi-killswitch's network_mode, network_choice)
+VERSION = 46        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -110,6 +112,9 @@ elif [ -e /var/lib/kiwi-client/ks.stopped ]; then echo "killswitch stopped"     
 elif [ -s /var/lib/kiwi-client/ks.error ]; then echo "killswitch refused $(head -c 160 /var/lib/kiwi-client/ks.error | tr -cd ' -~')"
 elif [ -s /var/lib/kiwi-client/ks.aside ]; then echo "killswitch aside $(cut -d' ' -f2 /var/lib/kiwi-client/ks.aside | tr -cd '0-9')"   # (root's panic, since when: 44)
 elif [ -e /var/lib/kiwi-client/ks.old ]; then echo "killswitch old$why"; fi
+# the tunnel in force, and whether its person may change it, as the kill switch's status says (agent 46): `network_choice`
+# is there from kiwi-killswitch 0.5.0 on
+[ -s /var/lib/kiwi-client/ks.tunnel ] && [ ! -e /var/lib/kiwi-client/ks.stopped ] && grep -xE 'network_mode (full|network|own|off)|network_choice (true|false)' /var/lib/kiwi-client/ks.tunnel
 # what a rotation of the CA or a master's WireGuard key waits for (docs/design/rotate-ca-vpn.md): the CA it checks the
 # control node with (its certificates' SHA-256 fingerprints), the master keys its VPN connections name, and the new ones
 # its profile announced (agent 20). Public things only
@@ -729,7 +734,7 @@ ks_status() { kiwi-killswitch status 2>/dev/null; }
 ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (KS_NEEDS). Its status says
     # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
     # one is told plainly, once here and in each report, and no LAN counts as checked with it
-    local v e
+    local v e t
     [ -n "$1" ] || return 0
     # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
     e=$(printf '%%s\n' "$1" | ks_key network_error | tr -cd ' -~' | cut -c1-160)
@@ -737,6 +742,9 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
         printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
     fi
+    # the tunnel in force and whether its person may change it (network_mode, network_choice), for the report
+    t=$(printf '%%s\n' "$1" | sed -n 's/^\(network_mode\|network_choice\) = \(.*\)/\1 \2/p' | tr 'A-Z' 'a-z')
+    [ "$t" = "$(cat "$st/ks.tunnel" 2>/dev/null)" ] || printf '%%s\n' "$t" > "$st/ks.tunnel"
     # set aside by root's `kiwi-killswitch panic` (network_aside): no protection until the network sends changed settings.
     # Root's way out of a file that locks a computer out, so the agent does not undo it; it says so, here and in each report
     if [ "$(printf '%%s\n' "$1" | ks_key network_aside | tr 'A-Z' 'a-z')" = true ]; then
@@ -754,7 +762,7 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
     # after each of the kill switch's signals (events), every 5 minutes, and with every look while it gets no signals; a
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
-    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside"; return 0; fi
+    if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT=; rm -f "$st/ks.ok" "$st/ks.old" "$st/ks.error" "$st/ks.aside" "$st/ks.tunnel"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
         KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
     fi
@@ -1887,8 +1895,8 @@ def killswitch_words(row):
     if what == "missing":
         if why:
             return ("Kill switch missing: %s" % why, "bad",
-                    "Its machine agent could not install kiwi-killswitch and tries again. Its Internet goes beside the VPN.")
-        return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: its Internet goes beside the VPN. Its machine agent installs it."
+                    "Its machine agent could not install kiwi-killswitch and tries again. Nothing keeps its Internet in the VPN.")
+        return "Kill switch missing", "bad", "This managed desktop has no kiwi-killswitch: nothing keeps its Internet in the VPN. Its machine agent installs it."
     if said.startswith("refused "):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
                 "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
@@ -1906,9 +1914,30 @@ def killswitch_words(row):
     return None
 
 
+TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off", "network": "Split tunnel", "own": "A VPN of their own"}
+
+
+def tunnel_words(row, block):
+    """The tunnel in force on a desktop and who sets it, for its page on every surface; "" when its report does not say.
+    `row`: one of rows(); `block`: the desktop's in the fleet file."""
+    facts = (row or {}).get("facts") or {}
+    mode = facts.get("network_mode")
+    if not mode:
+        return ""
+    words, policy = TUNNEL_WORDS[mode], tunnel_of(block)
+    if policy is None:
+        return words + ", set by its person"
+    if not policy[1]:
+        return words + ", set by the network"
+    if facts.get("network_choice"):
+        return words + ", its person may change it"
+    return words + ", its person may change it after the desktop's next kill switch update" if "network_choice" not in facts \
+        else words + ", its person may change it once its profile is applied"
+
+
 def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
-    crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, ca, wg, next}."""
+    crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, network_mode, network_choice, ca, wg, next}."""
     out = {"vpn": []}
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
@@ -1931,6 +1960,10 @@ def parse(text):
             # what is wrong with its kill switch (agent 39: old; 40: missing, refused with its reason; 44: stopped, set
             # aside by root's panic and since when; 45: why a managed desktop's agent could not install or update it)
             out[k] = v
+        elif k == "network_mode" and v in ("full", "network", "own", "off"):     # the tunnel in force (agent 46)
+            out[k] = v
+        elif k == "network_choice" and v in ("true", "false"):   # its person may change it (kiwi-killswitch 0.5.0)
+            out[k] = v == "true"
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
             out[k] = v
         elif k == "disk" and re.fullmatch(r"[0-9a-f]{16}", v):     # which LUKS password its disk takes (agent 27)
@@ -2077,19 +2110,35 @@ MODES = ("full", "network", "off")
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
 
-def _ks_modes(block, conf_text):
-    """(modes, default, locked) of kiwi-killswitch's network file. A person's own computer: every mode is its person's to
-    pick, it starts as it was added (`conf_text`, its first VPN config: everything through it or the network only). A
-    managed one: the network decides (`killswitch_mode` in its block, else `full`), locked, its people change nothing."""
+def tunnel_of(block):
+    """(tunnel, choice) of a managed desktop, None on any other (the owner, 22 Dec 2026: an admin sets it for each device,
+    and whether its person may change it). `tunnel` in its block: full (unless said) everything through the VPN and out at
+    a master, so that everyone has the network's addresses; split only the network; off no VPN. `tunnel_choice`: its person
+    may change it between full and split; off unless said."""
     block = block or {}
-    managed = str(block.get("kind") or "") == "managed"
+    if str(block.get("kind") or "") != "managed":
+        return None
+    tunnel, choice = block.get("tunnel"), block.get("tunnel_choice", False)
+    tunnel = "off" if tunnel is False else str(tunnel or "full")        # (a bare `off` is false in YAML)
+    if tunnel not in ("full", "split", "off"):
+        raise KiwiError("tunnel: one of full, split, off")
+    if choice not in (True, False):
+        raise KiwiError("tunnel_choice: true or false")
+    return tunnel, choice and tunnel != "off"
+
+
+def _ks_modes(block, conf_text):
+    """(modes, default, locked, choice) of kiwi-killswitch's network file. A person's own computer: every mode is its
+    person's to pick, it starts as it was added (`conf_text`, its first VPN config: everything through it or the network
+    only). A managed one: the network decides (tunnel_of), locked; with its choice, its person picks between full and
+    network and nothing else (`choice`, from kiwi-killswitch 0.5.0 on: an older one takes no notice and stays locked)."""
+    block = block or {}
     full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in conf_text.splitlines())
+    managed = tunnel_of(block)
     if managed:
-        default = str(block.get("killswitch_mode") or "full")
-        if default not in MODES:
-            raise KiwiError("killswitch_mode: one of %s" % ", ".join(MODES))
-        return [default], default, True
-    return list(MODES), "full" if full else "network", False       # a client added with --full starts with everything
+        default = {"split": "network"}.get(managed[0], managed[0])
+        return (["full", "network"] if managed[1] else [default]), default, True, managed[1]
+    return list(MODES), "full" if full else "network", False, False     # a client added with --full starts with everything
 
 
 def auto_connect(block):
@@ -2124,12 +2173,12 @@ def killswitch_masters(network, block, masters, gateways, checks=None):
     MAC address alone, which any LAN can copy (security scan K1/K3, 22 Dec 2026). Never more of anything than the kill
     switch takes (KS_…): the first of each list. None without a master.
     A person's own computer: every mode is its person's to pick, it starts as it was added. A managed one: the network
-    decides (`killswitch_mode` in its block, else `full`), locked, its people change nothing."""
+    decides (tunnel_of), locked; its people change nothing, or between full and split where it lets them."""
     import ipaddress
     masters = list(masters)[:KS_MASTERS]
     if not masters:
         return None
-    modes, default, managed = _ks_modes(block, masters[0][2])
+    modes, default, managed, choice = _ks_modes(block, masters[0][2])
     own, taken = [], []
     for _name, _conn, _text, subnet in masters:
         try:
@@ -2181,8 +2230,8 @@ def killswitch_masters(network, block, masters, gateways, checks=None):
         # (address and port only, each once: what the kill switch opens for the check)
         there = list(dict.fromkeys(c.partition("=")[0] for c in (checks or {}).get(g["ip"]) or []))[:KS_CHECKS]
         gws.append(dict({"name": name, "ip": g["ip"], "macs": list(g["macs"])[:KS_MACS]}, **({"check": there} if there else {})))
-    return {"version": 2, "network": network, "modes": modes, "default": default, "locked": managed, "masters": out,
-            "prefer": out[0]["name"], "gateways": gws}
+    return dict({"version": 2, "network": network, "modes": modes, "default": default, "locked": managed, "masters": out,
+                 "prefer": out[0]["name"], "gateways": gws}, **({"choice": True} if choice else {}))
 
 
 def gateway_hosts(fleet):
@@ -2493,6 +2542,9 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     if os.path.isfile(first):
         data = util.read_bytes(first)
         full = any(re.match(r"\s*AllowedIPs\s*=.*\b0\.0\.0\.0/0", line) for line in data.decode(errors="replace").splitlines())
+        policy = tunnel_of(names(fleet).get(name))      # (managed: the network's, whatever its config was made with)
+        if policy and policy[0] != "off":
+            full = policy[0] == "full"
         if order:
             data = with_range(data, fleet.mesh_of(order[0]))
         lines += ["vpn " + base64.b64encode(data).decode(), "vpn_mode " + ("full" if full else "split"),

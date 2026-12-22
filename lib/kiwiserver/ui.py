@@ -2070,7 +2070,11 @@ def devices(net, q="", now=None):
 # ---- a desktop ----
 DESK_TABS = (("overview", "Overview", "computer-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
              ("history", "Jobs", "document-open-recent-symbolic"))
-KILLSWITCH_WORDS = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"}
+TUNNEL_WORDS = {"full": "Full tunnel", "split": "Split tunnel", "off": "Off"}
+# (the classic drawings of the page and of Kiwi Server say the same)
+TUNNEL_INFO = "Full tunnel: all its traffic leaves through the network's masters, so everyone has their addresses."
+TUNNEL_CHOICE_INFO = "Its person picks full or split tunnel in the kill switch, nothing else. Off: only an admin changes it."
+TUNNEL_OWN_INFO = "Full or split is only the default its config was made with. Its person sets the tunnel on the desktop."
 ORDER_WORDS = {"update": "OS update", "profile": "Apply profile", "restart": "Restart"}
 
 
@@ -2193,6 +2197,9 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
+    tunnel = clientagent.tunnel_words(rep, v.get("block"))
+    if tunnel:
+        rows.append(row("Tunnel", tunnel, property=True, lines=0, info=TUNNEL_INFO))
     ks = clientagent.killswitch_words(rep)   # (none on a managed desktop, a file it refused, one too old)
     if ks:
         what = ks[0].replace("Kill switch ", "", 1)
@@ -2222,7 +2229,7 @@ def desk_apps(block):
 
 
 def desktop_settings(v):
-    """A desktop's Settings, one form: This desktop (managed, its VPN), Kill switch, Disk (its Tang servers), Installation;
+    """A desktop's Settings, one form: This desktop (managed, its VPN), Tunnel, Disk (its Tang servers), Installation;
     with a place on the VPN and VPN groups to choose, its VPN group above it (vpn_group_form: Move, a step of its own)."""
     name, block, inst = v["name"], v.get("block") or {}, v.get("install") or {}
     managed = block.get("kind") == "managed"
@@ -2238,19 +2245,20 @@ def desktop_settings(v):
         rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is", info=AUTO_CONNECT_INFO),
                  field("", "auto_shown", "hidden", "1")]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
+    from . import clientagent
     if managed:
-        mode = block.get("killswitch_mode") or "full"
-        inner.append(group("Kill switch", [field("Mode", "mode", "choice", mode, options=[(k, KILLSWITCH_WORDS[k]) for k in ("full", "network", "off")])],
-                           desc="The network sets it; its people cannot change it"))
-        from . import clientagent
+        tunnel, choice = clientagent.tunnel_of(block)
+        inner.append(group("Tunnel", [
+            field("Traffic", "tunnel", "choice", tunnel, options=[(k, TUNNEL_WORDS[k]) for k in machtable.TUNNELS], info=TUNNEL_INFO),
+            field("User choice", "tunnel_choice", "switch", choice, sub="The person may change it", info=TUNNEL_CHOICE_INFO)],
+            desc="The kill switch keeps to it"))
         have, known = [str(a) for a in desk_apps(block)], [a for a, _n, _l in clientagent.APPS]
         inner.append(group("Apps", [field(label, "app." + a, "switch", a in have, sub=line) for a, label, line in clientagent.APPS] + [
             field("More apps", "apps_more", "entry", ", ".join(a for a in have if a not in known), hint="app IDs from Flathub, like org.inkscape.Inkscape"),
             field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. Taken off, an app is uninstalled.", key="apps"))
     else:
-        added = KILLSWITCH_WORDS.get(v.get("added") or "network", v.get("added") or "").lower()
-        inner.append(group("Kill switch", [row("User choice", "On the desktop; it started with %s" % added, lines=0,
-                                               info="Full tunnel, split tunnel or off.")]))
+        added = TUNNEL_WORDS[v.get("added") or "split"].lower()
+        inner.append(group("Tunnel", [row("User choice", "On the desktop; it started with %s" % added, lines=0, info=TUNNEL_OWN_INFO)]))
     un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
     bound = [str(r) for r in un.get("rings") or []]
     rings = list(v.get("rings") or [])
@@ -2292,7 +2300,7 @@ def desktop_settings(v):
 
 def desktop_changes(block, inst, typed, network_rings=()):
     """A desktop's Settings as sent (`typed`: {name: value}, a switch there only when on), back into what changed:
-    ({managed, mode, apps, rings, auto} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
+    ({managed, tunnel, choice, apps, rings, auto} for machtable.desk_settings, {…} for machtable.desk_install); what did not change is not in them."""
     block, inst = block or {}, inst or {}
     managed = "managed" in typed
     settings = {}
@@ -2300,10 +2308,14 @@ def desktop_changes(block, inst, typed, network_rings=()):
         settings["managed"] = managed
     if "auto_shown" in typed and ("auto_connect" in typed) != (block.get("auto_connect", True) is not False):
         settings["auto"] = "auto_connect" in typed
-    if managed and "mode" in typed and str(typed["mode"]) != (block.get("killswitch_mode") or "full"):
-        settings["mode"] = str(typed["mode"])
+    from . import clientagent
+    if managed and "tunnel" in typed:       # (the tunnel's form was shown: a switch off is not in it)
+        tunnel, choice = clientagent.tunnel_of(dict(block, kind="managed"))
+        if str(typed["tunnel"]) != tunnel:
+            settings["tunnel"] = str(typed["tunnel"])
+        if ("tunnel_choice" in typed) != choice:
+            settings["choice"] = "tunnel_choice" in typed
     if managed and "apps_shown" in typed:
-        from . import clientagent
         apps = [a for a, _n, _l in clientagent.APPS if "app." + a in typed] + [a for a in re.split(r"[\s,]+", str(typed.get("apps_more") or "")) if a]
         if sorted(apps) != sorted(str(a) for a in desk_apps(block)):
             settings["apps"] = apps

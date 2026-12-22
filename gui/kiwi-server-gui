@@ -4819,8 +4819,6 @@ def flow(children, most):
 
 # Apply when nothing is pending: still there, said as what it is for
 APPLY_AGAIN = "Sets it up again the way the settings say; only needed after a repair."
-# the kill switch's modes in words (the owner, 8 Dec 2026); the files keep full, network, off
-KILLSWITCH_WORDS = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"}
 
 
 def tags(modules):
@@ -6779,7 +6777,7 @@ class DeviceDialog(Area):
                 group.set_selected(self.groups.index(pick))
             g.add(group)
         traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
-        traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(addone.traffic_default("desktop")))
+        traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(addone.traffic_default("managed" if managed else "desktop")))
         traffic.add_suffix(info_button(addone.TRAFFIC_INFO))
         g.add(traffic)
         managed_row = Adw.SwitchRow(title="Managed desktop", active=managed,
@@ -6795,6 +6793,8 @@ class DeviceDialog(Area):
         def kind_changed(*_a):
             manage.set_visible(not managed_row.get_active())
             lack.set_visible(bool(lacks) and managed_row.get_active())
+            traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(
+                addone.traffic_default("managed" if managed_row.get_active() else "desktop")))
         managed_row.connect("notify::active", kind_changed)
         kind_changed()
         vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, traffic) if w is not None])
@@ -6928,8 +6928,8 @@ class DeviceDialog(Area):
         if name in win.doc.hosts():
             return failed("%s is a machine of the network: a desktop needs another name." % name)
         args = ["client", "add", path, name, "--porcelain"] + \
-            ((["--vpn"] + (["--full"] if full else []) + (["--group", group] if group else [])) if vpn else []) + \
-            (["--managed"] if managed else [])
+            (["--vpn"] + (["--group", group] if group else []) if vpn else []) + \
+            (["--tunnel", "full" if full else "split"] if vpn or managed else []) + (["--managed"] if managed else [])
 
         def then(rc, why, _err, written, out=""):
             if rc != 0 and not written:
@@ -9798,6 +9798,7 @@ class Window(Adw.ApplicationWindow):
             g.add(r)
         info(g, "Disk", ("encrypted" + (", bound to the network's Tang servers" if f.get("clevis") else ", LUKS password only"))
              if f.get("crypt") else "not encrypted" if f.get("crypt") == 0 else "")
+        info(g, "Tunnel", clientagent.tunnel_words(report, block)) if clientagent.tunnel_words(report, block) else None
         u = f.get("updates")
         info(g, "OS updates", "one waits for a reboot" if u == "staged" else "none waiting" if u in ("none-staged", "0")
              else "%s waiting" % u if u else "")
@@ -9837,19 +9838,26 @@ class Window(Adw.ApplicationWindow):
             self.doc.data["clients"] = have
             self.doc.dirty = True
             self.mark_dirty()
-        # the kill switch: the network's on a managed desktop only, its person's own on any other
+        # its tunnel: the network's on a managed desktop only, its person's own on any other
         if block.get("kind") == "managed":
-            k = Adw.PreferencesGroup(title="Kill switch", description="The network sets it; its people cannot change it")
-            words = list(machtable.KILLSWITCH)     # the modes as the files have them: full, network, off
-            runs = Adw.ComboRow(title="Mode", model=Gtk.StringList.new([KILLSWITCH_WORDS.get(w, w) for w in words]))
-            runs.set_selected(words.index(block.get("killswitch_mode") or "full") if (block.get("killswitch_mode") or "full") in words else 0)
-            runs.connect("notify::selected", lambda r, _p: change(mode=words[r.get_selected()]))
+            tunnel, choice = clientagent.tunnel_of(block)
+            k = Adw.PreferencesGroup(title="Tunnel", description="The kill switch keeps to it")
+            words = list(machtable.TUNNELS)
+            runs = Adw.ComboRow(title="Traffic", model=Gtk.StringList.new([uimod.TUNNEL_WORDS[w] for w in words]))
+            runs.add_suffix(info_button(uimod.TUNNEL_INFO))
+            runs.set_selected(words.index(tunnel))
+            runs.connect("notify::selected", lambda r, _p: change(tunnel=words[r.get_selected()]))
             k.add(runs)
+            may = Adw.SwitchRow(title="User choice", active=choice, subtitle="The person may change it")
+            may.add_suffix(info_button(uimod.TUNNEL_CHOICE_INFO))
+            may.connect("notify::active", lambda r, _p: change(choice=r.get_active()))
+            k.add(may)
         else:
-            k = Adw.PreferencesGroup(title="Kill switch")
-            k.add(Adw.ActionRow(title="User choice", use_markup=False, subtitle="On the desktop: full tunnel, split tunnel or off. "
-                                "It started with %s, as it was added." % KILLSWITCH_WORDS.get(machtable.added_mode(conf),
-                                                                                    machtable.added_mode(conf)).lower()))
+            k = Adw.PreferencesGroup(title="Tunnel")
+            own = Adw.ActionRow(title="User choice", use_markup=False,
+                                subtitle="On the desktop; it started with %s" % uimod.TUNNEL_WORDS[machtable.added_mode(conf)].lower())
+            own.add_suffix(info_button(uimod.TUNNEL_OWN_INFO))
+            k.add(own)
         r = Adw.PreferencesGroup(title="Disk", description="Bound to these Tang servers of the network; its LUKS password "
                                  "opens it at its console too")
         rings = machtable.rings_of(self.doc.data)

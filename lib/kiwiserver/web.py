@@ -1102,10 +1102,10 @@ onchange="this.form.submit()"> Managed desktop</label><p class="muted small">Its
 no admins on it. The next Apply profile brings it.</p></form>
 <dl><dt>VPN{{ info("Its WireGuard peer on the masters.") }}</dt><dd>{{ vpn_place }}</dd></dl>
 <form method="post" action="/desktops/{{ d.name }}/settings">{{ tok }}
-{% set ksw = {"full": "Full tunnel", "network": "Split tunnel", "off": "Off"} %}<h3>Kill switch</h3>{% if managed %}<p class="muted small">The network sets it; its people cannot change it.</p>
-<label for="ks_mode">Mode</label><select id="ks_mode" name="mode">
-{% for m in ("full", "network", "off") %}<option value="{{ m }}"{% if (ks_mode or "full") == m %} selected{% endif %}>{{ ksw[m] }}</option>{% endfor %}</select>
-{% else %}<p class="muted">Its person picks it on the desktop: full tunnel, split tunnel or off. It started with {{ (ksw.get(ks_added) or ks_added)|lower }}, as it was added.</p>{% endif %}
+<h3>Tunnel</h3>{% if managed %}<label for="d_tunnel">Traffic{{ info(uimod.TUNNEL_INFO) }}</label><select id="d_tunnel" name="tunnel">
+{% for k, label in uimod.TUNNEL_WORDS.items() %}<option value="{{ k }}"{% if desk_tunnel[0] == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<label class="check"><input type="checkbox" name="tunnel_choice" value="yes"{% if desk_tunnel[1] %} checked{% endif %}><span>The person may change it{{ info(uimod.TUNNEL_CHOICE_INFO) }}</span></label>
+{% else %}<p class="muted">Its person sets it on the desktop. It started with {{ uimod.TUNNEL_WORDS[ks_added]|lower }}, as it was added.{{ info(uimod.TUNNEL_OWN_INFO) }}</p>{% endif %}
 <h3>Disk</h3>{% if rings %}<p class="muted small">Clevis binding (NBDE): bound to these Tang servers of the network, and its LUKS password at its console:</p>
 {% for r in rings %}<label class="inline"><input type="checkbox" name="rings" value="{{ r }}"{% if r in desk_rings %} checked{% endif %}> {{ r }}</label> {% endfor %}
 <input type="hidden" name="rings_shown" value="1">{% else %}<p class="muted">LUKS password only: the network has no Tang server.</p>{% endif %}
@@ -2839,7 +2839,7 @@ def make_app(control: Control):
     from . import clientagent as clientagentmod
     env.globals.update(clock_words=clientagentmod.clock_words, killswitch_words=clientagentmod.killswitch_words)
 
-    env.globals.update(engine_words=uimod.engine_words)
+    env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
 
     def power_ask(m, action):
         """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
@@ -5149,9 +5149,9 @@ def make_app(control: Control):
 
     @app.get("/api/desktops/{name}/settings")
     def api_desktop_settings(request: Request, name: str):
-        """{desktop, settings: {managed, killswitch_mode, rings, apps, auto_connect}, rings}: a desktop's settings as its Settings
-        show them (This desktop, Kill switch, Apps, Disk); `killswitch_mode` is "" on a desktop that is not managed (its person
-        picks it), `auto_connect` true unless turned off, `rings` (outside) the network's Tang servers it can be bound to."""
+        """{desktop, settings: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}, rings}: a desktop's settings as its
+        Settings show them (This desktop, Tunnel, Apps, Disk); `tunnel` is "" on a desktop that is not managed (its person
+        picks it), `tunnel_choice` whether a managed one's person may change it, `auto_connect` true unless turned off, `rings` (outside) the network's Tang servers it can be bound to."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         name = name.strip().lower()
@@ -5159,21 +5159,21 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
-    DESK_KEYS = ("managed", "killswitch_mode", "rings", "apps", "auto_connect")
+    DESK_KEYS = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect")
 
     @app.put("/api/desktops/{name}/settings")
     async def api_desktop_settings_put(request: Request, name: str):
-        """{managed, killswitch_mode, rings, apps, auto_connect} -> as GET: saved as its Settings save them (control.set_computer:
+        """{managed, tunnel, tunnel_choice, rings, apps, auto_connect} -> as GET: saved as its Settings save them (control.set_computer:
         the checks of machtable.desk_settings, the audit log under the controller). A key left out stays as it is; `managed` true
-        or false; `killswitch_mode` full, network or off, on a managed desktop only ("" or full: the managed desktop's
-        own); `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
+        or false; `tunnel` full, split or off and `tunnel_choice` true or false (its person may change it between full and
+        split), on a managed desktop only; `rings` the Tang servers it is bound to, [] none; `apps` the Flatpak ids a managed desktop has; `auto_connect`
         true or false (two masters: its VPN follows where it is). Kiwi Server's Save and `desktop set` send it."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None:
-            return JSONResponse({"error": "a JSON object: {managed, killswitch_mode, rings, apps, auto_connect}", "wrong": {}}, status_code=400)
+            return JSONResponse({"error": "a JSON object: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}", "wrong": {}}, status_code=400)
         name = name.strip().lower()
         if not is_desktop(name):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
@@ -5182,8 +5182,10 @@ def make_app(control: Control):
             wrong["managed"] = "true or false"
         if "auto_connect" in body and not isinstance(body["auto_connect"], bool):
             wrong["auto_connect"] = "true or false"
-        if "killswitch_mode" in body and not isinstance(body["killswitch_mode"], str):
-            wrong["killswitch_mode"] = "full, network or off"
+        if "tunnel" in body and not isinstance(body["tunnel"], str):
+            wrong["tunnel"] = "full, split or off"
+        if "tunnel_choice" in body and not isinstance(body["tunnel_choice"], bool):
+            wrong["tunnel_choice"] = "true or false"
         if "rings" in body and not (isinstance(body["rings"], list) and all(isinstance(r, str) for r in body["rings"])):
             wrong["rings"] = "a list of the network's Tang servers by name"
         if "apps" in body and not (isinstance(body["apps"], list) and all(isinstance(a, str) for a in body["apps"])):
@@ -5191,15 +5193,17 @@ def make_app(control: Control):
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
         changes = {k: body[k] for k in ("managed", "rings", "apps") if k in body}
-        if "killswitch_mode" in body:
-            changes["mode"] = body["killswitch_mode"].strip()
+        if "tunnel" in body:
+            changes["tunnel"] = body["tunnel"].strip()
+        if "tunnel_choice" in body:
+            changes["choice"] = body["tunnel_choice"]
         if "auto_connect" in body:
             changes["auto"] = body["auto_connect"]
         try:
             await run_in_threadpool(lambda: control.set_computer(name, user=who, **changes))
         except KiwiError as e:
             low = str(e).lower()
-            field = "killswitch_mode" if "kill switch" in low else "rings" if "tang server" in low else "apps" if "apps" in low else None
+            field = "tunnel_choice" if "user choice" in low else "tunnel" if "tunnel" in low else "rings" if "tang server" in low else "apps" if "apps" in low else None
             return JSONResponse({"error": str(e), "wrong": {field: str(e)} if field else {}}, status_code=400)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
@@ -5286,7 +5290,7 @@ def make_app(control: Control):
                     seen=(time.time() - report["seen"]) if report and report.get("seen") else None, box_of=(report or {}).get("box_of"),
                     takes=agent.isdigit() and int(agent) >= 2, managed=block.get("kind") == "managed",
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
-                    ks_mode=block.get("killswitch_mode") or "",
+                    desk_tunnel=clientagentmod.tunnel_of(block) or ("", False),
                     ks_added=machtable.added_mode(conf),
                     rings=rings_here, desk_rings=[str(r) for r in un.get("rings") or []],
                     said=kw.pop("said", None) or ("Saved. Apply profile brings it to the desktop." if request.query_params.get("saved") else None),
@@ -5335,8 +5339,8 @@ def make_app(control: Control):
             if what == "settings":
                 form = await request.form()
                 changes = {"rings": [str(r) for r in form.getlist("rings")] if form.get("rings_shown") else None}
-                if form.get("mode") is not None:
-                    changes.update(mode=str(form.get("mode")))
+                if form.get("tunnel") is not None:
+                    changes.update(tunnel=str(form.get("tunnel")), choice=form.get("tunnel_choice") is not None)
                 control.set_computer(name, user=u, **changes)
                 return RedirectResponse("/desktops/%s?tab=settings&saved=1" % urllib.parse.quote(name), status_code=303)
             if what == "remove":
@@ -7392,11 +7396,11 @@ def make_app(control: Control):
 
     @app.post("/api/add")
     async def api_add(request: Request):
-        """{kind, name, group, manage, traffic, vpn} -> what Add a phone or computer gives (control.add_one):
+        """{kind, name, group, manage, traffic, vpn, tunnel_choice} -> what Add a phone or computer gives (control.add_one):
         kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
         kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
-        {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default) or
-        network. 409: the name is taken; 400: anything else, said."""
+        {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default;
+        a desktop's: network) or network, a managed desktop's tunnel, which its person may change with `tunnel_choice`. 409: the name is taken; 400: anything else, said."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -7407,7 +7411,7 @@ def make_app(control: Control):
             made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
                                            str(body.get("traffic") or "") or None, who, base_url(request),
-                                           vpn=body.get("vpn") is not False)
+                                           vpn=body.get("vpn") is not False, tunnel_choice=body.get("tunnel_choice") is True)
         except KiwiError as e:
             taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
             return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)

@@ -12240,16 +12240,22 @@ class TestManage(Base):
                 mock.patch.object(controlsync, "push_api", lambda d, n, **kw: 0), \
                 mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: 0):
             self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--vpn", "--group", "staff", "--managed"]), 0)
+            self.assertEqual(cli.main(["client", "add", f.path, "till-pc", "--managed", "--tunnel", "split", "--tunnel-choice", "on"]), 0)
             self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
-        self.assertEqual(added, [("managed", "lab-pc", {"group": "staff", "traffic": "network", "vpn": True}),
-                                 ("desktop", "home-pc", {"group": "", "traffic": None, "vpn": False})])
+            self.assertEqual(cli.main(["client", "add", f.path, "home-pc", "--tunnel-choice", "on"]), 1)
+            self.assertEqual(cli.main(["client", "add", f.path, "home-pc", "--tunnel", "full"]), 1)     # (without --vpn)
+        self.assertEqual(added, [("managed", "lab-pc", {"group": "staff", "traffic": "everything", "vpn": True, "tunnel_choice": False}),
+                                 ("managed", "till-pc", {"group": "", "traffic": "network", "vpn": False, "tunnel_choice": True}),
+                                 ("desktop", "home-pc", {"group": "", "traffic": None, "vpn": False, "tunnel_choice": False})])
         self.assertEqual(util.read_text(f.path), before)
         # where it is written (the control node, a network without one): a managed desktop starts with a browser and an office
         with mock.patch.object(cli, "to_control_node", lambda d: False), mock.patch.object(controlsync, "remote_of", lambda d: None):
             self.assertEqual(cli.main(["client", "add", f.path, "lab-pc", "--managed"]), 0)
+            self.assertEqual(cli.main(["client", "add", f.path, "till-pc", "--managed", "--tunnel", "split", "--tunnel-choice", "on"]), 0)
             self.assertEqual(cli.main(["client", "add", f.path, "home-pc"]), 0)
         clients = config.Fleet.load(f.path).raw["clients"]
         self.assertEqual(clients["lab-pc"], {"kind": "managed", "apps": ["org.mozilla.firefox", "org.libreoffice.LibreOffice"]})
+        self.assertEqual((clients["till-pc"]["tunnel"], clients["till-pc"]["tunnel_choice"]), ("split", True))
         self.assertEqual(clients["home-pc"] or {}, {})
 
     def test_a_host_is_taken_out_as_text_and_the_comments_of_the_others_stay(self):
@@ -20430,7 +20436,8 @@ if args[0] == "enroll":
         self.assertNotIn("Who is it for", body)
         self.assertNotIn('class="manage" checked', body)            # family opens no admin pages: not ticked
         self.assertNotIn("auto-manage", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
-        # a desktop: only the network, as before; a phone and a computer with only its VPN: everything
+        # a desktop: only the network, as before; a managed one, a phone and a computer with only its VPN: everything
+        self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" checked')
         self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" checked')
         self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" checked')
         # a managed desktop's logins come from Accounts: without a machine that runs it, the form says so first
@@ -20446,7 +20453,7 @@ if args[0] == "enroll":
             self.ask("/devices/computer-add", {"name": "office-1", "group": "family", "vpn": "yes", "managed": "yes",
                                                "back": "add", "csrf": tok})
             self.c.add_one("desktop", "desk-2", "family", user="admin")
-        self.assertEqual([(n, kw["full"], kw["managed"]) for n, kw in added], [("office-1", False, True), ("desk-2", False, False)])
+        self.assertEqual([(n, kw["full"], kw["managed"]) for n, kw in added], [("office-1", True, True), ("desk-2", False, False)])
         # a controller: only with a group that opens the admin pages, and only when that is known (fail closed)
         self.assertIn("does not open the admin services", self.ask("/add/phone", {"name": "annas-phone", "group": "family",
                                                                                "manage": "yes", "csrf": tok})[1])
@@ -25088,15 +25095,15 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((self.c.orders("pentest-1")[-1]["what"], "ordered=pentest-1" in where), ("restart", True))
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
-        # its kill switch: its person's own on their computer, the network's on a managed desktop
-        self.assertIn("Its person picks it on the desktop", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])
-        page = self.ask("/desktops/pentest-1/settings", [("csrf", csrf_m), ("mode", "network")], cookie=cookie)[1]
+        # its tunnel: its person's own on their computer, the network's on a managed desktop
+        self.assertIn("Its person sets it on the desktop", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])
+        page = self.ask("/desktops/pentest-1/settings", [("csrf", csrf_m), ("tunnel", "split")], cookie=cookie)[1]
         self.assertIn("is its person&#39;s", page)
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m, "managed": "yes"}, cookie=cookie)
-        self.assertIn("<label for=\"ks_mode\">Mode</label>", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])
-        status, where, _ = self.ask("/desktops/pentest-1/settings", [("csrf", csrf_m), ("mode", "network")], cookie=cookie)
+        self.assertIn("<label for=\"d_tunnel\">Traffic", self.ask("/desktops/pentest-1?tab=settings", cookie=cookie)[1])
+        status, where, _ = self.ask("/desktops/pentest-1/settings", [("csrf", csrf_m), ("tunnel", "split"), ("tunnel_choice", "yes")], cookie=cookie)
         self.assertEqual((status, where), (303, "/desktops/pentest-1?tab=settings&saved=1"))
-        self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"], {"kind": "managed", "killswitch_mode": "network"})
+        self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"], {"kind": "managed", "tunnel": "split", "tunnel_choice": True})
         self.ask("/desktops/pentest-1/managed", {"csrf": csrf_m}, cookie=cookie)          # its person's again: nothing of it left
         self.assertEqual(config.Fleet.load(self.c.fleet_path).raw["clients"]["pentest-1"] or {}, {})
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)

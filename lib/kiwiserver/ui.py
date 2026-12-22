@@ -2976,6 +2976,7 @@ def role_menu(p):
         elif has == "admin":
             e["ask"] = ["Is %s no admin any more?" % p["name"], "%s Forgejo and Nextcloud follow at the next login there." % (
                 {"operator": "An operator from now on.", "viewer": "A viewer from now on."}.get(role, "No role from now on.")), label]
+            e["label"] = label + "…"
         out.append(e)
     return out
 

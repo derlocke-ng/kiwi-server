@@ -97,7 +97,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
-MANY = ("apply", "update", "status", "plan")        # what several machines may be asked for in one job
+MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
@@ -2196,7 +2196,7 @@ class Control:
                 "newer": selfupdate.newer(VERSION, newest)}
 
     def release_tick(self, now=None):
-        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Home says so with Update network. With
+        """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Overview says so with Update network. With
         updates.release on, the control node starts the network's update itself in its own maintenance window, once
         per release (the owner, 13 Dec 2026: "a system that checks for updates", "more automated"). The job, or None."""
         from . import config, pieces
@@ -2890,8 +2890,8 @@ class Control:
             persons = self.controller_persons()
             if persons.pop(name, None):         # (another one that gets this name is asked about anew)
                 util.write_text(self._persons_file(), json.dumps(persons, sort_keys=True) + "\n", 0o600)
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery: "
-                         "A controller was lost or stolen)" % name)
+        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
+                         "Controller lost)" % name)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
             self.set_unlock_key(name, None, user=user)
         except (KiwiError, OSError, ValueError) as e:
@@ -2974,6 +2974,12 @@ class Control:
         self.audit(name, "pushed the network data")
         self.reload_if_pushed()
         return new
+
+    # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
+    def role_of(self, who):
+        """The role of who asks: the network password's login ("admin"), an account's ("account:NAME"), a controller
+        by its name. Everybody who gets in is an admin, as before: the roles of the accounts' groups come next."""
+        return "admin"
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
@@ -3290,9 +3296,9 @@ class Control:
         if action == "setup":               # a machine's next step, as `kiwi-server next` takes it
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            # `only` (the page's "Set it up"): the machine's key and its set-up, nothing made and nothing
+            # `only` (the page's "Set up"): the machine's key and its set-up, nothing made and nothing
             # installed (next --set-up). Without it next --yes installs a rented server anew when it does
-            # not answer at that moment: right behind "Install it at …", wrong behind "Set it up".
+            # not answer at that moment: right behind "Install at …", wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
                 import ipaddress
                 try:
@@ -3320,9 +3326,10 @@ class Control:
                 raise KiwiError("this is the machine the control page runs on: it cannot remove itself")
             return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--yes"]
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
-            if len(hosts) != 1:
+            if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["power", self.fleet_path, hosts[0], "off" if action == "poweroff" else "restart", "--yes"]
+            # (several restarted: one after the other, careful.reboot)
+            return list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
         if action in ("firmware", "firmware-now"):  # the page listed the updates and asked first
             from . import firmware as firmwaremod
             if len(hosts) != 1:
@@ -3469,7 +3476,7 @@ class Control:
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
-        if meta["action"] in self.SUMMED and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+        if self._summed(meta) and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
             # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
             # afterwards it says "restarted" (with why), not "no such job" (kiwi2, 13 Dec 2026)
             meta["restarts_control"] = True
@@ -3610,7 +3617,11 @@ class Control:
         for f in sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []:
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
                 j = json.loads(util.read_text(os.path.join(d, f)))
-                if j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
+                if "went" in j:         # (of several: those it did not wait for, or was at when this node went)
+                    for h, at in j["went"].items():
+                        if h not in j["came"] and h != os.environ.get("KIWI_CONTROL_HOST") and 0 <= time.time() - at < watchdog.PLANNED_WAIT:
+                            self._down[h] = {"why": "reboot", "by": j.get("person") or j.get("user") or "", "job": None, "at": at, "boot": None}
+                elif j.get("action") == "reboot" and j.get("state") == "ok" and not j.get("back") \
                         and 0 <= time.time() - float(j["ended"]) < watchdog.PLANNED_WAIT:
                     for h in j.get("hosts") or []:
                         if h != os.environ.get("KIWI_CONTROL_HOST"):        # (its own restart: it is back, _restarted_jobs)
@@ -3671,7 +3682,12 @@ class Control:
         than its machines (a removal, a rotation, a restore), has the node to itself."""
         me = os.environ.get("KIWI_CONTROL_HOST")    # its own apply restarts this page, and every job with it
         if meta.get("hosts") and meta["action"] in self.SIDE_BY_SIDE and not (me in meta["hosts"] and meta["action"] == "apply"):
-            return set(meta["hosts"])
+            mine = set(meta["hosts"])
+            if meta["action"] == "reboot" and len(mine) > 1:    # a master among several has its turn later: until then the
+                from . import machtable                         # other one is not taken down by another job either
+                masters = {m["name"] for m in machtable.masters_in_use(self.fleet_info() or {})}
+                mine |= masters if mine & masters else set()
+            return mine
         return EVERY
 
     # the jobs that only talk to one machine that waits or is off, and change nothing the others read: beside everything,
@@ -3705,7 +3721,8 @@ class Control:
             refuse = refuse or meta.pop("refused", None)        # (a hold that ended without what it waited for: _turn)
             meta.update(state="running", started=self.clock())
             self._write(meta)
-            if meta["action"] in self.GOING and not refuse:
+            going = meta["action"] in self.GOING and len(meta["hosts"]) == 1      # (of several each at its turn: _told_down)
+            if going and not refuse:
                 for h in meta["hosts"]:
                     self._goes_down(h, self.GOING[meta["action"]], by=meta.get("person") or meta["user"], job=meta["id"])
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
@@ -3721,7 +3738,7 @@ class Control:
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                             rc = 1
                         else:
-                            if meta["action"] in self.GOING and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+                            if going and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
                                 time.sleep(self.TOLD_BEFORE)    # (the streams look every second: each open app is told first)
                             if meta["user"] == "control":   # nobody asked for it: no master is "asked for by itself"
                                 env["KIWI_CONTROL_OWN"] = "1"   # in it (careful.py: the other master is looked at)
@@ -3888,7 +3905,10 @@ class Control:
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw), "password": pw}
 
     def _failed_hosts(self, meta):
-        """The machines a job of several names as failed (`failed: a, b`, its last words), or None."""
+        """The machines a job of several names as failed (`failed: a, b`, its last words), or None. Of a restart: those that
+        did not restart, or are not back."""
+        if meta["action"] == "reboot":
+            return {s["name"] for s in self.summary(meta)["steps"] if s["state"] != "ok"} or None
         try:
             with open(self._log_path(meta["id"])) as fh:
                 tail = fh.read()[-2000:]
@@ -4821,7 +4841,7 @@ class Control:
             r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--porcelain"], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=120)
         except subprocess.TimeoutExpired:
-            raise KiwiError("the NBDE bindings took too long to work out")
+            raise KiwiError("the Clevis bindings took too long to work out")
         try:
             rows = json.loads(r.stdout)["machines"]
             if not isinstance(rows, list):
@@ -5715,6 +5735,10 @@ class Control:
 
     SUMMED = ("apply", "update", "self-update", "setup", "remove")      # the jobs whose log says how each machine went
 
+    def _summed(self, meta):
+        """Does this job's log say how each of its machines went? Also a restart of several."""
+        return meta.get("action") in self.SUMMED or (meta.get("action") == "reboot" and len(meta.get("hosts") or []) > 1)
+
     def job(self, jid):
         """A job, with `summary` (jobsummary.py) for an apply or an update: from its log while it is in RAM, else the
         one kept on disk when it ended (the control node restarted in between: its own apply, an update)."""
@@ -5725,7 +5749,7 @@ class Control:
         path = os.path.join(self.jobs_dir, jid + ".json")
         if os.path.isfile(path):
             meta = json.loads(util.read_text(path))
-            if meta.get("action") in self.SUMMED and not (meta.get("ended") and meta.get("summary")):   # (kept: its log was cut)
+            if self._summed(meta) and not (meta.get("ended") and meta.get("summary")):      # (kept: its log was cut)
                 meta["summary"] = self.summary(meta)
             return meta
         kept = os.path.join(self.dir, "jobs", jid + ".json")
@@ -5748,7 +5772,7 @@ class Control:
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
-                        if meta.get("action") in self.SUMMED and os.path.isfile(self._log_path(meta["id"])):
+                        if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     cut.append(meta)
@@ -5775,11 +5799,18 @@ class Control:
         """The job's exit code. One that said nothing for QUIET_LIMIT seconds hangs (the research of 13 Dec 2026: a hung
         job held every other one, the look and the RAM masters' watch, and only a console ended it): it is stopped as
         Stop stops it, by the control node, and the next job goes on."""
+        several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
+        if several:
+            meta.update(went={}, came={})
         while True:
             try:
-                return proc.wait(timeout=self.QUIET_TICK)
+                rc = proc.wait(timeout=self.TOLD_TICK if several else self.QUIET_TICK)
             except subprocess.TimeoutExpired:
-                pass
+                rc = None
+            if several:
+                self._told_down(meta)
+            if rc is not None:
+                return rc
             if meta["action"] in self.QUIET_FREE:
                 continue
             try:
@@ -5815,6 +5846,9 @@ class Control:
                 ask.get("module") or "everything", hosts[0] if hosts else "?", ask["at"][:16].replace("T", " ") if ask.get("at") else "the newest backup")
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
+        elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
+            why = next((s.get("error") for s in steps if s["name"] == hosts[0]), "")
+            said = "Reboot %s now?%s" % (hosts[0], " Last time: %s." % why.rstrip(".") if why else "")
         return {"hosts": hosts, "skip": skip, "ask": said}
 
     def again(self, jid, user="admin", skip=False):
@@ -5887,7 +5921,7 @@ class Control:
         """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""
         d = os.path.join(self.dir, "jobs")
         os.makedirs(d, mode=0o700, exist_ok=True)
-        kept = dict(meta, summary=self.summary(meta)) if meta.get("action") in self.SUMMED else dict(meta)
+        kept = dict(meta, summary=self.summary(meta)) if self._summed(meta) else dict(meta)
         util.write_text(os.path.join(d, meta["id"] + ".json"), json.dumps(kept), 0o600)
         for old in sorted(f for f in os.listdir(d) if f.endswith(".json"))[:-200]:
             with contextlib.suppress(OSError):
@@ -6232,6 +6266,7 @@ class Control:
                     return
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
+                self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -6241,7 +6276,8 @@ class Control:
                     util.warn("control: the machines' bundles: %s" % (r.stderr.strip().splitlines() or ["?"])[-1][:300])
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
-                self._pieces_stamp = stamp
+                if self._pieces_stamp is making:
+                    self._pieces_stamp = stamp
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -7714,6 +7750,25 @@ class Control:
 
     GOING = {"reboot": "reboot", "poweroff": "poweroff"}    # the jobs that take their machines down on purpose
     TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
+    TOLD_TICK = 2           # seconds between two looks for the machine whose turn it is, when several restart (careful.TOLD waits for it)
+
+    def _told_down(self, meta):
+        """Several machines restart one after the other: each goes down on purpose from the moment its job says so. Kept with
+        the job, on the disk too when it ends with this node's own restart: `went` and `came` (back): when, by machine."""
+        was = len(meta["went"]) + len(meta["came"])
+        with contextlib.suppress(OSError), open(self._log_path(meta["id"]), errors="replace") as fh:
+            for line in fh:
+                name, _, said = line.strip()[3:].partition(": ") if line.startswith(":: ") else ("", "", "")
+                if name in meta["hosts"] and said == "rebooting" and name not in meta["went"]:
+                    meta["went"][name] = int(self.clock())
+                    self._goes_down(name, self.GOING[meta["action"]], by=meta.get("person") or meta["user"])
+                elif name in meta["went"] and said.startswith("back from its reboot") and name not in meta["came"]:
+                    meta["came"][name] = int(self.clock())
+        if len(meta["went"]) + len(meta["came"]) != was:
+            self._write(meta)
+            if meta.get("restarts_control"):
+                with contextlib.suppress(OSError, ValueError):
+                    self._keep(meta)
 
     def _goes_down(self, name, why, by="", boot=None, job=None):
         """A machine goes down on purpose, from now on: `by` who started it, when that is known. What a job said first stays
@@ -7918,6 +7973,10 @@ class Control:
             try:                            # where each reports from: kept, and in the listing when it changed
                 if self.note_sites(data):
                     self.fleet_info(fresh=True)
+                    # the machines' pieces follow it (their Tang server's address, their resolver): made again now, not with the
+                    # next job, which the network's stamp waited for (backlog 195)
+                    self._pieces_stamp = None
+                    self.publish()
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: where the machines report from was not kept: %s" % e)
             try:                            # a machine that is back gets the apply that waited for it
@@ -8287,7 +8346,7 @@ class Control:
         return "devices" if "devices" in got else got[0] if got else ""
 
     def page_reach(self):
-        """Could a device open this page once it is on the VPN only (the first machine's "Set it up" moves it there)?
+        """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
         walk, 15 Dec 2026)."""
@@ -8511,10 +8570,10 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
             if waiting:
                 raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
-                                      "(Home, Changes not applied yet), then make the code again"
+                                      "(Overview, Not applied yet), then make the code again"
                                       % (group, ", ".join(hosts), ", ".join(waiting)))
             raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
-                                  "(Audit log, job %s). Make the code again when that is done, in a few minutes"
+                                  "(Activity, job %s). Make the code again when that is done, in a few minutes"
                                   % (group, ", ".join(hosts), mark["job"]))
         if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
             mark = {"made": int(self.clock())}
@@ -8522,14 +8581,14 @@ class Control:
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
-            raise util.NamedError("join-group-pending", "%s still take the group %s (Audit log, job %s): make the code "
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
                                   "again when that is done" % (", ".join(hosts), group, mark["job"]))
         applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
         done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
         missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
         if missing:
             if job and job.get("state") not in ("ok", None):
-                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Audit log, "
+                raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
                                       "job %s): apply %s again, then make the code again"
                                       % (group, mark["job"], ", ".join(missing)))
             raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
@@ -8646,7 +8705,7 @@ class Control:
 
     def leftover_places(self):
         """One-time places whose time is up and that could not be taken off yet: [{name, for, said, tries}],
-        for the Devices page and Home (a problem until it is done)."""
+        for the Devices page and Overview (a problem until it is done)."""
         now = self.clock()
         return [{"name": p, "for": v.get("for", ""), "said": v.get("said", ""), "tries": v.get("tries", 0)}
                 for p, v in sorted(self._phone_codes().items()) if v.get("tries") and v.get("until", 0) <= now]
@@ -8798,7 +8857,7 @@ class Control:
                     self.copy_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the daily network backup: %s" % e)
-                try:                            # a newer kiwi-server release: said on Home; by itself where set so
+                try:                            # a newer kiwi-server release: said on Overview; by itself where set so
                     self.release_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the newest release: %s" % e)

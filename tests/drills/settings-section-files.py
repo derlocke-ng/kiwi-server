@@ -45,7 +45,7 @@ HOSTS = {
 for _name, _unlock in madeup.nbde_settings().items():
     HOSTS[_name]["unlock"] = _unlock
 # the sections to show, by their titles now and before 8 Dec 2026's word list
-SECTIONS = {"nbde": ["NBDE", "Disk unlock"], "gone": ["Machine gone"], "machine": ["Machine"], "lan": ["Network", "LAN"]}
+SECTIONS = {"nbde": ["NBDE", "Disk unlock"], "gone": ["Machine gone", "Runbook"], "machine": ["Machine"], "lan": ["Network", "LAN"]}
 PAGES = (("quince-nbde", "/hosts/quince/settings", ["nbde"]), ("papaya-nbde", "/hosts/papaya/settings", ["nbde"]),
          ("quince-machine-lan", "/hosts/quince/settings", ["machine", "lan"]), ("every-machine-gone", "/settings", ["gone"]),
          ("quince-every-section", "/hosts/quince/settings", []), ("every-machine-every-section", "/settings", []))

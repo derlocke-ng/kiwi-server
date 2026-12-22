@@ -49,6 +49,20 @@ jobs:
         run: dnf install -y -q --setopt=keepcache=True --setopt=metadata_expire=8d git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age
       - uses: actions/checkout@v4
       - name: the app starts, and every place in it opens without an error
-        run: python3 -m unittest -v tests.test_app_starts
+        # every test of the file, each as a process of its own and all at the same time: a walk has its own session,
+        # display and bus, and the runner has four cores (one after the other: six minutes of the job's seven)
+        run: |
+          tests=$(python3 -c "import unittest; print(*[t.id() for s in unittest.defaultTestLoader.loadTestsFromName('tests.test_app_starts') for t in s])")
+          [ -n "$tests" ]
+          for t in $tests; do
+            { rc=0; python3 -m unittest -v "$t" > "$t.log" 2>&1 || rc=$?; echo "$rc" > "$t.rc"; } &
+          done
+          wait
+          bad=0
+          for t in $tests; do
+            cat "$t.log"
+            [ "$(cat "$t.rc" 2>/dev/null)" = 0 ] || bad=1
+          done
+          exit "$bad"
         env:
           KIWI_APP_TEST: must      # here "cannot be started" is a failure, not a skip

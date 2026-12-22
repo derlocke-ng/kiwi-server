@@ -28,11 +28,11 @@ services they may open.
 
 | You want to | Do this |
 |---|---|
-| know whether everything runs | look at **Home** on the control page, or let it [tell you](status-page.md#get-told-when-something-is-wrong) |
-| have newer versions | press **Update network** when Home offers it |
+| know whether everything runs | look at **Overview** on the control page, or let it [tell you](status-page.md#get-told-when-something-is-wrong) |
+| have newer versions | press **Update network** when Overview offers it |
 | be able to bring everything back | keep the recovery key on paper, and a copy of the network backup away from your machines: **Backups**, **Download network backup** |
 | bring back a file or an app's data | [Backups](backups.md) |
-| know whether you could recover today | **Recovery** on the control page, and [Recovery](recovery.md) |
+| know whether you could recover today | **Recovery plan** on the control page, and [Recovery](recovery.md) |
 
 ## With commands
 

@@ -480,7 +480,7 @@ IMAGES_OWN = (6, 0, 120)        # kiwi-stack's own time: Sunday, 00:00, within t
 
 
 def chosen(host):
-    """Did the fleet file choose this machine's maintenance window (days or a time, in its own block or in Defaults)?
+    """Did the fleet file choose this machine's maintenance window (days or a time, in its own block or in Network settings)?
     The built-in one, Sunday 03:30, is nobody's choice."""
     mine = (getattr(host, "overrides", None) or {}).get("updates")
     net = (getattr(getattr(host, "fleet", None), "defaults_raw", None) or {}).get("updates")

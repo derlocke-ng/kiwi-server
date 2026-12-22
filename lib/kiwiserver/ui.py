@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import areas, facts, health, machtable, util
+from . import areas, bootopen, facts, health, machtable, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -235,6 +235,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
+            "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
@@ -743,6 +744,18 @@ def note_row(text):
     return row(title, sub, info=info_of(more, *rest))
 
 
+def opened_row(m, now=None):
+    """Who opened its disk at its last start (the owner, 20 Dec 2026: "was that a TPM, or a Tang server I don't know?")."""
+    o = m.get("opened") or {}
+    if not o.get("at"):
+        return None
+    title, how = bootopen.words(o)
+    return row(fit(title, TEXT_LIMITS["title"])[0], " · ".join(x for x in (how, "%s ago" % short((now or time.time()) - o["at"])) if x), lines=0,
+               dot="warn" if o.get("stranger") else None,
+               info=info_of(title if len(title) > TEXT_LIMITS["title"] else "", "From %s" % o["from"] if o.get("from") else "",
+                            "SSH key %s" % o["key"] if o.get("key") else ""))
+
+
 def silenced_row(s):
     """A message kiwi-stack keeps out of the machine's log (its ks_silence; the owner, 18 Dec 2026: "silence both, but
     make that visible"): its program in the title, the message behind the ⓘ."""
@@ -785,7 +798,7 @@ def machine_overview(m):
     # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     notes = [t for t in m["notes"] if not t.startswith(("backups here", "last backup"))]
-    details = [note_row(t) for t in notes] + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
+    details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(t) for t in notes] + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)

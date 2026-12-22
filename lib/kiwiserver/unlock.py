@@ -1123,7 +1123,8 @@ def kit(fleet, controller):
 
 def dropbear_conf(host):
     # no forwarded ring: nothing here needs forwarding at all
-    return 'DROPBEAR_OPTIONS="-p %d -s -j%s -T 3 -I 600"' % (ssh_port(host), "" if _forwarded_rings(host) else " -k")
+    from . import bootopen
+    return 'DROPBEAR_OPTIONS="-p %d -s -j%s -T 3 -I 600"\n%s' % (ssh_port(host), "" if _forwarded_rings(host) else " -k", bootopen.DROPBEAR)
 
 
 def initramfs_ip(host):

@@ -26766,6 +26766,19 @@ class TestRecovery(Base):
         self.assertEqual((len(ran), len(taken)), (2, 1))
         self.assertIn("papaya: vault was started on what is there", out.getvalue())
 
+    def test_a_move_counts_as_broken_off_only_with_its_mark(self):
+        """backup.sh writes the machine down before the mark, and takes the mark away first: the file alone says nothing."""
+        f = self.network()
+        h = f.hosts["papaya"]
+        with tempfile.TemporaryDirectory() as tmp:
+            there = os.path.join(tmp, "kiwi", "backup", "not-back")
+            os.makedirs(there)
+            for name, text in (("vault", "kn-vault\n"), (".vault.from", "quince.kiwi\n"), (".cloud.from", "quince.kiwi\n"), ("git", "kn-git\n")):
+                util.write_text(os.path.join(there, name), text)
+            with mock.patch.object(cli, "_backup_sh", lambda h: os.path.join(tmp, "kiwi", "backup.sh")), \
+                    mock.patch.object(remote, "run", lambda tgt, script, **k: subprocess.run(["sh", "-c", script], stdout=subprocess.PIPE, check=True).stdout):
+                self.assertEqual(cli.broke_off_from(h, ["cloud", "git", "vault", "$(id)"], "core@papaya"), {"vault": "quince.kiwi"})
+
     def test_a_moving_address_for_the_two_machines_of_a_site(self):
         """basics-twice.md: lychee and papaya share 192.168.2.70; the first by name holds it, each
         knows the other, one password for both; both have the whole range, and each relays DHCP only

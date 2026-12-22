@@ -7870,11 +7870,11 @@ def _backup_sh(h):
 
 def broke_off_from(h, parts, tgt):
     """{app: the host name of the machine whose backups it came from} of the apps on `h` whose restore broke off while they
-    moved here (backup.sh, not-back/.APP.from)."""
+    moved here (backup.sh, not-back/.APP.from; it says nothing without the mark not-back/APP)."""
     known = [m for m in parts if re.fullmatch(r"[a-z0-9-]+", m)]
     if not known:
         return {}
-    said = remote.run(tgt, "cd %s/backup/not-back 2>/dev/null || exit 0; for m in %s; do [ -s \".$m.from\" ] && echo \"$m $(head -n 1 \".$m.from\")\"; done; true" % (
+    said = remote.run(tgt, "cd %s/backup/not-back 2>/dev/null || exit 0; for m in %s; do [ -e \"$m\" ] && [ -s \".$m.from\" ] && echo \"$m $(head -n 1 \".$m.from\")\"; done; true" % (
         shlex.quote(os.path.dirname(_backup_sh(h))), " ".join(known))).decode(errors="replace")
     return {p[0]: p[1] for p in (x.split() for x in said.splitlines()) if len(p) == 2 and p[0] in known and p[1] != h.hostname}
 

@@ -259,7 +259,7 @@ def say(p, out=print):
     out("Move %s from %s to %s%s" % (p["part"], p["from"], p["to"], ": it stays %s" % p["name"] if p["name"] else ""))
     if p["stops"]:
         out("")
-        out("It cannot be done as things are:")
+        out("Move blocked:")
         for s in p["stops"]:
             out("  - %s" % s)
         return
@@ -387,8 +387,48 @@ def old_data_days(fleet):
     return OLD_DAYS if v is None else int(v)
 
 
+def note_move(state, part, src, dst, at):
+    """An app changed its machine, in what the network remembers (`moved`): the retention counts its old backups together with
+    the new ones (left_behind, cli.cmd_prune), so they go as they would had it stayed."""
+    state.setdefault("moved", {}).setdefault(part, {})[str(int(at))] = {"from": src, "to": dst}
+
+
+def forget_moves(state, name):
+    """A machine is out of the network: the moves from it and to it with it. The next one of that name is another machine."""
+    for part, moves in list((state.get("moved") or {}).items()):
+        for at in [at for at, m in moves.items() if name in (m.get("from"), m.get("to"))]:
+            del moves[at]
+        if not moves:
+            del state["moved"][part]
+    if not state.get("moved"):
+        state.pop("moved", None)
+
+
+def left_behind(state, name):
+    """The apps that left the machine `name`: [{part, begin, end, since: [(machine, begin, end)]}]: the time each was there
+    (seconds), and where it was from then on. One that came back has a time for each stay; one added there anew, without a
+    move, is another app from then on, and none of its backups is in these times."""
+    out = []
+    for part, moves in sorted((state.get("moved") or {}).items()):
+        try:
+            row = sorted((float(at), m["from"], m["to"]) for at, m in moves.items())
+        except (TypeError, ValueError, KeyError):
+            continue
+        for i, (end, src, dst) in enumerate(row):
+            if src != name:
+                continue
+            begin = max([at for at, _f, to in row[:i] if to == name] or [0.0])
+            here, since, at = dst, [], end
+            for later, frm, to in row[i + 1:]:
+                if frm == here:
+                    since.append((here, at, later))
+                    here, at = to, later
+            out.append({"part": part, "begin": begin, "end": end, "since": since + [(here, at, float("inf"))]})
+    return out
+
+
 def setting_words():
-    return "Moved app data in Defaults" if util.from_an_app() else "recovery.old_data_days"
+    return "Moved app data in Network settings" if util.from_an_app() else "recovery.old_data_days"
 
 
 def _when(days, now=None):

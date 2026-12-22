@@ -60,6 +60,7 @@ OLD_SPELLINGS = [
     ["remove", F, "papaya", "--yes"],
     ["power", F, "papaya", "restart", "--yes"],
     ["power", F, "papaya", "off", "--yes"],
+    ["power", F, "papaya", "quince", "restart", "--yes"],
     ["firmware", F, "papaya", "--yes", "--only", "tok1"],
     ["netboot", F, "papaya", "--queue", "/state/netboot", "--book", "/state/book"],
     ["wake", F, "papaya"],
@@ -189,6 +190,10 @@ class TestNewSpellings(Home):
             ("machine remove %s papaya --yes" % net, ["remove", net, "papaya", "--yes"]),     # --yes: named
             ("machine restart %s papaya --yes" % net, ["power", net, "papaya", "restart", "--yes"]),
             ("machine restart /srv/b/fleet.yaml papaya", ["power", "/srv/b/fleet.yaml", "papaya", "restart"]),
+            ("machine restart papaya quince", ["power", net, "papaya", "quince", "restart"]),        # one after the other
+            ("machine restart %s papaya --yes quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),   # (an option anywhere)
+            ("machine restart --yes %s papaya quince" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
+            ("power %s papaya quince --yes restart" % net, ["power", net, "papaya", "quince", "restart", "--yes"]),
             ("machine off papaya", ["power", net, "papaya", "off"]),
             ("machine wake papaya", ["wake", net, "papaya"]),
             ("machine history papaya --days 7", ["history", net, "papaya", "--days", "7"]),

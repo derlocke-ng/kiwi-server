@@ -127,8 +127,8 @@ class TestTheMenus(unittest.TestCase):
         menu = ui.menu_lines(ui.machine_place(net, m["name"])["menu"])
         labels = [e["label"] if e else None for e in menu]
         i = labels.index("Install media")
-        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "LUKS password…"])
-        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with LUKS password…)
+        self.assertEqual(labels[i:i + 3], ["Install media", "Inspect", "Show LUKS password…"])
+        self.assertIsNone(labels[i - 1])                                    # (a section of their own, with Show LUKS password…)
         self.assertEqual(labels[-1], "Remove…")
         self.assertLess(i, labels.index("Rebuild…"))
         got = {e["label"]: e for e in menu if e}

@@ -1715,7 +1715,7 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
     sw = switch_ring(host)
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
-                " and its own Tang server %s (automated unlocking on and off)" % sw if sw else ""))
+                " and its dedicated Tang server %s (network unlock on and off)" % sw if sw else ""))
     return True
 
 
@@ -2367,7 +2367,7 @@ def restart_words(rows):
     wait = [n for n in wait if n not in follow]
     empty = [r["name"] for r in rows if r.get("power_cut") == "empty"]
     s = lambda xs: "s" if len(xs) == 1 else ""          # noqa: E731
-    more = ["Then %s auto-unlock%s." % (_either(follow, "and"), s(follow))] if follow else []
+    more = ["Then %s unlock%s automatically." % (_either(follow, "and"), s(follow))] if follow else []
     if wait:
         if empty:
             more.append("%s start%s empty, in memory." % (_either(empty, "and"), s(empty)))
@@ -2403,7 +2403,7 @@ def summary(rows):
     if first:
         said.append("%s wait%s for %s%s" % ((names(first) if len(first) < 4 else ("%d machines" % len(first), ""))
                                               + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            ("; then %s auto-unlock%s" % names(follow) if len(follow) < 4 else "; then %d others auto-unlock" % len(follow))
+            ("; then %s unlock%s automatically" % names(follow) if len(follow) < 4 else "; then %d others unlock automatically" % len(follow))
             if follow else "")))
     if stuck:
         said.append("%s wait%s: no unlocking machine up" % names(stuck))

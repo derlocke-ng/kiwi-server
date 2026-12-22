@@ -175,14 +175,16 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   token, challenge, watch token) and their account's login, and their logins are over. The keys leave the store and
   the accounts disable them in a thread of their own: a key waits for the job that runs, and no click waits for
   that. The record's lock is never held over anything slow; a second lock lets one tick work at a time.
-- **A rotation is done when the rotations' state says so**: one that began after the offboarding did, and is
-  finished (`rotate.times`; the state keeps when a finished one had begun). A job's `ok` says less. A rotation
+- **A rotation is done when a finished one exists that the control node had not seen when they left**, neither
+  finished nor under way: the record keeps each rotation's marks at the beginning (`rotated`, `rotate.marks`).
+  No time is compared: `rotation.json` is network data that the person could write until they left (planted
+  stamps of 2099 made every step `ok` at once), and its stamps have no time zone. A job's `ok` says less. A rotation
   that was under way before is only finished by it, with keys from before: it is started once more. A CA and a
   WireGuard key are only begun by it: the step is `begun` until the control node finished them. One rotation job
   at a time, over all open offboardings; a rotation finished since both left does for both.
-- **LUKS passwords.** A machine's is on its disk when the job ends well. One that an earlier run made and did not
-  finish with is from before (`secrets/luks/NAME.made` says when it was made): the job gets the offboarding's
-  beginning (`rotate luks --since`), finishes that one, since the disk may have it, and makes another. A desktop's
+- **LUKS passwords.** A machine's is on its disk when the job ends well. One that waits from an earlier run when
+  the offboarding begins is from before, whatever a file says: the step notes those machines (`anew`), and the job
+  (`rotate luks --anew`) finishes that one, since the disk may have it, and makes another. A desktop's
   is only made by the job: its agent gives it to the disk with its next report and says which one the disk takes
   (`Control.desks_behind`). The step is `begun` until then, and fails with the desktop's name after 7 days without
   that report; Retry waits again and makes no third one.
@@ -194,7 +196,14 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 - The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
   three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
   deleted meanwhile is done.
-- **Not oneself**, neither by login nor from one's own controller, for the beginning and for every word on a line.
+- **Not oneself**, neither by login nor from one's own controller, for the beginning and for every word on a line;
+  and nobody who is being offboarded offboards somebody else. Nobody sets whose their own controller is
+  (`Control.set_person`): one that made itself somebody else's would not be its person's when they leave.
+- **At a shared controller** the person is what the request says (`X-Kiwi-Person`): one who is being offboarded
+  is refused there (`bearer`), and the invites they made there are void (an invite keeps its person).
+- **A VPN device** of their controllers is taken off the masters' VPN servers before anything waits
+  (`kiwi-server device cut`: only what runs there, no file changes, so no job is waited for). Its removal from
+  the network's data, the controllers' keys and the rotations wait for the job that runs.
 - **Who did it**: the removals and jobs carry the person who began it (`Control.done_for`), also from the control
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`

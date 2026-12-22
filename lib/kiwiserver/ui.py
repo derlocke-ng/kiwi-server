@@ -2882,6 +2882,12 @@ OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their log
 OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
+OFFBOARD_LAST = "Network password is emergency only: no page login is left"
+
+
+def offboard_named(c):
+    """A controller the audit log names them at, and that is somebody else's now ({name, person, day})."""
+    return "%s's now. They used it on %s" % (c["person"], c["day"])
 
 
 def offboard_place(v):
@@ -2892,12 +2898,15 @@ def offboard_place(v):
     if rec:
         return dict(head, title="Offboarding %s" % name, parts=_offboard_state(name, rec))
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
+    if v.get("last_admin"):
+        access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
         access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
     # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
+    access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
         "Offboard %s?" % name, "Their access ends now. Then the control node rotates what is switched on.", "Offboard"])
     parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
@@ -2915,6 +2924,10 @@ def _offboard_state(name, rec):
         said, kind = OFFBOARD_STATES[s["state"]]
         kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
         sub = {"account": "Disabled", "controller": "Controller: removed", "device": "VPN device: removed"}.get(kindof) or s.get("why") or ""
+        if kindof == "device" and s.get("cut") and s["state"] != "ok":     # (its key is off the masters; its files follow)
+            sub = "Off the VPN. Removed after the job that runs"
+        elif kindof == "controller" and s["state"] == "waiting":
+            sub = "Refused. Removed after the job that runs"
         if s["state"] == "failed":
             sub, rest = fit(s.get("error") or "", TEXT_LIMITS["sub"])
         if s["state"] == "begun" and kindof == "luks":      # its job is over; a desktop's disk takes it with its next report
@@ -3212,8 +3225,9 @@ def controllers(net):
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
     people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
     for x in c if isinstance(c, list) else []:
+        # (not for the controller asking: nobody sets whose their own controller is, Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
-            if people and "person" in x else []
+            if people and "person" in x and not x.get("me") else []
         rows.append(row(x["name"], " · ".join(w for w in (x.get("words") or areas.controller_words(x["name"], x.get("kind")),
                                                           of_person(x.get("person"))) if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,

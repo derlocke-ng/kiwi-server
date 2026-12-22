@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import facts, names as namesmod, remote, unitsh, util
+from . import facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -29,6 +29,38 @@ APPLY_LOCK = "/run/kiwi-apply.lock"     # held by whatever applies on the machin
 ORDERS = ("restart", "start", "stop", "update", "held", "again")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
+# How an agent finds the control node, this one and a desktop's (clientagent.py): shell, both scripts begin with it
+WAYS = r'''
+# the ways to the control node: its page's name, and its addresses (AT, addresses() in machineagent.py) for where the name
+# does not resolve or leads nowhere. The way that answered is kept while it does. A web server without the page behind it
+# (404, 421, 50x) is no answer
+at=$(cat "$st/at" 2>/dev/null)
+case " ${AT:-} " in *" ${at:-none} "*) ;; *) at= ;; esac
+way() {         # [ADDRESS]: ask $URL there; none: by its name
+    local n=${URL#https://}
+    case $n in *:*) ;; *) n=$n:443 ;; esac
+    at=${1:-}; lan_opt=()
+    [ -z "$at" ] || lan_opt=(--connect-timeout 4 --resolve "$n:$at")
+}
+way "$at"
+by() {          # SEND: a function that asks $URL with "${lan_opt[@]}" and prints the HTTP code; into $out, by a way that works
+    local was=$at w first
+    out=$("$1"); first=$out
+    case $out in 404|421|50[234]) ;; [1-5][0-9][0-9]) return 0 ;; esac
+    for w in name ${AT:-}; do
+        [ "$w" != name ] || w=
+        [ "$w" != "$was" ] || continue
+        way "$w"; out=$("$1")
+        case $out in
+            404|421|50[234]) ;;
+            [1-5][0-9][0-9]) if [ -n "$at" ]; then printf '%s\n' "$at" > "$st/at"; else rm -f "$st/at"; fi; return 0 ;;
+        esac
+        [ -z "${quick:-}" ] || break        # going down: seconds are left
+    done
+    way "$was"; out=$first
+}
+'''
+
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this machine's machine agent (docs/design/scale.md). Every minute it tells the control node
 # how this machine is: what the control node used to log in for. Signed with a key of this
@@ -38,10 +70,7 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-# a second way to the control node: its LAN address (LAN_AT=NAME:443:ADDRESS, where this machine shares its LAN),
-# taken when its name gives no connection, and kept while it works (lan_at in machineagent.py)
-lan_opt=()
-[ -n "${LAN_AT:-}" ] && [ -f "$st/via-lan" ] && lan_opt=(--resolve "$LAN_AT")
+''' + WAYS.strip("\n") + r'''
 body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
@@ -58,14 +87,7 @@ first_key() {
             -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" -H "X-Kiwi-Media: $id" \
             -H "X-Kiwi-Sign: $sign" "$URL/api/agent/first-key" 2>&1 | tail -1
     }
-    out=$(fk_send)
-    case $out in
-        [1-5][0-9][0-9]) ;;         # an answer: the way it took works
-        *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, as a report takes it (kept while it works)
-                if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
-                out=$(fk_send)
-            fi ;;
-    esac
+    by fk_send
     if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
     read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
     if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)" != "$s" ]; then
@@ -558,7 +580,7 @@ if [ "${1:-}" = last ]; then
     esac
     why=$(head -c 200 /run/kiwi-server/going-down 2>/dev/null | tr '\n' ' ')
     printf 'kiwi-last %s %s\n' "$reason" "$why" > "$body"
-    wait=8
+    wait=8; quick=1
 else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
@@ -592,14 +614,7 @@ send() {
         -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
 }
 if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-out=$(send)
-case $out in
-    [1-5][0-9][0-9]) ;;             # an answer: the way it took works
-    *)  if [ -n "${LAN_AT:-}" ]; then           # no answer: the other way, now, and kept while it works
-            if [ -f "$st/via-lan" ]; then rm -f "$st/via-lan"; lan_opt=(); else : > "$st/via-lan"; lan_opt=(--resolve "$LAN_AT"); fi
-            out=$(send)
-        fi ;;
-esac
+by send
 fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
@@ -652,7 +667,7 @@ esac
 kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
-LAN_AT=%(lan)s
+AT="%(at)s"
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -664,20 +679,21 @@ kiwi_put %(dir)s/facts.sh <<'KIWI_FACTS_EOF'
 KIWI_FACTS_EOF
 umask 022
 # the agent itself: written, executable and on the disk before it takes the old one's place (kiwi_put)
-cat > %(path)s.new <<'KIWI_EOF'
+kiwi_put %(path)s 0755 <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(path)s.new && kiwi_sync %(path)s.new && mv -f %(path)s.new %(path)s
 kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
 kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
+timer_new=$kiwi_wrote
 kiwi_unit %(unit)s-last.service <<'KIWI_EOF'
 %(last)sKIWI_EOF
 kiwi_reload
 kiwi_enable %(unit)s-last.service
 systemctl start %(unit)s-last.service
 kiwi_enable %(unit)s.timer
-systemctl restart %(unit)s.timer
+# (the timer anew only when its unit is another one: every apply stopped and started it, 22 Dec 2026)
+kiwi_timer %(unit)s.timer "$timer_new"
 systemctl start --no-block %(unit)s.service
 '''
 REMOVE = ("systemctl disable -q %s-last.service 2>/dev/null || true; "
@@ -699,8 +715,7 @@ def url(fleet, ms):
     c = control_host(fleet)
     if c is None:
         return None
-    name = namesmod.name_of(fleet, c, "control", ms) if ms is not None else None
-    return "https://%s" % (name or "control." + c.hostname)
+    return "https://%s" % namesmod.name_of(fleet, c, "control", ms if ms is not None else modmod.discover())
 
 
 def order_signature(key_text, name, oid, what, target, at):
@@ -850,61 +865,46 @@ def fresh_report_at(folder, name, now=None):
         return None
 
 
-def control_lan(fleet, where):
-    """"NAME:443:ADDRESS" for a computer whose place nobody knows (a desktop): the control page's name at the control
-    node's static LAN address; "" without one. On another LAN that address may be someone else's: the certificate does
-    not fit there, and nothing is said to it."""
+def lan_address(host):
+    """A machine's fixed LAN address, an ipaddress interface; None without one."""
     import ipaddress
-    import urllib.parse
-    c = control_host(fleet)
-    net = ((c.cfg.get("network") or {}) if c is not None else {})
-    name = urllib.parse.urlsplit(where or "").hostname or ""
-    if net.get("dhcp", True) or not net.get("address") or not name:
-        return ""
+    net = host.cfg.get("network") or {}
+    if net.get("dhcp", True) or not net.get("address"):
+        return None
     try:
-        return "%s:443:%s" % (name, ipaddress.ip_interface(str(net["address"])).ip)
+        return ipaddress.ip_interface(str(net["address"]))
+    except ValueError:
+        return None
+
+
+def vpn_address(host):
+    """A machine's VPN address as text; "" while it has none."""
+    import ipaddress
+    try:
+        return str(ipaddress.ip_address(str((host.role_settings or {}).get("vpn_ip") or remote._mesh_address(host) or "").split("/")[0]))
     except ValueError:
         return ""
 
 
-def control_vpn(fleet, where):
-    """"NAME:443:ADDRESS" with the control node's VPN address, for a desktop that is installed over the VPN; "" without one."""
-    import ipaddress
-    import urllib.parse
-    from . import remote
+def addresses(fleet, host=None):
+    """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
+    its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same
+    network, or the same site without one), and none for itself. After them the spare control node's, for the day it
+    took over: also on the spare's own machine. A desktop is somewhere else every day: it gets both. An
+    address that is someone else's on another LAN has no certificate for the page: nothing is said to it. The owner, 13 Dec
+    2026: crumble-b, the standby master, never reported: its VPN route leads into its own idle VPN server."""
     c = control_host(fleet)
-    name = urllib.parse.urlsplit(where or "").hostname or ""
-    try:
-        return "%s:443:%s" % (name, ipaddress.ip_address(str(remote._mesh_address(c) or "").split("/")[0])) if c is not None and name else ""
-    except ValueError:
-        return ""
-
-
-def lan_at(fleet, host, where):
-    """A second way to the control node for this machine's agent: "NAME:443:ADDRESS", the control node's static LAN
-    address, where the machine stands on that LAN (its own static address in the same network, or the same site
-    without one); "" else. The owner, 13 Dec 2026: crumble-b, the standby master, never reported: its VPN route leads
-    into its own idle VPN server. The report and the pieces are signed: the control node takes them from any address."""
-    import ipaddress
-    c = control_host(fleet)
-    if c is None or c.name == host.name or not where:
-        return ""
-
-    def lan(h):
-        net = h.cfg.get("network") or {}
-        if net.get("dhcp", True) or not net.get("address"):
-            return None
-        try:
-            return ipaddress.ip_interface(str(net["address"]))
-        except ValueError:
-            return None
-    theirs, mine = lan(c), lan(host)
-    if theirs is None:
-        return ""
+    if c is None:
+        return []
     site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
-    if (mine.ip in theirs.network) if mine is not None else site(host) == site(c):
-        return "%s:443:%s" % (where.split("://", 1)[-1].split("/", 1)[0], theirs.ip)
-    return ""
+    mine, out = lan_address(host) if host is not None else None, []
+    for x in (c, spare.machine(fleet)):         # (the spare says "not the control node" until it took over)
+        if x is None or (host is not None and host.name == x.name == c.name):
+            continue
+        theirs = lan_address(x)
+        near = host is None or (mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(x))
+        out += [str(theirs.ip) if theirs is not None and near else "", vpn_address(x)]
+    return [a for a in dict.fromkeys(out) if a]
 
 
 def install_text(fleet, host, ms):
@@ -916,7 +916,7 @@ def install_text(fleet, host, ms):
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
-                      "lan": lan_at(fleet, host, where),
+                      "at": " ".join(addresses(fleet, host)),
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

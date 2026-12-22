@@ -207,7 +207,7 @@ Tested against stand-ins (`tests/test_auto_connect.py`); not tried on machines y
 ### Version 2 only, with one master too (22 December 2026)
 
 Version 1 of the kill switch's file let a gateway stand in for the VPN by its address and MAC
-address, which any LAN can copy (the security scan's K1 and K3). Machine agent 37 writes version
+address, which any LAN can copy (the security scan's K1 and K3). Machine agent 39 writes version
 2 for every desktop on the VPN, with one master as with two, and no version 1. What the points
 above say about version 1, about a kill switch that refuses version 2, and about a profile that
 differs with one master no longer holds:
@@ -303,6 +303,26 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   left behind).
 - **Never both.** An apply takes one master after the other, and leaves the second one alone while the first is away or not
   well: it carries everyone then. Applied by itself, it is applied.
+- **Update network** (`apply --careful`, 22 December 2026, `careful.py`). Before a master's turn the other one is asked:
+  unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
+  next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
+  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (150
+  seconds; who has not by then has left, and when nobody has the update stops), and its machine agent reported to the
+  control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
+  node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
+  turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
+  master also when it names one machine, and a master it leaves alone then has no failed try counted. The checks ask
+  the runtime the master's stack runs under, podman or docker.
+- **A restart** (22 December 2026, the job queue). A restart or a power-off of a master in use waits in the control
+  node's queue while the other master is down on purpose and coming back (a restart somebody asked for, its own word
+  before it went): "until crumble is back". With a control node, Kiwi Server's *Restart* and *Power off* and
+  `kiwi-server power` hand a master's restart to it, so it is the same job from every place. It starts when the other
+  one has reported from another boot; its command then asks that master's VPN server and Pi-hole
+  (`careful.master_back`), because the report can come before them. When the other one has not reported after the 10
+  minutes a planned restart may take, or is not back then, the job fails and nothing is done; asked again, it is done,
+  because by then the other one's restart is a fault and a person decides. A restart that did not happen (its job
+  failed or was stopped) ends the hold. A master switched off on purpose is not waited for. The control node knows
+  what a job took down across its own restart (the job kept on its disk).
 - **Measured** (kiwi2, a node that opens a page by its name twice a second, each master down for 60 seconds): 2 failed tries
   and 5.7 seconds without the page before, 0 of 280 and 0 of 249 after. With the first master's DNS server silent without a
   word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.

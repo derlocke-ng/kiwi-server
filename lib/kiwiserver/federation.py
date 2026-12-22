@@ -423,10 +423,10 @@ def node_rules(found, host, domain):
     return {"names": names, "deny": deny} if (names or deny) else {}
 
 
-def admin_rules(rules, found, host, admin, domain):
+def admin_rules(rules, found, host, admin, domain, words=None):
     """`node_rules` with the node's admin pages (`admin`: their full names) closed to every
     partner, also one that is given the whole node: an admin page opens for a partner only
-    when it is named in its share."""
+    when it is named in its share. `words` as in access.node_rules."""
     if not found or not admin:
         return rules
     everyone = [p["as"] for p in found.values() if p.get("as")]
@@ -434,7 +434,8 @@ def admin_rules(rules, found, host, admin, domain):
     rules = dict(rules or {}, names=dict((rules or {}).get("names") or {}), deny=list((rules or {}).get("deny") or []))
     for site in admin:
         short = site[:-len(domain) - 1] if site.endswith("." + domain) else site        # control.papaya
-        allow = [p["as"] for p in found.values() if p.get("as") and short in p["share"]]
+        ways = {short} | ({"%s.%s" % (words[site], host)} if site in (words or {}) else set())
+        allow = [p["as"] for p in found.values() if p.get("as") and ways & set(p["share"])]
         rules["names"][site] = {"allow": allow, "deny": everyone}
     return rules
 

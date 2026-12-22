@@ -27,11 +27,13 @@ LIMIT = 64 * 1024
 # moves the Internet between the masters within seconds, checks the network's gateways itself, and writes kiwi-killswitch's
 # network file version 2, which lets every master's connection be up at once
 # 34: the disk its system starts from is the one bound and unbound, and a new VPN profile goes in before the old one goes
-# 37: kiwi-killswitch's network file version 2 only, with one master as with two (it needs kiwi-killswitch 0.4.4): the masters'
+# 37: kiwi-killswitch's network file version 2 only, with one master as with two: the masters'
 # connections are the agent's, a gateway stands in for the VPN only on a LAN the agent checked, the kill switch's status is read
 # when it signals (D-Bus), `leave` takes the file away (22 Dec 2026)
 # 38: its report says when its kill switch refused the network's file, and why, and when a managed desktop has none
-VERSION = 38        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 39: it needs kiwi-killswitch 0.4.5, told by `version` in its status; its record of a checked LAN names how often the card
+# lost its link (`link_losses`), and the check is repeated every 60 s while the record stands
+VERSION = 39        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart")     # what a client's agent takes (restart: a managed desktop's, since 23); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 WATCH_UNIT = "kiwi-client-watch"
@@ -580,10 +582,9 @@ wst=/run/kiwi-client-watch          # what the watch keeps between two looks: in
 # record could name the activation of another LAN (review of 18 Dec 2026)
 vrec=$wst/verified
 ks_status() { kiwi-killswitch status 2>/dev/null; }
-ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.4 or later, which lets traffic out only
-    # through a gateway it trusts, not through that whole network card. Its status names network_gateway since 0.4.1 (the
-    # file version 2, a checked LAN bound to NetworkManager's run) and no version: that is read where kiwi installed it. An
-    # older one is told plainly, once here and in each report, and no LAN counts as checked with it
+ks_seen() {     # STATUS: whether the kill switch here is one this agent works with: 0.4.5 or later (KS_NEEDS). Its status says
+    # so (`version`, there from its start on, also before it has read the network's file; one without it is older). An older
+    # one is told plainly, once here and in each report, and no LAN counts as checked with it
     local v e
     [ -n "$1" ] || return 0
     # a file it refused (network_error: it keeps the last good one, or has none): said once for each reason, and in each report
@@ -592,12 +593,12 @@ ks_seen() {     # STATUS: whether the kill switch here is one this agent works w
     elif [ "$e" != "$(cat "$st/ks.error" 2>/dev/null)" ]; then
         printf '%%s\n' "$e" > "$st/ks.error"; say "the kill switch refused the network's file: $e"
     fi
-    v=$(sed -n 's/^VERSION=//p' /var/lib/kiwi-updater/repos/kiwi-killswitch/kiwi.manifest 2>/dev/null | head -n 1 | tr -cd '0-9.')
-    if printf '%%s\n' "$1" | grep -q '^network_gateway =' && { [ -z "$v" ] || [ "$(printf '0.4.4\n%%s\n' "$v" | sort -V | head -n 1)" = 0.4.4 ]; }; then
+    v=$(printf '%%s\n' "$1" | ks_key version | tr -cd '0-9.')
+    if [ -n "$v" ] && [ "$(printf '0.4.5\n%%s\n' "$v" | sort -V | head -n 1)" = 0.4.5 ]; then
         rm -f "$st/ks.old"; [ -e "$st/ks.ok" ] || : > "$st/ks.ok"
     else
         rm -f "$st/ks.ok"
-        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs 0.4.4 or later. Update it: kiwi update kiwi-killswitch"; }
+        [ -e "$st/ks.old" ] || { : > "$st/ks.old"; say "kiwi-killswitch here is too old for the network's policy: it needs 0.4.5 or later. Update it: kiwi update kiwi-killswitch"; }
     fi
 }
 ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command). The watch keeps what it read and reads again
@@ -652,27 +653,30 @@ auto_of() {     # PROFILE: its masters, the network's gateways and the kill swit
     return 0
 }
 ks_text() {     # the kill switch's file: the network's (its profile), `prefer` the master that answers, and this agent's word on the
-    # LAN it checked (`verified`, with NetworkManager's run: nm_invocation) while it is of this boot and of NetworkManager's
-    # run, and the file still lists that gateway: the kill switch refuses a whole file whose record names another
-    local j g dev act boot nm m
+    # LAN it checked (`verified`, with NetworkManager's run: nm_invocation, and how often the card had lost its link when
+    # it was checked: link_losses) while it is of this boot and of NetworkManager's run, and the file still lists that
+    # gateway: the kill switch refuses a whole file whose record names another
+    local j g dev act boot nm ll m
     j=$(cat "$st/ks.json" 2>/dev/null); [ -n "$j" ] || return 0
     if [ "$(cat "$st/prefer" 2>/dev/null)" = b ] && m=$(master_name b) && [ -n "$m" ]; then
         j=$(printf '%%s' "$j" | sed "s/\"prefer\": \"[^\"]*\"/\"prefer\": \"$m\"/")
     fi
-    if [ -e "$st/ks.ok" ] && [ -s "$vrec" ] && IFS='|' read -r g dev act boot nm < "$vrec" && [ -n "$act" ] && [ -n "$nm" ] && [ "$boot" = "$(boot_now)" ] \
+    if [ -e "$st/ks.ok" ] && [ -s "$vrec" ] && IFS='|' read -r g dev act boot nm ll < "$vrec" && [ -n "$act" ] && [ -n "$nm" ] && [ "$boot" = "$(boot_now)" ] \
             && [ "$nm" = "$(nm_run)" ] && cut -d' ' -f4- "$st/gateways" 2>/dev/null | grep -qxF "$g"; then
-        j="${j%%\}}, \"verified\": {\"activation\": \"$act\", \"device\": \"$dev\", \"gateway\": \"$g\", \"nm_invocation\": \"$nm\"}}"
+        case $ll in ""|*[!0-9]*) ;; *)
+            j="${j%%\}}, \"verified\": {\"activation\": \"$act\", \"device\": \"$dev\", \"gateway\": \"$g\", \"link_losses\": $ll, \"nm_invocation\": \"$nm\"}}" ;;
+        esac
     fi
     printf '%%s' "$j"
 }
 ks_again() { [ -s "$st/ks.json" ] && killswitch quiet; }
 unverify() {    # the record of a checked LAN goes (another activation, another LAN, a check that failed); the kill switch is told
     [ -e "$vrec" ] || return 0
-    rm -f "${vrec:?}"; ks_again
+    rm -f "${vrec:?}" "${wst:?}/checked" "${wst:?}/failed"; ks_again
 }
 forget() {      # nothing this agent checked counts any more: when its watch starts and when it stops (no record outlives it)
     mkdir -m 0700 "$wst" 2>/dev/null
-    rm -f "${vrec:?}" "${wst:?}/tried"; ks_again
+    rm -f "${vrec:?}" "${wst:?}/tried" "${wst:?}/checked" "${wst:?}/failed"; ks_again
 }
 conn_of() { local c; c=$(cat "$st/vpn.name" 2>/dev/null); [ "$1" = b ] && c=$c-b; echo "$c"; }       # LETTER: its connection
 master_name() { awk -v l="$1" '$1 == l {print $2; exit}' "$st/masters" 2>/dev/null; }                # LETTER: its master
@@ -834,12 +838,18 @@ gw_answers() {  # DEVICE CHECKS: a machine of the network answers at one of thes
     done
     return 1
 }
+link_losses() { # DEVICE: how often this card, and what lies directly under it (a bridge's, a bond's cards), lost its link since it
+    # exists: the kernel's own count, as the kill switch reads it
+    cat "/sys/class/net/$1/carrier_down_count" "/sys/class/net/$1"/lower_*/carrier_down_count 2>/dev/null | awk '{s += $1} END {print s + 0}'
+}
 home_check() {  # the network's gateway on this LAN, when this agent checked it on this very activation: its name, else nothing.
     # Its router is one of the network's gateways with one of its MAC addresses, and a machine of the network answers at one of
     # the gateway's check addresses with a certificate of the network's CA (gw_answers). A new activation (a cable, a Wi-Fi, a
-    # resume), a new boot or a new start of NetworkManager ends what was checked before: `verified` goes from the kill
-    # switch's file at once, and is written anew after the check
-    local gw dev line macs checks name mac act nm rec
+    # resume), a lost link, a new boot or a new start of NetworkManager ends what was checked before: `verified` goes from
+    # the kill switch's file at once, and is written anew after the check. The record names how often the card had lost
+    # its link, counted before the check (link_losses). While the record stands the check is repeated every 60 s, and the
+    # record goes when it fails twice in a row
+    local gw dev line macs checks name mac act nm ll rec now last
     # no kill switch here that takes a checked LAN (ks_seen): none is checked
     [ -e "$st/ks.ok" ] || return 0
     read -r gw dev < <(ip -4 route show default table main 2>/dev/null \
@@ -855,15 +865,26 @@ home_check() {  # the network's gateway on this LAN, when this agent checked it 
     case $act in /org/freedesktop/NetworkManager/ActiveConnection/*) ;; *) act= ;; esac
     case ${act##*/} in ""|*[!0-9]*) unverify; return 0 ;; esac
     nm=$(nm_run); [ -n "$nm" ] || { unverify; return 0; }         # (NetworkManager's run unknown: nothing the kill switch takes)
-    rec="$name|$dev|$act|$(boot_now)|$nm"
-    if [ "$(cat "$vrec" 2>/dev/null)" = "$rec" ]; then echo "$name"; return 0; fi
+    ll=$(link_losses "$dev")
+    rec="$name|$dev|$act|$(boot_now)|$nm|$ll"
+    now=$(date +%%s)
+    if [ "$(cat "$vrec" 2>/dev/null)" = "$rec" ] && [ "$checks" != - ]; then
+        last=$(cat "$wst/checked" 2>/dev/null); case $last in ""|*[!0-9]*) last=0 ;; esac
+        if [ "$((now - last))" -ge 0 ] && [ "$((now - last))" -lt 60 ]; then echo "$name"; return 0; fi
+        echo "$now" > "$wst/checked"
+        if gw_answers "$dev" "$checks"; then rm -f "$wst/failed"; echo "$name"; return 0; fi
+        if [ ! -e "$wst/failed" ]; then : > "$wst/failed"; echo "$name"; return 0; fi
+        echo "$rec" > "$wst/tried"; unverify
+        say "the gateway $name did not pass its check on $dev twice in a row: this LAN counts as checked no more"
+        return 0
+    fi
     unverify
     [ "$checks" != - ] || return 0
     # once on each activation, and again every minute while it does not pass
     if [ "$(cat "$wst/tried" 2>/dev/null)" = "$rec" ] && [ -z "$(find "$wst/tried" -mmin +1 2>/dev/null)" ]; then return 0; fi
     echo "$rec" > "$wst/tried"
     if gw_answers "$dev" "$checks"; then
-        printf '%%s\n' "$rec" > "$vrec"; ks_again
+        printf '%%s\n' "$rec" > "$vrec"; echo "$now" > "$wst/checked"; rm -f "$wst/failed"; ks_again
         say "on the network's own LAN (the gateway $name, checked on $dev): its Internet goes through the gateway once the kill switch trusts it"
         echo "$name"
     fi
@@ -1592,7 +1613,7 @@ def killswitch_words(row):
         return ("Kill switch refused the network's file: %s" % said[len("refused "):], "bad",
                 "kiwi-killswitch keeps the last file it took, or none. Its reason names what it does not take.")
     if said == "old":
-        return "Kill switch too old", "warn", "Its machine agent needs kiwi-killswitch 0.4.4 or later for the network's policy."
+        return "Kill switch too old", "warn", "Its machine agent needs kiwi-killswitch %s or later for the network's policy." % KS_NEEDS
     return None
 
 
@@ -1787,11 +1808,14 @@ def auto_connect(block):
     return (block or {}).get("auto_connect", True) is not False
 
 
-# what kiwi-killswitch takes in its network file (0.4.4, its daemon's NetworkPolicy: MAX_MASTERS, MAX_LIST, MAX_DNS,
-# MAX_GATEWAYS, MAX_MACS, MAX_CHECKS; its docs/network-masters.md names the masters and the checks). One list over its
-# limit and it refuses the whole file, and a computer whose first file is refused is protected by nothing: the file is
-# never written over them (killswitch_masters), and the network is told (killswitch_problems)
-KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 32, 8, 32, 16, 4
+# the kiwi-killswitch a desktop's machine agent works with (the script's ks_seen says the same), and what it takes in its
+# network file (its docs/network.md and docs/network-masters.md): masters, ranges and resolvers for each master, gateways,
+# MAC addresses and checks at each gateway, and the file's size. One list over its limit and it refuses the whole file, and
+# a computer whose first file is refused is protected by nothing: the file is never written over them
+# (killswitch_masters), and the network is told (killswitch_problems). The one place for these numbers
+KS_NEEDS = "0.4.5"
+KS_MASTERS, KS_RANGES, KS_RESOLVERS, KS_GATEWAYS, KS_MACS, KS_CHECKS = 8, 64, 8, 256, 16, 4
+KS_BYTES = 256 * 1024
 
 
 def killswitch_masters(network, block, masters, gateways, checks=None):

@@ -854,7 +854,7 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   (`kiwi-home` for `home`) that comes up automatically. Only the network goes through it (split
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
-- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.4
+- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
   or later, `kiwi install kiwi-killswitch`), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
   network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
@@ -922,21 +922,20 @@ does not run, and the machine agent looks once a minute, with its report.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. It needs kiwi-killswitch 0.4.4 or later. With an older one the agent
+  which names every master. Machine agent 39 or later needs kiwi-killswitch 0.4.5 or later, and
+  reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
-  old), and treats no LAN as the network's own. The kill switch's status does not name its
-  version: the agent reads it where kiwi installed the kill switch, and goes by the status alone
-  for one that was installed another way. The kill switch keeps the mode a person picked for as
-  long as the file exists, so the agent replaces the file and never removes it while the desktop
-  has a place on the VPN.
+  old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
+  for as long as the file exists, so the agent replaces the file and never removes it while the
+  desktop has a place on the VPN.
 - **What the desktop's page says.** The agent's report names what is wrong with the kill
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
   desktop without kiwi-killswitch (its Internet traffic does not go through the VPN then),
   *Kill switch refused the network's file* with the kill switch's reason, and *Kill switch too
   old*. Machine agent 38 or later reports the first two.
-- **The kill switch's limits.** kiwi-killswitch 0.4.4 takes 32 gateways in the file, 16 MAC
-  addresses at one gateway, 32 ranges and 8 DNS servers for one master, and refuses a file with
-  more. The file never has more: with more gateways than that, a desktop gets the gateway it
+- **The kill switch's limits.** kiwi-killswitch 0.4.5 takes 8 masters in the file, 64 ranges and
+  8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
+  gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it
   reports from behind first, then the others of that site, then the rest up to the limit.
   `kiwi-server validate` warns when the network has more gateways, or more machines that hold
   one moving address, than the kill switch takes.
@@ -949,12 +948,16 @@ does not run, and the machine agent looks once a minute, with its report.
   the control node is on that LAN, and the gateway's own page: its reverse proxy at the
   gateway's address, under the machine's own name, which needs the network's status page. Only
   then does it record the LAN as checked (`verified` in the kill switch's file, with
-  NetworkManager's run: `nm_invocation`). The Internet goes through the gateway once the kill
-  switch's status says that it trusts the gateway; until then a master carries it. An address
-  and a MAC address can be copied by any LAN; the certificate cannot. A new activation of the
-  network card (a cable, another Wi-Fi, a resume), a restart of NetworkManager and a new boot
-  all end the record, and the agent checks again. The record is kept in RAM only, and it leaves
-  the kill switch's file when the watch starts and when it stops. A gateway whose LAN has
+  NetworkManager's run, `nm_invocation`, and with `link_losses`: how often the network card, and
+  the cards directly under a bridge or a bond, had lost their link, counted before the check).
+  The Internet goes through the gateway once the kill switch's status says that it trusts the
+  gateway; until then a master carries it. An address and a MAC address can be copied by any
+  LAN; the certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a
+  resume), a lost link, a restart of NetworkManager and a new boot all end the record, and the
+  agent checks again. While the record stands, the agent repeats the check every 60 seconds;
+  when the check fails twice in a row, the record ends and a master carries the Internet. The
+  record is kept in RAM only, and it leaves the kill switch's file when the watch starts and
+  when it stops. A gateway whose LAN has
   neither is never treated as the network's own LAN: the VPN is used there too.
 
 `sudo kiwi-client-agent look` runs one look and prints what it found. The same state is in

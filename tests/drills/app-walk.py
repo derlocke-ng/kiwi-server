@@ -165,12 +165,12 @@ def script(win):
     master = "sorbet" if "sorbet" in hosts else next(h for h in hosts if win.group_of(h) == "Masters")
     asleep = "guava" if "guava" in hosts else hosts[-1]
     if FRESH:
-        at("Home: Setup steps")
+        at("Overview: Setup steps")
         yield from settled()
         titles = [x.get_title() for x in walk(win.fleet_column.widget) if isinstance(x, Adw.PreferencesGroup)]
         if "Setup steps" not in titles:
-            raise RuntimeError("Home of a network nobody has installed yet has no Setup steps: %s" % titles)
-    at("Home")
+            raise RuntimeError("Overview of a network nobody has installed yet has no Setup steps: %s" % titles)
+    at("Overview")
     yield from settled()
 
     for key, title, _picture, _group in gui.areasmod.keys():      # every area of the sidebar: a page of its own
@@ -213,7 +213,7 @@ def script(win):
                     yield 300
                     waited += 300
                 opens = [x for x in walk(area) if isinstance(x, Adw.ExpanderRow)
-                         or (key == "unlock" and getattr(x, "ks_machine", None))]     # (NBDE: a row per machine)
+                         or (key == "unlock" and getattr(x, "ks_machine", None))]     # (Disk unlock: a row per machine)
                 if area.stack.get_visible_child_name() != "shared" or not opens:
                     raise RuntimeError("%s from kiwiserver.ui shows %r, with %d rows" % (
                         title, area.stack.get_visible_child_name(), len(opens)))
@@ -264,7 +264,7 @@ def script(win):
                                          "VM host annas-laptop", "managed desktop · not enrolled",
                                          "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
                                          "through the VPN", "Change to", "Show QR code") if gui.CLASSIC_UI else
-                             ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, NBDE", "managed desktop",
+                             ("Desktops", "annas-laptop", "Reporting", "Bluefin 43", "kiwi-home", "encrypted, network unlock", "managed desktop",
                               "Not enrolled", "Add desktop…", "Update OS", "Apply profile", "Enrolment code…", "Remove…",
                               "Full tunnel", "Split tunnel", "Show QR code", "Add device…")}[key]:
                     if not any(word in s for s in said):
@@ -307,13 +307,13 @@ def script(win):
                         raise RuntimeError("Add desktop… opens %r" % form.get_title())
                     # a name that exists: said in the form, and the button is there again (it stayed on "Adding…")
                     name = next(x for x in walk(form) if isinstance(x, Adw.EntryRow))
-                    go = next(x for x in walk(form) if isinstance(x, Gtk.Button) and x.get_label() == "Add it")
+                    go = next(x for x in walk(form) if isinstance(x, Gtk.Button) and x.get_label() == "Add desktop")
                     name.set_text("annas-laptop")
                     go.emit("clicked")
                     yield from settled(400)
                     notes = [x.get_label() for x in walk(form) if isinstance(x, Gtk.Label) and "error" in x.get_css_classes()
                              and x.get_visible()]
-                    if go.get_label() != "Add it" or not go.get_sensitive() or notes != ["annas-laptop is a desktop of the network already."]:
+                    if go.get_label() != "Add desktop" or not go.get_sensitive() or notes != ["annas-laptop is a desktop of the network already."]:
                         raise RuntimeError("Add desktop refused: the button says %r (usable: %s), the form says %s"
                                            % (go.get_label(), go.get_sensitive(), notes))
                     area.nav.pop()
@@ -348,7 +348,7 @@ def script(win):
                     yield from settled(400)
                     form = area.nav.get_visible_page()
                     if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" and x.get_active() for x in walk(form)) \
-                            or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
+                            or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "VPN traffic" for x in walk(form)):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
                     yield 300
@@ -580,16 +580,24 @@ def script(win):
                            % (node, win.form.only.get_active(), getattr(picked, "ks_name", None),
                               len([x for x in fields() if not x.get_visible()])))
     win.discard_changes()                       # (the time zone set for the look)
+    if not FRESH:
+        at("the controller invites from elsewhere")     # (the act opened a dialog that was gone: a NameError)
+        win.select_scope(gui.FLEET)
+        yield from settled(400)
+        win.ui_action("invites")()
+        yield from settled(600)
+        if win.pages.get_visible_child_name() != "controllers":
+            raise RuntimeError("the act invites leads to %r" % win.pages.get_visible_child_name())
     yield from settled(400)
     win.host_stack.set_visible_child_name("overview")
 
     at("what the audit of 1 Dec found")         # each of these did nothing, or something else than it said
     from kiwiserver import facts as factsmod
     for name in sorted({a["app"] for todo in factsmod.ACTIONS.values() for a in todo if a.get("app")}):
-        if win.lookup_action(name) is None:     # a button under Problems (Recovery, NBDE, Backups)
+        if win.lookup_action(name) is None:     # a button under Problems (Recovery plan, Disk unlock, Backups)
             raise RuntimeError("Needs attention offers the action %r, which the window does not have" % name)
-    for label, lands in () if FRESH else (("Recovery", ":recovery"), ("Backups", ":backups")):
-        win.select_scope(gui.FLEET)             # Home ▸ Needs attention: the button leads to its area
+    for label, lands in () if FRESH else (("Recovery plan", ":recovery"), ("Backups", ":backups")):
+        win.select_scope(gui.FLEET)             # Overview ▸ Problems: the button leads to its area
         yield from settled(500)
         button = [x for x in walk(win.fleet_column.widget) if isinstance(x, Gtk.Button) and x.get_label() == label]
         if not button:
@@ -656,7 +664,7 @@ def script(win):
     found = {title for _kind, title, _where, _then in win.find_index()}
     # (a machine nobody has installed yet has no logins, snapshots or parts to move; Preview it has)
     for want in ("Preview %s" % node,) + (() if FRESH else ("Logins of %s…" % node, "Restore %s…" % node,
-                                                           "Move an app of %s…" % node)):
+                                                           "Move app from %s…" % node)):
         if want not in found:
             raise RuntimeError("Find does not know %r" % want)
     real_locked = win.locked
@@ -797,7 +805,7 @@ def script(win):
     finally:
         win.spawn = real
     if ran != [["next", FLEET, node, "--yes", "--set-up", "--at", "192.168.1.50"]]:
-        raise RuntimeError("Set it up runs %s" % ran)
+        raise RuntimeError("Set up runs %s" % ran)
 
     at("Machines: the table")
     win.select_scope(":machines")

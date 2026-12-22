@@ -36,7 +36,7 @@ with a network cable, it does this unattended:
   (Or unplug the others and start again.)
 - One disk that is too small (under 16 GB): it installs nothing and says so.
 - The disk is encrypted. Until a network adopts the machine, its TPM unlocks
-  it; then the network's Tang servers do (NBDE, Network-Bound Disk Encryption),
+  it; then the network's Tang servers do (network unlock: NBDE, Network-bound disk encryption),
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
@@ -58,7 +58,7 @@ setup and makes the network.
 
 The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
-gave it, and nothing is installed again. When the master runs, "Set it up" on
+gave it, and nothing is installed again. When the master runs, "Set up" on
 the page gives it its apps. The page then moves, like every service, onto the
 VPN: `https://control.<domain>`. Put the phone on the VPN first (with
 Kiwi, the Android app, or under Devices on the page).

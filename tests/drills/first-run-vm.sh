@@ -5,7 +5,7 @@
 #
 #   tests/drills/first-run-vm.sh <fleet.yaml> <host> <vm-host> [ring-host:unit ...]
 #
-# NEXT_ARGS="--set-up --at @addr" runs `next` as the app's and the control page's "Set it up" do
+# NEXT_ARGS="--set-up --at @addr" runs `next` as the app's and the control page's "Set up" do
 # (@addr: the machine's address): its key and its set-up only, at the address a person typed.
 # A machine installed encrypted gets its one-time key from the first run and is set up by the
 # next one, a minute later, as the app follows up by itself; the drill does the same.

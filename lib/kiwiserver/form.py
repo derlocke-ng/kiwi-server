@@ -511,7 +511,7 @@ def _role_groups(doc, host, role, mods):
         on = _resolve(wanted, needs)
         kind = role.get("node_type") or "node"
         offered = [m for m in mods if kind in (mods[m].get("node_types") or [kind]) or m in on]
-        main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Its apps",
+        main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Apps",
                      "help": "What runs on it. An app that another one needs comes along by itself.",
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
                                   "on": m in on, "needs": needs.get(m) or [],

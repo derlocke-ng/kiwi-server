@@ -232,7 +232,7 @@ class Api:
     def __init__(self, url, ca_file=None, address=None, verify=True):
         self.u = urllib.parse.urlsplit(url.rstrip("/"))
         if self.u.scheme not in ("https", "http"):
-            raise KiwiError("the control node's address is a URL: https://control.<machine>.<domain>")
+            raise KiwiError("the control node's address is a URL: https://control.<domain>")
         self.ca_file, self.address, self.verify = ca_file, address, verify
         self.token = None
         self.timeout = 60
@@ -473,7 +473,7 @@ def api_for(fleet_dir, key=None, timeout=None):
         # a computer at home that is not on the VPN: the name does not open, the machine's address at
         # home does. Its certificate is still checked against the fleet's CA, for the same name
         home = None if r.get("address") or not util.named(e, "control-node-silent", "does not answer") \
-            else home_address(fleet_dir, r["url"])
+            else home_address(fleet_dir)
         if not home:
             raise
         api = Api(r["url"], ca if os.path.isfile(ca) else None, home)
@@ -483,19 +483,19 @@ def api_for(fleet_dir, key=None, timeout=None):
     return api, key
 
 
-def home_address(fleet_dir, url):
-    """The control node's fixed address at home, from the fleet file here: the machine whose
-    name the control page's address carries (control.<machine>.<domain>). None when it has none."""
+def home_address(fleet_dir):
+    """The control node's fixed address at home, from the fleet file here. None when it has none."""
     import yaml
     try:
         fleet = next(os.path.join(fleet_dir, f) for f in ("fleet.yaml", "fleet.yml") if os.path.isfile(os.path.join(fleet_dir, f)))
         data = yaml.safe_load(util.read_text(fleet)) or {}
     except (StopIteration, OSError, yaml.YAMLError):
         return None
-    name = (urllib.parse.urlsplit(url).hostname or "").split(".")
-    for host, cfg in (data.get("hosts") or {}).items():
-        if host in name[1:2] and isinstance(cfg, dict):
-            net = dict((data.get("defaults") or {}).get("network") or {}, **(cfg.get("network") or {}))
+    defaults = data.get("defaults") or {}
+    for cfg in (data.get("hosts") or {}).values():
+        block = cfg.get(str(cfg.get("role") or defaults.get("role") or "")) if isinstance(cfg, dict) else None
+        if isinstance(block, dict) and "control" in (block.get("modules") or []):
+            net = dict(defaults.get("network") or {}, **(cfg.get("network") or {}))
             if net.get("address") and not net.get("dhcp", False):
                 return str(net["address"]).split("/")[0]
     return None
@@ -595,6 +595,16 @@ def scim_api(fleet_dir, what=None, key=None):
         return out
     status, state = api.call("GET", "/api/scim/token")
     return dict(state if status == 200 and isinstance(state, dict) else {}, **({"token": out["token"]} if out.get("token") else {}))
+
+
+def spare_api(fleet_dir, machine=None, key=None):
+    """The control node's spare (GET /api/spare): {machine, url, words, sent, choices}; `machine`: that one from now on, ""
+    for none (POST)."""
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("GET", "/api/spare") if machine is None else api.call("POST", "/api/spare", {"machine": machine})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
 
 
 def rotation_api(fleet_dir, key=None):
@@ -721,7 +731,7 @@ def secrets_keep_api(fleet_dir, key=None):
 
 
 def parse_invite(link):
-    """(the control node's URL, the code) of an invite link: https://control.<host>/#join=<code>."""
+    """(the control node's URL, the code) of an invite link: https://control.<domain>/#join=<code>."""
     link = (link or "").strip()
     url, sep, frag = link.partition("#join=")
     if not sep or "." not in frag or not url.startswith(("https://", "http://")):
@@ -787,7 +797,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     return got["name"]
 
 
-def remember(fleet_dir, host, key=None):
+def remember(fleet_dir, url, key=None):
     """The first computer pushed over SSH: from now on it can sync through the control node's
     page like every other one, as the store's way whose key it holds (its keyring's, or `key`).
     Not always `desktop`: a computer that joined another way holds that way's key, and as
@@ -808,7 +818,7 @@ def remember(fleet_dir, host, key=None):
         return
     util.write_text(os.path.join(fleet_dir, CA), util.read_text(ca), 0o644)
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(
-        {"url": "https://control.%s" % host.hostname, "name": name, "store": st.store_id()}) + "\n", 0o600)
+        {"url": url, "name": name, "store": st.store_id()}) + "\n", 0o600)
 
 
 def _blobs(fleet_dir, fleet_name, st):

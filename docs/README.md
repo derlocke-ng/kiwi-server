@@ -27,6 +27,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 | [Apps](apps.md) | every app a machine can run |
 | [Status page and notifications](status-page.md) | whether everything works, and who is told when it does not |
 | [The control page](control.md) | look after your network in the browser |
+| [Controllers](controllers.md) | add, remove or replace a computer or phone that manages the network |
 | [Kiwi Server](gui.md) | the desktop app |
 
 ## Guides for single apps

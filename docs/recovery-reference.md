@@ -47,11 +47,11 @@ night, to its backup servers. Nothing is restored automatically.
 
 **What you do.** For one file, look in the app itself first: Nextcloud, Immich
 and the others keep their own trash and versions. For a whole app as it
-was on an earlier day, restore that app from a snapshot. What it has now
+was on an earlier day, restore that app from its backup of that day. What it has now
 is replaced.
 
 - In Kiwi Server: the machine's page, **Restore…**, then **Restore** at a
-  snapshot.
+  time.
 - On the control page: **Backups**, then **Restore** at the machine.
 - In a terminal:
 

@@ -85,9 +85,15 @@ class Network:
     def post(self, path, **fields):
         """A form sent as a controller sends it: what it is shown then."""
         status, body, kind, where = self._ask(path, "application/json", dict(fields, csrf=self.csrf))
-        if status == 303:
-            return self.json(where)
-        return json.loads(body) if kind.startswith("application/json") else {"error": "%d: %s" % (status, body[:200])}
+        got = json.loads(body) if body and kind.startswith("application/json") else {}
+        if status == 303:                       # (what was done stands beside the address)
+            return dict(self.json(where.partition("#")[0]) or {}, **got)
+        return got or {"error": "%d: %s" % (status, body[:200])}
+
+    def form(self, path, **fields):
+        """A form as a browser sends it: (status, body, address it leads to)."""
+        status, body, _kind, where = self._ask(path, "text/html", dict(fields, csrf=self.csrf))
+        return status, body, where
 
     def places(self, most=400):
         """Every place a person comes to from Home and the areas, by the buttons and rows that open one: {path: answer}."""

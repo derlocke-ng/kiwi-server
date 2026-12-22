@@ -670,7 +670,7 @@ class RemoveAgainTest(StoreBase):
         # another error: said, and no Remove again
         os.environ.update(STANDIN_CLI="the master did not answer", STANDIN_PAGE="", STANDIN_NAME="")
         body = self.page("/devices/remove", {"csrf": csrf, "name": "lost-phone"})[1]
-        self.assertIn("the master did not answer", body)
+        self.assertIn("The master did not answer", body)
         self.assertNotIn("Remove again", body)
         # Kiwi: the same words
         os.environ.update(STANDIN_CLI=cli, STANDIN_PAGE=words, STANDIN_NAME="vpn-place-kept")

@@ -1613,7 +1613,7 @@ class SharedPageTest(unittest.TestCase):
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
-        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual((code, where.split("&")[0]), (303, "/access?saved=0"))
         self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
         status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
         self.assertEqual(status, 200)

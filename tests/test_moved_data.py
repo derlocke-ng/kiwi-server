@@ -47,7 +47,7 @@ def bundle(text=BACKUP_SH):
 class TestSetting(Base):
     def test_the_days_are_a_setting_of_the_defaults_30_unless_set(self):
         field, group = next((f, t) for t, fs in formmod.BASE_GROUPS for f in fs if f["path"] == ("recovery", "old_data_days"))
-        self.assertEqual((group, field["type"], field["scope"], field["default"]), ("Machine gone", "int", "defaults", 30))
+        self.assertEqual((group, field["type"], field["scope"], field["default"]), ("Runbook", "int", "defaults", 30))
         self.assertEqual(field["label"], "Moved app data (d)")
         self.assertLessEqual(len(field["help"]), 140)
         self.assertEqual(config.DEFAULTS["recovery"]["old_data_days"], 30)
@@ -108,7 +108,7 @@ class TestWhen(unittest.TestCase):
         self.assertIn("backup-server's old store, with the backups from before the move, on quince goes in 1 day",
                       partmove.old_note("backup-server", "quince", 1))
         with mock.patch.dict(os.environ, {"KIWI_FROM_APP": "1"}):
-            self.assertTrue(partmove.old_note("paste", "quince", 30).endswith("; Moved app data in Defaults changes that"))
+            self.assertTrue(partmove.old_note("paste", "quince", 30).endswith("; Moved app data in Network settings changes that"))
 
     def test_it_is_said_three_days_before_and_never_goes_sooner_than_said(self):
         step = partmove.old_data_step

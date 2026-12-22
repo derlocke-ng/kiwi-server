@@ -92,7 +92,7 @@ def made_up_recovery(with_do=False):
     gaps = [recovery._check("x", False, ("A gap", ""), "a gap", "", do) for do in (
         (("Back up now", "backup-now"), ("Backup to file…", "backup-file")), (("Check now", "check:quince"), ("Apply", "apply:quince")),
         (("Protect", "protect"),), (("Add controller…", "add-controller"), ("Set up control node…", "control-setup")),
-        (("NBDE settings", "/hosts/quince?tab=settings&section=base:NBDE"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
+        (("Disk unlock settings", "/hosts/quince?tab=settings&section=base:Disk+unlock"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
     return {"looked": 1, "checks": gaps + [
                                     {"id": "copy", "ok": False, "title": "Network backup", "line": "None made yet", "fix": "Back up the network."},
                                     {"id": "key", "ok": None, "title": "Recovery key", "line": "Check that you can find it", "fix": "Find it."},
@@ -514,7 +514,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(rows["lime"]["state"][:2], ("warning", "warn"))
         self.assertTrue(rows["anna-pc"]["desk"])
         self.assertEqual([b["label"] for b in t["buttons"]], ["Update network…", "Add machine"])
-        self.assertIn("Defaults", [e["label"] for e in t["menu"]])
+        self.assertIn("Network settings", [e["label"] for e in t["menu"]])
         # a count is a filter, and a second click takes it out again
         down = next(c for c in t["counts"] if "unreachable" in c["label"])
         self.assertEqual(down["go"], "/machines?q=state%3Adown")
@@ -703,7 +703,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([b["label"] for b in devs["buttons"]], ["Add device…"])
         drows = {r["name"]: r for g in desks["groups"] for r in g["rows"]}
         self.assertEqual(drows["annas-laptop"]["cells"]["state"]["text"], "Reporting")
-        self.assertEqual(drows["annas-laptop"]["cells"]["disk"]["text"], "encrypted, NBDE")
+        self.assertEqual(drows["annas-laptop"]["cells"]["disk"]["text"], "encrypted, network unlock")
         self.assertEqual(drows["pentest-stick"]["cells"]["box"]["text"], "annas-laptop")
         self.assertEqual(drows["office-pc"]["sub"], "managed desktop")
         self.assertNotIn("Update OS", [e["label"] for e in drows["office-pc"]["menu"]])     # (no agent: takes no orders)
@@ -1222,7 +1222,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((quince["parts"][0]["kind"], quince["parts"][0]["button"]["do"]), ("banner", "run:unlock:quince"))
 
     def test_reinstall_over_the_network(self):
-        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart it now
+        """A machine's ⋮ has Reinstall over the network…: its question names the netboot node and has a Restart now
         switch and a red Reinstall; greyed with the reason when it cannot be; then one line on top while it waits
         (until when, a quiet Cancel), when it fetched its installer, or when it did not happen (why, Reinstall…)."""
         import html
@@ -1237,7 +1237,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(quince["label"], "Netboot reinstall…")
         self.assertEqual(quince["ask"], ["Reinstall quince over the network?",
                                          "Its disk is wiped at its next network boot, and papaya installs it again.",
-                                         "Reinstall", {"name": "restart", "label": "Restart it now"}])
+                                         "Reinstall", {"name": "restart", "label": "Restart now"}])
         self.assertIn("Reinstall", uihtml.DESTRUCTIVE)
         kumquat = entry("kumquat")
         self.assertEqual((kumquat.get("off"), kumquat["line"]),
@@ -1260,7 +1260,7 @@ class PlacesTest(unittest.TestCase):
         # the page draws the question with its switch, the greyed entry with its reason
         ctx = types.SimpleNamespace(tok="", act=lambda do, label="": {"post": "/hosts/x/netboot"}, slots={}, open_details=False)
         drawn = uihtml.menu([quince, kumquat], ctx, "More")
-        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart it now"}', html.unescape(drawn))
+        self.assertIn('"Reinstall", true, {"name": "restart", "label": "Restart now"}', html.unescape(drawn))
         self.assertIn('class="mi off"', drawn)
         self.assertEqual(drawn.count("<form"), 1)
 
@@ -1403,9 +1403,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([f[1] for f in found[1:3]], ["Back up kumquat now", "Back up lime now"])
         self.assertNotIn("sorbet-b", " ".join(f[1] for f in found))     # a standby master: its master's
         self.assertEqual(ui.find(index, "   "), [])
-        self.assertFalse(any(f[0] == "setting" for f in ui.find(index, "hostname")))    # a machine's own: on its page
+        # (a machine's own setting: once per machine with none in sight, its own from its page: tests/test_place_names.py)
+        self.assertEqual({f[2].split(", of ")[0] for f in ui.find(index, "hostname") if f[0] == "setting"}, {"Machine"})
         here = ui.find_index(net, ui.settings_index(form.BASE_GROUPS, {}, net, "quince"))
-        self.assertTrue(any(f[0] == "setting" for f in ui.find(here, "host")))
+        self.assertEqual([f[2] for f in ui.find(here, "host name") if f[0] == "setting"], ["Machine, of quince"])
 
     def test_the_main_menu_has_no_stray_lines(self):
         for side in ("app", "page"):
@@ -1596,13 +1597,13 @@ class SharedPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('<form class="adw-form" method="post" action="/modules/add">', body)
         self.assertIn('<input name="url" placeholder="https://…"', body)
-        status, body = case.ask("/unlock")               # NBDE: the power cut, each machine with its switch
+        status, body = case.ask("/unlock")               # Disk unlock: the power cut, each machine with its switch
         self.assertEqual(status, 200)
         self.assertIn('<h2 class="heading">Each machine</h2>', body)
         self.assertIn('class="adw-switch on" role="switch"', body)
         self.assertIn('name="action" value="ring-on"', body)
         self.assertIn('<details class="adw-exp" id="machine-papaya">', body)
-        self.assertIn("Network-Bound Disk Encryption", case.ask("/unlock?look=classic")[1])
+        self.assertIn("Network-bound disk encryption", case.ask("/unlock?look=classic")[1])
         status, body = case.ask("/recovery")             # Recovery: readiness, then each scenario to open
         self.assertEqual(status, 200)
         self.assertIn('<h2 class="heading">Readiness</h2>', body)

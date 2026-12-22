@@ -1573,7 +1573,7 @@ class TestAdopt(Base):
 
     def test_a_second_set_it_up_does_not_start_the_self_apply_twice(self):
         """The control node's own machine applies itself as a unit that outlives the connection. Asked
-        again while that unit runs (a second "Set it up" on the starter's page), nothing is started and
+        again while that unit runs (a second "Set up" on the starter's page), nothing is started and
         it says so; systemd refused the second unit, and the job ended as failed (20 Nov 2026)."""
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work, True)
@@ -4837,7 +4837,7 @@ class TestSetup(Base):
     def test_next_is_told_where_a_machine_on_dhcp_answers(self):
         """A machine on site whose address the router gives: nobody knows it but its owner, who says
         it (--at; the app asks for it). The same steps then: its disk's key first when it waits for
-        it at boot, the set-up when it runs. The app's Set it up ran `apply` there, which has no
+        it at boot, the set-up when it runs. The app's Set up ran `apply` there, which has no
         first step for a waiting machine (the review of 1 Dec 2026)."""
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))
@@ -4885,7 +4885,7 @@ class TestSetup(Base):
     def test_next_set_up_only_never_builds_or_installs(self):
         """--set-up: the machine's key and its set-up, and nothing that erases anything. With --yes alone a
         rented server that does not answer at this moment is installed anew at its hoster: the app's
-        Set it up ran exactly that, and its follow-up a minute later would have done it again (found by a
+        Set up ran exactly that, and its follow-up a minute later would have done it again (found by a
         review on 1 Dec 2026, before it was merged)."""
         answers = os.path.join(self.tmp, "answers.json")
         write(answers, json.dumps(self.ANSWERS))
@@ -9033,14 +9033,14 @@ class TestStory(Base):
             row = json.loads(out)["hosts"][0]
             self.assertEqual(row["stage"], "installing")
             self.assertEqual([p["key"] for p in row["problems"]], ["rebuilt"])          # (not "check power" beside it)
-            self.assertEqual([a["label"] for a in row["problems"][0]["actions"]], ["Unlock disk", "NBDE", "Recovery"])
+            self.assertEqual([a["label"] for a in row["problems"][0]["actions"]], ["Unlock disk", "Disk unlock", "Recovery plan"])
             rc, out, err = TestManage.run_cli(self, "status", f.path)
             self.assertIn("! Its install media were made", out)
             os.remove(os.path.join(media, "x.iso"))                                    # no media: only unreachable
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
             gone = json.loads(out)["hosts"][0]["problems"]
             self.assertEqual([(p["key"], p["actions"]) for p in gone],
-                             [("unreachable", [{"label": "Recovery", "page": "/recovery", "app": "recovery"}])])
+                             [("unreachable", [{"label": "Recovery plan", "page": "/recovery", "app": "recovery"}])])
             self.assertNotIn("If it stays away", gone[0]["hint"])                      # the link says it now
 
 
@@ -10334,7 +10334,7 @@ class TestUnlock(Base):
             h.target = "coreos"                 # (its boot system's port is the system's own SSH too)
             self.assertIsNone(unlock.boot_key_unknown(h, runner=scan("SOMEONE-ELSE")))
         self.assertIn("boot-key", facts.HINTS)
-        self.assertEqual([a["label"] for a in facts.actions("boot-key")], ["Recovery"])     # no Unlock: it would not help
+        self.assertEqual([a["label"] for a in facts.actions("boot-key")], ["Recovery plan"])     # no Unlock: it would not help
 
     def test_a_boot_key_not_on_record_is_accepted_as_it_was_shown(self):
         """The research of 13 Dec 2026 (B4), the owner's yes: "boot key not on record" had no button. Its fingerprint is
@@ -14510,7 +14510,7 @@ class TestWatchdog(unittest.TestCase):
                                     lambda n: self.fail("not restarted"), None, {"gate": True}, done.append)
         ev = step(self.NOW)
         self.assertEqual(([e["kind"] for e in ev], done), (["locked"], []))
-        self.assertIn("automated unlocking is off for it", ev[0]["text"])
+        self.assertIn("network unlock is off for it", ev[0]["text"])
         state["unlock_windows"] = {"gate": self.NOW + 300}               # Opens by itself for 5 minutes
         ev = step(self.NOW + 60)
         self.assertEqual(([e["kind"] for e in ev], done), (["unlocked"], ["gate"]))
@@ -14867,7 +14867,7 @@ peers=4 3
         self.assertEqual(state, "warn")
         self.assertEqual([(p["key"], p["text"]) for p in problems],
                          [("restore-test", "the restore test of cloud failed: its database dump is not whole")])
-        self.assertEqual([a["label"] for a in problems[0]["actions"]], ["Recovery", "Backups"])
+        self.assertEqual([a["label"] for a in problems[0]["actions"]], ["Recovery plan", "Backups"])
         self.assertTrue(problems[0]["hint"])
         self.assertFalse([x for x in notes if x.startswith("restore last tested")])
         # a part with no room to test: a note, no warning
@@ -16605,7 +16605,7 @@ class TestPrivacy(StoreBase):
             f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": bad}), "hosts": {"x": {"role": "bare"}}})
             self.assertEqual(f.errors, ["privacy.logs_days is a number of days, 1 to 3650 (got %r)" % (bad,)])
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"audit_days": 30}}}})
-        self.assertIn("x: privacy.audit_days is for the whole network: set it in Defaults",
+        self.assertIn("x: privacy.audit_days is for the whole network: set it in Network settings",
                       f.validate(self.roles))
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "privacy": {"log_days": 7}}}})
         self.assertIn("x: hosts.x.privacy: unknown key 'log_days' (did you mean logs_days?)", f.validate(self.roles))
@@ -18861,7 +18861,7 @@ class TestWeb(WebBase):
                       '<span class="sm">control node</span> <span class="sm">gateway</span> <span class="sm">backup server</span>',
                       '<td class="w2">Node</td>'):
             self.assertIn(words, there)
-        for words in ('<span class="grp">Access</span>', '<span class="grp">Safety</span>'):                             # the menu's groups
+        for words in ('<span class="grp">Network</span>', '<span class="grp">Recovery</span>'):                             # the menu's groups
             self.assertIn(words, body)
         self.assertIn('<a class="nav on" href="/access">', self.ask("/access")[1])
         self.assertIn('<a class="nav on" href="/settings">', self.ask("/settings")[1])
@@ -19009,8 +19009,8 @@ class TestWeb(WebBase):
             self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
             # the menus as data: a new area reaches Kiwi without its release
             got = call("/api/areas")[1]
-            self.assertEqual([a["title"] for a in got["nav"]][:3], ["Home", "Machines", "Services"])
-            self.assertIn({"to": "/compliance", "title": "Compliance", "icon": "shield", "group": "Safety"}, got["nav"])
+            self.assertEqual([a["title"] for a in got["nav"]][:3], ["Overview", "Machines", "Services"])
+            self.assertIn({"to": "/compliance", "title": "Compliance", "icon": "shield", "group": "Administration"}, got["nav"])
             self.assertEqual(got["machine_menu"][-1]["key"], "remove")
             self.assertTrue(got["add"] and all({"key", "title", "line", "icon", "section"} <= set(a) for a in got["add"]))
             # a secret only on asking, shown once (Kiwi's own dialog, kept nowhere)
@@ -19670,17 +19670,17 @@ class TestWeb(WebBase):
         self.assertEqual(self.ask("/devices/add", {"name": "annas-phone", "csrf": tok})[0], 200)
         there = self.ask("/devices")[1]
         self.assertIn('formaction="/devices/through"', there)
-        self.assertIn("Traffic through the VPN of annas-phone: Split tunnel?", there)   # the question before it changes
+        self.assertIn("VPN traffic of annas-phone: Split tunnel?", there)   # the question before it changes
         self.assertEqual(self.ask("/devices/through", {"name": "annas-phone"})[0], 303)  # no token: nothing
         code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
-        self.assertIn("Traffic through the VPN of annas-phone is now: Split tunnel", body)
+        self.assertIn("VPN traffic of annas-phone is now: Split tunnel", body)
         self.assertIn("<svg", body)                                                     # its new QR code
         ddir = os.path.join(self.c.fleet_dir, "secrets", "devices")
         self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --existing --split")
         self.c._gen = getattr(self.c, "_gen", 0) + 1
-        self.assertIn("Traffic through the VPN of annas-phone: Full tunnel?", self.ask("/devices")[1])   # the other way now
+        self.assertIn("VPN traffic of annas-phone: Full tunnel?", self.ask("/devices")[1])   # the other way now
         code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
-        self.assertIn("Traffic through the VPN of annas-phone is now: Full tunnel", body)
+        self.assertIn("VPN traffic of annas-phone is now: Full tunnel", body)
         self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --existing")
         self.assertIn("There is no device called nobody", self.ask("/devices/through", {"name": "nobody", "csrf": tok})[1])
 
@@ -20195,7 +20195,7 @@ class TestWeb(WebBase):
             self.assertNotIn('action="/devices/download"', body)
         code, body = self.ask("/devices/through", {"name": "annas-phone", "csrf": tok})
         self.assertIn(said, body)
-        self.assertIn("Traffic through the VPN of annas-phone is now", body)
+        self.assertIn("VPN traffic of annas-phone is now", body)
         self.assertNotIn('<div class="qr">', body)
         self.assertIn("annas-phone --existing", util.read_text(os.path.join(ddir, "argv-enroll")))
         # a device whose key was made here: its QR code as before
@@ -20407,7 +20407,7 @@ if args[0] == "enroll":
         body = self.ask("/add?kind=phone")[1]
         for word in ('<label for="a_group">Group', "admins: everything, admin pages", 'data-admin="1"',
                      "exits: nothing of the network, only the Internet through the VPN", "<span>Controller",
-                     "May manage the network", "Traffic through the VPN", "Split tunnel", "Make QR code",
+                     "May manage the network", "VPN traffic", "Split tunnel", "Make QR code",
                      'class="card addone auto-manage"'):
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
@@ -20458,7 +20458,7 @@ if args[0] == "enroll":
         body = self.ask("/devices")[1]
         self.assertIn('<a class="btn primary" href="/add">Add device</a>', body)
         self.assertNotIn("Who is it for", body)
-        self.assertIn("Traffic through the VPN", body)
+        self.assertIn("VPN traffic", body)
         body = self.ask("/devices/show", {"name": "kids-phone", "csrf": tok})[1]
         self.assertIn("Open the Kiwi app on the phone: VPN", body)
         self.assertNotIn("Install the", body)
@@ -20487,7 +20487,7 @@ if args[0] == "enroll":
         with mock.patch.object(self.c, "job", lambda jid: {"state": "running", "hosts": ["papaya", "sorbet"]}):
             self.assertIn("still take the group kiwi-join", self.ask("/add/phone", phone)[1])    # a second click meanwhile
         with mock.patch.object(self.c, "job", lambda jid: {"state": "failed", "hosts": ["papaya", "sorbet"]}):
-            self.assertIn("did not end well (Audit log, job j1): apply papaya, sorbet again", self.ask("/add/phone", phone)[1])
+            self.assertIn("did not end well (Activity, job j1): apply papaya, sorbet again", self.ask("/add/phone", phone)[1])
         info["changed"] = []                # nothing waits, but nobody applied them since the group was made: no code
         self.assertIn("papaya, sorbet have not taken the group kiwi-join yet", self.ask("/add/phone", phone)[1])
         info["hosts"][1]["applied"] = 1001  # papaya applied since; sorbet's job ended well
@@ -21734,7 +21734,7 @@ class TestRingRotationPage(WebBase):
         rot = self.c.rotation()
         self.assertEqual(rot["rings"], [{"name": "house", "pending": ["a"], "under_way": True, "last": None}])
         body = self.ask("/controllers")[1]
-        self.assertIn("3. Tang keys (NBDE)", body)
+        self.assertIn("3. Tang keys (network unlock)", body)
         self.assertIn('<input type="hidden" name="action" value="rotate-ring"><input type="hidden" name="module" value="house">', body)
         self.assertIn("under way: a still on the old Tang keys", body)
         self.assertIn("Skip a", body)
@@ -23077,7 +23077,7 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("It is the machine this page runs on", body)
         self.assertIn("https://control.home", body)
-        self.assertNotIn("Make its install media", body)
+        self.assertNotIn("Make install media", body)
 
     def made(self):
         """A network made on the page: (cookie, csrf token)."""
@@ -23091,7 +23091,7 @@ class TestFirstRunPage(StoreBase):
         cookie, csrf = self.made()
         body = self.ask("/", cookie=cookie)[1]
         self.assertIn("Setup steps", body)
-        self.assertIn("Make its install media", body)                   # the master first
+        self.assertIn("Make install media", body)                   # the master first
         self.assertIn("Its turn comes when the master is set up", body)
         self.assertNotIn("Checking your machines", body)                # nothing to check yet
         # one more machine on site; the fleet file stays a link into memory
@@ -23124,18 +23124,18 @@ class TestFirstRunPage(StoreBase):
         # the next step is `next` for that machine; one the router gave an address is set up at the address typed
         self.assertEqual(self.c.argv("setup", ["fig"])[-4:], ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes"])
         # (next there too, with --set-up: a machine that waits at its first start gets its key at that
-        # address first, and nothing is ever made or installed by a button that says "Set it up")
+        # address first, and nothing is ever made or installed by a button that says "Set up")
         self.assertEqual(self.c.argv("setup", ["fig"], "192.168.1.77")[-7:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
         self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
-        # the forms that say "Set it up" ask for that; "Install it at …" and "Give it its place on the VPN" do not
+        # the forms that say "Set up" ask for that; "Install at …" and "Give it its place on the VPN" do not
         from kiwiserver import web as webmod
         self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:
-                self.assertEqual('name="only"' in form, ">Set it up</button>" in form or ">Set it up anyway</button>" in form, form[:160])
+                self.assertEqual('name="only"' in form, ">Set up</button>" in form or ">Set up anyway</button>" in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 
@@ -23277,7 +23277,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask(page, cookie=cookie)
         self.assertEqual(status, 200)
         for said in ("Settings of " + node, "<h2>Machine</h2>", "<summary>Files (Nextcloud)</summary>", ">Save</button>",
-                     "NBDE", "Clevis binding", "Store Tang servers", "Tagged VLANs"):
+                     "<summary>Disk unlock</summary>", ">At boot", ">Tang servers", ">Secret store: Tang servers", "Tagged VLANs"):
             self.assertIn(said, body)
         status, where, _ = self.change(page, cookie, {"f:timezone": "Europe/Vienna", "f:updates.time": "04:15"})
         self.assertEqual((status, where), (303, page + "?saved=1"))
@@ -23457,9 +23457,9 @@ class TestFirstRunPage(StoreBase):
         cookie, _csrf = self.made()
         page = "/hosts/%s/settings" % self.node()
         self.assertEqual(self.ask("/settings")[:2], (303, "/login"))
-        self.assertIn('<a href="/settings">Defaults</a>', self.ask("/machines", cookie=cookie)[1])
+        self.assertIn('<a href="/settings">Network settings</a>', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/settings", cookie=cookie)[1]
-        self.assertIn("Defaults", body)
+        self.assertIn("<h1>Network settings</h1>", body)
         self.assertIn('name="f:domain"', body)                                             # what only the defaults have
         self.assertNotIn('name="f:hostname"', body)                                        # what only a machine has
         self.assertIn("the usual (yes)", body)
@@ -25213,11 +25213,11 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("/api/client/join/", secret)
         self.assertFalse(any("/api/client/join/" in a for a in argv))     # (the code on no command line)
         page_now = self.ask("/desktops/pentest-1", cookie=cookie)[1]
-        self.assertIn("Fetch the install media", page_now)
+        self.assertIn("Fetch install media", page_now)
         status, body, _c = self.ask("/desktops/pentest-1/media", cookie=cookie)
         self.assertEqual((status, body), (200, "an iso"))
         self.ask("/desktops/pentest-1/media-drop", {"csrf": csrf}, cookie=cookie)
-        self.assertNotIn("Fetch the install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
+        self.assertNotIn("Fetch install media", self.ask("/desktops/pentest-1", cookie=cookie)[1])
 
     def test_a_machine_reports_and_is_looked_at_without_a_login(self):
         """The agent (docs/design/scale.md): a machine's signed report is its state for the look, and
@@ -25615,7 +25615,7 @@ class TestFirstRunPage(StoreBase):
         eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
         body = self.ask("/jobs/" + jid, cookie=cookie)[1]
         self.assertIn("Its best MTU is 1380. Write it sets it for %s and its master" % a, body)
-        self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write it</button>' % a, body)
+        self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write MTU</button>' % a, body)
         self.assertEqual(self.c.argv("mtu-write", [a])[-2:], [a, "--write"])
 
     def test_a_job_whose_state_cannot_be_written_still_ends(self):
@@ -26045,8 +26045,8 @@ class TestFirstRunPage(StoreBase):
         for page in ("/hosts/%s" % node, "/"):
             body = self.ask(page, cookie=cookie)[1]
             self.assertIn("Its install media were made 40 minutes ago", body)
-            self.assertIn('<a class="btn" href="/recovery">Recovery</a>', body)
-            self.assertIn('<a class="btn" href="/unlock">NBDE</a>', body)
+            self.assertIn('<a class="btn" href="/recovery">Recovery plan</a>', body)
+            self.assertIn('<a class="btn" href="/unlock">Disk unlock</a>', body)
             self.assertRegex(body, r'name="action" value="unlock"><input type="hidden" name="host" value="%s">\s*<button class="primary">Unlock disk' % node)
 
     def test_a_machine_restarts_or_switches_off_from_its_page(self):
@@ -26127,13 +26127,13 @@ class TestFirstRunPage(StoreBase):
             return body[at:body.index("</header>", at)], main
         util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time() - 120, "hosts": []}))
         head, _ = bar("/")
-        for words in ("<h1>Home</h1>", '<small title="Checked 2 minutes ago. A status check runs every ten minutes by itself.">checked ',
+        for words in ("<h1>Overview</h1>", '<small title="Checked 2 minutes ago. A status check runs every ten minutes by itself.">checked ',
                       'action="/refresh"', 'name="back" value="/"', 'title="Check now"'):
             self.assertIn(words, head)
         self.assertNotIn("data-back", head)                                 # an area of the menu has nothing above it
         for path, title in (("/machines", "Machines"), ("/devices", "Devices"), ("/controllers", "Controllers"),
-                            ("/unlock", "NBDE"), ("/access", "Access rules"), ("/federation", "Linked networks"),
-                            ("/recovery", "Recovery"), ("/settings", "Defaults"), ("/help", "Help")):
+                            ("/unlock", "Disk unlock"), ("/access", "Access rules"), ("/federation", "Linked networks"),
+                            ("/recovery", "Recovery plan"), ("/settings", "Network settings"), ("/help", "Help")):
             head, _ = bar(path)
             self.assertIn("<h1>%s</h1>" % title, head)
             self.assertNotIn("data-back", head)
@@ -26267,7 +26267,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.ask("/unlock")[:2], (303, "/login"))
         status, body, _ = self.ask("/unlock", cookie=cookie)
         self.assertEqual(status, 200, body)
-        self.assertIn("<h1>NBDE", body)
+        self.assertIn("<h1>Disk unlock", body)
         for n in self.data()["hosts"]:
             self.assertIn("<strong>%s</strong>" % n, body)              # every machine has its row
         self.assertIn('href="/unlock"', body)                             # in the menu
@@ -26281,7 +26281,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.ask("/recovery")[:2], (303, "/login"))
         status, body, _ = self.ask("/recovery", cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertIn("<h1>Recovery</h1>", body)
+        self.assertIn("<h1>Recovery plan</h1>", body)
         self.assertIn('<span class="dot warn"></span>No network backup has been made yet', body)
         self.assertIn("are not installed yet: checked once they are", body)
         # its node has no backup in the plan: said before the first apply, with the way there, and as no gap yet
@@ -26360,7 +26360,7 @@ class TestFirstRunPage(StoreBase):
         self.c.fleet_info(fresh=True)
         body = self.ask("/hosts/" + master, cookie=cookie)[1]
         found = body[body.index('id="rebuild"'):]
-        self.assertIn("Install it at netcup", found)
+        self.assertIn("Install at netcup", found)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", found)
         self.assertIn('name="action" value="setup"', found)
         self.assertNotIn('value="build"', found[:found.index("</details>")])
@@ -27387,7 +27387,7 @@ class TestRecovery(Base):
         f = home(papaya={"rings": ["house"]}, lychee={"rings": ["infra"]}, quince={"rings": ["infra", "house"], "threshold": 1})
         _r, checks = self.report(f)
         self.assertIsNone(checks["power-cut"]["ok"])
-        self.assertIn("lychee waits for its LUKS password; then papaya and quince auto-unlock.", checks["power-cut"]["text"])
+        self.assertIn("lychee waits for its LUKS password; then papaya and quince unlock automatically.", checks["power-cut"]["text"])
         # an anchor: lime needs no ring and opens papaya, papaya opens lychee, either opens quince
         f = home(papaya={"rings": ["house", "home"], "threshold": 1}, lychee={"rings": ["infra"]},
                  quince={"rings": ["infra", "house"], "threshold": 1})
@@ -27561,7 +27561,7 @@ class TestRecovery(Base):
         rc, out, err = self.run_cli("recovery", f.path)
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))
-        self.assertIn("on the control page (Recovery)", out)
+        self.assertIn("on the control page (Recovery plan)", out)
         self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command

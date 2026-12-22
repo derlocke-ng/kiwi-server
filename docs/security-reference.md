@@ -580,9 +580,9 @@ says how, and how fast you get an answer.
 ### Which versions get security fixes
 
 Only the newest release. A fix comes as a new release, so update to it. The
-control image `ghcr.io/derlocke-ng/kiwi-server-control:2` is rebuilt with every
-change to kiwi-server's code on `main`, so it has the newest fixes of
-kiwi-server.
+control image `ghcr.io/derlocke-ng/kiwi-server-control:2` holds the newest
+release. It is rebuilt every Saturday, so it also has the newest security fixes
+of its Debian packages.
 
 ### The SBOM of a release
 

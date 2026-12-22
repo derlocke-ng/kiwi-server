@@ -631,13 +631,13 @@ def checked(fleet, roles, ms):
 
 
 def _checks(fleet, facts, hosts):
-    from . import auditchain, conformity, store as storemod
+    from . import auditchain, cli, conformity, store as storemod
     st = storemod.Store.for_fleet(fleet.path)
     log = os.path.join(fleet.dir, "control", "audit.jsonl")     # (the control node's: not on a controller)
     audit = auditchain.verify(log, auditchain.key_from_seed(fleet.dir)) if os.path.isfile(log) else None
     acc = fleet.resolve_path("secrets/accounts")
     people = os.path.isdir(acc) and any(f.endswith("-control-page.json") for f in os.listdir(acc))
-    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people)
+    return conformity.checks(facts, hosts, fleet, pq=st.exists() and st.pq(), audit=audit, people=people, new=cli.not_installed(fleet))
 
 
 def make(fleet, roles, ms, lang, now=None):

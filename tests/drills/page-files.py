@@ -11,6 +11,7 @@ OUT gets 01-status.html, 02-federation.html, … Nothing real is asked or change
 kiwi-server answers `list`, `status` and `access` from madeup.py, and the page listens on 127.0.0.1.
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
+-e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
 """
 import json
 import os
@@ -50,12 +51,23 @@ def made_up_settings(self, host=None):
     doc = formmod.Doc.parse(madeup.fleet_yaml())
     doc.block(host)
     return {"host": host, "groups": formmod.groups(schema, schema.get("targets") or {}, doc, host)}
+def write(out, n, path, code, body):
+    name = "%02d-%s.html" % (n, re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-") or "home")
+    with open(os.path.join(out, name), "w") as fh:
+        fh.write(body)
+    print("wrote %s (%d)" % (name, code), flush=True)
 
 
 def main():
     os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
     os.makedirs(out, exist_ok=True)
+    if os.environ.get("KIWI_SHOTS_NET"):
+        import networks
+        with getattr(networks, os.environ["KIWI_SHOTS_NET"])() as net:
+            for n, path in enumerate(paths, 1):
+                write(out, n, path, 200, net.html(path))
+        return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
@@ -74,10 +86,7 @@ def main():
         json.dump(madeup.health(time.time()), fh)
     for n, path in enumerate(paths, 1):
         code, body = case.ask(path)
-        name = "%02d-%s.html" % (n, re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-") or "home")
-        with open(os.path.join(out, name), "w") as fh:
-            fh.write(body)
-        print("wrote %s (%d)" % (name, code), flush=True)
+        write(out, n, path, code, body)
     case.doCleanups()
     case.tearDown()
 

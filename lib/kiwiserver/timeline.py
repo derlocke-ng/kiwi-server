@@ -14,7 +14,7 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import util
+from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
@@ -132,9 +132,12 @@ def _logged(e):
     if a == "netboot" and e.get("netboot") == "cancel":
         a = "netboot-cancel"
     who = str(e.get("person") or "") or person(e.get("user"))       # (whose the controller is; which one: `device`)
+    if who == "?":              # (a device nobody knows yet: from where it asked)
+        who = ""
     if e.get("address"):
-        who = "%s (%s)" % (who, e["address"]) if who else e["address"]
-    what = VERBS.get(a, a)
+        who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
+    said = None if a in VERBS else auditwords.said(e)
+    what = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:])
     if e.get("part"):
         what += " · %s" % e["part"]
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
@@ -146,6 +149,7 @@ def _logged(e):
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": str(e.get("error") or "")[:200],
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
+            "line": (said or {}).get("line") or "", "info": (said or {}).get("info") or "", "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
 
 

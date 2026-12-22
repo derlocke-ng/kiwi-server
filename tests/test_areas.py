@@ -20,7 +20,26 @@ class AreasTest(unittest.TestCase):
         for key, words, picture, group in keys:
             self.assertTrue(words and words[0].isupper(), key)
             self.assertIn(picture, areas.ICONS, key)
-            self.assertIn(group, ("", "Access", "Safety", "More"), key)
+            self.assertIn(group, ("", "Network", "Recovery", "Administration"), key)
+
+    def test_the_names_and_groups_of_the_review_and_the_addresses_as_they_were(self):
+        """The outside review of 20 Dec 2026, Proposed navigation: a noun per place, Disk unlock for NBDE, Overview for
+        Home, Network settings for Defaults, Activity with the audit log inside; "Keep the existing route IDs and deep
+        links": every address is the one it was."""
+        by_group = {}
+        for address, words, _picture, group in areas.NAV:
+            by_group.setdefault(group, []).append((address, words))
+        self.assertEqual(by_group, {
+            "": [("/", "Overview"), ("/machines", "Machines"), ("/services", "Services"), ("/activity", "Activity")],
+            "Network": [("/devices", "Devices"), ("/accounts", "Accounts"), ("/access", "Access rules"),
+                        ("/federation", "Linked networks")],
+            "Recovery": [("/backups", "Backups"), ("/recovery", "Recovery plan"), ("/unlock", "Disk unlock")],
+            "Administration": [("/controllers", "Controllers"), ("/settings", "Network settings"),
+                               ("/modules", "Module sources"), ("/compliance", "Compliance"), ("/help", "Help")]})
+        self.assertEqual(list(by_group), ["", "Network", "Recovery", "Administration"])     # (each group in one run)
+        self.assertEqual(areas.section("base:NBDE"), "base:Disk unlock")
+        self.assertEqual(areas.section("base:Machine gone"), "base:Runbook")
+        self.assertEqual(areas.section("base:LAN"), "base:LAN")
 
     def test_the_app_has_a_page_for_every_area(self):
         """The app's own tables of areas (which class fills which, which are drawn from the look)

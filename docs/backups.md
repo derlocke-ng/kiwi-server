@@ -55,7 +55,7 @@ On the control page, open **Backups** and press **Download network backup**. Put
 A backup that nobody has ever restored is a hope. Once a week a machine can restore one of its apps into an empty folder, check it, and delete
 it again. Your data is not touched. The setting is **Restore test**; new networks have it on.
 
-Home tells you when a backup is late or a test failed.
+Overview tells you when a backup is late or a test failed.
 
 ## How long backups are kept
 

@@ -76,7 +76,7 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertTrue(s["asleep"])
         ok, problems, notes = facts.assess(f)[:3]
         self.assertFalse([p for p in problems if "tang" in p["text"]])
-        self.assertIn("its Tang server away is off: automated unlocking is off", notes)
+        self.assertIn("its Tang server away is off: network unlock is off", notes)
         self.assertIn("/etc/kiwi/rings-stopped/", facts.PROBE if hasattr(facts, "PROBE") else open(facts.__file__, encoding="utf-8").read())
 
 

@@ -42,7 +42,7 @@ Wi-Fi with a subnet of its own becomes a
 
 - **Offsite backups.** `papaya` and `guava` keep each other's backups. A fire or a
   theft at one site costs its machines, not its data ([Backups](backups.md)).
-- **Encrypted disks with NBDE.** Each runs a Tang server for the
+- **Encrypted disks with network unlock (NBDE).** Each runs a Tang server for the
   other's disk. A machine that is stolen does not start anywhere else; after a
   power cut it does so with nobody at the keyboard ([Security](security.md)).
 

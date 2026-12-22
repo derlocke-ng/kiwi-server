@@ -1,7 +1,7 @@
 """What only the page's forms did, for Kiwi (the Android app), on the page's own functions: the plan of *Rekey to
 hybrid* in GET /api/store, a machine's History and the Audit log as JSON (GET /api/machines/{name}/history,
 GET /api/timeline), and the Controllers page's forms: the control page's password, the SSH CA (create, sign), and
-*Close the secret store now*. A change needs a controller's token and is audited under that controller; a read
+*Close store*. A change needs a controller's token and is audited under that controller; a read
 takes the page's login too. Passwords go into no log, no audit line and no answer."""
 import contextlib
 import html
@@ -317,7 +317,7 @@ class TestApiForms(WebBase):
         self.assertIn("core", shown)                                        # the network's admin user, no other
         self.assertNotIn(util.read_text(key).strip(), json.dumps(out))      # the private key never came here at all
 
-    # ---- Close the secret store now ---------------------------------------------------------------------------------
+    # ---- Close store ---------------------------------------------------------------------------------
     def test_the_store_is_closed_as_the_audit_log_page_closes_it(self):
         self.log_in()
         self.assertEqual(self.call("POST", "/api/store/lock")[:2], (200, {"closed": True}))

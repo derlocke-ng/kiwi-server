@@ -11100,7 +11100,7 @@ class Window(Adw.ApplicationWindow):
 
     def sshca_groups(self):
         """SSH certificates, where the control page has them: the network's SSH certificate authority,
-        made once; then machines carry host certificates and a key can be let in for a while."""
+        made with the network; machines carry host certificates and a key can be let in for a while."""
         path = self.doc.path
 
         def again():
@@ -11141,25 +11141,8 @@ class Window(Adw.ApplicationWindow):
             g.set_description("Asking…")
             return [g]
         _path, rc, out = known
-        if rc != 0:
-            row = Adw.ActionRow(use_markup=False, title="SSH CA", subtitle="None yet", css_classes=["ks-even"])
-            create = Gtk.Button(label="Create…", valign=Gtk.Align.CENTER)
-
-            def ask(*_):
-                dlg = Adw.AlertDialog(heading="Create SSH CA?", body="Each machine takes it at its next apply.")
-                dlg.add_response("cancel", "Cancel")
-                dlg.add_response("create", "Create")
-                dlg.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
-                dlg.set_close_response("cancel")
-                dlg.connect("response", lambda _d, r: r == "create" and run(["init"], "Making the SSH certificate authority…"))
-                dlg.present(self)
-            create.connect("clicked", ask)
-            row.add_suffix(create)
-            row.add_suffix(menu_gap())
-            g.add(row)
-            return [g]
         row = Adw.ActionRow(use_markup=False, title="SSH CA", css_classes=["ks-even"],
-                            subtitle="Fingerprint %s" % (out.splitlines()[0].split()[-1] if out else ""))
+                            subtitle="Fingerprint %s" % (out.splitlines()[0].split()[-1] if rc == 0 and out else ""))
         row.add_suffix(menu_gap())
         g.add(row)
         trust = Adw.ButtonRow(title="Trust SSH CA")
@@ -11365,7 +11348,6 @@ class Window(Adw.ApplicationWindow):
             "store-dialog": lambda: LockDialog(self).present(self),
             "remove-controller": lambda: self.ask_remove_controller(rest),
             "controller-person": lambda: self.controller_person(rest),
-            "sshca-init": lambda: sshca(["init"], "Making the SSH certificate authority…"),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
             "settings-apply": lambda: self.save_and_apply(host),

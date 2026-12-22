@@ -121,7 +121,7 @@ _kiwi_server() {
             if [[ -z $fleet ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.y*ml' -- "$cur")
             elif [[ $prev == "$fleet" ]]; then
-                mapfile -t COMPREPLY < <(compgen -W "init sign trust" -- "$cur")
+                mapfile -t COMPREPLY < <(compgen -W "sign trust" -- "$cur")
             else
                 mapfile -t COMPREPLY < <(compgen -f -X '!*.pub' -- "$cur")
             fi ;;

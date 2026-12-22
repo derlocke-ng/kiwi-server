@@ -4161,7 +4161,7 @@ class Control:
 
     # ---- the fleet's SSH CA: keys let in for a while (kiwi-server sshca) --------------------
     def sshca(self):
-        """Is there a CA, and its fingerprint (what `sshca` shows)."""
+        """The network's SSH CA, as `sshca` shows it: {made, fingerprint}. `made` is false while the store is closed."""
         pub = os.path.join(self.fleet_dir, "secrets", "ssh_ca.pub")
         if self.locked() or not os.path.isfile(pub):
             return {"made": False, "fingerprint": ""}
@@ -4177,11 +4177,6 @@ class Control:
         if r.returncode:
             raise util.failed(r.stderr, "not done")
         return (r.stdout + r.stderr).strip()
-
-    def sshca_init(self, user="admin"):
-        self.sshca_do("init", user=user)
-        self.save_fleet()
-        self.audit(user, "SSH CA created")
 
     def sshca_sign(self, pubkey, days=30, user="admin"):
         """A certificate (text) that lets this public key in on every machine for `days` days, as the

@@ -1868,9 +1868,8 @@ apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
 anything new. It still knows what it saw before; if that controller was lost or stolen, rotate the keys above.</p></details>
 <div class="gh" id="ssh"><h2>SSH CA</h2><span>{{ info("With the network's SSH certificate authority (SSH CA), each machine shows a certificate for its SSH host key, and an SSH key you sign here opens every machine for as long as you said, then no more. Someone who helps you for a week gets a certificate for a week.") }}</span></div>
-{% if ca_made %}<p class="banner ok">Created. Apply each machine (Machines) so that it takes it.</p>{% endif %}
-<div class="card list"><div class="li"><span><b>SSH CA</b><small>{% if ca.made %}Fingerprint <code>{{ ca.fingerprint }}</code>{% else %}None yet{% endif %}</small></span>
-<span class="ra">{% if not ca.made %}<form class="inline" method="post" action="/controllers/sshca-init" onsubmit="return confirm('Create the network\'s SSH CA? Each machine takes it at its next apply.')">{{ tok }}<button class="sb">Create…</button></form>{% endif %}<span class="pmgap"></span></span></div></div>
+<div class="card list"><div class="li"><span><b>SSH CA</b><small>Fingerprint <code>{{ ca.fingerprint }}</code></small></span>
+<span class="ra"><span class="pmgap"></span></span></div></div>
 {% if ca.made %}<div class="card">{% if cert %}<p class="banner ok">This certificate lets the SSH key in on every machine for {{ cert_days }} days. Save it next to the key, with
 <code>-cert.pub</code> at the end of the key's name (<code>id_ed25519-cert.pub</code> beside <code>id_ed25519.pub</code>): ssh finds it there.</p>
 <pre class="mono" id="cert" style="white-space:pre-wrap;word-break:break-all">{{ cert }}</pre>
@@ -2444,8 +2443,7 @@ TEMPLATES["notices.html"] = (RESTORED_BANNER + "{% if looking or not looked %}" 
 TEMPLATES["steps.html"] = _cut("index.html", '{% from "step.html" import step with context %}\n{% set fresh', "{% if wide %}")
 TEMPLATES["ctl-said.html"] = (_cut("controllers.html", "{% if changed %}", "{% macro dots").replace('href="#lost"', 'href="/controllers/lost"')
                               + _cut("controllers.html", "{% if invite %}", '<div class="card list">')
-                              + _cut("controllers.html", "{% if error %}", '<div class="gh" id="lost">')
-                              + _cut("controllers.html", "{% if ca_made %}", '<div class="card list"><div class="li"><span><b>SSH CA'))
+                              + _cut("controllers.html", "{% if error %}", '<div class="gh" id="lost">'))
 TEMPLATES["dev-said.html"] = ('{% from "menus.html" import item %}' + _cut("devices.html", "{% for x in leftover %}", "<h2>Devices on your VPN</h2>")
                               + _cut("devices.html", "{% if removed %}", "{% if clients %}"))
 TEMPLATES["dev-ordered.html"] = '{% if ordered %}<p class="banner ok">{{ ordered }}</p>{% endif %}'
@@ -8554,8 +8552,7 @@ def make_app(control: Control):
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "controller-person": {"href": "/controllers/%s/person" % rest},
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
-                "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
-                                                                                   "confirm": "Update every machine now?"},
+                "update-all": {"post": "/run", "fields": {"action": "update"}, "confirm": "Update every machine now?"},
                 "add": {"href": {"machine": "/machines/add", "desktop": "/add?kind=pc&way=desktop"}.get(rest, "/add")},
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
@@ -9040,9 +9037,6 @@ def make_app(control: Control):
             if what == "withdraw":      # an invite that is out: void now (a phone's one-time place goes with it)
                 control.withdraw_invite(name, u)
                 return RedirectResponse("/controllers#invites", status_code=303)
-            if what == "sshca-init":
-                control.sshca_init(u)
-                return controllers_page(request, ca_made=True)
             if what == "sshca-sign":
                 cert = control.sshca_sign(key, days, u)
                 return controllers_page(request, cert=cert, cert_days=max(1, min(days, 365)))
@@ -9179,29 +9173,12 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         return control.sshca()
 
-    @app.post("/api/sshca")
-    def api_sshca_create(request: Request):
-        """-> {made, fingerprint}: Controllers' SSH CA *Create…* (control.sshca_init), audited under the controller
-        asking. Each machine takes it at its next apply. 409: there is one already, or the store is closed."""
-        who = bearer(request)
-        if not who:
-            return JSONResponse({"error": "who?"}, status_code=401)
-        if control.locked():
-            return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
-        if control.sshca()["made"]:
-            return JSONResponse({"error": "the network has an SSH CA already"}, status_code=409)
-        try:
-            control.sshca_init(who)
-        except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        return control.sshca()
-
     @app.post("/api/sshca/sign")
     async def api_sshca_sign(request: Request):
         """{public_key, days} -> {certificate, days}: Controllers' *Sign SSH key* (control.sshca_sign): a certificate
         that lets the SSH key in on every machine as the network's admin user for `days` days (1 to 365, the page's
         30 when left out), audited under the controller asking. 400: not one line of a public SSH key, or `days`
-        outside the form's 1 to 365. 409: no SSH CA yet, or the store is closed."""
+        outside the form's 1 to 365. 409: the store is closed."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -9215,8 +9192,6 @@ def make_app(control: Control):
             return JSONResponse({"error": "days: a whole number from 1 to 365"}, status_code=400)
         if control.locked():
             return JSONResponse({"error": "the secret store is closed: log in"}, status_code=409)
-        if not control.sshca()["made"]:
-            return JSONResponse({"error": "the network has no SSH CA yet: create it first"}, status_code=409)
         key = body.get("public_key", body.get("key"))       # `key`: the page's field
         try:
             cert = await run_in_threadpool(control.sshca_sign, key if isinstance(key, str) else "", days, who)

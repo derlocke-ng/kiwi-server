@@ -1,4 +1,5 @@
-"""The fleet's SSH certificate authority, `secrets/ssh_ca` beside the TLS CA.
+"""The fleet's SSH certificate authority, `secrets/ssh_ca` beside the TLS CA: made with the network (setup.make), and
+anew by a rotation of the SSH keys (rotate.py).
 
 Machines show a host certificate signed by it, so a machine is known at any of its
 addresses without trusting the first key it shows; and they accept user certificates
@@ -15,9 +16,6 @@ import time
 
 from . import remote, util
 from .util import KiwiError
-
-# no CA yet, as the control page, Kiwi and Kiwi Server say it (util.Worded): Controllers has its Create…
-NO_CA = "the network has no SSH CA yet: Create… under SSH CA makes it"
 
 CA = "secrets/ssh_ca"
 HOST_DAYS = 730             # signed anew at every apply
@@ -54,7 +52,14 @@ def _keygen(*argv):
     return r.stdout
 
 
+def need(fleet):
+    """Every network has its SSH CA from its first run: without the file nothing here works."""
+    if not exists(fleet):
+        raise KiwiError("the network's SSH CA is missing (%s)" % CA)
+
+
 def init(fleet):
+    """A new SSH CA (a rotation's: rotate.begin), trusted in the network's known_hosts."""
     if exists(fleet):
         raise KiwiError("%s exists already" % path(fleet))
     os.makedirs(os.path.dirname(path(fleet)), exist_ok=True)
@@ -71,8 +76,7 @@ def fingerprint(fleet):
 
 def sign(fleet, pubkey, identity, principals, days, host=False):
     """The certificate (text) for an OpenSSH public key (text)."""
-    if not exists(fleet):
-        raise util.Worded("the network has no SSH CA: kiwi-server sshca %s init" % util.typed_path(fleet.path), NO_CA)
+    need(fleet)
     with tempfile.TemporaryDirectory() as d:
         key = os.path.join(d, "key.pub")
         util.write_text(key, pubkey.strip() + "\n", 0o600)

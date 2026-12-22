@@ -20957,14 +20957,9 @@ if args[0] == "enroll":
         self.ask("/login", {"password": self.PW})
         body = self.ask("/controllers")[1]
         self.assertIn("SSH CA", body)
-        self.assertIn('action="/controllers/sshca-init"', body)                   # no CA yet: it offers to make one
+        self.assertNotIn("sshca-init", body)                      # every network has its SSH CA: nothing here makes one
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
-        made = []
-        self.c.sshca_init = lambda user="admin": made.append(user)
-        self.c.sshca = lambda: {"made": bool(made), "fingerprint": "SHA256:testprint"}
-        code, body = self.ask("/controllers/sshca-init", {"csrf": tok})
-        self.assertEqual((code, made), (200, ["admin"]))
-        self.assertIn("Created. Apply each machine", body)                           # said once it is there
+        self.assertEqual(self.ask("/controllers/sshca-init", {"csrf": tok})[0], 303)       # (no such form: back to Controllers)
         signed = []
         self.c.sshca = lambda: {"made": True, "fingerprint": "SHA256:testprint"}
         self.c.sshca_sign = lambda key, days, user="admin": signed.append((key, days)) or "ssh-ed25519-cert-v01@openssh.com AAAAcert"
@@ -26173,7 +26168,7 @@ class TestFirstRunPage(StoreBase):
         invites = body[body.index('<div class="gh" id="invites"><h2>Controller invites</h2>'):body.index('id="lost"')]
         self.assertIn('action="/controllers/withdraw"', invites)
         self.assertIn("return confirm('Revoke the controller invite for annas-pixel?", invites)
-        self.assertIn("<b>SSH CA</b><small>None yet</small>", body)
+        self.assertIn("<b>SSH CA</b><small>Fingerprint <code>", body)
         self.assertRegex(body, r'<details class="lf" open><summary class="li"><span><b>1\. SSH keys</b><small>Under way: fig')
         self.assertIn('<details class="lf"><summary class="li"><span><b>2. Service secrets</b>', body)
 

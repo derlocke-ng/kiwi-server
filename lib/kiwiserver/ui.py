@@ -3302,10 +3302,6 @@ def controllers(net):
                            desc="In the secret store, which is closed."))
     elif ca is None:
         parts.append(group("SSH CA", [], info=SSHCA_INFO, link=link, desc="Asking…"))
-    elif not ca.get("made"):
-        parts.append(group("SSH CA", [row("SSH CA", "None yet", gap=True, buttons=[button(
-            "Create…", "sshca-init", "", ["Create the network's SSH CA?", "Each machine takes it at its next apply.", "Create"])])],
-            info=SSHCA_INFO, link=link))
     else:
         parts.append(group("SSH CA", [row("SSH CA", "Fingerprint %s" % (ca.get("fingerprint") or ""), gap=True),
                                       row("Trust SSH CA", button_row=True, go="sshca-trust", where="app"),

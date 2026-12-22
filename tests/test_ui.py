@@ -26,7 +26,7 @@ def made_up_net(**more):
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
-                 "sshca": {"made": False}, "keys": "classic"}, **more)
+                 "sshca": {"made": True, "fingerprint": "SHA256:x"}, "keys": "classic"}, **more)
 
 
 def every(parts):
@@ -295,7 +295,6 @@ def places():
     yield ui.home(net), ("app", "page")
     for side in ("app", "page"):            # (a place made for one side: what is in it is that side's)
         yield ui.controllers(dict(net, side=side)), (side,)
-        yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
     for side in ("app", "page"):
         for busy in (False, True):

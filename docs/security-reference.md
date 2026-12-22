@@ -454,17 +454,16 @@ change them on the machine that runs them.
   address, so there the limit is the service's, three times as high.
   `reverse-proxy: { rate_limit: 50 }` changes it, `0` switches it off. Services on
   the VPN are not limited.
-- **An SSH CA** (`kiwi-server sshca fleet.yaml init`, kept as
-  `secrets/ssh_ca`): every apply then gives the machine a host certificate
-  for its names and addresses, so it is known at a new address without
-  trusting the first host key shown there, and its sshd takes user certificates.
+- **An SSH CA** (made with the network, kept as `secrets/ssh_ca`): every apply
+  gives the machine a host certificate for its names and addresses, so it is known
+  at a new address without trusting the first host key shown there, and its sshd
+  takes user certificates.
   - `sshca fleet.yaml sign ~/.ssh/id_ed25519.pub --days 30` signs an SSH key,
     which then logs in on every machine for that long.
   - `sshca fleet.yaml trust` puts the CA in your `~/.ssh/known_hosts`.
-  - On the control page: **Controllers**, **SSH CA**: **Create SSH CA** makes
-    the CA, and **Sign SSH key** signs a pasted public key; the certificate is
-    shown once, to save next to the key. In Kiwi Server: **Controllers**,
-    **SSH CA**.
+  - On the control page: **Controllers**, **SSH CA**: **Sign SSH key** signs a
+    pasted public key; the certificate is shown once, to save next to the key.
+    In Kiwi Server: **Controllers**, **SSH CA**.
   - `admin.ssh_keys` keep working beside it; the remote unlock at boot keeps its
     own SSH key.
 

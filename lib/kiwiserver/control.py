@@ -3009,15 +3009,18 @@ class Control:
         return []
 
     def _sent_down(self, machine, at):
-        """The newest job of several machines that restarted this one before `at`, within two hours (`went`: _told_down): its id,
-        or None."""
+        """The job of several machines whose restart this one started from at `at`, within two hours (`went`, `came`: _told_down):
+        its id. None: it was back before `at` (a power cut since), or a job of its own restarted it later."""
         d = os.path.join(self.dir, "jobs")
         kept = sorted((f[:-5] for f in (os.listdir(d) if os.path.isdir(d) else []) if f.endswith(".json")), reverse=True)[:20]
         for jid in sorted({*self._several, *kept}, reverse=True):
             with contextlib.suppress(OSError, ValueError):
-                went = ((self._several.get(jid) or json.loads(util.read_text(os.path.join(d, jid + ".json")))).get("went") or {}).get(machine)
+                j = self._several.get(jid) or json.loads(util.read_text(os.path.join(d, jid + ".json")))
+                if j.get("action") in ("reboot", "firmware-now") and j.get("hosts") == [machine] and j.get("ended") and j["ended"] <= at:
+                    return None
+                went = (j.get("went") or {}).get(machine)
                 if went and 0 <= at - went < 7200:
-                    return jid
+                    return jid if j["came"].get(machine, at) >= at else None
         return None
 
     UNLOCKS = {"opened": "disk unlocked", "refused": "disk password refused", "other-key": "boot key differs"}
@@ -5685,7 +5688,7 @@ class Control:
         Stop stops it, by the control node, and the next job goes on."""
         several = meta["action"] == "reboot" and len(meta["hosts"]) > 1
         if several:
-            meta.update(went={}, came=[], unlocks={})
+            meta.update(went={}, came={}, unlocks={})
             self._several[meta["id"]] = meta
             for old in sorted(self._several)[:-20]:
                 del self._several[old]
@@ -7520,7 +7523,7 @@ class Control:
 
     def _told_down(self, meta):
         """Several machines restart one after the other: each goes down on purpose from the moment its job says so. Kept with
-        the job, on the disk too when it ends with this node's own restart: `went` (when, by machine), `came` (those back)."""
+        the job, on the disk too when it ends with this node's own restart: `went` and `came` (back): when, by machine."""
         was = len(meta["went"]) + len(meta["came"])
         with contextlib.suppress(OSError), open(self._log_path(meta["id"]), errors="replace") as fh:
             for line in fh:
@@ -7529,7 +7532,7 @@ class Control:
                     meta["went"][name] = int(self.clock())
                     self._goes_down(name, self.GOING[meta["action"]], by=meta.get("person") or meta["user"])
                 elif name in meta["went"] and said.startswith("back from its reboot") and name not in meta["came"]:
-                    meta["came"].append(name)
+                    meta["came"][name] = int(self.clock())
         if len(meta["went"]) + len(meta["came"]) != was:
             self._several_keep(meta)
 

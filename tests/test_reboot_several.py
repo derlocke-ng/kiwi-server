@@ -383,7 +383,7 @@ class TestTheControlNode(WebBase):
         with mock.patch.object(self.c, "TOLD_TICK", 0.1), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "damson"}):
             jid = self.c.start("reboot", ["gate", "lychee", "mango", "damson"], user="pixel-10a", wait=True)
             job = json.loads(util.read_text(os.path.join(self.c.dir, "jobs", jid + ".json")))
-            self.assertEqual((sorted(job["went"]), job["came"]), (["damson", "gate", "lychee"], ["gate"]))
+            self.assertEqual((sorted(job["went"]), sorted(job["came"])), (["damson", "gate", "lychee"], ["gate"]))
             self.c._down.clear()
             self.c._down_from_jobs()
             self.assertEqual([(d["name"], d["by"]) for d in self.c.down()], [("lychee", "pixel-10a")])

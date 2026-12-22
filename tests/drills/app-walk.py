@@ -294,10 +294,10 @@ def script(win):
                         raise RuntimeError("the join code's dialog shows a command: %s" % shown)
                     close_dialogs(win)
                     at("Devices: Add desktop")
-                    area.add_computer_page()
+                    area.show_form("desktop")
                     yield from settled(400)
                     form = area.nav.get_visible_page()
-                    if form.get_title() != "Add desktop":
+                    if form.get_title() != "Desktop":
                         raise RuntimeError("Add desktop… opens %r" % form.get_title())
                     # a name that exists: said in the form, and the button is there again (it stayed on "Adding…")
                     name = next(x for x in walk(form) if isinstance(x, Adw.EntryRow))
@@ -338,11 +338,10 @@ def script(win):
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
                     if ways != ["Desktop", "Managed desktop", "VPN only"]:
                         raise RuntimeError("PC or laptop offers %s" % ways)
-                    area.add_computer_page(managed=True)
+                    area.show_form("managed")
                     yield from settled(400)
                     form = area.nav.get_visible_page()
-                    if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" and x.get_active() for x in walk(form)) \
-                            or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
+                    if form.get_title() != "Managed desktop" or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "Traffic through the VPN" for x in walk(form)):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
                     yield 300
@@ -921,8 +920,8 @@ def script(win):
     yield from settled(600)
     area = win.area_bins["devices"].get_child()
     form = area.nav.get_visible_page()
-    if form.get_title() != "Add desktop" or not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" for x in walk(form)):
-        raise RuntimeError("Add machine, A desktop… opens %r without the switch for a managed one" % form.get_title())
+    if form.get_title() != "Desktop":
+        raise RuntimeError("Add machine, A desktop… opens %r" % form.get_title())
     area.nav.pop()
     yield 300
 
@@ -1049,15 +1048,16 @@ def script(win):
     from kiwiserver import addflow
     for kind, title, _text in addflow.KINDS:
         at("Add a machine, %s" % title)
-        add.ways_page(kind, title)
+        if kind == "desktop":                 # (Add device's)
+            continue
+        add.step(kind)
         yield from settled(300)
         for w in addflow.ways(kind, not add.master, add.master):
-            if w.get("form") != "desktop":            # (the desktop's form is Devices')
-                at("Add a machine, %s, %s" % (title, w["title"]))
-                add.go(w)
-                yield from settled(300)
-                add.nav.pop()
-                yield 100
+            at("Add a machine, %s, %s" % (title, w["title"]))
+            add.step(kind, w["key"])
+            yield from settled(300)
+            add.nav.pop()
+            yield 100
         add.nav.pop()
         yield 100
     add.force_close()

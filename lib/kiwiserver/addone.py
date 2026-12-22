@@ -36,7 +36,7 @@ PC_WAYS = (
 
 # a managed desktop without a machine that runs Accounts: it could be added, but nobody could log in to it, and its
 # profile (clientagent.managed_of) failed every time without a word (16 Dec 2026)
-NO_ACCOUNTS = "No machine runs the Accounts app yet. Add it first: the logins come from there."
+NO_ACCOUNTS = "No Accounts app yet. Add it first: the logins come from it."
 
 
 def missing(way, hosts):
@@ -51,20 +51,47 @@ def missing(way, hosts):
 ASK = {"kind": "Kind", "way": "Management", "what": "Name and group"}
 
 GROUP = "Group"
-GROUP_INFO = ("The group decides what the device may reach on the network. Access rules changes what "
-              "each group may reach.")
+GROUP_INFO = "It decides what the device may reach: see Access rules. A pentest system gets a group of its own."
 # a device that may manage the network is a controller (the owner, 8 Dec 2026: the project's word)
 MANAGE = "Controller"
-MANAGE_INFO_PHONE = ("May manage the network: the Kiwi app on it joins as controller, with machines, devices and "
-                     "settings on the phone. Only with a group that opens the admin services: the control page is one. "
-                     "On automatically for such a group.")
-MANAGE_INFO_PC = ("May manage the network: the Kiwi Server app on it joins as controller, with a controller invite "
-                  "shown next. Only with a group that opens the admin services: the control page is one.")
-TRAFFIC = "Traffic through the VPN"
+MANAGE_INFO_PHONE = ("May manage the network, with the Kiwi app. Needs a group that opens the admin services; with one it "
+                     "is on automatically.")
+MANAGE_INFO_PC = ("May manage the network, with Kiwi Server: its controller invite is shown next. Needs a group that opens "
+                  "the admin services.")
+TRAFFIC = "VPN traffic"
 TRAFFIC_CHOICES = (("everything", "Full tunnel"), ("network", "Split tunnel"))
-TRAFFIC_INFO = ("Full tunnel: all its traffic, the Internet too, goes through the VPN and exits at a master. Split "
-                "tunnel: only the network's machines, services and names go through the VPN, and its own Internet "
-                "stays as it is: for a laptop that keeps its own Internet.")
+TRAFFIC_INFO = ("Full tunnel: everything goes through the VPN, the Internet through a master. Split tunnel: only your "
+                "network does.")
+ON_VPN_INFO = "Its machine agent sets up its VPN connection and keeps it."
+
+# each form's button, what follows it, and where the page posts it
+GO = {"phone": "Make QR code"}
+NEXT = {"desktop": "Next: its enrolment code.", "managed": "Next: its enrolment code."}
+ROUTES = {"phone": "/add/phone", "vpn": "/add/vpn", "desktop": "/devices/computer-add", "managed": "/devices/computer-add"}
+
+
+def fields(way, groups=(), pick="", name=""):
+    """The fields of a way's form (`phone`, or one of PC_WAYS), as addflow.fields has a machine's: the control page
+    (ui.add_device_place), Kiwi Server (DeviceDialog) and Kiwi draw these. `groups`: groups(); `pick`: the group chosen
+    first."""
+    f = lambda n, label, kind, help="", default=None, **more: dict(    # noqa: E731
+        {"name": n, "label": label, "type": kind, "help": help, "required": False, "default": default}, **more)
+    phone, agent = way == "phone", way in ("desktop", "managed")
+    out = [f("name", "Name", "text", default=name, required=True, pattern="[a-z0-9][a-z0-9-]*",
+             placeholder="annas-phone" if phone else "work-laptop" if way == "vpn" else "annas-laptop",
+             **({"most": 28} if phone else {}))]
+    if agent:
+        out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
+    if groups:
+        out.append(f("group", GROUP, "choice", GROUP_INFO, pick or None, choices=[
+            {"value": g["name"], "label": g["name"], "sub": g.get("says") or "", "admin": g.get("admin") is True}
+            for g in groups]))
+    if way != "managed":
+        out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick)))
+    out.append(f("traffic", TRAFFIC, "choice", TRAFFIC_INFO, traffic_default(way),
+                 choices=[{"value": k, "label": t} for k, t in TRAFFIC_CHOICES]))
+    return out
+
 
 # what a person does with a QR code (the owner, 8 Dec 2026: Kiwi carries the phone's VPN; the WireGuard
 # app only for what has no Kiwi)

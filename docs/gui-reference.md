@@ -312,16 +312,16 @@ is, then only what that kind needs, as the control page does
 - *Smartphone*: a name, a *Group* (each with its access) and *Controller* (it may
   manage the network). With it, the control node makes the phone's one QR code
   (`kiwi-server control add <fleet> phone <name> --manage`): in Kiwi on the phone,
-  *Join as controller*, scan it. Without it, *Traffic through the VPN* and then the
+  *Join as controller*, scan it. Without it, *VPN traffic* and then the
   device's QR code and its WireGuard config.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
-  *Traffic through the VPN* (*Split tunnel* first, as before), then show its enrolment
+  *VPN traffic* (*Split tunnel* first), then show its enrolment
   code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
   its group, and Kiwi Server shows its controller invite too.
 
 The group offered first is the one a new device should get: one without the admin services.
-*Traffic through the VPN*, *Split tunnel* (only the network through the VPN) makes a split
+*VPN traffic*, *Split tunnel* (only the network through the VPN) makes a split
 config, as `enroll --split` does (see [Joining the VPN](network-reference.md#joining-the-vpn)).
 
 Kiwi Server writes plain YAML: comments in a hand-written fleet file are not

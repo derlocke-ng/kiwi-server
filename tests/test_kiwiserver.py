@@ -20386,27 +20386,26 @@ if args[0] == "enroll":
                          {"admins": "everything, admin pages", "exits": "nothing of the network, only the Internet through the VPN",
                           "family": "every app", "guests": "every app, not the other devices"})
         body = self.ask("/add")[1]
-        self.assertIn('href="/add?kind=phone"><b>Smartphone</b>', body)
-        self.assertIn('href="/add?kind=pc"><b>PC or laptop</b>', body)
+        for kind, title in (("phone", "Smartphone"), ("pc", "PC or laptop")):
+            self.assertRegex(body, r'href="/add\?kind=%s"(?s:.{0,200})>%s<' % (kind, title))
         body = self.ask("/add?kind=phone")[1]
-        for word in ('<label for="a_group">Group', "admins: everything, admin pages", 'data-admin="1"',
-                     "exits: nothing of the network, only the Internet through the VPN", "<span>Controller",
-                     "May manage the network", "Traffic through the VPN", "Split tunnel", "Make QR code",
-                     'class="card addone auto-manage"'):
+        for word in ('name="group"', "admins: everything, admin pages", 'data-admin="1"',
+                     "exits: nothing of the network, only the Internet through the VPN", ">Controller<",
+                     "May manage the network", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
-        self.assertNotIn('class="manage" checked', body)            # family opens no admin pages: not ticked
-        self.assertNotIn("auto-manage", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
+        self.assertNotRegex(body, r'name="manage"[^>]* checked')    # family opens no admin pages: not ticked
+        self.assertNotIn("dataset.admin", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
         # a desktop: only the network, as before; a phone and a computer with only its VPN: everything
-        self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" checked')
-        self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" checked')
+        self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" selected')
+        self.assertRegex(self.ask("/add?kind=pc&way=vpn")[1], r'value="everything" selected')
         # a managed desktop's logins come from Accounts: without a machine that runs it, the form says so first
         hosts = (self.c.fleet_info() or {}).get("hosts") or []
         for runs in (False, True):
             listing = dict(self.c.fleet_info() or {}, hosts=[dict(h, modules=["accounts"] if runs else ["dns"]) for h in hosts or [{"name": "papaya"}]])
             with mock.patch.object(self.c, "fleet_info", lambda fresh=False, listing=listing: listing):
-                self.assertEqual(addone.NO_ACCOUNTS in html.unescape(self.ask("/add?kind=pc&way=managed")[1]), not runs)
-                self.assertNotIn(addone.NO_ACCOUNTS, html.unescape(self.ask("/add?kind=pc&way=desktop")[1]))
+                self.assertEqual("No Accounts app yet" in html.unescape(self.ask("/add?kind=pc&way=managed")[1]), not runs)
+                self.assertNotIn("No Accounts app yet", html.unescape(self.ask("/add?kind=pc&way=desktop")[1]))
         self.assertEqual(addone.missing("managed", None), "")        # the list could not be read: nothing is claimed
         added = []
         with mock.patch.object(self.c, "add_computer", lambda name, **kw: (added.append((name, kw)), ("", "", "c.home/ABCDE"))[1]):
@@ -20432,7 +20431,7 @@ if args[0] == "enroll":
         # a PC or laptop: three ways; only its VPN, as a controller: an invite for Kiwi Server
         body = self.ask("/add?kind=pc")[1]
         for way in ("Desktop", "Managed desktop", "VPN only"):
-            self.assertIn("<b>%s</b>" % way, body)
+            self.assertIn(">%s<" % way, body)
         status, headers, body = self.fetch("/add/vpn", {"name": "work-laptop", "group": "admins", "manage": "yes",
                                                         "traffic": "network", "csrf": tok})
         self.assertIn("work-laptop: controller invite", body)
@@ -22806,8 +22805,8 @@ class TestFirstRunPage(StoreBase):
         # a master comes, from Add a machine: a rented server; the machines on site go onto its VPN
         self.assertIn('href="/machines/add"', self.ask("/machines", cookie=cookie)[1])
         body = self.ask("/machines/add?kind=rented", cookie=cookie)[1]
-        self.assertIn("<b>netcup</b>", body)
-        self.assertIn("<b>Other provider</b>", body)
+        self.assertIn(">netcup<", body)
+        self.assertIn(">Other provider<", body)
         body = self.ask("/machines/add?kind=rented&way=elsewhere", cookie=cookie)[1]
         self.assertIn('action="/machines/add-master"', body)
         self.assertNotIn("netcup login", body)                  # (only on the netcup way)
@@ -22841,17 +22840,17 @@ class TestFirstRunPage(StoreBase):
         _s, _b, cookie = self.ask("/setup", dict(form, password=self.PW, again=self.PW, code=self.c.setup_code()))
         body = self.ask("/machines/add", cookie=cookie)[1]
         for title in ("Node", "Master", "Board", "Desktop", "Router"):
-            self.assertIn("<b>%s</b>" % title, body)
+            self.assertIn(">%s<" % title, body)
         body = self.ask("/machines/add?kind=home", cookie=cookie)[1]
         for title in ("Starter stick", "Install media", "Debian"):
-            self.assertIn("<b>%s</b>" % title, body)
+            self.assertIn(">%s<" % title, body)
         for kind, way in (("home", "stick"), ("home", "media"), ("home", "debian"), ("home", "bare"), ("rented", "netcup"),
-                          ("board", "image"), ("board", "debian"), ("desktop", "desktop"), ("router", "openwrt")):
+                          ("board", "image"), ("board", "debian"), ("router", "openwrt")):
             page = self.ask("/machines/add?kind=%s&way=%s" % (kind, way), cookie=cookie)[1]
             self.assertIn("<form", page, (kind, way))                        # every way a form here, no commands
             self.assertNotIn("kiwi-server ", re.sub(r"<[^>]+>", " ", page.split("<main", 1)[-1]), (kind, way))
         body = self.ask("/machines/add?kind=home&way=media", cookie=cookie)[1]
-        self.assertIn('name="then" value="media"', body)
+        self.assertIn('name="way" value="media"', body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         # install media: added, then its own page, whose next step says what comes
         for part in ("git", "immich", "backup", "tang", "games"):          # every part the network has, not three choices
@@ -22881,9 +22880,9 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(hosts["sloe"]["quiet"], ["disk-plain"])                  # ticked: accepted, with the machine
         status, page, _c = self.ask("/machines/add?kind=home&way=debian", cookie=cookie)
         self.assertIn('name="plain"', page)
-        self.assertIn("Disk not encrypted", page)
+        self.assertIn("Accept unencrypted disk", page)
         status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
-        self.assertIn("SD card not encrypted", page)
+        self.assertIn("Accept unencrypted SD", page)
         argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
         self.assertIn("--password-stdin", argv)
         self.assertNotIn("pw once", " ".join(argv))
@@ -22913,9 +22912,8 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(where.startswith("/jobs/"), where)
         argv = self.c.argv("router", ["router"], "root@192.168.1.1", "", False)
         self.assertEqual(argv[-3:], ["--apply", "root@192.168.1.1", "--password-stdin"])
-        # a desktop: its form, and its own page with the code that joins it
-        body = self.ask("/machines/add?kind=desktop&way=desktop", cookie=cookie)[1]
-        self.assertIn('name="back" value="desktop"', body)
+        # a desktop: Add device's form, and its own page with the code that joins it
+        self.assertEqual(self.ask("/machines/add?kind=desktop", cookie=cookie)[:2], (303, "/add?kind=pc&way=desktop"))
         def added(control, name, **_k):          # as add_computer writes it, without its agent's invite
             path = os.path.realpath(control.fleet_path)
             data = yaml.safe_load(util.read_text(path))
@@ -22923,7 +22921,7 @@ class TestFirstRunPage(StoreBase):
             util.write_text(path, yaml.safe_dump(data, sort_keys=False), 0o600)
             return "curl join %s" % name, "link", "control.test.home/AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"
         with mock.patch.object(controlmod.Control, "add_computer", added):
-            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "desktop"}, cookie=cookie)[1]
+            body = self.ask("/devices/computer-add", {"csrf": csrf, "name": "desk", "back": "add"}, cookie=cookie)[1]
         self.assertIn("desk: enrolment code", body)
         self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
         self.assertNotIn("curl join desk", body)

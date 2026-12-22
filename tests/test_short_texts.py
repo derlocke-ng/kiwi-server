@@ -139,7 +139,7 @@ if __name__ == "__main__":
 class ShortTemplatesTest(unittest.TestCase):
     """The page's own templates that the default look still draws (Add, a phone's QR code, login, first run, logins,
     rebuild, the public status and game pages): no paragraph over 100 characters of words (look.md, Words)."""
-    DRAWN = ("add.html", "addone.html", "login.html", "setup.html", "logins.html", "rebuild.html", "status.html", "play.html")
+    DRAWN = ("hoster.html", "addone.html", "login.html", "setup.html", "logins.html", "rebuild.html", "status.html", "play.html")
 
     def test_no_long_paragraph_on_the_pages_people_see(self):
         import re

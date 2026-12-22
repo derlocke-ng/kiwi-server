@@ -283,19 +283,19 @@ carries out itself:
 - *It runs Debian already* (or Armbian, on a board): its address, its login and its password.
   The password is used once, to put the network's SSH key on it and for `sudo`, and kept
   nowhere; then the machine is adopted and set up as it is, at the IP address it has. A
-  machine whose disk is not encrypted is adopted only with the tick *Its disk is not
-  encrypted, and I accept that* ([why](security-reference.md#encrypted-disks)).
+  machine whose disk is not encrypted is adopted only with *Accept unencrypted disk*
+  ([why](security-reference.md#encrypted-disks)).
 - *Only its system, a role later*: a bare machine; its role later, in its settings.
 - *A rented server*: the master while the network has none (below); once it has one, a
   standby master for it.
 - *A board*, *An image made for it*: Armbian for the board (its name at dl.armbian.com),
   made here as a disk image for its SD card or eMMC. That disk image is not encrypted, so the
-  board is set up only with the tick *SD card not encrypted*.
+  board is set up only with *Accept unencrypted SD*.
 - *A router*: its address and root password. The control node puts it on the VPN and runs
   the router's script on it; the password is used once and kept nowhere.
-- *A desktop*: its form, then its page with its enrolment code.
+- *A desktop*: *Add device* at its desktop step (below).
 
-*Add machine* in Kiwi Server has the same steps, in the same words, and runs the same.
+*Add machine* in Kiwi Server has the same steps, fields and words, and runs the same.
 
 A machine without a static IP address is set up at the IP address it has from DHCP; the page
 asks for it. A static IP address needs the default gateway (your router's address) too: it is
@@ -541,12 +541,12 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
   - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
     (`kiwi://…`, for the phone itself). In Kiwi on the phone, *Join as controller*, scan
     it. It puts the phone on the VPN and joins it as a controller, in one go and from
-    anywhere. *Traffic through the VPN* is not asked: Kiwi changes it itself. The first
+    anywhere. *VPN traffic* is not asked: Kiwi changes it itself. The first
     code needs a group of its own on the masters and the control node's machine
     (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
     nothing else waits there, and asks you to make the code again when that is done. How
     the one code works: [phone-vpn.md](design/phone-vpn.md#one-qr-code).
-  - Not ticked: *Traffic through the VPN* (*Full tunnel*, or *Split tunnel* for only the
+  - Not ticked: *VPN traffic* (*Full tunnel*, or *Split tunnel* for only the
     network: for a laptop at home that keeps its own Internet), then the device's QR code.
     In Kiwi on the phone: *More*, *VPN* (or *VPN* on its start screen), *Scan a device's
     QR code*. A device without Kiwi (an iPhone, a laptop) uses the WireGuard app or the
@@ -554,7 +554,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
 - **PC or laptop**, then how it is looked after:
   - *Desktop*: the machine agent on it keeps its VPN, the network's CA certificate, its
     disk and its OS updates; its person is its admin. Then its enrolment code for *Kiwi
-    Agent*, as under [Desktops](machines-reference.md#desktops). *Traffic through the VPN* starts at
+    Agent*, as under [Desktops](machines-reference.md#desktops). *VPN traffic* starts at
     *Split tunnel*, as for every desktop.
   - *Managed desktop*: the same, but the network sets its settings, and its people log in
     with the network's accounts.

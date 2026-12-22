@@ -482,7 +482,7 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make its install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
-{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = "https://control." ~ m.hostname %}
+{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
@@ -491,9 +491,9 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 {% else %}<p>It is the machine this page runs on: nothing is installed again. Setting it up
 takes a few minutes; it downloads what it runs.</p>{% endif %}
 <p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
-<code>https://control.{{ m.hostname }}</code>: put the phone or PC you hold on the VPN first
+<code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, "https://control." ~ m.hostname) }}{% else %}Set up {{ m.name }} now? The control page moves to https://control.{{ m.hostname }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set it up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
@@ -1296,7 +1296,7 @@ onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It s
 <label for="mv_part">App</label><select id="mv_part" name="part">{% for p in m.modules %}<option value="{{ p }}">{{ ptitle(p) }}</option>{% endfor %}</select>
 <label for="mv_to">Target machine</label><select id="mv_to" name="to">{% for t in targets %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select>
 <label class="check"><input type="checkbox" name="gone" value="1"><span>{{ m.name }} is lost
-<span class="muted small">(the app comes from its newest snapshot; what came after that snapshot is lost)</span></span></label>
+<span class="muted small">(the app comes from its last backup; later changes are lost)</span></span></label>
 <div class="actions"><button>Preview move</button></div></form>{% endif %}{% endif %}
 {% endif %}{% if tab == "history" and not ui_body %}
 <p class="muted">What was done to {{ m.name }} and what it did, newest first: from the control page, the Kiwi Server app or a terminal,
@@ -1314,7 +1314,7 @@ and what {{ m.name }} itself remembers of the last 30 days.</p>
 {% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}</span>
 <span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
 <a class="btn" href="/backups/{{ m.name }}">Restore…</a></span></div>{% endif %}
-{% if m.facts.backup_store %}<div class="row"><span class="rt">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+{% if m.facts.backup_store %}<div class="row"><span class="rt">Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} backups){{ ", " if not loop.last }}{% endfor %}
 <small>{{ size(m.facts.backup_store.free_kib) }} free</small></span></div>{% endif %}</div>{% endif %}
 {% if "backup" not in m.modules %}<p class="muted">Nothing on {{ m.name }} is backed up. A machine with your data should have the <em>backup</em> app (Settings).</p>{% endif %}
 <p class="muted small">Every machine's backups, and the network backup: <a href="/backups">Backups</a>.</p>
@@ -1396,6 +1396,8 @@ while, and when it is OK again. What everyone on your network sees without a log
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
+{% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
@@ -1423,9 +1425,9 @@ if(up){setTimeout(()=>location.reload(),1500)}else setTimeout(away,3000)}
 async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}/log?offset="+off)}catch(e){r={ok:false,status:0}}
 if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
-log.textContent+=d.text;off=d.offset;el.textContent=say[d.state]||d.state;
+log.textContent+=d.text;off=d.offset;el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"ok":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"))return location.reload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return location.reload();
 const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -1448,7 +1450,7 @@ its Data disks now. Apply mounts it.<form class="inline" method="post" action="/
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ "?tab=services#move", "to": src} %}{% block main %}
-<p class="muted">From {{ src }}{% if gone %} (lost: from its newest snapshot){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
+<p class="muted">From {{ src }}{% if gone %} (lost: from its last backup){% endif %} to {{ dst }}{% if plan.name %}. It stays <b>{{ plan.name }}</b>{% endif %}.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if plan.stops %}<div class="banner warn">It cannot be done as things are.</div>
 <ul>{% for x in plan.stops %}<li>{{ x }}</li>{% endfor %}</ul>
@@ -1547,17 +1549,17 @@ passwords), every night, and the <strong>network backup</strong>: the network's 
 {% else %}not backed up{% endif %}</small>
 {% if b and b.copies %}<small>Repositories: {% for c in b.copies %}{{ c.server }}{{ ", " if not loop.last }}{% endfor %}</small>{% endif %}
 {% if "backup" not in m.modules %}<small>Nothing on this machine is backed up. Machines with your data should have the <em>backup</em> app.</small>{% endif %}
-{% if m.facts.backup_store %}<small>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} snapshots){{ ", " if not loop.last }}{% endfor %}
+{% if m.facts.backup_store %}<small>Repositories: {% for r in m.facts.backup_store.repos %}{{ r.client }} ({{ r.snapshots }} backups){{ ", " if not loop.last }}{% endfor %}
 · {{ size(m.facts.backup_store.free_kib) }} free</small>{% endif %}</span>
 {% if "backup" in m.modules or m.facts.backup_store %}<span class="ra">{% if "backup" in m.modules %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Back up now</button></form>
 <a class="btn" href="/backups/{{ m.name }}">Restore…</a>{% endif %}
-{% if m.facts.backup_store %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old snapshots on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
+{% if m.facts.backup_store %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Remove the old backups on {{ m.name }}? It keeps what its retention policy says.')">{{ tok }}
 <input type="hidden" name="action" value="prune"><input type="hidden" name="host" value="{{ m.name }}"><button>Prune now</button></form>{% endif %}</span>{% endif %}
 {% if b and b.held %}<div class="full"><p class="banner warn">Rebuilt: its backups wait. {{ b.held }}</p>
-<p class="muted small">"Restore…" fetches its data from its snapshots; "Back up without restoring" keeps what it has now and
-backs that up instead (the old snapshots stay until the retention policy prunes them).</p>
-<form class="inline" method="post" action="/run" onsubmit="return confirm('Back up {{ m.name }} without restoring? It keeps what it has now and backs that up; the old snapshots stay until pruned.')">{{ tok }}
+<p class="muted small">"Restore…" fetches its data from its backups; "Back up without restoring" keeps what it has now and
+backs that up instead (the old backups stay until the retention policy prunes them).</p>
+<form class="inline" method="post" action="/run" onsubmit="return confirm('Back up {{ m.name }} without restoring? It keeps what it has now and backs that up; the old backups stay until pruned.')">{{ tok }}
 <input type="hidden" name="action" value="start-new"><input type="hidden" name="host" value="{{ m.name }}"><button>Back up without restoring</button></form></div>{% endif %}
 </div>{% endfor %}</div>{% else %}<p class="muted">No machines yet.</p>{% endif %}
 <h2>Network backup</h2>
@@ -1578,7 +1580,7 @@ control node offers <em>Restore network…</em> on its first page; on a controll
 
     "snapshots.html": """{% extends "base.html" %}{% set bar = {"title": "Restore on " + host, "back": "/backups", "to": "Backups"} %}{% block main %}
 <p class="muted">Each app of the machine is backed up by itself, every night. Restoring one puts it as it was at that
-snapshot: <strong>what it has now is replaced.</strong> The app stops for a moment.</p>
+time: <strong>what it has now is replaced.</strong> The app stops for a moment.</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if snaps %}{% if snaps.missed %}<div class="card"><p><span class="dot warn"></span>Nothing found on {{ snaps.missed|join(", ") }}.
 <span class="muted">It is unreachable, or it holds no repository of this machine.</span></p></div>{% endif %}
@@ -1589,9 +1591,9 @@ snapshot: <strong>what it has now is replaced.</strong> The app stops for a mome
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <input type="hidden" name="module" value="{{ part }}"><input type="hidden" name="at" value="{{ at }}">
 <button>Restore</button></form></div>{% endfor %}</div>
-{% else %}<p class="muted">No snapshots yet. The first backup runs in the night, or with "Back up now" on the Backups page.</p>{% endfor %}
-{% if snaps.parts %}<h2>Restore all</h2><div class="list"><div class="row"><span class="rt">Every app of {{ host }} restored to its newest snapshot.</span>
-<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} to the newest snapshot? What it has now is replaced.')">{{ tok }}
+{% else %}<p class="muted">No backups yet. The first backup runs in the night, or with "Back up now" on the Backups page.</p>{% endfor %}
+{% if snaps.parts %}<h2>Restore all</h2><div class="list"><div class="row"><span class="rt">Every app of {{ host }} restored from its newest backup.</span>
+<form class="ra" method="post" action="/run" onsubmit="return confirm('Restore everything on {{ host }} from its newest backups? What it has now is replaced.')">{{ tok }}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="host" value="{{ host }}">
 <button>Restore all</button></form></div></div>{% endif %}{% endif %}
 {% endblock %}""",
@@ -2108,7 +2110,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% elif r.why == "own" %} <span class="badge plain">kept: its own user</span>{{ info("Not made by the accounts, only the same name: it may be someone else. Tick it if it is them.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
-<p>{% if backups.text %}The snapshots keep it until the retention policy prunes them: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+<p>{% if backups.text %}The backups keep it until the retention policy prunes them: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
 The audit log keeps the account's name and what was done.</p>
 {% if failing %}<p class="bad">{{ failing|join(", ") }}: unreachable. The account stays until they answer: erase again then.</p>{% endif %}
 {% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}
@@ -2235,7 +2237,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
-<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link) }}">Open in Kiwi app</a>
+<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy the link</button></details>
@@ -3315,10 +3317,11 @@ def make_app(control: Control):
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
-                        "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master",
+                        "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
                         "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
+                        "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
                         # what its stop does to its parts (policy.py): one sentence, and one per part
                         "stops": h.get("stops") or "", "parts_table": h.get("parts_table") or [],
@@ -4545,6 +4548,7 @@ def make_app(control: Control):
         pick = kw.pop("group", "") or (control.fleet_info() or {}).get("default_group") or ""      # (with the admin pages for a network's first device only)
         title, text = next(((t, x) for k, t, x in addone.PC_WAYS if k == way), ("", ""))
         return page("addone.html", request, "/devices", kind=kind, way=way, groups=groups, pick=pick,
+                    android="Android" in (request.headers.get("user-agent") or ""),
                     manage_on=kind == "phone" and addone.opens_admin(groups, pick), way_title=title, way_text=text,
                     missing=addone.missing(way, (control.fleet_info() or {}).get("hosts")) if way else "",
                     error=kw.pop("error", None) or q.get("error"), name=kw.pop("name", ""), **kw)
@@ -6244,7 +6248,8 @@ def make_app(control: Control):
         what = " ".join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "start-new", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
-        say = {"waiting": "Waiting for another job to finish…", "running": "Working… this can take a few minutes.",
+        say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
+               "running": "Working… this can take a few minutes.",
                "ok": "Done.", "failed": "That did not work. Each machine below says why.",
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
@@ -6638,7 +6643,8 @@ def make_app(control: Control):
             head = {"Content-Disposition": 'attachment; filename="kiwi-%s.log"' % jid} if download else {}
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
-        return {"text": text, "offset": off, "state": control.job(jid)["state"]}
+        now = control.job(jid)
+        return {"text": text, "offset": off, "state": now["state"], "waits": now.get("waits") if now["state"] == "waiting" else None}
 
     @app.get("/api/status")
     @app.get("/api/v1/status")
@@ -6766,7 +6772,7 @@ def make_app(control: Control):
         if why:
             return "Its set-up stopped.", why, True
         return ("It sets itself up now. That takes about five minutes.",
-                "Then this page moves to https://control.%s. Open it there with the VPN on, and log in again." % m["hostname"], False)
+                "Then this page moves to %s. Open it there with the VPN on, and log in again." % m["control_url"], False)
 
     def adopt_href(m):
         """Add machine's form for a machine that runs Debian, with this one's name and address filled in."""
@@ -6794,7 +6800,7 @@ def make_app(control: Control):
         more = {}
         if m.get("moving"):
             title, text, stopped = moving_words(m)
-            more["moves_to"] = "https://control.%s" % m["hostname"]
+            more["moves_to"] = m["control_url"]
             acts = [{"label": "Try again", "job": job("apply")}] if stopped else []
         elif ph == "invalid":
             title, text, acts = "Its settings are not complete", m["next"], [settings]
@@ -6823,7 +6829,7 @@ def make_app(control: Control):
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
-            more["moves_to"] = to = "https://control.%s" % m["hostname"]
+            more["moves_to"] = to = m["control_url"]
             title = "It is the machine this page runs on: nothing is installed again."
             text = ("Setting it up takes a few minutes; it downloads what it runs.\nThe control page moves then. Like every service of "
                     "your network it opens on your VPN only, at %s: put the phone or PC you hold on the VPN first "
@@ -8420,7 +8426,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "provider", "ai")}
+                                            "wol", "engine", "luks_kept", "provider", "ai", "offsite")}
             listed["netboot"] = reinstalls.get(m["name"])
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
@@ -8613,6 +8619,7 @@ def make_app(control: Control):
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "controller-roles": {"post": "/controllers/roles", "fields": {"on": rest}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
+                "spare-set": {"post": "/controllers/spare"},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
@@ -8797,6 +8804,7 @@ def make_app(control: Control):
             net["viewer"] = me
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
+        net["spare"] = control.spare_state()
         place = uimod.controllers(net)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(),
@@ -8868,6 +8876,41 @@ def make_app(control: Control):
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return RedirectResponse("/controllers", status_code=303)
+
+    @app.post("/controllers/spare")
+    def spare_set(request: Request, machine: str = Form(""), csrf: str = Form("")):
+        """Which machine is the spare control node (Controllers, Spare control node)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            jid = control.set_spare(machine, u)
+        except KiwiError as e:
+            return controllers_page(request, error=str(e))
+        return RedirectResponse("/jobs/" + jid if jid else "/controllers", status_code=303)
+
+    @app.get("/api/spare")
+    def api_spare(request: Request):
+        """The spare control node: {spare: false, machine, url, sent, words, why, choices}. The spare's own page answers
+        at the same path with {spare: true, …}: where a controller asks when this page does not answer."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return control.spare_state()
+
+    @app.post("/api/spare")
+    async def api_spare_set(request: Request):
+        """{machine}: the spare control node from now on, "" for none; GET's answer, with the job that applies it."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        if body is None or not isinstance(body.get("machine"), str):
+            return JSONResponse({"error": "a JSON object: {machine}"}, status_code=400)
+        try:
+            jid = await run_in_threadpool(control.set_spare, body["machine"], who)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return dict(control.spare_state(), job=jid)
 
     @app.get("/controllers/admins")
     def admins_add(request: Request):
@@ -9452,7 +9495,7 @@ def make_app(control: Control):
     scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv))
 
     def scim_url(request):
-        """The tenant URL Entra ID and Okta are given: https://control.<host>/scim/v2, by the page's name on the network."""
+        """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""
         try:
             name = control.where().get("name") or ""
         except (KiwiError, OSError, ValueError, AttributeError):
@@ -9556,14 +9599,16 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked")
+    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked",
+                  # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
+                  "priority", "asked", "position", "waits")
 
     @app.get("/api/jobs")
     def api_jobs(request: Request):
         """The newest tasks (/api/v1/jobs): what each did, on which machines, how it ended. No output."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)]}
+        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)], "queue": control.queue()}
 
     @app.get("/api/jobs/{jid}")
     def api_job(request: Request, jid: str):
@@ -9816,6 +9861,7 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
     host, port = listen.rsplit(":", 1)
     stop = threading.Event()
     threading.Thread(target=control.loop, args=(stop,), daemon=True).start()
+    threading.Thread(target=control.spare_loop, args=(stop,), daemon=True).start()
     try:
         if https:
             shost, sport = https.rsplit(":", 1)

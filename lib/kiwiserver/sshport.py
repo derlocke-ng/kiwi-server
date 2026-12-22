@@ -27,9 +27,13 @@ else
             semanage port -l | grep -qE "^ssh_port_t .*[ ,]$port(,|$)" || semanage port -a -t ssh_port_t -p tcp "$port" \
                 || semanage port -m -t ssh_port_t -p tcp "$port"
         elif command -v semodule >/dev/null; then
-            # Fedora CoreOS has no semanage: the port's label as a policy module of its own
-            printf '(portcon tcp %%s (system_u object_r ssh_port_t ((s0)(s0))))\n' "$port" > /etc/selinux/kiwi-ssh-port.cil
-            semodule -i /etc/selinux/kiwi-ssh-port.cil
+            # Fedora CoreOS has no semanage: the port's label as a policy module of its own. Only when it is not there
+            # yet: semodule builds the whole policy anew (16 s on a small master, and what it forwards stalls meanwhile)
+            want=$(printf '(portcon tcp %%s (system_u object_r ssh_port_t ((s0)(s0))))' "$port")
+            if [ "$(cat /etc/selinux/kiwi-ssh-port.cil 2>/dev/null)" != "$want" ] || ! semodule -l 2>/dev/null | grep -qx kiwi-ssh-port; then
+                printf '%%s\n' "$want" > /etc/selinux/kiwi-ssh-port.cil
+                semodule -i /etc/selinux/kiwi-ssh-port.cil
+            fi
         else
             echo "SELinux is on and neither semanage nor semodule is here: port $port left out" >&2; exit 3
         fi
@@ -43,12 +47,14 @@ else
         nft add element inet kiwi ssh_ports "{ $port }"
     fi
     { [ "$keep22" = 1 ] && echo "Port 22"; echo "Port $port"; } > "$conf.new"
+    # as it was, and sshd listens there: nothing to reload (an apply that changes nothing touches nothing)
+    if [ "$(cat "$conf.new")" = "$(cat "$conf" 2>/dev/null)" ] && ss -Hltn "sport = :$port" 2>/dev/null | grep -q .; then same=1; fi
     mv "$conf.new" "$conf"
 fi
 if ! sshd -t; then
     rm -f "$conf"; echo "sshd refused the port setting: left out" >&2; exit 1
 fi
-systemctl reload "$svc"
+[ -n "${same:-}" ] || systemctl reload "$svc"
 """
 
 

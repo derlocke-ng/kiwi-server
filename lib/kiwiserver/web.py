@@ -796,8 +796,8 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
-{% if masters %}<h2>Masters{{ info("Each master has a VPN subnet of its own. Every machine and device has a VPN address on both: when one master is unreachable, the other carries the network.") }}</h2>
-<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.mesh }}</code></small></span>
+{% if masters %}<h2>Masters{{ info("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network.") }}</h2>
+<div class="list">{% for x in masters %}<a class="row" href="/hosts/{{ x.name }}"><span class="rt">{{ x.name }}<small><code>{{ x.address or x.mesh }}</code></small></span>
 <span class="badge {{ x.level }}">{{ x.words }}</span></a>{% endfor %}</div>
 {% if carries %}<p class="small" style="margin:-8px 0 0">{{ carries }}.</p>{% endif %}{% endif %}
 {#- what wants a look, as Kiwi Server's: one boxed list, a row each with its dot, what it is, and the buttons on the right -#}
@@ -878,7 +878,7 @@ placeholder="Filter: a name, state:unreachable, site:{{ t.sites[0]|slug }}, app:
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
 <th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU, memory and the fullest disk">Load</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
-<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its VPN subnet: every machine and device has a VPN address in it">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
+<td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range for phones with the plain WireGuard app: it translates it to the VPN subnet">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
 <td class="w2">{{ kind(m.role, m.standby_of) }}</td>
 <td class="w3 parts"{% if m.part_titles %} title="{{ m.part_titles|join(", ") }}"{% endif %}>{% if m.part_all %}<div class="pcw"><div class="pc">{% for p in m.part_all %}<span class="part">{{ p }}</span>{% endfor %}</div><span class="part more pm"></span></div>{% else %}-{% endif %}</td>
@@ -1156,10 +1156,10 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
-{% if m.places %}<dt>VPN addresses{{ info("Its VPN address in each master's VPN subnet. When one master is unreachable, the others reach it through the other one.") }}</dt>
-<dd>{% for p in m.places %}{{ p.address or "none yet" }} <span class="muted">on {{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+{% if m.places %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
+<dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
 {% elif m.vpn_ip %}<dt>VPN address</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
-{% if m.mesh %}<dt>VPN subnet{{ info("One of the network's two masters: every machine and device has a VPN address in this subnet too.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
+{% if m.mesh %}<dt>Range for phones{{ info("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
 <dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
@@ -1498,7 +1498,7 @@ href="/devices?q={{ toggled(t.q, "site", x)|urlencode }}" title="Show only this 
 <form method="post" action="/devices/show">{{ tok }}{% for g in (t.sites if by_site else [{"site": "", "devices": t.devices}]) %}
 {% if by_site %}<h3 id="site-{{ g.slug }}">{{ g.site or "Master not known" }} <span class="muted small">({{ g.devices|length }})</span></h3>{% endif %}
 <div class="scroll"><table class="tbl dt"><thead><tr><th>Device</th><th class="w2">Group</th><th class="w2">VPN address</th><th class="w3">Traffic through the VPN</th><th></th></tr></thead><tbody>
-{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for p in d.places %}<code class="sm">{{ p.address or "-" }}</code> <span class="sm">{{ p.master }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
+{% for d in g.devices %}<tr><td><b>{{ d.name }}</b></td><td class="w2">{{ d.group or "-" }}</td><td class="w2">{% if d.places %}{% for a, on in places_by(d.places) %}<code class="sm">{{ a or "-" }}</code> <span class="sm">{{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<code class="sm">{{ d.address or "-" }}</code>{% endif %}</td>
 <td class="w3">{{ "Split tunnel" if d.split else "Full tunnel" }}{% if d.internet %} <span class="sm" title="Exit through {{ d.internet }}: the first master in its WireGuard config">exit {{ d.internet }}</span>{% endif %}</td>
 <td class="acts"><details class="pm flat" data-menu="device"><summary title="More for {{ d.name }}" aria-label="More for {{ d.name }}">{{ icon("dots") }}</summary><div class="pop" role="menu">
 <button class="mi" role="menuitem" name="name" value="{{ d.name }}" formaction="/devices/show">{{ item("Show QR code", "Its WireGuard config again, to scan or save") }}</button>
@@ -2884,7 +2884,7 @@ def make_app(control: Control):
         (the owner, 7 Dec 2026: "a notice what it means, an info symbol")."""
         t = markupsafe.escape(text)
         return markupsafe.Markup('<span class="info" tabindex="0" role="note" aria-label="%s" data-tip="%s">i</span>' % (t, t))
-    env.globals.update(info=info)
+    env.globals.update(info=info, places_by=machtable.places_by)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
     env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")

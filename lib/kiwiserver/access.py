@@ -599,8 +599,11 @@ def admin_ranges(groups):
 
 def next_range(groups, mesh):
     """A free /24 of the mesh for a new group: after the highest one in use."""
+    from . import bootrelay
     net = ipaddress.ip_network(mesh, strict=False)
     used = []
+    if net.version == 4 and net.prefixlen < bootrelay.BOOT_BITS:        # where machines that wait at boot answer (NAME-boot)
+        used.append(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1])
     for g in (groups or {}).values():
         try:
             used.append(ipaddress.ip_network((g or {}).get("subnet"), strict=False))

@@ -11539,8 +11539,8 @@ class TestManage(Base):
         # the desktop: its first connection to gate-b, the second to gate (the agent moves the Internet as before)
         prof = clientagent.profile(config.Fleet.load(f.path), "desk").decode()
         conf = lambda key: base64.b64decode(prof.split("\n%s " % key)[1].split("\n")[0]).decode()      # noqa: E731
-        self.assertRegex(conf("vpn"), r"Address = 10\.9\.5\.\d+/24")
-        self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0", conf("vpn"))
+        self.assertRegex(conf("vpn"), r"Address = 10\.8\.5\.\d+/24")                # its one address, on gate-b too
+        self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0", conf("vpn"))             # gate-b: its range for phones, and the Internet
         self.assertRegex(conf("vpn_b"), r"Address = 10\.8\.5\.\d+/24")
         self.assertIn("vpn_mode full\n", prof)
         # the rules as the page reads them: both masters, the group's exit, its devices by their place on gate
@@ -11560,7 +11560,7 @@ class TestManage(Base):
         self.assertIn("annas-phone: its WireGuard config has its exit through gate now", out + err)
         self.assertNotIn("kiwi-server apply", out + err)
         back = util.read_text(os.path.join(d, "annas-phone.conf"))
-        self.assertRegex(back, r"Address = 10\.8\.5\.\d+/16, 10\.9\.5\.\d+/16\n")
+        self.assertRegex(back, r"Address = 10\.8\.5\.\d+/16\n")
         self.assertLess(back.index("AllowedIPs = 0.0.0.0/0, ::/0\n"), back.index("AllowedIPs = 10.9.0.0/16\n"))
         self.assertEqual(oct(os.stat(os.path.join(d, "annas-phone.conf")).st_mode & 0o777), "0o600")
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)      # a desktop's follows its profile
@@ -11673,7 +11673,7 @@ class TestManage(Base):
         self.assertEqual(wgeasy.private_key(conf("annas-phone")), key)
         self.assertNotIn("0.0.0.0/0", conf("annas-phone"))
         self.assertRegex(conf("desk"), r"Address = 10\.8\.3\.\d+/")
-        self.assertRegex(conf("desk@gate-b"), r"Address = 10\.9\.3\.\d+/")
+        self.assertRegex(conf("desk@gate-b"), r"Address = 10\.8\.3\.\d+/")
 
     def test_two_masters_a_new_place_on_the_other_master_is_in_the_devices_group(self):
         """`enroll --existing` for a device that has no place on the second master yet (a master added later): the
@@ -11898,7 +11898,7 @@ class TestManage(Base):
         rows = {h["name"]: h for h in got["hosts"]}
         self.assertEqual(rows["sh3"]["places"], [{"master": "gate", "address": "10.8.0.2"}, {"master": "gate-b", "address": "10.8.0.2"}])
         self.assertEqual(rows["fig"]["places"], [{"master": "gate", "address": "10.8.0.7"}, {"master": "gate-b", "address": ""}])
-        self.assertEqual((rows["gate"]["places"], rows["gate-b"]["vpn_ip"]), ([], "10.9.0.1"))   # a master: its own address
+        self.assertEqual((rows["gate"]["places"], rows["gate-b"]["vpn_ip"]), ([], "10.8.0.2"))   # a master: its own address, in the one VPN subnet
         # one master: nothing of it in the rows
         g = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()},
                                                                     "sh3": {"role": "node", "node": {"preset": "minimal"}}}})

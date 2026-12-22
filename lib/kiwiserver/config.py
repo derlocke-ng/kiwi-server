@@ -802,7 +802,7 @@ class Fleet:
             adv = domain_advice(d)
             if adv:
                 (self.errors if adv[0] == "error" else self.warnings).append(adv[1])
-        self.errors += self._masters_problems() + self._exits_problems()
+        self.errors += self._masters_problems() + self._exits_problems() + self._boot_range_problems()
         self.warnings += self._groups_on_one()
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
@@ -894,8 +894,32 @@ class Fleet:
         """A master's mesh range: its own `master.mesh_subnet`, else the network's."""
         return str(((getattr(master, "role_settings_raw", None) or {}).get("mesh_subnet")) or self.mesh_default())
 
+    def _boot_range_problems(self):
+        """The last /20 of the VPN subnet is where machines that wait at boot answer (NAME-boot, docs/design/one-address.md):
+        no VPN group and no range of devices has a place there. (The linked networks' addresses, its last /24, stay:
+        connections come from there, nothing is asked there.)"""
+        from . import bootrelay
+        boot = bootrelay.boot_range(self)
+        if boot is None:
+            return []
+        out = []
+        for m in self.masters():
+            vs = (m.role_settings_raw or {}).get("vpn-server") or {}
+            named = [("vpn-server.groups.%s" % n, (g or {}).get("subnet")) for n, g in sorted((vs.get("groups") or {}).items())
+                     if isinstance(g, dict)] if isinstance(vs.get("groups"), dict) else []
+            for what, value in named + [("vpn-server.wg_subnet", vs.get("wg_subnet")), ("vpn-server.isolated_subnet", vs.get("isolated_subnet"))]:
+                try:
+                    net = ipaddress.ip_network(str(value), strict=False) if value else None
+                except ValueError:
+                    continue
+                msg = "%s: %s lies in %s, where machines that wait at boot answer (NAME-boot): give it another range" % (what, net, boot)
+                if net is not None and net.overlaps(boot) and msg not in out:
+                    out.append(msg)
+        return out
+
     def _masters_problems(self):
-        """Two masters in use need ranges of their own that do not overlap: a peer has a place on each."""
+        """A second master in use needs a range of its own, which overlaps nothing: the one it translates for phones with
+        the plain WireGuard app, which can tell two masters apart by range only (docs/design/one-address.md)."""
         ms = [h for h in self.hosts.values() if h.role == "master" and not h.standby_of]
         if len(ms) < 2:
             return []
@@ -908,9 +932,9 @@ class Fleet:
                 continue
             for other, onet in seen:
                 if net.overlaps(onet):
-                    out.append("%s and %s are both masters in use, and their VPN subnets overlap (%s, %s): give one "
-                               "a VPN subnet of its own (hosts.%s.master.mesh_subnet, like 10.9.0.0/16)"
-                               % (other, h.name, onet, net, h.name))
+                    out.append("%s and %s are both masters in use, and their ranges overlap (%s, %s): the second one needs "
+                               "a range of its own for phones with the plain WireGuard app (hosts.%s.master.mesh_subnet, like "
+                               "10.9.0.0/16)" % (other, h.name, onet, net, h.name))
             seen.append((h.name, net))
         return out
 
@@ -966,8 +990,8 @@ class Fleet:
                 except (ValueError, TypeError):
                     continue
                 add("%s's VPN group %s" % (name, g), net)
-        for m in every:
-            add(whose(m) + "VPN subnet", self.mesh_of(m))
+        for i, m in enumerate(every):       # (the boot names' range is a part of the first)
+            add("the VPN subnet" if i == 0 else "%s's range for phones" % m.name, self.mesh_of(m))
         for name, p in sorted(partners.items()):
             add("the linked network %s" % name, (p.get("seen_as") or {}).get("mesh") or p.get("mesh"))
         from kiwimodules.modules import DEFAULT_SUBNET      # (a machine's stack network when it sets none)

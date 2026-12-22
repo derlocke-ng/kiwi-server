@@ -323,7 +323,9 @@ def described(config_text, masters, vpn_subnet):
             try:
                 net = ipaddress.ip_network(rng, strict=False)
                 translated = net != subnet
-                if translated and own:      # where it answers itself in its own range (kiwi-modules: vpn-server's phones_ip)
+                if translated and m.get("dns"):
+                    dns = str(m["dns"])
+                elif translated and own:    # where it answers itself in its own range (kiwi-modules: vpn-server's phones_ip)
                     dns = str(net.network_address + (int(ipaddress.ip_address(own)) - int(subnet.network_address)))
             except ValueError:
                 pass

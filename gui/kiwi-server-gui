@@ -6647,8 +6647,8 @@ class DeviceDialog(Area):
                         pass
                 # a computer's first connection goes to its group's exit, as the control page says it
                 through = machtable.internet_of(configs, two, self.win.fleet_info.get("groups"), self.win.fleet_info.get("exits"))
-                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (p["address"] or "none", p["master"])
-                                                                    for p in machtable.device_places(list(configs.values()), two)]
+                row.set_subtitle(" · ".join([row.get_subtitle()] + ["%s on %s" % (a or "none", ", ".join(on))
+                                                                    for a, on in machtable.places_by(machtable.device_places(configs, two))]
                                             + (["Exit through %s" % through] if through else [])))
             # one ⋮ per row, as on the control page (the owner, 8 Dec 2026: popup menus), each entry asking first as before
             more = menu_button(lambda n=name, w=whole: [
@@ -11966,12 +11966,11 @@ class Window(Adw.ApplicationWindow):
             + [tile(store[0], store[1], store[2])], 5 if n["backup"] else 4))
         two, carries = machtable.masters_now(machtable.masters_in_use(self.fleet_info),
                                              [] if self.locked() else self.table_machines())
-        if two:             # two masters in use (docs/design/two-masters.md): each with its range, and whether it answers
+        if two:             # two masters in use (docs/design/two-masters.md): each with its VPN address, and whether it answers
             g = Adw.PreferencesGroup(title="Masters", description=(carries + ".") if carries else None)
-            g.set_header_suffix(info_button("Each master has a VPN subnet of its own. Every machine and device has a VPN address on "
-                                            "both: when one master is unreachable, the other carries the network."))
+            g.set_header_suffix(info_button("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network."))
             for x in two:           # (as the page's Home card: a master opens its page)
-                row = plain_row(x["name"], x["mesh"], activatable=True)
+                row = plain_row(x["name"], x.get("address") or x["mesh"], activatable=True)
                 row.add_suffix(pill(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim"))
                 row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
                 row.connect("activated", lambda _r, h=x["name"]: self.select_scope(h))
@@ -12524,17 +12523,19 @@ class Window(Adw.ApplicationWindow):
         if live:
             g.add(info_row("Reached at", live["target"], copy=True))
         g.add(info_row("Name", st.get("hostname") or name, copy=True))
-        if st.get("places") and machtable.masters_in_use(self.fleet_info):    # two masters in use: its address on each
-            row = info_row("VPN addresses", " · ".join("%s on %s" % (p.get("address") or "none yet", p.get("master"))
-                                                        for p in st["places"]), copy=True)
-            row.add_suffix(info_button("Its VPN address in each master's VPN subnet. When one master is unreachable, the others "
-                                       "reach it through the other one."))
+        if st.get("places") and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
+            row = info_row("VPN address", " · ".join("%s on %s" % (a or "none yet", ", ".join(on))
+                                                      for a, on in machtable.places_by(st["places"])), copy=True)
+            row.add_suffix(info_button("The same on every master in use. When one master is unreachable, the machine is reached "
+                                       "through the other."))
             g.add(row)
         elif st.get("vpn_ip"):
             g.add(info_row("VPN address", st["vpn_ip"], copy=True))
         mesh = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(name)
-        if mesh:                    # one of two masters: its range
-            g.add(info_row("VPN subnet", mesh, copy=True))
+        if mesh:                    # a second master in use: its range for phones with the plain WireGuard app
+            row = info_row("Range for phones", mesh, copy=True)
+            row.add_suffix(info_button("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet."))
+            g.add(row)
         if st.get("address"):
             g.add(info_row("IP address", "by DHCP" if st["address"] == "dhcp" else st["address"], copy=True))
         t = f.get("tunnel")

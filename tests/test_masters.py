@@ -131,7 +131,9 @@ class TestMasters(Base):
         self.assertEqual(vs["phones_subnet"], "10.11.0.0/16")
         self.assertEqual(va["phones_subnet"], "")                                    # the first master translates nothing
         self.assertEqual(b.role_settings["mesh_subnet"], "10.10.0.0/16")             # its stack's VPN subnet: the network's
-        self.assertNotIn("server_ip", g.raw["hosts"]["crumble-b"]["master"]["vpn-server"])   # not taken along from the first
+        # its own address is written down, the first free one after the first master's: not taken along from the first,
+        # and it does not move when a machine or a device comes or goes
+        self.assertEqual(g.raw["hosts"]["crumble-b"]["master"]["vpn-server"]["server_ip"], "10.10.0.2")
         self.assertEqual({n: x["subnet"] for n, x in vs["groups"].items()}, {"devices": "10.10.3.0/24", "family": "10.10.5.0/24"})
         self.assertEqual({n: x["subnet"] for n, x in va["groups"].items()}, {"devices": "10.10.3.0/24", "family": "10.10.5.0/24"})
         self.assertEqual((vs["wg_host"], va["wg_host"], va["server_ip"]), ("45.0.0.8", "vpn.example.org", "10.10.0.1"))

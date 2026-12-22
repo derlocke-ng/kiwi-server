@@ -7675,13 +7675,21 @@ class Control:
         """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and
         that this config's peer names, by either key: the Kiwi app follows as the agents do, taking the other key
         when that master stays silent through its tunnel for 150 s. Public keys only; [] when none."""
-        from . import config as configmod, rotate
+        from . import cli, config as configmod, rotate
         try:
-            under_way = rotate.wireguard_under_way(configmod.Fleet.load(self.fleet_path)).values()
+            fleet = configmod.Fleet.load(self.fleet_path)
+            under_way = rotate.wireguard_under_way(fleet)
         except (KiwiError, OSError, ValueError):
             return []
         keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", config))
-        return [{"address": e["address"], "old": e["old"], "new": e["new"]} for e in sorted(under_way, key=lambda e: e["address"])
+
+        def at(master, e):      # where the device's config reaches that master: a second master in its own range
+            try:
+                return cli.master_asked(fleet, fleet.hosts[master]) or e["address"]
+            except (KiwiError, KeyError, AttributeError, TypeError, ValueError):
+                return e["address"]
+        return [{"address": at(m, e), "old": e["old"], "new": e["new"]}
+                for m, e in sorted(under_way.items(), key=lambda me: me[1]["address"])
                 if e.get("old") in keys or e.get("new") in keys]
 
     def set_device_split(self, name, split, user="admin"):

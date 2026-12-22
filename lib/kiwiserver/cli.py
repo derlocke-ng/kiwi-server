@@ -6600,16 +6600,26 @@ def master_address(fleet, master):
     return str(first + (names.index(name) if name in names else 0))
 
 
+def master_asked(fleet, master):
+    """Where a device or a desktop reaches a master through its plain WireGuard config, and asks it for names: the
+    master's own VPN address for the network's first master; for a second master in use that address's place in its
+    range for phones (kiwi-modules: vpn-server's phones_ip), because its peer in such a config carries that range and
+    not the VPN subnet. "" while the master has no address."""
+    own = master_address(fleet, master)
+    return records_for_master(fleet, master, [(own, "")])[0][0] if own else ""
+
+
 def masters_seen(fleet):
-    """The masters in use as the page and the app show them (docs/design/one-address.md): [{name, mesh, address,
+    """The masters in use as the page and the app show them (docs/design/one-address.md): [{name, mesh, address, dns,
     wg_host}], the network's first master first. `address`: its own in the network's one VPN subnet (master_address);
-    `mesh`: the first master's is the VPN subnet, a second one's its range for phones with the plain WireGuard app."""
+    `mesh`: the first master's is the VPN subnet, a second one's its range for phones with the plain WireGuard app;
+    `dns`: where a plain WireGuard config reaches it (master_asked)."""
     out = []
     for m in fleet.masters():
         resolved = (getattr(m, "module_settings", None) or {}).get("vpn-server")
         vs = resolved if isinstance(resolved, dict) else ((m.role_settings_raw or {}).get("vpn-server") or {})
         out.append({"name": m.name, "mesh": fleet.mesh_of(m), "address": master_address(fleet, m),
-                    "wg_host": str(vs.get("wg_host") or "")})
+                    "dns": master_asked(fleet, m), "wg_host": str(vs.get("wg_host") or "")})
     return out
 
 
@@ -6830,7 +6840,7 @@ def cmd_enroll(args):
                 raise KiwiError("there is no device called %s" % args.name)
             return
         for m in every:
-            util.say("%s: on %s (VPN subnet %s)" % (args.name, m.name, fleet.mesh_of(m)))
+            util.say("%s: on %s (%s %s)" % (args.name, m.name, "VPN subnet" if m is every[0] else "its range for phones", fleet.mesh_of(m)))
             one = copy.copy(args)
             one.master = m.name
             one.same_key = key

@@ -16,6 +16,7 @@ Image=ghcr.io/nextcloud-releases/aio-apache:20261202_125732
 ContainerName=nextcloud-aio-apache
 Network=knet-node.network
 IP=172.128.0.6
+PodmanArgs=--mac-address=02:42:ac:80:00:06
 AutoUpdate=registry
 RunInit=true
 ReadOnly=true

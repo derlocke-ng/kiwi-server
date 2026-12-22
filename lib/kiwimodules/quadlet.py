@@ -10,6 +10,7 @@ podman is needed on the machine, and `podman auto-update` pulls new images.
 Only the compose subset the modules use is translated; anything else is an
 error at render time rather than a surprise on the host.
 """
+import ipaddress
 import json
 import re
 import urllib.parse
@@ -88,6 +89,17 @@ def _is_secret(value, secrets):
     return False
 
 
+def fixed_mac(address):
+    """The hardware address that belongs to a container's fixed IPv4 address (02:42 and its four bytes, as Docker made
+    them). podman gives each new container another one, and the machine and the containers beside it went on sending to
+    the old one until their ARP entry ran out: 25 to 45 seconds without the service after every restart, where it was
+    up again within one (kiwi2, 22 Dec 2026). "" for anything but an IPv4 address."""
+    try:
+        return "02:42:" + ":".join("%02x" % b for b in ipaddress.IPv4Address(str(address)).packed)
+    except ValueError:
+        return ""
+
+
 def container_unit(service, body, networks, services, secrets=(), env_file=None, auto_update=True, mesh_via=""):
     """One .container quadlet for a compose service. Returns (unit text, env
     file text or None): environment entries that carry a secret-typed setting
@@ -131,6 +143,8 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
             if isinstance(cfg, dict) and cfg.get("ipv4_address"):
                 container.append("IP=%s" % cfg["ipv4_address"])
                 addresses.append(str(cfg["ipv4_address"]))
+        if len(names) == 1 and addresses and fixed_mac(addresses[0]):      # (podman takes one for one network only)
+            container.append("PodmanArgs=--mac-address=%s" % fixed_mac(addresses[0]))
     for d in dep_names:
         if d in services and d not in requires:
             unit.append("After=%s" % _unit_name(d))

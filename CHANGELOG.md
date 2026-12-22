@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Back within a second after a restart** (kiwi-modules 0.218.0): each container keeps its hardware address. The machine and the containers beside it went on sending to the old one for 25 to 45 seconds after every restart of the proxy, of a VPN server or of an app. Every container restarts once with this release.
+- **With one of two masters away,** a node and its containers ask the other master for the network's names (kiwi-modules 0.218.0). A page opened by name on a node failed for 5.7 seconds before when a master went down for an update, and not at all now.
 - **A master that stops on purpose says so first** (kiwi-stack 0.9.85, with two masters in use): its names lead to the other master 35 seconds before an update or a restart takes it down, and desktops move their Internet in that time (desktop agent 35). Until now everyone waited until it had not answered for 15 seconds.
 - **Never both masters down:** an apply of the network leaves the second master alone while the first one is away or not well. Apply it by itself to do it all the same.
 - **An update of the network no longer restarts parts that did not change:** the control node forgot at its own restart which machines ask the network's DNS servers for names. The update that follows wrote every container without them and the next one with them again, and Nextcloud, Accounts and the proxy restarted each time.

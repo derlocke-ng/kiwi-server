@@ -4,6 +4,12 @@
 
 - **A machine without a TPM 2.0** can be set to install without disk encryption where people are: *Disk encryption* under its settings, Next install. The installer named a line of the network file. Its secrets still need a yes of their own.
 - **A machine that is not installed yet** was listed as "not encrypted", though its install media encrypt the disk.
+
+## 2.414.0 — Release images, backups that say what they lack
+
+- **kiwi-stack 0.9.84, weekly image update emptied means never:** a machine that had its timer went on updating every week.
+- **Desktops get this release's and 2.413.0's fixes of their agent** (agent 34): 2.413.0 changed it without a new number, so no desktop fetched it.
+- **Desktops, a new VPN profile** is put in beside the one in use, and only then the old one goes. The old one went first, and when the new one could not be imported the computer was left without its VPN.
 - **The control node's image holds releases only:** `kiwi-server-control:2`, which every control node follows, was pushed again with every merge, so a weekly update could bring code that was in no release. It is a release's now, and rebuilt every Saturday for the newest Debian packages; unreleased code is under `:main`.
 - **A new router, or other name servers, reach machines with a fixed address:** only the address itself was compared, so a changed `gateway`, prefix or `dns` stayed in the settings and nothing said so. What does not work is put back by the machine.
 - **Network backup:** what `backup.extra` names and is not there is said, when the backup is made and under Recovery; it was left out without a word. One larger than the control page takes (64 MB) says how it is restored.

@@ -8,7 +8,7 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 ## Open it
 
 1. Use a phone or PC that is on your network's VPN. None yet? [Your first network](first-network.md) adds the first one.
-2. Open `https://control.<machine>.<domain>`, for example `https://control.papaya.home`.
+2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Log in with the password you chose when you made the network.
 
 The page logs you out after 30 minutes without a click. If you lost the password, choose **I forgot the password** on the login page. It
@@ -31,6 +31,8 @@ words.
 | back up now, or bring something back | **Backups** |
 | know what to do when something is lost | **Recovery** |
 | see who changed what | **Audit log** |
+| add or remove a computer or phone that manages the network | **Controllers** ([Controllers](controllers.md)) |
+| check that every name of the network answers | **Services**, **Check names** |
 
 ## When something is wrong
 

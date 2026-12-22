@@ -114,7 +114,11 @@ https://control.HOST/#join=CODE&as=NAME&group=GROUP&vpn=CONFIG
 Everything after the `#` stays on the phone: a browser never sends it. The whole code
 fits one QR code (about 650 characters with two masters). The page shows the same text
 with the scheme `kiwi://` as a link, *Open in Kiwi*, for the phone itself: Kiwi
-registers `kiwi://` and takes it straight into joining.
+registers `kiwi://` and takes it straight into joining. Any app can register that
+scheme, so a browser on Android gets
+`intent://HOST/?f=…#Intent;scheme=kiwi;package=io.github.derlocke_ng.kiwi;end`: Android gives
+it to Kiwi and to no other app. `f` is the part after the `#`, encoded; Kiwi reads it since
+0.1.344. With an older Kiwi, scan the QR code or copy the link.
 
 ### The one-time VPN key
 

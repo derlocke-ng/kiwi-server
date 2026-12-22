@@ -252,6 +252,12 @@ def script(win):
                         yield 150
                         said += [x.get_label() or "" for x in walk(m.get_popover()) if isinstance(x, Gtk.Label)]
                         m.popdown()
+                if key == "access":                             # a group's devices are behind its ⓘ
+                    for b in [x for x in walk(area) if isinstance(x, Gtk.MenuButton) and x.has_css_class("ks-help") and x.get_mapped()]:
+                        b.popup()
+                        yield 60
+                        said += [x.get_label() or "" for x in walk(b.get_popover()) if isinstance(x, Gtk.Label)]
+                        b.popdown()
                 for word in {"accounts": ("The accounts" if gui.CLASSIC_UI else "Accounts", "anna", "Sign-up requests" if gui.CLASSIC_UI else "Waiting for you", "emil"),
                              "access": ("family", "guests", "kiwi2", "annas-phone"),
                              "devices": ("Desktops", "annas-laptop", "reporting · Bluefin 43 · VPN kiwi-home · encrypted, bound to Tang servers",

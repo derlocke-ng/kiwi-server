@@ -29,6 +29,7 @@ kiwi_put() {        # PATH [MODE]: what comes on stdin becomes PATH, on the disk
     if [ -n "${2:-}" ]; then chmod "$2" "$1.new" || return 1; fi
     kiwi_sync "$1.new" && mv -f "$1.new" "$1" && kiwi_wrote=1
 }
+: "${kiwi_wrote-}"      # (read by the scripts that start anew only what was written; one that only writes reads it here)
 kiwi_reload() { if [ -n "$kiwi_changed" ]; then systemctl daemon-reload; fi; kiwi_changed=; }
 kiwi_timer() {      # UNIT WROTE: it runs; started anew only when its unit was written (WROTE not empty), started when it does not run
     if [ -n "${2:-}" ]; then systemctl restart "$1"; else systemctl is-active -q "$1" 2>/dev/null || systemctl start "$1"; fi

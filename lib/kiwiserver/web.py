@@ -2964,7 +2964,7 @@ def make_app(control: Control):
             LANS.append(ipaddress.ip_network(_n, strict=False))
         except ValueError:
             pass
-    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key")
+    LAN_OPEN = ("/api/controller/hello", "/api/ca", "/healthz", "/api/report", "/api/client-report", "/api/agent/first-key", "/api/charge")
     # (GET /api/watch comes with a token too: its watch token, which the gate below lets through as any Bearer)
     LAN_SIGNED = ("/api/pieces/", "/api/client/", "/api/netboot/")
 
@@ -6348,6 +6348,10 @@ def make_app(control: Control):
                              h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        if control.charge.over is not None:     # another machine is the control node: this agent asks at its next address
+            return JSONResponse({"error": control.charge.holds()}, status_code=421)
+        if control.charge.holds():              # it may be: the report is taken, and nothing is told to do
+            return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
             lines = list(control.answer(h.get("x-kiwi-host") or "", body))
             if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
@@ -6365,6 +6369,13 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
+                # a machine whose mesh app listens for the machines at its site: its neighbours (near.py)
+                try:
+                    near = await run_in_threadpool(control.near_line, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    near = None
+                if near:
+                    lines.append(near)
                 # a machine whose disk this node opens at boot: it may restart for its updates while this comes
                 try:
                     opens = await run_in_threadpool(control.opens_line, h.get("x-kiwi-host") or "")
@@ -6426,6 +6437,10 @@ def make_app(control: Control):
         why = control.client_report(name, h.get("x-kiwi-time") or "", h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
+        if control.charge.over is not None:
+            return JSONResponse({"error": control.charge.holds()}, status_code=421)
+        if control.charge.holds():
+            return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":
             return PlainTextResponse("".join(line + "\n" for line in control.client_answer(name, body)))
         return JSONResponse({"ok": True})
@@ -8545,7 +8560,8 @@ def make_app(control: Control):
                 "add-admin": {"href": "/controllers/admins"},
                 "admins-login": {"post": "/accounts/connect", "fields": {"name": os.environ.get("KIWI_CONTROL_HOST") or "", "note": "control-page"}},
                 "password-emergency": {"post": "/controllers/password-mode", "fields": {"emergency_only": rest}},
-                "spare-set": {"post": "/controllers/spare"},
+                "spare-set": {"post": "/controllers/spare"}, "spare-gone": {"post": "/controllers/act-again"},
+                "spare-take": {"href": (control.spare_state().get("url") if verb == "spare-take" else "") or "/controllers"},
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
@@ -8793,6 +8809,30 @@ def make_app(control: Control):
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return RedirectResponse("/jobs/" + jid if jid else "/controllers", status_code=303)
+
+    @app.get("/api/charge")
+    def api_charge():
+        """Public: {role, number, name, acts} of this machine (charge.py). Its spare asks before anything acts there again.
+        `acts`: automatic jobs run here now."""
+        charge = control.charge.now()
+        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(), "unsent": []}
+
+    @app.post("/controllers/act-again")
+    def act_again(request: Request, csrf: str = Form("")):
+        """This is the control node, although another one took over or nobody confirms it (Control.act_again)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        control.act_again(u)
+        return RedirectResponse("/controllers", status_code=303)
+
+    @app.post("/api/charge/again")
+    def api_act_again(request: Request):
+        """The same for a controller: {again: true|false}."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        return {"again": control.act_again(who)}
 
     @app.get("/api/spare")
     def api_spare(request: Request):
@@ -9743,6 +9783,7 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
     import uvicorn
     host, port = listen.rsplit(":", 1)
     stop = threading.Event()
+    control.forget_working()
     threading.Thread(target=control.loop, args=(stop,), daemon=True).start()
     threading.Thread(target=control.spare_loop, args=(stop,), daemon=True).start()
     try:

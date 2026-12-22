@@ -26,6 +26,7 @@ def made_up_net(**more):
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
+                 "spare": {"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.example"},
                  "sshca": {"made": False}, "keys": "classic"}, **more)
 
 

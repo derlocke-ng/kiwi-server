@@ -491,7 +491,10 @@ def rewrite(words, parser):
     sub = _subs(parser).get(head)
     cmd = sub.prog.split()[-1] if sub is not None else None     # (an old name is its command: client, desktop)
     if cmd in actionsmod.ACTIONS and (helping or (not rest and _action_slot(sub)[1])):
-        name = actionsmod.name_of(cmd, action_word([head] + rest, sub))
+        given = [rest[i - 1] for i in scan([head] + rest, sub)[0]]
+        # (in its place; else the first word that is one: `power off --help` without its machine)
+        name = actionsmod.name_of(cmd, action_word([head] + rest, sub)) or next(filter(None, (
+            actionsmod.name_of(cmd, w) for w in given)), None)
         print(actionsmod.action_help(sub, cmd, name) if name else actionsmod.command_help(cmd))
         raise Answered(0)
     if head in NOUNS:
@@ -507,8 +510,8 @@ def rewrite(words, parser):
         old = [cmd] + rest[1:]
     else:
         return with_network(list(words), parser)
-    if helping:
-        return [cmd] + [w for w in old[1:] if w in ("-h", "--help")]
+    if helping:                         # (machine restart: the help of power's restart)
+        return rewrite([cmd] + ([put[1]] if put else []) + [w for w in old[1:] if w in ("-h", "--help")], parser)
     old = with_network(_flags_in(old, flags), parser, said="%s %s" % (head, rest[0]))
     if put:
         index, word = put

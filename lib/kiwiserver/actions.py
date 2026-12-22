@@ -19,9 +19,17 @@ COMMANDS = {
     "toolchain": ("the build tools: butane, coreos-installer, xorriso", "toolchain {action}"),
     "control": ("the control node, and this controller's network data against its own", "control {action} <network> {args}"),
     "desktop": ("the desktops: people's computers with Kiwi Agent", "desktop {action} <network> {args}"),
+    "accounts": ("the network's accounts, their invite codes and sign-up requests", "accounts <network> {action} {args}"),
+    "sources": ("module sources: modules from other repositories, pinned to a commit", "sources <network> {action} {args}"),
+    "container": ("one container of a machine by hand", "container <network> <machine> <container> {action}"),
+    "sshca": ("the network's SSH CA: host certificates, short-lived SSH certificates", "sshca <network> {action} {args}"),
+    "rotate": ("rotate keys: what is due, or one kind", "rotate <network> {action} {args}"),
+    "power": ("power a machine off, or reboot it", "power <network> <machine> {action}"),
+    "ring": ("automated unlocking of the machines whose own Tang server it is", "ring <network> <name> {action}"),
 }
 
-# command -> action -> (its own arguments, what it does, the options that mean something for it)
+# command -> action -> (its own arguments, what it does, the options that mean something for it). The action "":
+# the command without an action word, where it runs so (it has no help of its own: its options are in its line)
 ACTIONS = {
     "secrets": {
         "show": ("<machine> [setting]", "print a machine's password (no setting: their names)", ""),
@@ -127,6 +135,81 @@ ACTIONS = {
         "policy": ("<name>", "its Clevis policy, as JSON", ""),
         "joined": ("<name>", "", ""),
     },
+    "accounts": {
+        "list": ("", "the accounts, one JSON object a line", "--to --ssh"),
+        "create": ("<name> [display name] [mail]", "a new account; prints the link that sets its password", "--to --ssh"),
+        "link": ("<name>", "a new link for an account (a lost password)", "--to --ssh"),
+        "update": ("<name> <display name> [mail]", "its display name and email address", "--to --ssh"),
+        "disable": ("<name>", "it may no longer log in", "--to --ssh"),
+        "enable": ("<name>", "it may log in again", "--to --ssh"),
+        "delete": ("<name>", "delete an account", "--to --ssh"),
+        "groups": ("", "the groups with their members, as JSON", "--to --ssh"),
+        "group": ("<group> make|delete|add|remove [name...]", "a group made or deleted; accounts into or out of it",
+                  "--to --ssh"),
+        "member": ("<group> <name> on|off", "whether the account is in a group", "--to --ssh"),
+        "members": ("<group>", "who is in a group, as JSON", "--to --ssh"),
+        "jabber": ("<name> on|off", "whether XMPP takes this account", "--to --ssh"),
+        "desktop": ("<name> on|off", "whether it may log in to the managed desktops", "--to --ssh"),
+        "invite": ("", "an invite code for the sign-up page", "--uses --days --note --jabber --to --ssh"),
+        "invites": ("", "the invite codes that are out", "--jabber --to --ssh"),
+        "revoke": ("<code>", "void an invite code", "--jabber --to --ssh"),
+        "requests": ("", "the sign-up requests", "--jabber --to --ssh"),
+        "accept": ("<request>", "accept a sign-up request", "--jabber --to --ssh"),
+        "deny": ("<request>", "deny a sign-up request", "--jabber --to --ssh"),
+        "connect": ("<machine> [app]", "an app signs people in with the network's accounts (single sign-on)",
+                    "--to --ssh"),
+        "import": ("<file.csv>", "accounts from a CSV file: name, display name, groups", "--to --ssh"),
+        "where": ("<name>", "where a person has data, as JSON", "--to --ssh"),
+        "erase": ("<name>", "their data erased and their account deleted, with --yes (without: where they have data)",
+                  "--yes --only --to --ssh"),
+        "export": ("<name>", "what the apps keep of a person, as one AES-256 zip",
+                   "--out --only --password-stdin --to --ssh"),
+    },
+    "sources": {
+        "list": ("", "the module sources (the default; --check: ask each repository for its newest version)",
+                 "--check --porcelain"),
+        "add": ("<link>", "a module source, pinned to its commit of now (--path FOLDER: a folder here instead)",
+                "--ref --name --path"),
+        "update": ("<name>", "pin it to its repository's newest commit", "--ref"),
+        "remove": ("<name>", "take it out", ""),
+        "new": ("<folder>", "a folder with an example module, to write your own", "--name"),
+    },
+    "container": {
+        "restart": ("", "restart it", "--ssh"),
+        "stop": ("", "stop it", "--ssh"),
+        "start": ("", "start it", "--ssh"),
+        "logs": ("", "its last lines of log", "--lines --raw --save --ssh"),
+        "go-back": ("", "back to its previous image, where its update kept a failing new one", "--ssh"),
+        "forget": ("", "drop that note: the next update takes the newest image", "--ssh"),
+    },
+    "sshca": {
+        "": ("", "the SSH CA, its fingerprint and the names it is trusted for", ""),
+        "init": ("", "create the SSH CA: every apply from then on signs the machine's host key", ""),
+        "sign": ("<key>", "sign an SSH public key: a short-lived SSH certificate", "--user --days"),
+        "trust": ("", "trust the SSH CA on this computer (~/.ssh/known_hosts)", "--known-hosts"),
+    },
+    "rotate": {
+        "": ("", "what can be rotated, and what is due (--porcelain: as JSON)", "--porcelain"),
+        "ssh": ("[machine...]", "the admin SSH key and the SSH CA", "--skip --why"),
+        "seed": ("[machine...]", "the service secrets that a restart can change", "--skip --why"),
+        "ring": ("<name>|all [machine...]", "the Tang keys of a Tang server, and every disk bound to it bound again",
+                 "--skip --why"),
+        "ca": ("", "a new CA beside the old one; both are trusted until --finish",
+               "--key-type --finish --undo --why --tell"),
+        "wireguard": ("<master>", "a master's WireGuard key: announced, then --switch, then --finish",
+                      "--switch --finish --back --cancel --why --tell"),
+        "vpn-key": ("<master>", "the same as wireguard", "--switch --finish --back --cancel --why --tell"),
+        "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", ""),
+    },
+    "power": {
+        "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
+        "restart": ("", "reboot it (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
+    },
+    "ring": {
+        "off": ("", "automated unlocking off: its Tang server is stopped", ""),
+        "on": ("", "automated unlocking on: its Tang server runs", ""),
+        "window": ("", "on for an unlock window, then off again", "--minutes"),
+    },
     "toolchain": {
         "status": ("", "which build tools are here, native or in the container image (the default)",
                    "--toolchain --image --porcelain"),
@@ -137,7 +220,8 @@ ACTIONS = {
 # the names actions had before the word list of 8 Dec 2026 (cli.NEW_ACTIONS, the other way round): both run
 OLD_NAMES = {"secrets": {"unlock": "open", "lock": "close", "move-pq": "rekey"}, "control": {"watch": "events"}}
 # an action whose usage differs from its command's: no network to it
-USAGES = {("device", "qr"): "device qr <file>", ("secrets", "autolock"): "secrets autolock -"}
+USAGES = {("device", "qr"): "device qr <file>", ("secrets", "autolock"): "secrets autolock -",
+          ("sources", "new"): "sources new <folder>"}
 # what every action takes; --quiet is every command's
 EVERY = ("--quiet",)
 WIDE = 46       # a usage up to this long has its line beside it

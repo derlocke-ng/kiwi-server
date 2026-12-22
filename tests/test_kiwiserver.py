@@ -3966,7 +3966,7 @@ class TestModules(Base):
         the part, and SFTP's own folder does when it serves no download station's downloads."""
         script, d = self.backup_script(["accounts", "xmpp", "sftp"])
         got = self.backup_sources(script)
-        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/" + x for x in ("data", "signup", "names")])
         self.assertEqual(got[("FROZEN", "xmpp")], [d + "/kn-xmpp/hosts", d + "/kn-xmpp/join"])
         self.assertEqual(got[("BULK", "sftp")], [d + "/sftp"])                         # its own folder
         script, _d = self.backup_script(["sftp"], sftp={"sftp_dir": "/srv/share"})
@@ -3992,7 +3992,7 @@ class TestModules(Base):
             os.chmod(os.path.join(bindir, n), 0o755)
         path = os.path.join(self.tmp, "backup.sh")
         write(path, script)
-        data, signup = d + "/kn-accounts/data", d + "/kn-accounts/signup"
+        data, signup, names = (d + "/kn-accounts/" + x for x in ("data", "signup", "names"))
 
         def restore(*paths, answer=None):
             write(held, answer if answer is not None else json.dumps(
@@ -4008,10 +4008,10 @@ class TestModules(Base):
         self.assertEqual(len(asked), 1)
         self.assertIn("-v %s:/restore/source%s " % (data, data), asked[0])
         self.assertNotIn(signup, asked[0])
-        self.assertIn("snapshot aaaa1111 holds nothing of %s, left as it is" % signup, said)
+        self.assertIn("snapshot aaaa1111 holds nothing of %s %s, left as it is" % (signup, names), said)
         self.assertIn("--delete --exclude-xattr security.selinux", asked[0])
         self.assertTrue(os.path.isfile(os.path.join(d, "kiwi", "backup", "restored")))
-        rc, said, asked = restore(data, signup)
+        rc, said, asked = restore(data, signup, names)
         self.assertEqual(rc, 0, said)
         self.assertIn("-v %s:/restore/source%s " % (signup, signup), asked[0])
         self.assertNotIn("left as it is", said)
@@ -4105,7 +4105,7 @@ class TestModules(Base):
         self.assertEqual(got[("FROZEN", "immich")], ["immich_db", dumps + "/immich"])
         self.assertEqual(got[("FROZEN", "firefox-sync")], [d + "/kn-ffsync/db", dumps + "/firefox-sync"])
         self.assertEqual(got[("FROZEN", "btcpay")][-1], dumps + "/btcpay")
-        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/data", d + "/kn-accounts/signup"])   # no database: no dump
+        self.assertEqual(got[("FROZEN", "accounts")], [d + "/kn-accounts/" + x for x in ("data", "signup", "names")])   # no database: no dump
         for part, db in (("cloud", "nextcloud-aio-database"), ("immich", "kn-immich-db"), ("paperless", "kn-paperless-db"),
                          ("firefox-sync", "kn-ffsync-db"), ("btcpay", "kn-btcpay-db")):
             self.assertRegex(script, r"\n        %s\)\n            dump_postgres %s \|\| return 1\n" % (part, db))

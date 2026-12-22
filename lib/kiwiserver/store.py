@@ -962,6 +962,10 @@ class Store:
             "it is undone, and the secret store keeps its classic keys"))
         return "finished" if done else "undone"
 
+    def replace(self, name, public):
+        """Another key for one of its names (or its first), in one step."""
+        self._set_ways([(n, k) for n, k in self.ways() if n != name] + [(name, public)], self.store_id())
+
     def remove(self, name):
         ways = self.ways()
         keep = [(n, k) for n, k in ways if n != name]

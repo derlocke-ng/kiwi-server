@@ -5525,7 +5525,8 @@ def activity_lines(out):
     lines.append("Audit log")
     for e in out.get("entries") or []:
         lines.append("  %-16s %s %s  (%s%s)" % (logged(e), e.get("what") or "",
-                                               " ".join(e.get("hosts") or []), e.get("user") or "",
+                                               " ".join(e.get("hosts") or []),
+                                               "%s (%s)" % (e["person"], e.get("user")) if e.get("person") else e.get("user") or "",
                                                ", " + e["address"] if e.get("address") else ""))
     return lines
 
@@ -5655,7 +5656,11 @@ def cmd_control(args):
             time.strftime("%Y-%m-%d %H:%M", time.localtime(made["made"])), made["by"]) if made else "no SCIM token"))
         return
     if args.action == "controllers":    # the controllers the control node knows; --remove NAME removes one there
-        out = controlsync.controllers_api(fleet_dir, args.remove, key)
+        person = None
+        if args.person is not None:     # --person NAME=ACCOUNT, NAME=shared, NAME=nobody
+            name, _is, whose = args.person.partition("=")
+            person = (name.strip().lower(), {"shared": "*", "nobody": "-"}.get(whose.strip().lower(), whose.strip().lower()))
+        out = controlsync.controllers_api(fleet_dir, args.remove, key, person)
         if args.porcelain:
             print(json.dumps({"controllers": out}))
             return
@@ -5663,7 +5668,8 @@ def cmd_control(args):
             util.say("%s is removed: it gets nothing new. If it was lost or stolen, it still knows the secrets it saw: "
                      "rotate them (kiwi-server rotate)" % args.remove)
         for c in out:
-            print("%-20s %s%s" % (c["name"], c.get("words") or "", "  (this controller)" if c.get("me") else ""))
+            print("%-20s %s%s%s" % (c["name"], c.get("words") or "", {"": "", "-": "", "*": ", shared"}.get(
+                c.get("person") or "", ", %s's" % c.get("person")), "  (this controller)" if c.get("me") else ""))
         return
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
@@ -11287,6 +11293,8 @@ def build_parser():
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
     s.add_argument("--remove", metavar="NAME", help="controllers: remove this controller there (never the one asking, the "
                                                     "control node's own key or the recovery key)")
+    s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
+                                                            "name, shared (whoever is logged in there) or nobody")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, go-back, forget) or a snapshot's time (restore); "

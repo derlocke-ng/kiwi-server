@@ -82,6 +82,23 @@ The controller keys are the secret store's recipients (`secrets.recipients`), so
 controllers travels with the network data and every change of it is in the audit log. Scopes will
 need more than a name there.
 
+## Whose a controller is (22 December 2026)
+
+The owner, 19 December 2026: a phone or a laptop usually has one person, a company's computer can have
+several, and the audit log only said which controller it was. Each controller has a person, kept on the
+control node (`controller-persons.json`: names only):
+
+- an account of the network;
+- `*`, shared: a computer says with each request who is logged in there (`X-Kiwi-Person`). The control node
+  reads that for a shared controller only, and believes it as it believes the controller itself;
+- `-`, nobody: its own name, as before. Not set: the same, and its row offers **Set person…**.
+
+An audit entry and a job keep both, `user` (the controller) and `person`; entries from before are not
+changed. `GET /api/controllers` has `person` for each, `POST /api/controllers/NAME/person` {"person"} sets
+it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person where there is one. A
+controller that is removed loses its person: another one that gets the name is asked about anew.
+Still to build in Kiwi: `person` of a job instead of its `user`.
+
 ## Sync
 
 The main control node holds the truth. A controller talks to its API over the VPN and

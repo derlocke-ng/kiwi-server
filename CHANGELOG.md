@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
+
 ## 2.415.0 — Updates people do not notice
 
 - **Back within a second after a restart** (kiwi-modules 0.218.0): each container keeps its hardware address. The machine and the containers beside it went on sending to the old one for 25 to 45 seconds after every restart of the proxy, of a VPN server or of an app. Every container restarts once with this release.

@@ -102,7 +102,7 @@ def report(lines, since, until, lang="de", network="", now=None):
         for t, e in mine:
             hosts = ", ".join(h for h in (e.get("hosts") or ([e["host"]] if e.get("host") else [])) if not str(h).startswith("-"))
             result = " ".join(x for x in (str(e.get("result") or ""), str(e.get("error") or "")) if x)
-            who = str(e.get("user") or "") + (" (%s)" % e["address"] if e.get("address") else "")   # (where a login came from)
+            who = ("%s, " % e["person"] if e.get("person") else "") + str(e.get("user") or "") + (" (%s)" % e["address"] if e.get("address") else "")   # (where a login came from)
             cells = [fmt(t), who, str(e.get("what") or ""), hosts, result]
             out.append("| %s |" % " | ".join(c.replace("|", "/").replace("\n", " ") for c in cells))
         out.append("")

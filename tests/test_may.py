@@ -740,7 +740,7 @@ class WhoHasWhichRoleTest(WebBase):
         # the last group gone: her login ends, her controller has no role
         self.c.accounts("member", "admins", "olga", "off", user="admin")
         self.assertEqual(self.me(cookie=olga), (401, {"error": "who?"}))
-        self.assertEqual(self.me("pixel")[1], {"role": "", "may": [], "name": "pixel", "person": "olga"})
+        self.assertEqual(self.me("pixel")[1], {"role": None, "may": [], "name": "pixel", "person": "olga"})
         self.assertEqual(self.get("/api/status", {"Authorization": "Bearer " + self.c._controller_token("pixel")}),
                          (403, {"error": "role", "needs": "viewer"}))
         self.assertIn("ended the logins of account:olga: no role any more", [e["what"] for e in self.c.audit_tail(3)])
@@ -759,14 +759,14 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual(self.me("pixel")[1]["role"], "admin")
         # the first person: from then on a controller without one has no role
         self.c.set_person("pixel", "olga")
-        self.assertEqual([self.me(n)[1]["role"] for n in ("pixel", "lime", "fig")], ["operator", "", ""])
+        self.assertEqual([self.me(n)[1]["role"] for n in ("pixel", "lime", "fig")], ["operator", None, None])
         self.assertEqual(self.get("/api/machines", token("lime")), (403, {"error": "role", "needs": "viewer"}))
         self.assertEqual(self.get("/api/check", token("pixel"), "POST", {})[0], 200)
         self.assertEqual(self.get("/api/fleet", token("pixel")), (403, {"error": "role", "needs": "admin"}))
         self.c.set_person("lime", "anna")
         self.assertEqual((self.me("lime")[1]["role"], self.get("/api/fleet", token("lime"))[0]), ("admin", 200))
         self.c.set_person("lime", "bert")                                       # an account without a role
-        self.assertEqual(self.me("lime")[1], {"role": "", "may": [], "name": "lime", "person": "bert"})
+        self.assertEqual(self.me("lime")[1], {"role": None, "may": [], "name": "lime", "person": "bert"})
         # the page's login is the way back for an admin, whatever the controllers are
         self.assertEqual(self.me(cookie=self.admin)[1]["role"], "admin")
 
@@ -775,7 +775,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_person("lime", "*")
         token = {"Authorization": "Bearer " + self.c._controller_token("lime")}
         for said, role in (("anna", "operator"), ("carl", "operator"), ("olga", "operator"), ("bert", ""), ("", ""), ("root", "")):
-            self.assertEqual(self.me("lime", said)[1], {"role": role, "may": may.may(role), "name": "lime", "person": said}, said)
+            self.assertEqual(self.me("lime", said)[1], {"role": role or None, "may": may.may(role), "name": "lime", "person": said}, said)
             self.assertEqual(self.get("/api/fleet", dict(token, **({"X-Kiwi-Person": said} if said else {})))[0], 403, said)
             self.assertEqual(self.get("/api/settings", dict(token, **({"X-Kiwi-Person": said} if said else {})))[0], 403, said)
         self.assertEqual(self.get("/api/check", dict(token, **{"X-Kiwi-Person": "anna"}), "POST", {})[0], 200)
@@ -796,7 +796,7 @@ class WhoHasWhichRoleTest(WebBase):
         token = lambda who, said="": dict({"Authorization": "Bearer " + self.c._controller_token(who)},      # noqa: E731
                                           **({"X-Kiwi-Person": said} if said else {}))
         switch = lambda who, name, on, said="": self.get("/api/controllers/%s/admin-here" % name, token(who, said), "POST", {"on": on})  # noqa: E731
-        roles = lambda: [self.me("lime", said)[1]["role"] for said in ("anna", "carl", "olga", "vik", "bert", "")]      # noqa: E731
+        roles = lambda: [self.me("lime", said)[1]["role"] or "" for said in ("anna", "carl", "olga", "vik", "bert", "")]      # noqa: E731
         rows = lambda got: {c["name"]: c.get("admin_here") for c in got["controllers"]}                      # noqa: E731
         # off as it starts: operator at most, whoever it names
         self.assertEqual(self.c.admin_here(), set())
@@ -1234,7 +1234,7 @@ class WhoHasWhichRoleTest(WebBase):
         self.read()
         self.c.store.add("admin", storemod.keygen(self.c.store.pq())[1])
         self.c.set_person("pixel", "olga")                                      # (persons are in use)
-        self.assertEqual(self.me("admin")[1], {"role": "", "may": [], "name": "admin", "person": ""})
+        self.assertEqual(self.me("admin")[1], {"role": None, "may": [], "name": "admin", "person": ""})
         self.c.set_person("admin", "olga")
         self.assertEqual(self.me("admin")[1]["role"], "operator")
         self.assertEqual(self.get("/api/fleet", {"Authorization": "Bearer " + self.c._controller_token("admin")}),

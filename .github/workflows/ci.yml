@@ -38,7 +38,7 @@ jobs:
       - name: the tree carries the pinned kiwi-modules and kiwi-stack releases
         run: bash tools/vendor.sh --check
       - name: unit tests (rendered scripts are shellchecked, Butane validated, Debian ISO rebuilt on a mock)
-        run: python3 tests/run-parallel.py       # several at once: nine minutes one after the other
+        run: python3 tests/run-parallel.py       # several at once: 27 minutes one after the other (22 Dec 2026)
       - name: cli smoke test
         run: bash tests/cli.sh
 

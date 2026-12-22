@@ -21,7 +21,13 @@ if [ "${KIWI_NONET:-}" != 1 ]; then
     echo "add-shots: neither bwrap nor unshare can cut Chromium off from the network here" >&2; exit 77
 fi
 in=$(cd "$1" && pwd); out=$(mkdir -p "$2" && cd "$2" && pwd); size=${3:-1280x2600}
-links=$(ip -o link show | awk -F': ' '{print $2}' | tr '\n' ' ')
+# Nothing but lo in here. Except the kernel's fallback tunnel devices: where a tunnel module is loaded (a VPN on this
+# computer), the kernel puts its fallback device into every new network namespace. While it is down nothing goes through
+# it. Known by these names only, and only while down: any other device, or one of these that is up, ends the run.
+links=$(ip -o link show | awk -F': ' '{
+    name = $2; sub(/@.*/, "", name); flags = $3; sub(/>.*/, "", flags); sub(/^</, "", flags)
+    if (name ~ /^(ip6tnl0|tunl0|sit0|gre0|ip6gre0|ip_vti0|ip6_vti0)$/ && ("," flags ",") !~ /,UP,/) next
+    print name }' | tr '\n' ' ')
 [ "$links" = "lo " ] || { echo "add-shots: this namespace has more than lo: $links" >&2; exit 2; }
 prof=$(mktemp -d "$XDG_RUNTIME_DIR/chromium.XXXXXX")
 for f in "$in"/[0-9][0-9]-*.html; do

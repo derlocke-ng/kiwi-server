@@ -9438,10 +9438,13 @@ def make_app(control: Control):
             got = await run_in_threadpool(control.device_info, device)
             if got is not None:
                 out["vpn_next"] = got.get("vpn_next")
-                try:
-                    control.note_phone(got["name"], got.get("vpn_next"))
-                except OSError:
-                    pass
+                # (noted only for who may read a device's configuration: a master's switch goes by this note, and a
+                # viewer's controller reading about somebody's phone says nothing of what that phone was told)
+                if maymod.allows(control.role_of(who, controller=True, watch=True), "secrets"):
+                    try:
+                        control.note_phone(got["name"], got.get("vpn_next"))
+                    except OSError:
+                        pass
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     # ---- SCIM 2.0 (scim.py): Entra ID, Okta and HR tools change the accounts, through their agent inside the network --

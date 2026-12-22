@@ -126,7 +126,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     add("logs", "Logs kept briefly", "ok" if not long else "open" if all(x[0] == float("inf") for x in (logs, dns) if x) else "partly",
         ", ".join(x for x in ("Logs %s" % said_days(logs, "unlimited") if logs else "", "DNS %s" % said_days(dns, "91 days") if dns else "") if x)
         + (" (%s)" % own[0] if own else ""),
-        [("DSGVO", "Art. 5 (1e)")], "Set under Defaults, Privacy. A machine may have its own.", "/settings", machines, every)
+        [("DSGVO", "Art. 5 (1e)")], "Set under Network settings, Privacy. A machine may have its own.", "/settings", machines, every)
     # transport and cryptography
     proxies = [m["name"] for m in machines if m.get("public")]
     standard = [n for n in proxies if str(_set(hosts, n, "reverse-proxy").get("tls_profile") or "standard") != "bsi"]

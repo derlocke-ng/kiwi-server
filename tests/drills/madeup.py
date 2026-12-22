@@ -57,7 +57,7 @@ MACHINES = [
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
      [{"level": "bad", "text": "Unreachable.", "key": "unreachable",       # (with its button, as the real look says it)
-       "actions": [{"label": "Recovery", "page": "/recovery", "app": "recovery"}]}], {}),
+       "actions": [{"label": "Recovery plan", "page": "/recovery", "app": "recovery"}]}], {}),
     ("kumquat", "node", ["vpn-client", "reverse-proxy", "backup"], [], "ok", [],
      facts(0.2, 2, (2, 0.9), [("/var", 40, 12)], 3, 4 * 3600)),
     ("lime", "node", ["vpn-client", "dns", "reverse-proxy", "gateway", "tang", "backup"], ["pihole"], "warn",

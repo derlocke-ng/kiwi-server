@@ -32,7 +32,7 @@ DOCS = os.path.join(ROOT, "docs")
 # what the tests did: one that read the documentation and is not named here fails the run, and is named.
 DOCS_TESTS = ("test_docs_", "test_api_steps.TestSteps.test_the_docs_name_the_route", "test_short_texts.DocsWordsTest.",
               "test_cli_dry_run.TestNothingIsChanged.test_apply_says_what_its_dry_run_leaves_alone",
-              "test_manifest_pictures.TestPictures.test_they_are_there_and_small_enough")
+              "test_manifest_pictures.TestPictures.test_they_are_there_and_small_enough", "test_place_names.TheDocs.")
 
 
 def tests(suite, out):

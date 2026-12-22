@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.413.0 — Install media with a key of their own
 
 - **Joining, prepared and still off:** a new controller waits until a device that is already in allows it, with a fingerprint to compare on both screens. The same code used a second time shows as a second request beside the first. It is switched on once a Kiwi that knows it is out (docs/design/controllers.md).
 - **Settings, a refused save** no longer forgets a password the secret store keeps, and a password the store did not take is not saved (it stayed in the fleet file while the page said saved). From the outside review of 20 Dec 2026.

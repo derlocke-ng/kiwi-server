@@ -52,7 +52,7 @@ MACHINES = [
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
     ("quince", "node", ["vpn-client", "reverse-proxy", "vault", "gateway", "backup"], ["vault"], "warn",
-     [{"level": "warn", "text": "backup 3 days old", "key": "backup-old",
+     [{"level": "warn", "text": "backup 3 days old", "key": "backup-old", "line": "The last one was 3 days ago",
        "hint": "Backups: Back up now at this machine, and check whether its backup server answers.",
        "actions": [{"label": "Backups", "page": "/backups", "app": "backups"}]}], facts(0.4, 2, (4, 3.5), [("/var", 60, 51)], 5, 3 * 86400 + 4000)),
     ("medlar", "node", ["vpn-client", "reverse-proxy", "git", "onion", "tang"], ["git"], "down",
@@ -74,11 +74,11 @@ UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
-ODD = {3: ("warn", [{"level": "warn", "key": "reboot", "text": "an update is waiting for a reboot"}], {}),
+ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
-       41: ("bad", [{"level": "bad", "key": "service", "text": "Files (Nextcloud): nextcloud-aio-apache is not running"}], {}),
-       58: ("warn", [{"level": "warn", "key": "disk", "text": "/var is 86 % full"}], {})}
+       41: ("bad", [{"level": "bad", "key": "service", "part": "cloud", "text": "Files (Nextcloud): nextcloud-aio-apache is not running"}], {}),
+       58: ("warn", [{"level": "warn", "key": "disk-full", "text": "/var is 86 % full", "line": "System disk: 86 % used"}], {})}
 PARTS = (["dns"], ["cloud", "backup"], ["git"], ["backup-server"], ["immich", "backup"], ["gateway", "dns"])
 
 
@@ -105,7 +105,7 @@ def many(hosts, said):
             f = facts(0.2 + (n % 7) / 10, 4, (16, 4 + n % 8), [("/var", 500, 500 * (0.86 if n == 58 else 0.2 + (n % 6) / 10))], len(modules),
                       backup=3600 * (1 + n % 30) if "backup" in modules else None) if state in ("ok", "warn", "bad") else {}
             said.append(dict({"host": name, "target": "core@%s.example" % name, "ok": state in ("ok", "warn", "bad"), "state": state,
-                              "problems": problems, "notes": [], "facts": f, "output": ""}, **more))
+                              "problems": [worded(p) for p in problems], "notes": [], "facts": f, "output": ""}, **more))
             n += 1
 
 
@@ -235,13 +235,13 @@ def nbde():
                          power_cut="waits" if on and n != "papaya" else "you", **({"first": ["papaya"]} if on and n != "papaya" else {}))
                     for n in all_]
             next(r for r in rows if r["name"] == "papaya")["sends"] = dict(on=on, unlocks=[n for n in all_ if n != "papaya"])
-            return [dict(r, line=unlock.line(r), attention=False) for r in rows]
+            return [dict(r, line=unlock.line(r), more=unlock.more(r), attention=False) for r in rows]
         rows += [dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty",
                       serves=[dict(ring="away", on=on, unlocks=all_, alone=all_, rented=True)])]
         rows.sort(key=lambda r: r["name"])
     for r in rows:
         r.setdefault("auto", True)
-        r["line"] = unlock.line(r)
+        r["line"], r["more"] = unlock.line(r), unlock.more(r)
         r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
     return rows
 
@@ -283,9 +283,15 @@ def _facts():
     return facts
 
 
+def worded(p):
+    """A problem with its title, line, hint and buttons, as facts.problem gives it to `status`."""
+    return dict(_facts().problem(p["level"], p["text"], p["key"], p.get("line"), who=p.get("part") or ""), **p)
+
+
 def answers():
     hosts, said = [], []
     for name, role, modules, sites, state, problems, f in MACHINES:
+        problems = [worded(p) for p in problems]
         hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
                       "site_labels": {"%s.%s.example" % (s, name): label(s) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
@@ -298,7 +304,8 @@ def answers():
         if f and name in PLACES:  # where it reports from (machtable.where): its router's card and its own, summed
             f = dict(f, place=PLACES[name][0], here=PLACES[name][1])
         said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
-                     "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": ""})
+                     "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": "",
+                     "details": [{"title": "Off", "line": "Runs on demand", "info": ""}] if state == "asleep" else []})
     # two game servers on lychee: one played on, one asleep until someone joins
     for h, w in zip(hosts, said):
         if h["name"] == "lychee":
@@ -316,6 +323,7 @@ def answers():
                 {"id": "a45df35ac0e948ee180fe216a5f703f32dda163f", "plugin": "uefi_capsule", "restart": True,
                  "name": "System Firmware", "version": "0.1.2", "to": "0.1.4"}])
             w["notes"] = w["notes"] + ["1 firmware update: System Firmware from 0.1.2 to 0.1.4"]
+            w["details"] = w["details"] + [{"title": "Firmware updates", "line": "System Firmware", "info": ""}]
     # what kiwi-stack keeps out of their logs (facts.parse's silenced): sorbet's systemd-ssh-generator (systemd 257 in a
     # virtual machine), quince's setroubleshoot (uCore)
     silenced = {"sorbet": ("systemd-ssh-generator", "Failed to query local AF_VSOCK CID: Cannot assign requested address"),
@@ -648,21 +656,24 @@ def netboot(name, now=None):
     now = now or time.time()
     mac = "52:54:00:%s" % ":".join(("%06x" % (sum(map(ord, name)) * 2654435 % 0xffffff))[i:i + 2] for i in (0, 2, 4))
     row = {"state": "none", "until": None, "node": "papaya", "mac": mac, "why": None, "at": None, "job": None,
-           "can": True, "cant_why": None}
+           "can": True, "cant_why": None, "cant_line": None}
     if name == "lime":
         row.update(state="held", until=int(now) + 5 * 3600 + 1200, at=int(now) - 600)
     elif name == "medlar":
         row.update(state="failed", at=int(now) - 3000, why="the control node restarted before papaya fetched its installer")
     elif name == "kumquat":
         row.update(node=None, mac=None, can=False,
-                   cant_why="kumquat: no machine at its site (friend) runs the netboot app: add netboot to a node there")
+                   cant_why="kumquat: no machine at its site (friend) runs the netboot app: add netboot to a node there",
+                   cant_line="No machine at its site runs the netboot app")
     elif name in ("papaya", "sorbet", "guava"):
         reason = {"papaya": "papaya runs this control node: reinstalling it would wipe the network data it keeps while the "
                             "job runs on it",
                   "sorbet": "sorbet: no machine at its site (hoster) runs the netboot app: add netboot to a node there",
                   "guava": "guava: its MAC address is not known: set it in its settings (network.mac, aa:bb:cc:dd:ee:ff), "
                            "or apply it once: an apply learns it"}[name]
-        row.update(node=None if name != "guava" else "papaya", mac=None, can=False, cant_why=reason)
+        row.update(node=None if name != "guava" else "papaya", mac=None, can=False, cant_why=reason, cant_line={
+            "papaya": "It runs the control node", "sorbet": "No machine at its site runs the netboot app",
+            "guava": "Set its MAC address in its settings first"}[name])
     return row
 
 

@@ -155,9 +155,9 @@ class TestWindowsAfterRings(unittest.TestCase):
         self.assertEqual(time_field("papaya")["help"], "HH:MM local time")
         # the page's Settings say the machine's warning, as Kiwi Server's banner does; after Save what was saved
         f.hosts["quince"].validate(None)
-        said = ui.settings_saved("quince", None, True, "", f.hosts["quince"].warnings[0])[0]["rows"][0]
-        self.assertEqual((said["title"], said["sub"], said["info"]), ("Restarts while papaya may restart", "Where its Tang server "
-                                                                      "home runs", "Their maintenance windows overlap (updates.time)"))
+        said = ui.settings_saved("quince", None, True, "", ui.page_warning({"warnings": f.hosts["quince"].warnings}))[0]["rows"][0]
+        self.assertEqual((said["title"], said["sub"]), ("Check its settings", "Restarts while papaya may restart, where its Tang "
+                                                        "server home runs: their maintenance windows overlap"))
         self.assertNotIn("Restarts", str(ui.settings_saved("quince", "1", True, "", f.hosts["quince"].warnings[0])))
 
 

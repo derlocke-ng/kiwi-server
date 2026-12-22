@@ -1655,7 +1655,7 @@ class SharedPageTest(unittest.TestCase):
         saved = []                          # (the same handler as the page's own form: only what changed is written)
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/papaya/settings", {"csrf": csrf, "then": "", "f:timezone": "Europe/Paris"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/papaya/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/papaya/settings?saved=1"))
         self.assertEqual(saved, [("papaya", {("timezone",): "Europe/Paris"})])
         self.assertIn("Saved.", case.ask(where)[1])
         # lychee has reported from the friend's for two days (the made-up `reported`): one quiet row, and its Take posts
@@ -1674,7 +1674,7 @@ class SharedPageTest(unittest.TestCase):
         saved.clear()
         with mock.patch.object(case.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["x"]):
             code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
-        self.assertEqual((code, where), (303, "/hosts/lychee/settings?saved=1"))
+        self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/lychee/settings?saved=1"))
         self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
         self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
@@ -1698,7 +1698,7 @@ class SharedPageTest(unittest.TestCase):
         asked = []
         with mock.patch.object(case.c, "save_access", lambda changes, **kw: asked.append((changes, kw)) or []):
             code, where = case.ask("/access", {"csrf": csrf, "apps.family": "yes", "p.family": ""})[:2]
-        self.assertEqual((code, where), (303, "/access"))
+        self.assertEqual((code, where.split("&")[0]), (303, "/access?saved=0"))
         self.assertEqual(asked[0][0]["family"]["reach"], ["apps"])
         status, body = case.ask("/federation")           # Linked networks: none yet, and what to do
         self.assertEqual(status, 200)

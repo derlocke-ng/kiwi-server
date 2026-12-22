@@ -9349,6 +9349,7 @@ class Window(Adw.ApplicationWindow):
             return
         now = list(self.doc.get(host, ("quiet",)) or [])
         if key in now:
+            self.toast("%s: that warning is muted already" % host)
             return
         self.doc.set(host, ("quiet",), now + [key])
         self.undo_discard = None
@@ -11295,7 +11296,7 @@ class Window(Adw.ApplicationWindow):
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host),
-            "ack": lambda: self.spawn(["control", "ack", path, rest], "Telling the control node…"),
+            "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
             "invites": lambda: self.select_scope(":controllers"),       # (they are a group there)
@@ -13687,6 +13688,7 @@ class Window(Adw.ApplicationWindow):
     def after_spawn(self, rc, said="", args=()):
         """`said`: what the job said last (a Said: with the names said with it, for told)."""
         self._job_ok = rc == 0
+        what = getattr(self, "_busy_msg", "")
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)
@@ -13701,7 +13703,7 @@ class Window(Adw.ApplicationWindow):
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
-            self.toast("Done" if rc == 0 else "Failed — see the output")
+            self.toast(uimod.job_ended(what, rc == 0, said), "ok" if rc == 0 else "bad")
         self.poll()
         for key in list(self.areas_stale):      # what a job changed under an area
             self.areas_stale.discard(key)
@@ -13735,7 +13737,7 @@ class Window(Adw.ApplicationWindow):
 
         def answer(_d, r):
             if r != "build":
-                return self.toast("Failed — see the output")
+                return self.toast(uimod.job_ended("Making install media", False, "error: the build tools are missing"), "bad")
             # (kept by itself and judged by the build's own end in after_spawn: `_job_ok` is set back before a
             # hook runs, so a failed build made the media job run again and the offer came back; and
             # another button's `_after_spawn` would have taken a hook's place)

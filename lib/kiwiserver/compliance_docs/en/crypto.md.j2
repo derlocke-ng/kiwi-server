@@ -35,7 +35,7 @@ applies to you: {{ w.BLANK }}
 | Disks | {{ encrypted|names("and") }} | LUKS2 as cryptsetup formats it by default: AES-256 in XTS mode (aes-xts-plain64, a 512-bit key); keys from passwords with Argon2id. The values each machine really has: {{ w.BLANK }} | XTS-AES is listed for disk encryption. |
 {% endif %}
 {% if f.ring_machines %}
-| NBDE: unlocking disks at start | Tang servers on {{ f.ring_machines|names("and") }}; Clevis on the machines it opens | Tang's keys: ECMR exchange and ES512 signatures on P-521 | P-521 is listed. |
+| Network unlock (NBDE): disks at start | Tang servers on {{ f.ring_machines|names("and") }}; Clevis on the machines it opens | Tang's keys: ECMR exchange and ES512 signatures on P-521 | P-521 is listed. |
 {% endif %}
 {% if f.netcopy.store %}
 | The network's secret store and its network backups | the controllers{{ ", the control node" if f.control }} | age: X25519, HKDF-SHA-256, ChaCha20-Poly1305, HMAC-SHA-256{{ ". The control node's key comes from its password through scrypt (N = 2^16, r = 8, p = 1)" if f.control }} | X25519 and ChaCha20-Poly1305 are not listed; nor is scrypt (Argon2id is). |

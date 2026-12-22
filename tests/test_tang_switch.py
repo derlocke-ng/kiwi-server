@@ -50,7 +50,7 @@ class TestOneSwitch(unittest.TestCase):
 
     def test_the_page_has_it_first_with_the_machines_it_unlocks(self):
         place = ui.nbde(self.rows(True), ("ok", ""))
-        self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Automated unlocking", "Each machine"])
+        self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Network unlock (NBDE)", "Each machine"])
         row = place["parts"][1]["rows"][0]
         self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat", True, "ring:off:away"))
         self.assertEqual(row["switch"]["ask"][:2], ["Turn off the Tang server on crumble?",
@@ -85,7 +85,7 @@ class TestTheControlNode(unittest.TestCase):
         self.assertEqual((row["title"], row["tag"], row["sub"], row["switch"]["do"]), ("damson", "control node", "Unlocks kumquat and nashi", "control-unlock:off"))
         self.assertIn("on the same LAN only", row["info"])
         self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Unlocked by damson, over the LAN")
-        self.assertIn("damson waits for its LUKS password; then kumquat and nashi auto-unlock", unlock.summary(self.rows(True))[1])
+        self.assertIn("damson waits for its LUKS password; then kumquat and nashi unlock automatically", unlock.summary(self.rows(True))[1])
 
     def test_off_they_wait(self):
         place = ui.nbde(self.rows(False), ("warn", ""))

@@ -217,14 +217,14 @@ Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
 less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any Tang server (a service on another
-machine that lets the disk unlock at boot, see [NBDE](#nbde)): the machine's TPM 2.0 unlocks
+machine that lets the disk unlock at boot, see [Disk unlock](#disk-unlock)): the machine's TPM 2.0 unlocks
 the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
 binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
 no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console. A disk that is not encrypted is a Warning on the control page's Home
+password at the console. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
@@ -251,10 +251,13 @@ first machine on site after a power cut, answering only to the home's own addres
 `master_ring: true` in the answers (`kiwi-server init --answers`). First-run setup does not
 offer it otherwise. Until 2.332.0 every new network with a machine on site got that Tang server.
 
-### NBDE
+<a id="nbde"></a>
+### Disk unlock
 
-A disk can unlock itself at boot with NBDE (Network-Bound Disk Encryption): Clevis binds the
-disk to one or more Tang servers, and at boot the disk unlocks when they answer. The `tang` app
+A disk can unlock itself at boot with network unlock (NBDE, Network-bound disk encryption): Clevis binds the
+disk to one or more Tang servers, and at boot the disk unlocks when they answer. *Disk unlock* on the control
+page and in Kiwi Server shows it for every machine; a machine's own settings are in its *Settings*, *Disk unlock*
+(*At boot*: *Automatic* or *Manual*, its *Tang servers* and the *Required responses*, Clevis's threshold). The `tang` app
 on one node runs a *Tang server*, and another machine's `unlock:` block binds its disk to it:
 
 ```yaml
@@ -275,7 +278,7 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   internet, is bound through `via: { infra: "http://127.0.0.1:7500" }` and
   unlocked with `kiwi-server unlock <fleet> <host>`. That forwards the Tang
   server in over SSH in its initramfs (`--manual` sends the LUKS password
-  instead: a remote unlock).
+  instead).
 - `kiwi-server status` says when a machine is Waiting for unlock like this,
   which it knows by the SSH host key its initramfs shows.
 - A reinstalled machine shows a new SSH host key there: `unlock --manual` gives
@@ -291,17 +294,17 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   server opens binds it to the new keys with the next login on its control page.
   `kiwi-server rotate fleet.yaml` lists each Tang server and when its keys were
   last rotated.
-- **The leash** (`unlock: { leash: 10 }`, or `true` for ten minutes): a
+- **Reboot on Tang loss** (the leash; `unlock: { leash: 10 }`, or `true` for ten minutes): a
   machine that saw the Tang servers of its own site since it booted, and then has not
   reached them for that long, reboots into its locked state. A machine carried off
   while running locks itself on the way. Unlocked by hand without its Tang servers, it
   never saw them and stays up. It needs a Tang server on its own LAN; a Tang server on the
   master far away does not count. A site without its network for that long
-  reboots its leashed machines too, so it is for the ones that hold something
+  reboots these machines too, so it is for the ones that hold something
   worth it.
 - The SSH key for all this, `secrets/unlock_ed25519`, opens no running
-  machine and can only run the remote unlock; on CoreOS `unlock.ssh_from` also
-  says where from.
+  machine and can only unlock a disk at boot (*Boot SSH*: Dropbear in the initramfs, `unlock.ssh`); on CoreOS
+  `unlock.ssh_from` (*Allowed networks*) also says where from.
 - A machine at another site, which reaches no Tang server at boot on its own LAN, asks
   its master instead, and kiwi-server sets that up automatically (since 2.236.0): the
   master gets a Tang port forward, `vpn-server.unlock_relay`, for the Tang server (a port fixed
@@ -322,9 +325,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - A Tang server taken out of a machine's `unlock.rings` is unbound from its disk with the
   next apply too, once its LUKS password on record is checked to unlock that disk (since
   2.234.0; before, the Clevis binding stayed and the Tang server still unlocked the disk).
-- **Automated unlocking on and off for one machine**: give it a switch Tang server of its own
-  (`unlock.switch: RING`, a Tang server of the tang app on another machine). Its disk is then
-  unlocked by its Tang servers **and** its switch Tang server. The switch in the *NBDE* area
+- **Network unlock on and off for one machine**: give it a dedicated Tang server
+  (*Dedicated Tang server*, `unlock.switch: RING`: a Tang server of the tang app on another machine, for this
+  machine alone). Its disk is then
+  unlocked by its Tang servers **and** its dedicated Tang server. The switch in the *Disk unlock* area
   of the control page and of Kiwi Server, or `kiwi-server
   ring FLEET RING off|on`, stops or starts that Tang server at once, also while the machine is
   off; `tang.stopped` keeps it so across reboots and applies. **An unlock window**
@@ -332,12 +336,12 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
   machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
   automatically (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
   window opened). A stopped Tang server answers nobody, so this also holds for a machine that
-  is off or stolen; a running one answers every client that reaches it. A machine without a Tang server
-  of its own has the same switch: there it removes the machine's Clevis binding from its disk, or
+  is off or stolen; a running one answers every client that reaches it. A machine without a dedicated
+  Tang server has the same switch: there it removes the machine's Clevis binding from its disk, or
   binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
   run while you switch it.
-- `unlock.opens: by-a-person` removes a machine's Clevis bindings at its next apply instead
-  (no switch Tang server needed); the runbook then leaves it Waiting for unlock.
+- *At boot*: *Manual* (`unlock.opens: by-a-person`) removes a machine's Clevis bindings at its next apply instead
+  (no dedicated Tang server needed); the runbook then leaves it Waiting for unlock.
 - A Tang server cannot unlock the machine it runs on. The controller Tang server, named
   `operator`, is served from the controller running kiwi-server while it is needed, for what
   no other machine can unlock.
@@ -363,7 +367,7 @@ defaults:
 |---|---|---|
 | `logs_days` | The system journal of each machine. With podman the apps' output is in it too, nginx's requests among them; a machine with docker keeps that output in files limited by size, not by days. nginx's log files on a machine with public services. What fail2ban remembers of the addresses it banned, and its own log. | The journal has no limit of its own; nginx keeps today's file and yesterday's; fail2ban remembers a day and keeps its log up to eight weeks. |
 | `dns_days` | Pi-hole's query log, and its list of devices: address, MAC address and host name. Under 6 days, Pi-hole also stops writing its text log, neither the queries nor, when it is the DHCP server, the leases, because its own log rotation keeps that file about six days. | 91 days, Pi-hole's own default. |
-| `audit_days` | The control node's audit log, which the control page shows under *Audit log*. Older lines are dropped when a new one is written, at most once an hour. | Kept indefinitely. |
+| `audit_days` | The control node's audit log, which the control page shows under *Activity*. Older lines are dropped when a new one is written, at most once an hour. | Kept indefinitely. |
 
 fail2ban keeps an address it banned longer than `logs_days` when its ban was long: its database
 keeps an address for these days plus three times the address's last ban. An address that comes
@@ -469,7 +473,7 @@ change them on the machine that runs them.
     the CA, and **Sign SSH key** signs a pasted public key; the certificate is
     shown once, to save next to the key. In Kiwi Server: **Controllers**,
     **SSH CA**.
-  - `admin.ssh_keys` keep working beside it; the remote unlock at boot keeps its
+  - `admin.ssh_keys` keep working beside it; unlocking a disk at boot over SSH keeps its
     own SSH key.
 
 ## TLS
@@ -541,7 +545,7 @@ work. kiwi-server writes drafts of them from the fleet file, in German or in Eng
 | Machines and apps | Every machine with its kind, operating system, site and whether its disk is encrypted, and the apps of each. |
 | CyberRisikoCheck | A sheet for the conversation after DIN SPEC 27076 ([For companies](companies.md)): the twelve points the network answers, the fifteen a person has to. |
 
-On the control page they are under *Defaults*, *Documents for audits*:
+On the control page they are under *Network settings*, *Documents for audits*:
 choose the language, then *Download*. In Kiwi Server they are in the same place, with *Save the
 documents…*. Both give one zip file. From a terminal:
 

@@ -1099,7 +1099,7 @@ def plan(fleet, control_ways=(), ms=None):
         rows.append(("SSH key %s" % (k if not config.is_ssh_key(k) else " ".join(k.split()[2:]) or k.split()[1][-12:]),
                      "an SSH key of yours", "by hand: change admin.ssh_keys, then apply"))
     if "control" in control_ways:
-        rows.append(("The control page's password", "", "on the page: Controllers, Change the password"))
+        rows.append(("The control page's password", "", "on the page: Controllers, Change password"))
     if ms is not None and fleet.has_seed():
         gen = generated(fleet, ms)
         waits = seed_pending(fleet, state)

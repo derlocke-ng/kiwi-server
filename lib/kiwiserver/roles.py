@@ -336,8 +336,14 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
+    from . import windows
     from .targets import os_updates, window_files
     files = window_files(host)
+    if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
+        # its apps' weekly image update inside its maintenance window (windows.images): a drop-in for kiwi-stack's timer,
+        # made where that timer is; one that changes nothing only where a drop-in is there already
+        text, make = windows.images_dropin(host)
+        files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
@@ -365,15 +371,26 @@ def window_lines():
     another root, for the tests."""
     return ["# ---- its maintenance window (fleet.yaml updates; roles.window_lines) ----------------",
             "ks_update_window() {",
-            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() u",
+            "    local root=${KS_WINDOW_ROOT:-} path mode unit beside f reload=0 units=() stamped=() u",
             "    [[ -n $root || $EUID -eq 0 ]] || return 0",
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
             "        f=$root$path",
             '        [[ -f $f || ( $beside != - && -f $root$beside ) ]] || continue',
+            "        # (a unit's drop-in: its folder is made with it)",
+            '        [[ $path != /etc/systemd/system/*.d/* || -d ${f%/*} ]] || mkdir -p "${f%/*}" || break',
             "        # one that could not be written: the rest waits for the next run (a unit never runs a script that is not there)",
             '        printf %s "${KS_WINDOW_FILES[$path]}" > "$f.kiwi-new" || { rm -f "$f.kiwi-new"; break; }',
             '        if [[ -f $f && $(sha256sum < "$f.kiwi-new") == "$(sha256sum < "$f")" ]]; then rm -f "$f.kiwi-new"; continue; fi',
+            "        # a timer's drop-in (kiwi-stack's weekly image update, Persistent=true): systemd counts such a timer from its",
+            "        # last run with the calendar it has now. Last run Sunday, a window set to Wednesday on a Friday: Wednesday",
+            "        # was missed, and the update started at once, at the reload, in the middle of the day (a review, 22 Dec",
+            "        # 2026; tests/drills/image-timer-systemd.sh). So the timer is stopped before systemd reads its new",
+            "        # calendar, and started again below with its stamp set to now: its next run is the next time in the window",
+            '        if [[ $path == /etc/systemd/system/*.timer.d/* && $unit != - ]] && systemctl is-active -q "$unit" 2>/dev/null; then',
+            '            systemctl stop "$unit" || true',
+            '            stamped+=("$unit")',
+            "        fi",
             "        # on the disk before it takes the old one's place: a power cut must not leave an empty unit",
             '        { chmod "$mode" "$f.kiwi-new" && { sync "$f.kiwi-new" 2>/dev/null || sync; } && mv -f "$f.kiwi-new" "$f"; } \\',
             '            || { rm -f "$f.kiwi-new"; break; }',
@@ -391,7 +408,11 @@ def window_lines():
             '            ks_say "its updates are on: its maintenance window reboots it again"',
             "        fi",
             "    fi",
-            '    for u in "${units[@]}"; do systemctl try-restart "$u" || true; done',
+            '    for u in "${stamped[@]}"; do      # (the timers stopped above)',
+            '        [[ ! -e $root/var/lib/systemd/timers/stamp-$u ]] || touch "$root/var/lib/systemd/timers/stamp-$u" || true',
+            '        systemctl start "$u" || true',
+            "    done",
+            '    for u in "${units[@]}"; do [[ " ${stamped[*]} " == *" $u "* ]] || systemctl try-restart "$u" || true; done',
             "}", ""]
 
 

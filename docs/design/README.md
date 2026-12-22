@@ -27,6 +27,7 @@ today is in the [documentation](../README.md).
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
 | [Local first](local-first.md) | the LAN cache, network installs |
+| [A spare control node](control-twice.md) | a second machine with the control node's data, which a person makes the control node. The name and the spare are built, taking over is not |
 | [A standby master](standby.md) | the same master on a second machine, which takes over when the first is gone |
 | [A local AI](ai.md) | the `ai` module: Unsloth Studio on a machine with a graphics card, or llama.cpp alone on one without |
 | [Encrypted disks by default](encryption.md) | every operating system encrypted, and how each disk unlocks at boot |
@@ -34,6 +35,7 @@ today is in the [documentation](../README.md).
 | [Unlock from Kiwi](unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
 | [The control page, Kiwi Server and Kiwi as server management](ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |
+| [Jobs on the control node: a queue](jobs.md) | jobs wait in an order with a priority and holds, what a restart of the control node does with them, Preview's own place. Decided, built in steps |
 | [One truth, permissions and policy](authority.md) | what was wrong with how kiwi-server decided things by itself, and the rebuild: one writer of the network data, permissions that run out (unused since 2.294.0), one policy table per app, a diagnosis before a decision; no app with data moves by itself |
 | [The basics twice](basics-twice.md) | DNS, DHCP and the default gateway on two machines of a site, with a virtual IP. Built (2.296.0, 2.301.0) |
 | [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the control page's password |

@@ -17,7 +17,7 @@ from test_kiwiserver import StoreBase, have, _have_web, serve_app, write  # noqa
 import test_api_link  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, spare, store as storemod, ui, util  # noqa: E402
+from kiwiserver import VERSION, charge, cli, control as controlmod, controlsync, machineagent as agent, modules as modmod, names, roles as rolesmod, spare, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PASSWORD = "seven words for a test only"
@@ -264,6 +264,17 @@ class TestData(StoreBase):
         self.assertEqual(sent, [])
         self.c.spare_tick()
         self.assertEqual(len(sent), 1)
+
+    def test_its_address_is_noted_when_it_is_chosen(self):
+        """Not at the first word to it: this node may be off by then."""
+        info = {"hosts": [{"name": "papaya", "modules": ["control"], "control_url": "https://control.kiwi"}, {"name": "quince", "modules": []}],
+                "spare_choices": ["quince"], "spare_url": "https://control-spare.kiwi", "spare_at": ["10.8.0.40"]}
+        self.ticks(info)
+        with mock.patch.object(controlmod.subprocess, "run", return_value=mock.Mock(returncode=0)), mock.patch.object(self.c, "start", return_value="job"), \
+                mock.patch.object(self.c, "save_fleet"):
+            self.assertEqual(self.c.set_spare("quince"), "job")
+        self.assertEqual(charge.pages(self.c.fleet_dir), ("https://control.kiwi", "https://control-spare.kiwi"))
+        self.assertEqual(charge.holders(self.c.fleet_dir)["quince"]["at"], ["10.8.0.40"])
 
     def test_a_name_is_checked_before_anything_is_done(self):
         """`--porcelain` as the machine's name went to the command as an option, and the audit log said that it is the spare."""

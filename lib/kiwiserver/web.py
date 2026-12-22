@@ -3032,6 +3032,16 @@ def make_app(control: Control):
             request.scope["raw_path"] = request.scope["path"].encode()
         return await call_next(request)
 
+    @app.middleware("http")
+    async def programs_log_in(request: Request, call_next):
+        """A page without a login leads a browser to the login page (login_page). A program, whose token ended or that asks for
+        JSON, gets what the API says: it cannot tell a redirect to a page from an answer."""
+        response = await call_next(request)
+        if response.status_code == 303 and response.headers.get("location") == "/login" and not request.url.path.startswith(("/login", "/logout")) \
+                and ("authorization" in request.headers or wants_json(request)):
+            return JSONResponse({"error": "log in"}, status_code=401, headers={"Cache-Control": "no-store"})
+        return response
+
     # what a node that another one replaced goes on answering: whether it is one, a login, and a person's word that the
     # other one is gone (Control.act_again)
     STAYS_OPEN = ("/healthz", "/api/charge", "/api/charge/again", "/api/controller/hello", "/login", "/login/account", "/logout", "/lock", "/controllers/act-again")
@@ -8944,8 +8954,8 @@ def make_app(control: Control):
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
         spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url)."""
         charge, over = control.charge.now(), control.charge.over
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(), "unsent": [],
-                "url": control.page_url() if over is None else chargemod.other(control.pages(), request.headers.get("host"))}
+        return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": not control.charge.holds(),
+                                   "unsent": []}, control.page_url() if over is None else chargemod.other(control.pages(), request.headers.get("host")))
 
     @app.post("/controllers/act-again")
     def act_again(request: Request, csrf: str = Form("")):

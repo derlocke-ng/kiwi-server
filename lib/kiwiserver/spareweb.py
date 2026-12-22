@@ -107,13 +107,16 @@ def make_app(fleet_path, clock=time.time, taker=None):
     def healthz():
         return {"ok": True, "version": VERSION, "spare": True}
 
+    def refused(request):
+        return JSONResponse(chargemod.refusal(in_charge(fleet_dir), pages(fleet_dir), request.headers.get("host")), status_code=409)
+
     def screen_of(more=None, status=200):
         return HTMLResponse(env.get_template("spare.html").render(csrf=csrf, s=dict(state(fleet_dir, clock(), taker), **(more or {}))),
                             status_code=status, headers={"Cache-Control": "no-store"})
 
     @app.get("/")
-    def screen():
-        return screen_of()
+    def screen(request: Request):
+        return refused(request) if web.wants_json(request) else screen_of()     # (Kiwi reads its first page here)
 
     @app.get("/api/spare")
     @app.get("/api/v1/spare")
@@ -134,8 +137,8 @@ def make_app(fleet_path, clock=time.time, taker=None):
         """Public: {role, number, name, acts, unsent, url}, for the control node, which asks each minute (charge.ask). `url`: where
         the control node's page is."""
         charge = chargemod.read(fleet_dir)
-        return {"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False, "unsent": takeover.unsent(fleet_dir),
-                "url": chargemod.other(pages(fleet_dir), request.headers.get("host"))}
+        return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False,
+                                   "unsent": takeover.unsent(fleet_dir)}, chargemod.other(pages(fleet_dir), request.headers.get("host")))
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)
@@ -174,7 +177,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=code(e))
         ticket[0] = pysecrets.token_urlsafe(32)
-        return JSONResponse({"taking": True, "url": pages(fleet_dir)[1], "ticket": ticket[0]}, status_code=202, headers={"Cache-Control": "no-store"})
+        return JSONResponse(chargemod.with_url({"taking": True, "ticket": ticket[0]}, pages(fleet_dir)[1]), status_code=202, headers={"Cache-Control": "no-store"})
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
     def not_here(path: str, request: Request):
@@ -182,7 +185,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
             return JSONResponse({"error": "this is the spare control node: not in charge"}, status_code=421)
         if request.method == "GET" and not path.startswith(("api/", "scim/")) and not web.wants_json(request):
             return RedirectResponse("/", status_code=303)
-        return JSONResponse(chargemod.refusal(in_charge(fleet_dir), pages(fleet_dir), request.headers.get("host")), status_code=409)
+        return refused(request)
     return app
 
 

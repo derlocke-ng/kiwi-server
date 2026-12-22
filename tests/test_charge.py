@@ -121,7 +121,10 @@ class TestTwoMachines(unittest.TestCase):
                             ("10.8.0.30", known[0]), ("", known[0]), (None, known[0])):
             self.assertEqual(charge.refusal("quince", known, host), {"error": "not-in-charge", "charge": "quince", "url": there}, host)
         charge.note_holder(tmp, "quince", ["https://control.kiwi"], [])
-        self.assertEqual(charge.other(charge.pages(tmp), "control.kiwi"), "https://control.kiwi")
+        # the spare's name is not known: nothing, and not the name that leads here
+        self.assertEqual(charge.other(charge.pages(tmp), "control.kiwi"), "")
+        self.assertEqual(charge.refusal("quince", charge.pages(tmp), "control.kiwi"), {"error": "not-in-charge", "charge": "quince"})
+        self.assertEqual(charge.refusal("quince", ("", ""), "control.kiwi"), {"error": "not-in-charge", "charge": "quince"})
 
     def test_nothing_is_asked_without_a_spare(self):
         tmp = tempfile.mkdtemp()

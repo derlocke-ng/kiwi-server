@@ -452,7 +452,8 @@ address:
 5. The old machine is applied, then every machine the change reaches (the ones that answer for
    names).
 6. The new machine starts a backup: from then on the app is in the new machine's own
-   repository. Its backups from before the move stay in the old machine's.
+   repository. Its backups from before the move stay in the old machine's, and age out as if
+   the app had stayed ([Pruning](#pruning)).
 
 An app with a public name (`paste.example.org`: a name outside the network's domain, reached
 from the Internet through the master) keeps answering after the move. The new machine's reverse
@@ -578,6 +579,10 @@ controls one cannot destroy them.
   `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
   unless set. The backup server's setting `prune_every` makes that `day`, or
   `off`.
+- An app that moved to another machine has backups in two repositories. The retention
+  policy counts them together: the old machine's go as the new machine's take their place,
+  and none is left there once the policy is full (after six months unless set). When the
+  new machine's backups cannot be read, the old ones stay.
 - `kiwi-server prune <fleet>` does the same from your controller, where the
   secret store is. Without a control node, `kiwi-server prune <fleet> --every
   week` sets up a timer on that controller that does it.

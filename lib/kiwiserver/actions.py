@@ -213,7 +213,7 @@ ACTIONS = {
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
-        "restart": ("", "reboot it (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
+        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
     },
     "ring": {
         "off": ("", "automated unlocking off: its Tang server is stopped", ""),

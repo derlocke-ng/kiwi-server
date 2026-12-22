@@ -133,7 +133,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             h = fleet.hosts.get(name)
             window = (state.get("unlock_windows") or {}).get(name) or 0
             if h is not None and _waits_for_a_person(h) and window < now:
-                events.append({"host": name, "kind": "locked", "text": what + ": automated unlocking is off for it, it waits for "
+                events.append({"host": name, "kind": "locked", "text": what + ": network unlock is off for it, it waits for "
                                "its LUKS password or Unlock disk"})
                 continue
             if unlock is None or (fleet.defaults.get("recovery") or {}).get("unlock", True) is False:

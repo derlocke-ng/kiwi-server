@@ -105,6 +105,20 @@ class TestData(StoreBase):
         self.assertEqual(len(kept), 2)
         self.assertNotIn(first, kept)
 
+    def test_after_a_new_recovery_key_the_old_one_opens_nothing_there(self):
+        old = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.send()
+        new = self.store.new_recovery(keep=lambda _s: True)
+        self.changed()
+        self.assertEqual(self.send(2000.0), "sent")
+        found = [os.path.join(base, f) for base, _d, fs in os.walk(os.path.join(self.there, "spare")) for f in fs if f.endswith(".age")]
+        self.assertEqual(sorted(os.path.basename(p) for p in found), ["fleet.yaml.age", "secrets.age", "state.age"])
+        for path in found:
+            storemod.decrypt_file(new, path)
+            with self.assertRaises(KiwiError):
+                storemod.decrypt_file(old, path)
+
     def test_the_audit_log_goes_every_ten_minutes_and_with_a_change_at_once(self):
         self.send(1000.0)
         write(os.path.join(self.dir, "control", "audit.jsonl"), '{"what": "a"}\n{"what": "b"}\n')

@@ -1,8 +1,8 @@
 # The control module's image (container/Containerfile.control): kiwi-server with its web
 # pages. Pushed to GHCR as ghcr.io/<owner>/kiwi-server-control:
-#   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and by no other
+#   :<version> and :<major>  by the commit that brings a new VERSION to main (a release), and once a week: the newest
+#                            release's code on that week's packages, under both names (they are one image, always)
 #   :main                    by every change of main
-#   :<major>                 also once a week, the newest release's code on that week's Debian packages
 # A pull request only builds it (amd64), and only when it changes how the image is made: the Containerfile, the script
 # that names its tags or this file. (Until 22 Dec 2026 also for web.py and control.py, the control app's two files
 # when the rule was written: 62 of 150 pull requests built an image that way, and the build says nothing about

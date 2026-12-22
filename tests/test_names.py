@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, util  # noqa: E402
+from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -318,6 +318,37 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
 
+    def test_not_in_charge(self):
+        """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
+        api = controlsync.Api("https://control.kiwi")
+        with mock.patch.object(controlsync.Api, "call", lambda self, *a, **k: (421, {})):
+            self.assertEqual(self.raised(api.login, "desk", "KEY", self.tmp), "not-in-charge")
+
+    def taker(self):
+        """The spare control node's side of taking over (takeover.py), with data that no password opens."""
+        t = takeover.Taker(self.path, "sh3")
+        for what in (mock.patch.object(takeover, "ram", lambda: self.tmp),
+                     mock.patch.object(takeover.spare, "received", lambda folder: {"wrong": "", "dir": self.tmp, "control": "gate"}),
+                     mock.patch.object(takeover, "opened", side_effect=KiwiError("no identity matched"))):
+            what.start()
+            self.addCleanup(what.stop)
+        return t
+
+    def test_wrong_password(self):
+        self.assertEqual(self.raised(self.taker().start, "x", "10.8.6.2"), "wrong-password")
+
+    def test_too_many_tries(self):
+        t = self.taker()
+        for _ in range(5):
+            self.raised(t.start, "x", "10.8.6.2")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "too-many-tries")
+        self.assertEqual(self.raised(t.start, "x", "10.8.6.3"), "wrong-password")        # (counted per address)
+
+    def test_taking_over(self):
+        t = self.taker()
+        with t.lock:
+            self.assertEqual(self.raised(t.start, "x", "10.8.6.2"), "taking-over")
+
     def test_move_not_known(self):
         """A move to combined keys asked of the control node, and the node does not say how it ended."""
         util.write_text(os.path.join(self.tmp, controlsync.REMOTE), '{"url": "https://control.kiwi", "name": "desk", '
@@ -409,6 +440,22 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(backup.decrypt, b"Salted__x", "not it"), "passphrase-wrong")
         with mock.patch.object(backup, "_openssl", lambda *a: b"noise, no gzip"):     # (once in 256: past openssl's check)
             self.assertEqual(self.raised(backup.restore, b"Salted__x", "not it", "/nonexistent"), "passphrase-wrong")
+
+    def test_first_person(self):
+        """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
+        whose = {"controllers": {}}
+        node = types.SimpleNamespace(
+            SHARED="*", NOBODY="-", lock=contextlib.nullcontext(), controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
+            has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
+            controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get)
+        node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
+        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("lime", "olga"), ("lime", "*")):
+            self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
+        self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
+        put = []
+        node._whose_put, node.audit = put.append, lambda *a, **kw: None
+        controlmod.Control.set_person(node, "lime", "anna", "lime", True)       # its own, an admin's: taken
+        self.assertEqual(len(put), 1)
 
     def test_no_such_machine(self):
         doc = formmod.Doc.parse(FLEET)

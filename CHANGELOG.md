@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A machine without a TPM 2.0** can be set to install without disk encryption where people are: *Disk encryption* under its settings, Next install. The installer named a line of the network file. Its secrets still need a yes of their own.
+- **A machine that is not installed yet** was listed as "not encrypted", though its install media encrypt the disk.
+
 ## 2.414.0 — Release images, backups that say what they lack
 
 - **kiwi-stack 0.9.84, weekly image update emptied means never:** a machine that had its timer went on updating every week.

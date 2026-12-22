@@ -256,7 +256,7 @@ elif [ "$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)" -lt 3500000 ]; then
 fi
 if [ -n "$why" ]; then
     for t in /dev/console /dev/tty1 /dev/ttyS0; do
-        printf '\nkiwi-server: @HOST@ is not installed: its disk cannot be encrypted here: %s.\n%s, or set encryption: false for @HOST@ in the fleet file (installed WITHOUT encryption) and build the stick again.\n' "$why" "$todo" > "$t" 2>/dev/null || true
+        printf '\nkiwi-server: @HOST@ is not installed: its disk cannot be encrypted here: %s.\n%s, or switch Disk encryption off in the settings of @HOST@ (Next install) and build the stick again: whoever has the disk can then read it.\n' "$why" "$todo" > "$t" 2>/dev/null || true
     done
     exit 1
 fi

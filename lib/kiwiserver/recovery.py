@@ -7,9 +7,12 @@ where `backup` notes where and when it stored the network's copy) and, when give
 `status --porcelain`. It contacts no machine, so it answers at once, with every machine off.
 
 Two parts:
-- checks: [{id, ok, text, fix, do}], ok true, false (a gap) or None (it cannot tell from here); do: [{label, do}];
-- cases: [{id, title, by_itself, you, how: [{label, command, page, app}]}], a fixed list
-  filled with this network's names. `command` is one or more command lines (one per line),
+- checks: [{id, ok, title, line, info, text, fix, do}], ok true, false (a gap) or None (it cannot tell from here);
+  do: [{label, do}]. `title` and `line` are a row's two texts, `info` what its ⓘ adds; `text` is the whole of it as
+  one sentence, for the command line;
+- cases: [{id, title, auto, more, by_itself, you, how: [{label, line, info, command, page, app}]}], a fixed list
+  filled with this network's names. `auto`: what happens automatically, as a row's line (`more`: its ⓘ); `how`: the
+  steps in their order, one without a way is a person's own. `command` is one or more command lines (one per line),
   `page` a path of the control page, `app` what the app does for it (RecoveryDialog in
   gui/kiwi-server-gui): snapshots:<host>, rebuild:<host>, unlock:<host>, copy, restore-copy,
   rotate or device.
@@ -152,10 +155,10 @@ def rebuild_commands(h, fleet_arg):
 
 
 # ---- the checks -------------------------------------------------------------------------
-def _check(cid, ok, text, fix="", do=()):
-    """A readiness check: `fix` says what to do in words; `do` the buttons that do it ([(label, do)], kiwiserver.ui's
+def _check(cid, ok, say, text, fix="", do=(), info=""):
+    """A readiness check: `say` its row's (title, line), `info` what the row's ⓘ adds; `fix` says what to do in words; `do` the buttons that do it ([(label, do)], kiwiserver.ui's
     words: Kiwi Server and the control page draw them; the UX review of 8 Dec 2026, a gap names no place to walk to)."""
-    return {"id": cid, "ok": ok, "text": text, "fix": fix, "do": [{"label": label, "do": d} for label, d in do]}
+    return {"id": cid, "ok": ok, "title": say[0], "line": say[1], "info": info, "text": text, "fix": fix, "do": [{"label": label, "do": d} for label, d in do]}
 
 
 def _settings(name, section):
@@ -178,25 +181,31 @@ def copy_check(fleet, state, applied, fleet_arg, now):
     do = (("Back up now", "backup-now"), ("Backup to file…", "backup-file"))
     if not places:
         if applied or (fleet.defaults.get("backup") or {}).get("hosts"):
-            return _check("copy", None, "No network backup is noted here. One made by an older version, or on "
+            return _check("copy", None, ("Network backup", "None noted on this controller"), "No network backup is noted here. One made by an older version, or on "
                                         "another controller, is not counted.", fix, do)
-        return _check("copy", False, "No network backup has been made yet.", fix, do)
+        return _check("copy", False, ("Network backup", "None made yet"), "No network backup has been made yet.", fix, do)
     newest = max(t for t, _w in places)
     where = names(w for t, w in places if t == newest)
-    if not any(not w.startswith("on ") for _t, w in places):
+    ago = ("Network backup", "%s ago, %s" % (age(now - newest), factsmod.listed(["in a folder" if w.startswith("in ") else w for t, w in places if t == newest], 34)))
+    own = not any(not w.startswith("on ") for _t, w in places)
+    if own:
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
-        return _check("copy", False, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
+        return _check("copy", False, ago, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
     gone = backupmod.missing(fleet)
     if gone:
-        return _check("copy", False, "The network backup is without %s: named in backup.extra, and not there." % names(gone),
+        return _check("copy", False, ("Network backup", "Incomplete: %s missing" % factsmod.listed(gone, 30)),
+                      "The network backup is without %s: named in backup.extra, and not there." % names(gone),
                       "Put it back, or take it out of backup.extra in the fleet file.", do)
     fetch = fetch_from(fleet, state)
     from . import copylogin
     alone = any("control" in (h.modules or []) for h in fleet.hosts.values()) and not copylogin.read(fleet.resolve_path("secrets"))
-    return _check("copy", True, "The network backup was stored %s ago, %s.%s" % (
+    more = ["Every one is on your own machines: keep one elsewhere too."] if own else []
+    more += ["A new machine can fetch it from %s (%s)." % fetch] if fetch else \
+        ["Log in to the control page once: a new machine can fetch it from then on."] if alone else []
+    return _check("copy", True, ago, "The network backup was stored %s ago, %s.%s" % (
         age(now - newest), where, " A new machine can fetch it from %s (%s)." % fetch if fetch else
-        " Log in to the control page once with its password: from then on a new machine can fetch it itself." if alone else ""), fix)
+        " Log in to the control page once with its password: from then on a new machine can fetch it itself." if alone else ""), fix, info=" ".join(more))
 
 
 def fetch_from(fleet, state):
@@ -217,28 +226,49 @@ def fetch_from(fleet, state):
     return min(found)[1:] if found else None
 
 
-def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
+def new_check(new):
+    """The machines that were never installed, in one line: no gap, and nothing of them is judged below."""
+    return [_check("new", None, ("Not installed yet", names(new) if len(names(new)) <= 40 else factsmod.listed(new, 40)), "%s %s not installed yet: checked once %s." % (
+        names(new), "is" if len(new) == 1 else "are", "it is" if len(new) == 1 else "they are"), "",
+        (("Open", "/hosts/%s" % new[0]) if len(new) == 1 else ("Machines", "/machines?q=state:new"),))] if new else []
+
+
+def plan_check(fleet, ms, hosts, fleet_arg, now, new):
+    """What the settings of the machines never installed leave open for their data, in one line: no gap (nothing of them can
+    be lost yet), and better known before their first apply than after it."""
+    bare = [c for c in data_checks(fleet, ms, hosts, None, None, fleet_arg, now) if c["ok"] is False and c["id"].partition(":")[2] in new]
+    if not bare:
+        return []
+    who = [c["id"].partition(":")[2] for c in bare]
+    one = len(who) == 1
+    return [_check("plan", None, ("Backup not planned", factsmod.listed(who, 40)), "%s will keep data, and no other machine is set to back it up." % names(who),
+                   "Give %s the backup app and a backup server before the first apply." % ("it" if one else "them"),
+                   [(d["label"], d["do"]) for d in bare[0]["do"]] if one else (("Machines", "/machines?q=state:new"),))]
+
+
+def data_checks(fleet, ms, hosts, said, looked, fleet_arg, now):
     out = []
     for h in hosts.values():
         mods = [m for m in h.modules if keeps_data(ms.get(m))]
         if not mods:
             continue
         cid, n = "data:" + h.name, h.name
+        title = "Backup of %s" % n
         if "backup" not in h.modules:
-            out.append(_check(cid, False, "%s keeps data (%s) and has no backup. If it is lost, that data is gone."
+            out.append(_check(cid, False, (title, "None: %s" % factsmod.listed(mods, 40)), "%s keeps data (%s) and has no backup. If it is lost, that data is gone."
                               % (n, ", ".join(mods)),
                               "Give %s the backup app, with a machine that has the backup-server app as its backup "
-                              "server, then apply it." % n, (("Its apps…", _settings(n, "parts")),)))
+                              "server, then apply it." % n, (("Apps…", _settings(n, "parts")),)))
             continue
         servers = [_server_host(fleet, u) for u in _servers(h)]
         others = [s for s in servers if s != n]
         if not servers:
-            out.append(_check(cid, False, "%s has the backup app but no backup server." % n,
+            out.append(_check(cid, False, (title, "No backup server set"), "%s has the backup app but no backup server." % n,
                               "Name a machine with the backup-server app as its backup server.",
                               (("Backup settings", _settings(n, "mod:backup")),)))
             continue
         if not others and not _offsite(h):
-            out.append(_check(cid, False, "%s keeps its backups only on itself. If it is lost, they are gone too." % n,
+            out.append(_check(cid, False, (title, "Only on %s itself" % n), "%s keeps its backups only on itself. If it is lost, they are gone too." % n,
                               "Add another machine with the backup-server app to its backup servers, or an offsite copy "
                               "to its own, then apply it.",
                               (("Backup settings", _settings(n, "mod:backup")),)))
@@ -247,7 +277,7 @@ def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
         refusing = [s for s in others if s in hosts and "backup-server" in hosts[s].modules
                     and h.hostname not in cli.backup_clients_of(hosts[s])]
         if refusing:
-            out.append(_check(cid, False, "%s does not take the backups of %s." % (names(refusing), n),
+            out.append(_check(cid, False, (title, "Refused by %s" % names(refusing)), "%s does not take the backups of %s." % (names(refusing), n),
                               "Add %s to the backup clients of %s, then apply %s."
                               % (h.hostname, names(refusing), names(refusing)),
                               (("Backup server settings", _settings(refusing[0], "mod:backup-server")),)))
@@ -256,27 +286,27 @@ def data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now):
         o = said.get(n) if said is not None else None
         b = ((o or {}).get("facts") or {}).get("backup") if o and o.get("ok") else None
         late, now_ = "Is %s on?" % to, (("Back up now", "backup-now:" + n),)
-        if n not in applied and not b:
-            out.append(_check(cid, None, "%s is not set up yet. It backs up to %s once it is." % (n, to)))
-        elif said is None:
-            out.append(_check(cid, True, "%s backs up every night, to %s." % (n, to)))
+        if said is None:
+            out.append(_check(cid, True, (title, "Every night, to %s" % factsmod.listed(others, 30) if others else "Every night, with an offsite copy"),
+                              "%s backs up every night, to %s." % (n, to)))
         elif o and not o.get("ok"):
-            out.append(_check(cid, None, "%s was unreachable at the last status check: when it last backed up is not known."
+            out.append(_check(cid, None, (title, "Not known: it was unreachable"), "%s was unreachable at the last status check: when it last backed up is not known."
                               % n, "Check that it is on.", (("Check now", "check:" + n),)))
         elif not b:
-            out.append(_check(cid, None, "The last status check said nothing about the backups of %s." % n, "",
+            out.append(_check(cid, None, (title, "Not known: it reported none"), "The last status check said nothing about the backups of %s." % n, "",
                               (("Check now", "check:" + n), ("Apply", "apply:" + n))))
         elif b.get("held"):
-            out.append(_check(cid, False, "%s holds its backups: %s" % (n, b["held"]),
+            out.append(_check(cid, False, (title, "On hold until you choose"), "%s holds its backups: %s" % (n, b["held"]),
                               "Restore all, or back up without restoring: with its backups.", (("Its backups", "/hosts/%s?tab=backups" % n),)))
         elif not b.get("last") or b.get("age") is None:
-            out.append(_check(cid, False, "%s has no backup yet." % n, late, now_))
+            out.append(_check(cid, False, (title, "None yet"), "%s has no backup yet." % n, late, now_))
         else:
             ago = b["age"] + max(0, now - looked) if looked else b["age"]
             if ago > DATA_LATE:
-                out.append(_check(cid, False, "The last backup of %s is %s old." % (n, age(ago)), late, now_))
+                out.append(_check(cid, False, (title, "%s old" % age(ago)), "The last backup of %s is %s old." % (n, age(ago)), late, now_))
             else:
-                out.append(_check(cid, True, "%s last backed up %s ago, to %s." % (n, age(ago), to)))
+                out.append(_check(cid, True, (title, "%s ago, to %s" % (age(ago), factsmod.listed(others, 30)) if others else
+                                               "%s ago, with an offsite copy" % age(ago)), "%s last backed up %s ago, to %s." % (n, age(ago), to)))
     return out
 
 
@@ -289,21 +319,22 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
         if "backup" not in h.modules or not any(keeps_data(ms.get(m)) for m in h.modules):
             continue
         n, cid = h.name, "restore:" + h.name
+        title = "Restore test, %s" % n
         if not [s for s in (_server_host(fleet, u) for u in _servers(h)) if s != n] and not _offsite(h):
             continue        # no backup server but itself: the data check says so
         if str((h.module_settings.get("backup") or {}).get("restore_test") or "off") != "weekly":
-            out.append(_check(cid, None, "%s does not test whether its backups can be restored." % n,
+            out.append(_check(cid, None, (title, "Off"), "%s does not test whether its backups can be restored." % n,
                               "Set Restore test to weekly, then apply it.", (("Backup settings", _settings(n, "mod:backup")),)))
             continue
         o = said.get(n) if said is not None else None
         b = ((o or {}).get("facts") or {}).get("backup") if o and o.get("ok") else None
         if not b:
-            out.append(_check(cid, None, "%s tests a restore of its backups every week. What its last test found is %s."
+            out.append(_check(cid, None, (title, "Weekly, last result unknown"), "%s tests a restore of its backups every week. What its last test found is %s."
                               % (n, "known after a status check" if o is None else "not known: it was unreachable"),
                               "", (("Check now", "check:" + n),)))
             continue
         if b.get("test_on") is False:
-            out.append(_check(cid, None, "%s is set to test a restore of its backups every week, and does not yet." % n,
+            out.append(_check(cid, None, (title, "Starts with the next apply"), "%s is set to test a restore of its backups every week, and does not yet." % n,
                               "Its restore test comes with an apply.", (("Apply", "apply:" + n),)))
             continue
         # each part's last test, of the parts it still has
@@ -328,11 +359,11 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
         if not tests:
             since = applied.get(n)
             if isinstance(since, (int, float)) and now - since > TEST_LATE:
-                out.append(_check(cid, False, "%s has not tested a restore of its backups yet.%s" % (n, why_late),
+                out.append(_check(cid, False, (title, "None yet"), "%s has not tested a restore of its backups yet.%s" % (n, why_late),
                                   fix_late if gave_way else "Its restore test comes with an apply. A test needs a first backup.",
                                   do_late if gave_way else (("Apply", "apply:" + n),)))
             else:
-                out.append(_check(cid, None, "%s has not tested a restore of its backups yet. The first test runs "
+                out.append(_check(cid, None, (title, "First one within a day of its first backup"), "%s has not tested a restore of its backups yet. The first test runs "
                                              "within a day of its first backup.%s" % (n, why_late)))
             continue
         failed = sorted((t for t in tests if not t.get("ok") and not t.get("untested")),
@@ -340,14 +371,14 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
         if failed:
             f = failed[0]
             more = [t["part"] for t in failed[1:]]
-            out.append(_check(cid, False, "%s: restore of %s last tested %s, failed: %s.%s" % (
+            out.append(_check(cid, False, (title, "%s failed, %s" % (f["part"], when(ago(f)))), "%s: restore of %s last tested %s, failed: %s.%s" % (
                 n, f["part"], when(ago(f)), f.get("why") or "no reason given",
                 " The last test of %s failed too." % names(more) if more else ""),
                 "An app that failed once is tested again the next day.",
-                (("Back up now", "backup-now:" + n), ("Its backups", "/hosts/%s?tab=backups" % n))))
+                (("Back up now", "backup-now:" + n), ("Its backups", "/hosts/%s?tab=backups" % n)), info="%s failed too." % names(more) if more else ""))
             continue
         if ago(newest) is None or ago(newest) > TEST_LATE:
-            out.append(_check(cid, False, "%s: restore last tested %s.%s" % (n, when(ago(newest)), why_late), fix_late, do_late))
+            out.append(_check(cid, False, (title, "Last one %s" % when(ago(newest))), "%s: restore last tested %s.%s" % (n, when(ago(newest)), why_late), fix_late, do_late))
             continue
         # parts it could not test (no room for their database part): not a fault of the backups, not known either
         untested = [t for t in tests if t.get("untested")]
@@ -360,16 +391,18 @@ def restore_checks(fleet, ms, hosts, applied, said, looked, now):
             if last.get("dump"):
                 what.append("its database dump whole")
             frm = " from %s" % _server_host(fleet, "https://" + last["server"]) if last.get("server") else ""
+            line, found = "%s passed, %s" % (last["part"], when(ago(last))), "%s: %s." % (last["part"], ", ".join(what))
             text = "%s: restore last tested %s, ok (%s%s: %s)." % (n, when(ago(last)), last["part"], frm, ", ".join(what))
         else:
+            line, found = "", ""
             text = "%s has not been able to test a restore of its backups." % n
         if untested:
             u = untested[0]
-            out.append(_check(cid, None, text + " %s could not be tested: %s." % (u["part"], u.get("why") or "no reason given"),
+            out.append(_check(cid, None, (title, "%s could not be tested" % u["part"]), text + " %s could not be tested: %s." % (u["part"], u.get("why") or "no reason given"),
                               "Free room on the disk of %s for that app's database: the test needs it once a week, "
                               "besides a twentieth of the disk." % n))
             continue
-        out.append(_check(cid, True, text))
+        out.append(_check(cid, True, (title, line), text, info=found))
     return out
 
 
@@ -405,20 +438,21 @@ def copies_check(fleet, roles, ms, hosts):
     if not few and not home_only:
         if not kept:
             return []
-        return [_check("copies", True, "%s keeps two copies of it, one of them elsewhere (3-2-1)."
+        return [_check("copies", True, ("3-2-1 backups", "Two copies, one of them elsewhere"), "%s keeps two copies of it, one of them elsewhere (3-2-1)."
                        % ("Every machine that backs up its data" if without else "Every machine with data"))]
     bits = []
     if few:
         bits.append("%s keep%s one copy only" % (names(few), "s" if len(few) == 1 else ""))
     if home_only:
         bits.append("%s keep%s every copy in the same place as the machine" % (names(home_only), "s" if len(home_only) == 1 else ""))
-    return [_check("copies", None, "3-2-1 (two copies, one elsewhere): %s." % "; ".join(bits),
+    return [_check("copies", None, ("3-2-1 backups", "One copy only: %s" % factsmod.listed(few, 32) if few else
+                                    "No copy elsewhere: %s" % factsmod.listed(home_only, 28)), "3-2-1 (two copies, one elsewhere): %s." % "; ".join(bits),
                    "An offsite copy at an outside provider, or a second backup server at another site (a machine "
                    "at a branch office, for one), keeps a copy when one site burns.")]
 
 
-def unlock_checks(fleet, hosts, fleet_arg):
-    want = [h for h in fleet.hosts.values() if ((h.cfg.get("unlock") or {}).get("rings"))]
+def unlock_checks(fleet, hosts, fleet_arg, new=()):
+    want = [h for h in fleet.hosts.values() if ((h.cfg.get("unlock") or {}).get("rings")) and h.name not in new]
     if not want:
         return []
 
@@ -428,7 +462,7 @@ def unlock_checks(fleet, hosts, fleet_arg):
     try:
         servers = unlockmod.ring_servers(fleet, resolve)
     except KiwiError as e:
-        return [_check("unlock:" + h.name, None, "Which Tang servers unlock the disk of %s is not clear: %s." % (h.name, e))
+        return [_check("unlock:" + h.name, None, ("Unlock of %s" % h.name, "Its Tang servers are not known"), "Which Tang servers unlock the disk of %s is not clear: %s." % (h.name, e))
                 for h in want]
     out = []
     for h in want:
@@ -439,29 +473,34 @@ def unlock_checks(fleet, hosts, fleet_arg):
         where = {r: servers[r][0].name for r in rings if r in servers and not isinstance(servers[r][0], unlockmod.OperatorRing)}
         machines = sorted(set(where.values()))
         weak = [m for m in machines if sum(1 for r in rings if r not in missing and where.get(r) != m) < need]
-        cid = "unlock:" + h.name
-        if missing:
-            out.append(_check(cid, False, "No machine runs the Tang server %s of %s: its disk does not unlock automatically."
+        cid, title = "unlock:" + h.name, "Unlock of %s" % h.name
+        alone = "If %s is lost, it waits for its LUKS password." % " or ".join(weak)
+        if machines and not missing and all(m in new for m in machines):
+            out.append(_check(cid, None, (title, "Automatic once %s is installed" % names(machines)), "%s waits for its LUKS password at a start until %s, "
+                              "which runs its Tang server, is installed." % (h.name, names(machines)), "",
+                              (("Unlock disk", "run:unlock:" + h.name),) if unlockmod.takes_password(h) else ()))
+        elif missing:
+            out.append(_check(cid, False, (title, "Tang server %s runs nowhere" % factsmod.listed(missing, 24)), "No machine runs the Tang server %s of %s: its disk does not unlock automatically."
                               % (names(missing), h.name),
                               "Give a machine the tang app with that Tang server, or take the Tang server out of its NBDE settings.",
                               (("NBDE settings", _settings(h.name, "base:NBDE")),)))
         elif weak and not [x for x in fleet.hosts.values() if x.role == "node" and unlockmod._lan(x) and x is not h and x.name not in machines
                            and unlockmod._site(x) in {unlockmod._site(fleet.hosts[m]) for m in machines}]:
             # (nothing a person could set up now: no gap; the first-use walk said "2 gaps" to everyone with one machine on site)
-            out.append(_check(cid, None, "If %s is lost, %s waits for its LUKS password at its next start."
+            out.append(_check(cid, None, (title, "Depends on %s alone" % " or ".join(weak)), "If %s is lost, %s waits for its LUKS password at its next start."
                               % (" or ".join(weak), h.name),
-                              "One more machine on site with an encrypted disk and a static IP address gets a Tang server and unlocks it too.",
-                              (("Unlock disk", "run:unlock:" + h.name),) if unlockmod.takes_password(h) else ()))
+                              "One more encrypted machine on site with a static IP address unlocks it too.",
+                              (("Unlock disk", "run:unlock:" + h.name),) if unlockmod.takes_password(h) else (), info=alone))
         elif weak:
-            out.append(_check(cid, False, "If %s is lost, %s waits for unlock at its next start until someone types its LUKS password."
+            out.append(_check(cid, False, (title, "Depends on %s alone" % " or ".join(weak)), "If %s is lost, %s waits for unlock at its next start until someone types its LUKS password."
                               % (" or ".join(weak), h.name),
                               "Give %s a Tang server on one more machine, then apply it. Until then Unlock disk opens it." % h.name,
-                              (("NBDE settings", _settings(h.name, "base:NBDE")), ("Unlock disk", "run:unlock:" + h.name))))
+                              (("NBDE settings", _settings(h.name, "base:NBDE")), ("Unlock disk", "run:unlock:" + h.name)), info=alone))
         elif machines:
-            out.append(_check(cid, True, "The disk of %s still unlocks automatically when one of %s is lost."
+            out.append(_check(cid, True, (title, "Automatic, also with one Tang server lost"), "The disk of %s still unlocks automatically when one of %s is lost."
                               % (h.name, names(machines))))
         else:
-            out.append(_check(cid, True, "The disk of %s unlocks with the help of this controller (Unlock disk)." % h.name))
+            out.append(_check(cid, True, (title, "With Unlock disk, from this controller"), "The disk of %s unlocks with the help of this controller (Unlock disk)." % h.name))
     return out
 
 
@@ -516,25 +555,25 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
     return up, sorted(n for n in needs if n not in up and n not in off)
 
 
-def passwords(fleet, hosts, servers, stuck):
+def passwords(fleet, hosts, servers, stuck, off=()):
     """The machines a person unlocks after a power cut, so that all of `stuck` come up one after the other: those that no Tang
     server unlocks, and one of those that unlock each other (two machines on site; the control node of them)."""
     control = next((h.name for h in hosts.values() if "control" in (h.modules or [])), "")
     # (one that the control node sends its password follows the control node)
     first = [n for n in stuck if not unlockmod.wanted(fleet.hosts[n]) and not (
         control and n != control and unlockmod.takes_password(fleet.hosts[n]) and unlockmod.opened_unasked(fleet.hosts[n]))]
-    left = start_alone(fleet, hosts, servers, on=first)[1]
+    left = start_alone(fleet, hosts, servers, off=off, on=first)[1]
     while left:
         # (the one that brings up the most; of equals the control node)
-        one = min(left, key=lambda n: (len(start_alone(fleet, hosts, servers, on=first + [n])[1]), n != control, n))
+        one = min(left, key=lambda n: (len(start_alone(fleet, hosts, servers, off=off, on=first + [n])[1]), n != control, n))
         first.append(one)
-        left = start_alone(fleet, hosts, servers, on=first)[1]
+        left = start_alone(fleet, hosts, servers, off=off, on=first)[1]
     return sorted(first, key=lambda n: (n != control, n))
 
 
-def power_cut_checks(fleet, hosts, fleet_arg):
+def power_cut_checks(fleet, hosts, fleet_arg, new=()):
     """After a power cut every machine of a home starts at once. Do they all come back?"""
-    if not any((h.cfg.get("unlock") or {}).get("rings") for h in fleet.hosts.values()):
+    if not any((h.cfg.get("unlock") or {}).get("rings") for h in fleet.hosts.values() if h.name not in new):
         return []
 
     def resolve(x):
@@ -544,60 +583,60 @@ def power_cut_checks(fleet, hosts, fleet_arg):
         servers = unlockmod.ring_servers(fleet, resolve)
     except KiwiError:
         return []                   # the unlock checks say what is unclear
-    up, stuck = start_alone(fleet, hosts, servers)
+    up, stuck = start_alone(fleet, hosts, servers, off=new)
     fix = ("Give one of them a Tang server on a machine whose own disk needs none: a small board without disk "
            "encryption that is always on does.")
     if stuck:
-        first = passwords(fleet, hosts, servers, stuck)
+        first = passwords(fleet, hosts, servers, stuck, off=new)
         rest, one = [n for n in stuck if n not in first], len(first) == 1
-        return [_check("power-cut", None, "After a power cut that stops every machine, %s wait%s for %s%s." % (
+        return [_check("power-cut", None, ("Power cut", "%s wait%s for %s" % (
+            factsmod.listed(first, 22), "s" if one else "", "its LUKS password" if one else "LUKS passwords")), "After a power cut that stops every machine, %s wait%s for %s%s." % (
             names(first), "s" if one else "", "its LUKS password" if one else "their LUKS passwords",
             "; then %s auto-unlock%s" % (names(rest), "s" if len(rest) == 1 else "") if rest else ""),
             fix, tuple(("Unlock disk" if one else "Unlock %s" % n, "run:unlock:" + n) for n in first if unlockmod.takes_password(fleet.hosts[n]))
-            or (("NBDE settings", _settings(first[0], "base:NBDE")),))]
+            or (("NBDE settings", _settings(first[0], "base:NBDE")),),
+            info="Then %s unlock%s automatically." % (names(rest), "s" if len(rest) == 1 else "") if rest else "")]
     # the machines that hold it together: with one of them off, others stay locked
     ringed = {s[0].name for s in servers.values() if not isinstance(s[0], unlockmod.OperatorRing)}
     weak = {}
     for m in sorted(ringed):
-        lost = start_alone(fleet, hosts, servers, off=(m,))[1]
+        lost = start_alone(fleet, hosts, servers, off=(m, *new))[1]
         if lost:
             weak[m] = lost
     if weak:
         m, lost = sorted(weak.items(), key=lambda x: -len(x[1]))[0]
-        return [_check("power-cut", False, "After a power cut every machine comes back automatically, as long as %s starts too. "
+        return [_check("power-cut", False, ("Power cut", "Without %s, %s stay%s locked" % (
+            m, factsmod.listed(lost, 22), "s" if len(lost) == 1 else "")), "After a power cut every machine comes back automatically, as long as %s starts too. "
                        "If it is off or broken then, %s wait%s for unlock." % (m, names(lost), "s" if len(lost) == 1 else ""),
                        "Give %s a Tang server on one more machine that starts without one itself." % names(lost),
                        (("NBDE settings", _settings(sorted(lost)[0], "base:NBDE")),))]
-    return [_check("power-cut", True, "After a power cut every machine comes back automatically, also with one of the "
+    return [_check("power-cut", True, ("Power cut", "Every machine comes back automatically"), "After a power cut every machine comes back automatically, also with one of the "
                    "machines that run a Tang server off.")]
 
 
-def master_checks(fleet, roles, hosts, applied, fleet_arg):
+def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
     out = []
     control = any("control" in h.modules for h in hosts.values())
     for h in fleet.hosts.values():
-        if not _is_master(h, roles):
+        if not _is_master(h, roles) or h.name in new:
             continue
         n, m = h.name, hosts.get(h.name)
         if m is not None and backupmod.carries_wireguard(m):
             if os.path.isfile(backupmod._wireguard_copy(m)):
-                out.append(_check("master-vpn:" + n, True, "The network keeps a copy of the VPN state of %s: set up again, "
+                out.append(_check("master-vpn:" + n, True, ("VPN of %s" % n, "The network keeps a copy of its keys"), "The network keeps a copy of the VPN state of %s: set up again, "
                                                            "it knows every device and machine." % n))
-            elif n not in applied:
-                out.append(_check("master-vpn:" + n, None, "%s is not set up yet. The network keeps its VPN state from its "
-                                                           "first set-up on." % n))
             else:
-                out.append(_check("master-vpn:" + n, False,
+                out.append(_check("master-vpn:" + n, False, ("VPN of %s" % n, "No copy of its keys"),
                                   "The network has no copy of the VPN state of %s. Set up again, it would not know your "
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
         if h.target == "coreos-ram":
             timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
             if control or timer:
-                out.append(_check("master-watch:" + n, True, "%s runs in memory. After a reboot %s applies it "
+                out.append(_check("master-watch:" + n, True, ("%s in memory" % n, "Applied after each reboot"), "%s runs in memory. After a reboot %s applies it "
                                   "automatically." % (n, "the control node" if control else "this controller's timer")))
             else:
-                out.append(_check("master-watch:" + n, False,
+                out.append(_check("master-watch:" + n, False, ("%s in memory" % n, "Empty after a reboot until applied"),
                                   "%s runs in memory. After a reboot it waits empty until it is applied, and "
                                   "nothing does that automatically." % n,
                                   "A control node does it automatically: give one of your machines the control app."))
@@ -608,18 +647,19 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg):
         except KiwiError:
             after, do = 15, "tell"
         if n in applied and not control:
-            out.append(_check("master-gone:" + n, False, "Nothing checks whether %s is reachable: this network has no "
+            out.append(_check("master-gone:" + n, False, ("Outage of %s" % n, "Nobody is told: no control node"), "Nothing checks whether %s is reachable: this network has no "
                               "control node." % n, "A control node runs a status check every ten minutes and "
                               "says so on its page.", (("Set up control node…", "control-setup"),)))
         elif n in applied and do == "tell":
-            out.append(_check("master-gone:" + n, None, "When %s is unreachable, the control node says so on its page "
+            out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, "Reported after %d minutes, not rebooted" % after), "When %s is unreachable, the control node says so on its page "
                               "after %d minutes. It does nothing else automatically." % (n, after),
                               "It can reboot the server at its hosting provider: the runbook's unreachable master, restart. "
                               "It has to be logged in there, in the master's settings.",
                               (("Runbook", "/settings?section=base:When+a+machine+is+gone"), ("Its settings", _settings(n, "base:Machine")))))
         elif n in applied:
             known = os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
-            out.append(_check("master-gone:" + n, True if known else False,
+            out.append(_check("master-gone:" + n, True if known else False, ("Outage of %s" % n, "Rebooted at its provider after %d minutes" % after if known
+                                                                                  else "No login at its hosting provider"),
                               ("When %s is unreachable for %d minutes, the control node reboots it at its hosting provider, "
                                "at most three times a day." % (n, after)) if known else
                               ("The control node may reboot %s when it is unreachable, but nobody is logged in at its "
@@ -628,10 +668,10 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg):
                               () if known else (("Its settings", _settings(n, "base:Machine")),)))
         where = (h.cfg.get("vps") or {}).get("provider")
         if where in providers.PROVIDERS:
-            out.append(_check("master-install:" + n, True, "%s can be installed again at %s from here, with one button."
+            out.append(_check("master-install:" + n, True, ("Reinstall of %s" % n, "From here, at %s" % providers.get(where).name), "%s can be installed again at %s from here, with one button."
                               % (n, providers.get(where).name)))
         else:
-            out.append(_check("master-install:" + n, True, "%s is installed again from its install media by hand: at "
+            out.append(_check("master-install:" + n, True, ("Reinstall of %s" % n, "By hand, from its install media"), "%s is installed again from its install media by hand: at "
                                                            "your hosting provider, or from a USB stick." % n))
     return out
 
@@ -651,9 +691,9 @@ def control_checks(fleet, hosts):
         x = fleet.control_on_one(h)
         if x is not None:
             what, fix = control_on_one_words(x[0].name, [m.name for m in x[1]], h.name)
-            out.append(_check("control-places:" + h.name, False, what + ".", fix[:1].upper() + fix[1:] + "."))
+            out.append(_check("control-places:" + h.name, False, ("Control page", "Only on the VPN of %s" % x[0].name), what + ".", fix[:1].upper() + fix[1:] + "."))
         elif "mesh" in mods:
-            out.append(_check("control-places:" + h.name, True, "%s, the control node, is on the VPN of %s and of %s: with "
+            out.append(_check("control-places:" + h.name, True, ("Control page", "On the VPN of %s and %s" % (every[0].name, every[1].name)), "%s, the control node, is on the VPN of %s and of %s: with "
                               "one of them unreachable, the control page still answers." % (h.name, every[0].name, every[1].name)))
     return out
 
@@ -664,29 +704,29 @@ WAY_WORDS = {"control": "the control node", "desktop": "the controller the netwo
 def ways_check(fleet, fleet_arg):
     st = storemod.Store.for_fleet(fleet.path)
     if not st.exists():
-        return _check("keys", False, "The network's secrets are plain files in its folder: there is no secret store and no recovery key.",
+        return _check("keys", False, ("Secret store", "None: secrets are plain files"), "The network's secrets are plain files in its folder: there is no secret store and no recovery key.",
                       "Protect puts them in a secret store, one encrypted file, and gives you a recovery key.", (("Protect", "protect"),))
     others = [n for n, _k in st.ways() if n != "recovery"]
     fix = "Add a second controller, or set up a control node: it opens it too."
     do = (("Add controller…", "add-controller"), ("Set up control node…", "control-setup"))
     if not others:
-        return _check("keys", False, "Only the recovery key opens the secret store.", fix, do)
+        return _check("keys", False, ("Secret store", "Only the recovery key opens it"), "Only the recovery key opens the secret store.", fix, do)
     said = names(WAY_WORDS.get(n, n) for n in others)
     if len(others) == 1:
-        return _check("keys", False, "Only %s opens the secret store, besides the recovery key. If it is lost, the "
-                                     "network comes back only from a network backup and the recovery key." % said, fix, do)
-    return _check("keys", True, "Besides the recovery key, %s open the secret store." % said, fix)
+        return _check("keys", False, ("Secret store", "One key besides the recovery key"), "Only %s opens the secret store, besides the recovery key. If it is lost, the "
+                                     "network comes back only from a network backup and the recovery key." % said, fix, do, info="It is opened by %s." % said)
+    return _check("keys", True, ("Secret store", "%d keys besides the recovery key" % len(others)), "Besides the recovery key, %s open the secret store." % said, fix, info="It is opened by %s." % said)
 
 
 def key_check():
-    return _check("recovery-key", None, "Recovery key unverified: required to open network backups.",
+    return _check("recovery-key", None, ("Recovery key", "Check that you can find it"), "Recovery key unverified: required to open network backups.",
                   "Make sure you can find it: on paper or in a password manager, not on your machines. It starts "
                   "with AGE-SECRET-KEY-.")
 
 
 # ---- the cases --------------------------------------------------------------------------
-def _how(label, command="", page=None, app=None):
-    return {"label": label, "command": command, "page": page, "app": app}
+def _how(label, command="", page=None, app=None, line="", info=""):
+    return {"label": label, "line": line, "info": info, "command": command, "page": page, "app": app}
 
 
 def rebuild_order(fleet, roles, hosts):
@@ -699,12 +739,14 @@ def rebuild_order(fleet, roles, hosts):
     return sorted(fleet.hosts.values(), key=rank)
 
 
-def cases(fleet, roles, ms, hosts, state, fleet_arg):
+def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     f = fleet_arg
-    masters = [h for h in fleet.hosts.values() if _is_master(h, roles)]
-    others = [h for h in fleet.hosts.values() if not _is_master(h, roles)]
-    backed = [h for h in hosts.values() if "backup" in h.modules]
-    ring_hosts = [h.name for h in fleet.hosts.values() if (h.cfg.get("unlock") or {}).get("rings")]
+    there = [h for h in fleet.hosts.values() if h.name not in new]         # (one never installed is not lost, and has no data)
+    masters = [h for h in there if _is_master(h, roles)]
+    others = [h for h in there if not _is_master(h, roles)]
+    backed = [h for h in hosts.values() if "backup" in h.modules and h.name not in new]
+    planned = any("backup" in h.modules for h in hosts.values())
+    ring_hosts = [h.name for h in there if (h.cfg.get("unlock") or {}).get("rings")]
     st = storemod.Store.for_fleet(fleet.path)
     ways = [n for n, _k in st.ways()] if st.exists() else []
     computers = [n for n in ways if n not in ("recovery", "control")]
@@ -713,21 +755,26 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     out = []
 
     # a service's data
-    out.append({"id": "data", "title": "An app's data is wrong or was deleted",
+    out.append({"id": "data", "title": "App data lost", "more": "",
+                "auto": "Backed up every night, never restored" if backed else "Backed up once installed" if planned else
+                        "No machine here has the backup app",
                 "by_itself": "Every machine with the backup app backs up every night, to its backup servers. "
-                             "Nothing is restored automatically." + ("" if backed else
+                             "Nothing is restored automatically." + ("" if backed or planned else
                              " No machine of this network has the backup app yet."),
                 "you": "For one file, look in the app first: Nextcloud, Immich and the others keep their own trash "
-                       "and file versions. For a whole app as it was on an earlier day, restore it from a "
-                       "snapshot. What it has now is replaced.",
-                "how": [_how("Restore on %s" % h.name,
+                       "and file versions. For a whole app as it was on an earlier day, restore it from its "
+                       "backup of that day. What it has now is replaced.",
+                "how": [_how("One file", line="Look in the app's own trash first")]
+                + [_how("Restore on %s" % h.name,
                              "kiwi-server backups %s %s <app> --restore --time '<time>'" % (f, h.name),
-                             "/backups/%s" % h.name, "snapshots:%s" % h.name) for h in backed]})
+                             "/backups/%s" % h.name, "snapshots:%s" % h.name,
+                             "An app as it was on an earlier day", "What it has now is replaced.") for h in backed]})
 
     # a machine
     from . import partstandby
     ready = [(a, part, m) for a, part, m in partstandby.links(fleet)]      # (runs it, the part, keeps it ready)
-    out.append({"id": "machine", "title": "Machine lost",
+    out.append({"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
+                "more": ("Warm standby, for a switchover: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
                 "by_itself": "Nothing installs it again automatically; the other machines keep running. Once it is "
                              "installed anew and set up, a machine with the backup app finds itself in its backups and "
                              "restores its data automatically, then backs up as before. A machine without backups starts "
@@ -739,12 +786,14 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                        "disk is erased), then Set it up. An app needed before that comes from the machine's newest "
                        "backup onto another machine of its kind (what came after that backup is lost). A machine that only waits for unlock at start is not "
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
-                "how": [_how("%s's app onto another machine, from its newest backup" % h.name,
-                             "kiwi-server move %s <app> %s <other machine> --gone" % (f, h.name),
-                             "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name) for h in backed]
-                + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name,
-                        "rebuild:%s" % h.name) for h in others]
-                + [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n) for n in ring_hosts]})
+                "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
+                             "Not lost if it only waits for unlock") for n in ring_hosts]
+                + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
+                        "Same name, new install media" if "backup" not in getattr(hosts.get(h.name), "modules", ()) else
+                        "New install media, data from its backups", "The disk it is installed on is erased.") for h in others]
+                + [_how("Move %s's apps" % h.name, "kiwi-server move %s <app> %s <other machine> --gone" % (f, h.name),
+                        "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name, "From its newest backup to another machine",
+                        "What came after that backup is lost.") for h in backed]})
 
     # the master
     ram = [h.name for h in masters if h.target == "coreos-ram"]
@@ -761,7 +810,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                    "it up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
-    out.append({"id": "master", "title": "The master is lost",
+    out.append({"id": "master", "title": "Master lost", "auto": "Machines keep running, devices have no VPN",
+                "more": ("%s: devices connect as before once it is back." % names(kept_vpn)) if kept_vpn else "",
                 "by_itself": "The machines on site keep running and keep their data. Until the master is back, nothing "
                              "reaches them from outside, and your devices have no VPN. A control node says so on "
                              "its page, and reboots the server at its hosting provider when its runbook allows it (Runbook: "
@@ -771,20 +821,24 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                 + (" The network keeps a copy of the VPN state of %s: set up again, your devices and machines connect as "
                    "before, with no new codes." % names(kept_vpn) if kept_vpn else ""),
                 "you": " ".join(you),
-                "how": [_how(("Install %s again at %s" % (h.name, providers.get(p).name)) if p in providers.PROVIDERS
-                             else "Rebuild %s" % h.name, rebuild_commands(h, fleet_arg),
-                             "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name) for h, p in at]})
+                "how": [_how("New IP address", line="Change it in the master's settings first",
+                             info="Devices find the master again only by a name that points to the new server.")]
+                + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
+                        "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
+                        "Everything on that server is erased.") for h, p in at]})
 
     # a device
-    out.append({"id": "device", "title": "A device was lost or stolen",
+    out.append({"id": "device", "title": "Device lost", "auto": "Nothing: it stays on your VPN", "more": "",
                 "by_itself": "Nothing. It stays on your VPN until you remove it.",
                 "you": "Remove it under Devices. From that moment its WireGuard key no longer works, even with its WireGuard "
                        "config still in the Kiwi app or the WireGuard app on it. If it was also a controller, do what the next "
                        "case says too.",
-                "how": [_how("Devices", "kiwi-server device remove %s <device>" % f, "/devices", "device")]})
+                "how": [_how("Remove it", "kiwi-server device remove %s <device>" % f, "/devices", "device",
+                             "Its WireGuard key stops working at once"),
+                        _how("Also a controller", line="Then do Controller lost too")]})
 
     # a machine of the network taken (recovery audit, 9 Dec 2026: no case said what to do)
-    out.append({"id": "stolen", "title": "A machine was stolen",
+    out.append({"id": "stolen", "title": "Machine stolen", "auto": "Its disk stays locked away from your site", "more": "",
                 "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer on site and, through "
                              "the master, only the address it last connected from. Away from your network it waits for its "
                              "LUKS password.",
@@ -793,9 +847,11 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                        "machine's data, on a backup server the key of the copy at another place. So rotate the SSH keys and "
                        "the service secrets too. Then install a new machine under its name: it brings its data back from "
                        "its backups.",
-                "how": [_how("NBDE", "", "/unlock"),
+                "how": [_how("Turn off NBDE", "", "/unlock", None, "For this machine, at once"),
                         _how("Rotate keys", "kiwi-server rotate %s ring all\nkiwi-server rotate %s ssh\nkiwi-server rotate %s seed"
-                             % (f, f, f), "/controllers", "rotate")]})
+                             % (f, f, f), "/controllers", "rotate", "Tang keys, SSH keys and service secrets",
+                             "Count what it held while it ran as known, app passwords too."),
+                        _how("New machine", line="Same name: data from its backups")]})
 
     # a computer that manages the network. What it knew of the backups (the recovery audit, 9 Dec 2026, G9): rotated, the
     # service secrets give the backup servers new passwords, so it fetches nothing from them; the keys inside a backup stay
@@ -803,7 +859,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
     # passwords; an offsite copy with its account's login, which it knew and which only its provider changes.
     offsite = sorted(h.name for h in hosts.values() if "backup-server" in h.modules
                      and str((h.module_settings.get("backup-server") or {}).get("offsite_url") or ""))
-    out.append({"id": "computer", "title": "A controller was lost or stolen",
+    out.append({"id": "computer", "title": "Controller lost", "auto": "Nothing: it still opens the secret store", "more": "",
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
                        "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
@@ -812,11 +868,14 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                    "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
                    % names(offsite) if offsite else "")
                 + (" The controllers that can open the secret store now: %s." % names(computers) if computers else ""),
-                "how": [_how("Controllers", "kiwi-server secrets remove %s %s" % (f, computers[0] if len(computers) == 1
-                                                                                 else "<controller>"), "/controllers"),
+                "how": [_how("Remove it", "kiwi-server secrets remove %s %s" % (f, computers[0] if len(computers) == 1
+                                                                                else "<controller>"), "/controllers", None,
+                             "It no longer opens the secret store", "Now: %s." % names(computers) if computers else ""),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
-                             "/controllers", "rotate")]
-                + [_how("Offsite password of %s" % n, "", _settings(n, "mod:backup-server")) for n in offsite]})
+                             "/controllers", "rotate", "SSH keys and service secrets"),
+                        _how("Control page password", line="Change it if it was known there")]
+                + [_how("Offsite password, %s" % n, "", _settings(n, "mod:backup-server"), None, "Change it at the offsite host first",
+                        "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]
@@ -828,7 +887,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
         back = "kiwi-server restore --ssh %s@%s --into ~/kiwi" % (first.admin["user"], _lan_ip(first))
     else:
         back = "kiwi-server restore <network backup>.tar --into ~/kiwi"
-    out.append({"id": "network", "title": "Network data lost: controller or control node gone",
+    out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
+                "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
@@ -839,12 +899,17 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                 + "A computer with Kiwi Server can do it too (Restore network…). "
                   "Then remove the lost one under Controllers and rotate the keys."
                 + (" The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
-                "how": [_how("Restore network", back, None, "restore-copy"),
-                        _how("Download network backup", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy")]})
+                "how": [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key",
+                             "Its starter stick asks for the address of %s (%s)." % fetch if fetch else
+                             "The newest network backup noted here is on %s." % kept[0][1] if kept else ""),
+                        _how("Remove controller", "", "/controllers", None, "Then rotate the keys"),
+                        _how("Download network backup", "kiwi-server backup %s --local <folder>" % f, "/backups/network.tar", "copy",
+                             "For the next time, kept elsewhere")]})
 
     # a whole home
-    order = rebuild_order(fleet, roles, hosts)
-    out.append({"id": "home", "title": "A whole site is lost: new hardware, a new connection",
+    order = [h for h in rebuild_order(fleet, roles, hosts) if h.name not in new]
+    out.append({"id": "home", "title": "Site lost", "auto": "Only what stands elsewhere keeps running",
+                "more": "Backups kept only at that site are lost with it.",
                 "by_itself": "Nothing at that site runs any more. A rented master keeps running. Backups and network "
                              "backups kept on machines at that site are lost with them; the ones kept elsewhere are not.",
                 "you": "Go in this order. First the network itself: from a network backup kept elsewhere, with the "
@@ -852,14 +917,17 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg):
                        "static IP addresses in their settings before you make their install media. Then the machines, "
                        "one after the other, in the order below: each one whose backups are left restores its data "
                        "automatically.",
-                "how": [_how("Restore network", back, None, "restore-copy")]
-                + [_how("%d. %s" % (i + 1, h.name), rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name,
-                        "rebuild:%s" % h.name) for i, h in enumerate(order)]})
+                "how": [_how("Restore network", back, None, "restore-copy", "From a network backup kept elsewhere"),
+                        _how("New connection", line="Change static IP addresses first")]
+                + [_how("%d. %s" % (i + 1, h.name), rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
+                        "New install media, data from its backups") for i, h in enumerate(order)]})
     return out
 
 
 # ---- the report -------------------------------------------------------------------------
-def report(fleet, roles, ms, status=None, fleet_arg=None, now=None):
+def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
+    """`new`: the machines never installed (cli.not_installed): one line says so, one more what their settings leave open
+    for their data, and nothing else judges them."""
     from . import cli
     now = now if now is not None else time.time()
     fleet_arg = cli.typed_path(fleet_arg or fleet.path)      # as a person types it: ~/kiwi/fleet.yaml
@@ -868,18 +936,21 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None):
     hosts = _resolved(fleet, roles, ms)
     said = None if status is None else {o.get("host"): o for o in status.get("hosts") or [] if isinstance(o, dict)}
     looked = (status or {}).get("time")
+    there = {n: h for n, h in hosts.items() if n not in new}
     checks = ([copy_check(fleet, state, applied, fleet_arg, now)]
-              + data_checks(fleet, ms, hosts, applied, said, looked, fleet_arg, now)
-              + restore_checks(fleet, ms, hosts, applied, said, looked, now)
-              + copies_check(fleet, roles, ms, hosts)
-              + unlock_checks(fleet, hosts, fleet_arg)
-              + power_cut_checks(fleet, hosts, fleet_arg)
-              + master_checks(fleet, roles, hosts, applied, fleet_arg)
-              + control_checks(fleet, hosts)
+              + new_check(list(new))
+              + plan_check(fleet, ms, hosts, fleet_arg, now, new)
+              + data_checks(fleet, ms, there, said, looked, fleet_arg, now)
+              + restore_checks(fleet, ms, there, applied, said, looked, now)
+              + copies_check(fleet, roles, ms, there)
+              + unlock_checks(fleet, hosts, fleet_arg, new)
+              + power_cut_checks(fleet, hosts, fleet_arg, new)
+              + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
+              + control_checks(fleet, there)
               + [ways_check(fleet, fleet_arg), key_check()])
     checks.sort(key=lambda c: ORDER[c["ok"]])
     return {"fleet": fleet.path, "looked": looked, "checks": checks,
-            "cases": cases(fleet, roles, ms, hosts, state, fleet_arg)}
+            "cases": cases(fleet, roles, ms, hosts, state, fleet_arg, new)}
 
 
 MARK = {False: "gap", None: "?", True: "ok"}
@@ -903,11 +974,12 @@ def human(rep, width=96):
         for h in k["how"]:
             if h["command"]:
                 cmds = h["command"].splitlines()
-                if len(h["label"]) > 28:            # a long label on a line of its own: the commands stay in their column
-                    lines.append("    %s" % h["label"])
+                label = h["label"] + (": %s%s" % (h["line"][0].lower(), h["line"][1:]) if h["line"] else "")
+                if len(label) > 28:                 # a long label on a line of its own: the commands stay in their column
+                    lines.append("    %s" % label)
                     lines += ["    %-28s %s" % ("", c) for c in cmds]
                 else:
-                    lines.append("    %-28s %s" % (h["label"], cmds[0]))
+                    lines.append("    %-28s %s" % (label, cmds[0]))
                     lines += ["    %-28s %s" % ("", c) for c in cmds[1:]]
     return "\n".join(lines)
 
@@ -924,7 +996,7 @@ def cmd(args):
             raise KiwiError("%s is not what status --porcelain gives: %s" % (args.status, e))
         if not isinstance(status, dict):
             raise KiwiError("%s is not what status --porcelain gives" % args.status)
-    rep = report(fleet, roles, ms, status, args.fleet)
+    rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:
         print(json.dumps(rep, indent=1))
     else:

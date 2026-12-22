@@ -19,6 +19,7 @@ A fleet without a store keeps the older kind: a gzipped tar encrypted by
 openssl (AES-256-CBC, PBKDF2 key from a passphrase):
   openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in X | tar xz
 """
+import datetime
 import io
 import json
 import os
@@ -579,15 +580,81 @@ def fetch_remote(target, name=None, runner=subprocess.run):
 KEEP = {"daily": 7, "weekly": 4, "monthly": 6, "yearly": 0}   # (yearly: GoBD, keep_yearly)
 
 
-def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, runner=subprocess.run):
+PERIODS = (("daily", lambda t: t.date()), ("weekly", lambda t: t.isocalendar()[:2]), ("monthly", lambda t: (t.year, t.month)),
+           ("yearly", lambda t: t.year))
+
+
+def taken(snapshot):
+    """When a snapshot was taken: restic's time (nanoseconds, its offset) as a datetime."""
+    return datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", str(snapshot["time"])).replace("Z", "+00:00"))
+
+
+def kept_by_rules(snapshots, keep):
+    """The ids restic's rules keep of one list of snapshots: `restic forget --keep-daily …` looks at one repository, and
+    an app that moved has its history in two (tests/test_prune_moved.py holds this against restic itself). The newest of each
+    of the last days, weeks, months and years; the oldest of all while a rule still has room."""
+    left, last, out = {k: int(keep.get(k) or 0) for k, _p in PERIODS}, {}, set()
+    row = sorted(snapshots, key=taken, reverse=True)
+    for i, s in enumerate(row):
+        for k, period in PERIODS:
+            p = period(taken(s))
+            if left[k] and (p != last.get(k) or i == len(row) - 1):
+                last[k] = p
+                left[k] -= 1
+                out.add(s["id"])
+    return out
+
+
+def outlived(groups, moved, keep, now=None):
+    """The snapshots in the repository of a machine an app left that go now, as they would had it stayed: [id]. `groups`: what
+    restic keeps there by itself ([{tags, keep: [snapshots]}], forget's answer); alone they would stay for good, their days
+    are the last ones with a backup. `moved`: [{part, begin, end, later}]: the time the app was there, and its snapshots since,
+    from the machines it moved to. Only its own from that time go. One dated ahead of the clock counts for nothing."""
+    now = time.time() if now is None else now
+    gone = []
+    for g in groups:
+        tags = sorted(g.get("tags") or [])
+        for m in moved:
+            if m["part"] not in tags:
+                continue
+            mine = [s for s in g.get("keep") or [] if m["begin"] < taken(s).timestamp() <= m["end"]]
+            later = [s for s in m["later"] if sorted(s.get("tags") or []) == tags and m["end"] < taken(s).timestamp() <= now + 3600]
+            keeps = kept_by_rules(mine + later, keep) if later else {s["id"] for s in mine}
+            gone += [s["id"] for s in mine if s["id"] not in keeps]
+    return sorted(set(gone))
+
+
+def _restic(runtime, repo, image):
+    return "%s run --rm -i --network none --security-opt label=disable -v %s:/repo %s -r /repo --no-cache --retry-lock 5m" % (
+        shlex.quote(runtime), shlex.quote(repo), shlex.quote(image))
+
+
+def _answer(lines, tgt, repo):
+    """The JSON list in what restic wrote."""
+    try:
+        return json.loads(next((ln for ln in reversed(lines) if ln.startswith("[")), "[]"))
+    except ValueError:
+        raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
+
+
+def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subprocess.run):
+    """The snapshots of one app of one machine in its repository on a backup server: [{id, time, tags}]."""
+    script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s --no-lock snapshots --json --host %s" % (
+        shlex.quote(repo), _restic(runtime, repo, image), shlex.quote(host))
+    out = remote.run(tgt, script, (password + "\n").encode(), runner=runner).decode(errors="replace")
+    return [s for s in _answer(out.splitlines(), tgt, repo) if part in (s.get("tags") or [])]
+
+
+def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
     A machine can only add to its repository, so this happens on the backup node, on the
     files themselves, from the operator's machine: the node does not hold the password. It
-    comes in on stdin and lives in the container for as long as this takes."""
+    comes in on stdin and lives in the container for as long as this takes.
+    `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
+    repository shrinks on purpose."""
     keep = keep or KEEP
-    restic = "%s run --rm -i --network none --security-opt label=disable -v %s:/repo %s -r /repo --no-cache --retry-lock 5m" % (
-        shlex.quote(runtime), shlex.quote(repo), shlex.quote(image))
+    restic = _restic(runtime, repo, image)
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s forget --json --group-by host,tags %s%s" % (
         shlex.quote(repo), restic, rules, " --dry-run" if dry_run else "")
@@ -596,13 +663,16 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
         remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
-    lines = remote.run(tgt, script, data, runner=runner).decode(errors="replace").splitlines()
-    try:
-        groups = json.loads(next((ln for ln in reversed(lines) if ln.startswith("[")), "[]"))
-    except ValueError:
-        raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-    result = {"kept": sum(len(g.get("keep") or []) for g in groups),
-              "removed": sum(len(g.get("remove") or []) for g in groups), "freed": ""}
+    groups = _answer(remote.run(tgt, script, data, runner=runner).decode(errors="replace").splitlines(), tgt, repo)
+    old = outlived(groups, moved, keep) if moved else []
+    if old and not dry_run:
+        if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
+            raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
+        remote.run(tgt, "%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)), data, runner=runner)
+    result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
+              "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
+    if moved:
+        result["moved"] = len(old)
     if result["removed"] and not dry_run:
         out = remote.run(tgt, restic + " prune", data, runner=runner).decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
@@ -723,6 +793,17 @@ def prune_note(fleet, host, now=None):
     if failed:
         return ("warn", "the last prune (%s) failed for %s; %s" % (ago, ", ".join(failed), timer))
     return ("warn" if days * 86400 > PRUNE_LATE else None, "pruned %s; %s" % (ago, timer))
+
+
+def prune_words(fleet, host, now=None):
+    """(line,) for a machine's page: when this backup server was last pruned."""
+    now = now if now is not None else time.time()
+    when, failed = last_prune(read_prune(fleet), host)
+    if not when:
+        return ("Never pruned from here",)
+    days = (now - when) / 86400
+    ago = "today" if days < 1 else util.count(days, "day") + " ago"
+    return ("The last one failed, %s" % ago if failed else "Last pruned %s" % ago,)
 
 
 # ---- a master's WireGuard identity ------------------------------------------------------

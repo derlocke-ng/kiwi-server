@@ -20,6 +20,7 @@ kiwi-server enroll fleet.yaml phone --group devices --qr   # a device: secrets/d
 kiwi-server enroll fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
 kiwi-server enroll fleet.yaml fritzbox --group routers        # for a router — see routers.md
 kiwi-server enroll fleet.yaml papaya --existing          # the config of a client that exists, again
+kiwi-server device list fleet.yaml                       # the devices: VPN group, VPN address, split or full tunnel
 ```
 
 - `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it a
@@ -207,8 +208,9 @@ defaults:
 - A name you set by hand in the app's own settings always counts.
 - An app that runs on two machines keeps its machines' names on both.
 - Two apps can never have one name: kiwi-server names both and stops.
-- The control page and the backup server keep their machine's name: enrolled desktops,
-  controllers and the backups point at it.
+- The backup server keeps its machine's name: the backups point at it. The control page is
+  `control.home` at either setting.
+- An access rule names an app with its machine at either setting: `paste.quince`.
 - After changing it, apply the machine and the machines that answer for names
   (`kiwi-server apply … --changed`). The old name keeps opening for Nextcloud, Forgejo,
   Vaultwarden, the pastebin and Firefox Sync (it sends the browser on); for the other apps
@@ -293,8 +295,10 @@ When a machine reports from another site than its fleet file says, the control n
 that site in the network's state (`.kiwi-state.json`, `reported`). Four things then go by
 the site the machine reports from: Wake-on-LAN (a machine at that site sends the signal),
 unlocking its disk over the LAN, the runbook's `site:` lines with the check whether a whole
-site is unreachable, and the backup checks (a copy elsewhere, a backup over the LAN). Its
-disk's binding to a Tang server takes the new site at its next apply; until then the master
+site is unreachable, and the backup checks (a copy elsewhere, a backup over the LAN). The
+machines' bundles are made again then: the resolver and the LAN addresses a machine uses, and its
+disk's binding to a Tang server, take the new site within minutes. Where its old Tang servers no longer
+answer, the binding takes it at the machine's next apply; until then the master
 also forwards the Tang port its old binding names. The moving address, the cache and the
 time servers keep going by the site in the fleet file. After a day, the machine's page
 shows *Reports from office*, and *Take office* writes that site into its settings.

@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 
-from . import remote, util
+from . import remote, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/standby"
@@ -270,46 +270,51 @@ REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
                % (SEND_PATH, SEND_PATH, DIR, SSHD, MARK))
 
 # the standby machine: its key (stdin), whose host keys to trust, what to fetch, the timer
-INSTALL_PULL = r'''set -eu
-''' + NEED_RSYNC + r'''install -d -m 0700 %(dir)s %(dir)s/state
+# (written, read by systemd, its timer started anew and a fetch started only for what differs: unitsh)
+INSTALL_PULL = "set -eu\n" + unitsh.PRELUDE + NEED_RSYNC + r'''install -d -m 0700 %(dir)s %(dir)s/state
 # a mark of an older release's take by itself (lease.py): the copy is fetched again
 rm -f %(dir)s/state/*.taken %(dir)s/state/*.next
 key=$(cat)
 umask 077
-printf '%%s\n' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
-cat > %(dir)s/known_hosts <<'KIWI_EOF'
+printf '%%s\n' "$key" | kiwi_put %(dir)s/key
+kiwi_put %(dir)s/known_hosts <<'KIWI_EOF'
 %(known)sKIWI_EOF
 cat > %(dir)s/pull.conf.in <<'KIWI_EOF'
 %(conf)sKIWI_EOF
 # a named volume: made here if it is not there yet, and fetched into where this machine keeps it
 rt=$(command -v %(runtime)s >/dev/null 2>&1 && echo %(runtime)s || { command -v podman >/dev/null 2>&1 && echo podman || echo docker; })
-: > %(dir)s/pull.conf.new
+: > %(dir)s/pull.conf.made
 while read -r part from src here kind; do
     case "$here" in
         vol:*) "$rt" volume inspect "${here#vol:}" >/dev/null 2>&1 || "$rt" volume create "${here#vol:}" >/dev/null
                here=$("$rt" volume inspect -f '{{.Mountpoint}}' "${here#vol:}") ;;
     esac
-    echo "$part $from $src $here $kind" >> %(dir)s/pull.conf.new
+    echo "$part $from $src $here $kind" >> %(dir)s/pull.conf.made
 done < %(dir)s/pull.conf.in
 # a half made copy of a part that is not kept ready here any more (partstandby.PULL: FOLDER.kiwi-next)
 if [ -e %(dir)s/pull.conf ]; then
     while read -r _ _ _ here kind; do
-        [ "$kind" != frozen ] || grep -qF " $here frozen" %(dir)s/pull.conf.new || rm -rf "$here.kiwi-next"
+        [ "$kind" != frozen ] || grep -qF " $here frozen" %(dir)s/pull.conf.made || rm -rf "$here.kiwi-next"
     done < %(dir)s/pull.conf
 fi
-mv %(dir)s/pull.conf.new %(dir)s/pull.conf; rm -f %(dir)s/pull.conf.in
+new=
+kiwi_put %(dir)s/pull.conf < %(dir)s/pull.conf.made; new=$new$kiwi_wrote
+rm -f %(dir)s/pull.conf.in %(dir)s/pull.conf.made
 umask 022
-cat > %(pull)s.new <<'KIWI_EOF'
+kiwi_put %(pull)s 0755 <<'KIWI_EOF'
 %(script)sKIWI_EOF
-chmod 0755 %(pull)s.new && mv %(pull)s.new %(pull)s
-cat > /etc/systemd/system/%(unit)s.service <<'KIWI_EOF'
+new=$new$kiwi_wrote
+kiwi_unit %(unit)s.service <<'KIWI_EOF'
 %(service)sKIWI_EOF
-cat > /etc/systemd/system/%(unit)s.timer <<'KIWI_EOF'
+new=$new$kiwi_wrote
+kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(timer)sKIWI_EOF
-systemctl daemon-reload
-systemctl enable -q %(unit)s.timer
-systemctl restart %(unit)s.timer
-systemctl start --no-block %(unit)s.service
+timer_new=$kiwi_wrote
+kiwi_reload
+kiwi_enable %(unit)s.timer
+kiwi_timer %(unit)s.timer "$timer_new"
+# a fetch at once for what is new; else the timer's, within the minute
+[ -z "$new$timer_new" ] || systemctl start --no-block %(unit)s.service
 '''
 # (a fetch cut off by the end of the standby stayed listed as a failed service without a unit: kiwi2, 18 Dec 2026)
 REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl stop %s.service 2>/dev/null || true; "

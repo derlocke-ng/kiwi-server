@@ -247,7 +247,7 @@ hosts:
 
 Every night (`offsite_time`, 05:30) rclone brings the offsite copy up to date:
 what is new goes there, what was pruned goes there too and is kept there for another
-30 days, in `.gone`. When this store has less than half of the snapshots of a machine that the
+30 days, in `.gone`. When this store has less than half of the backups of a machine that the
 offsite copy has, nothing is deleted there and the copy counts as failed until somebody
 looked: something may have been lost here. `kiwi/backup-offsite.sh fewer lime.home` says that it
 was on purpose. Before anything leaves,
@@ -291,16 +291,16 @@ repositories, then the other machines.
 ## Restoring
 
 - `sudo kiwi-stack snapshots [vault]` lists what is stored.
-- `sudo kiwi-stack restore vault cloud` puts the newest snapshot back,
+- `sudo kiwi-stack restore vault cloud` puts the newest backup back,
   stopping only those apps.
 - `restore --at "yesterday 18:00" vault` takes the newest from that time or
   before, for a mistake found late. The time is the machine's own unless it
   says otherwise, and the list shows UTC.
 - A machine that was rebuilt never backs up its empty self over its old
-  snapshots. It waits until every app that has a backup is back, also when some
+  backups. It waits until every app that has a backup is back, also when some
   are restored by hand and when the backup server does not have them yet.
   `sudo kiwi-stack backup --new` backs it up without restoring
-  instead, and its snapshots start anew.
+  instead, and its backups start anew.
 - An app with a database and files gets both from the same run. A run that
   stored only one of them is passed over.
 - When a restore breaks off, the app stays down: only a part of its data is there.
@@ -310,9 +310,9 @@ repositories, then the other machines.
   not stored: its disk is probably not there. The backup says so and fails for
   that app until the folder is back. When you emptied it on purpose, run
   `sudo kiwi/backup.sh emptied vault` once.
-- A restore puts back only the folders the snapshot holds. A folder the
-  app has had only since that snapshot was made, such as a shared folder
-  you added later, is left as it is. A snapshot that holds none of the
+- A restore puts back only the folders the backup holds. A folder the
+  app has had only since that backup was made, such as a shared folder
+  you added later, is left as it is. A backup that holds none of the
   app's folders as they are now puts nothing back, and the restore says so.
 
 The repository passwords derive from the seed, so with the seed the backups
@@ -325,7 +325,7 @@ restoring. Kiwi Server has the same on each machine's page; the control page
 has it under Backups (*Restore*, *Back up without restoring*).
 
 `--restore` without a module (*Restore all* in Kiwi Server) restores every app
-the machine runs. It leaves out the snapshots of an app that moved to another
+the machine runs. It leaves out the backups of an app that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
 
@@ -384,7 +384,7 @@ behind by a power cut is deleted at the start of the next test. When tests keep
 giving way to backups, the report says so.
 
 Each app's last result is a line in `kiwi/backup/restore-test` in the stack
-folder: the time, the app, its snapshots and backup server, counts, and why it
+folder: the time, the app, its backup and backup server, counts, and why it
 failed. It never holds a file's name. The machine reports it when it is asked:
 
 - The area **Recovery** ([Recovery](recovery.md)) has a line for each machine
@@ -449,7 +449,8 @@ address:
 5. The old machine is applied, then every machine the change reaches (the ones that answer for
    names).
 6. The new machine starts a backup: from then on the app is in the new machine's own
-   repository. Its snapshots from before the move stay in the old machine's.
+   repository. Its backups from before the move stay in the old machine's, and age out as if
+   the app had stayed ([Pruning](#pruning)).
 
 An app with a public name (`paste.example.org`: a name outside the network's domain, reached
 from the Internet through the master) keeps answering after the move. The new machine's reverse
@@ -470,7 +471,7 @@ folder only when none of the app's containers is left on that machine, no contai
 folder, and the folder lies inside the machine's stack folder. A folder outside the stack folder
 stays, and the audit log names it, so that you can delete it by hand. A machine that does not
 answer is tried again later, first after an hour and then at most once a day. Moving the backup
-server (the backup-server app) leaves its store behind, with the snapshots from before the move.
+server (the backup-server app) leaves its store behind, with the backups from before the move.
 That store is removed in the same way. You set the number of days with `recovery.old_data_days`
 in the defaults of the fleet file, or on the page under *Defaults*, *Machine gone*, *Moved app
 data*. With 0 the data stays. Without a control node nothing is removed, and you delete the data
@@ -575,6 +576,10 @@ controls one cannot destroy them.
   `keep_monthly` and `keep_yearly`) says: seven days, four weeks and six months
   unless set. The backup server's setting `prune_every` makes that `day`, or
   `off`.
+- An app that moved to another machine has backups in two repositories. The retention
+  policy counts them together: the old machine's go as the new machine's take their place,
+  and none is left there once the policy is full (after six months unless set). When the
+  new machine's backups cannot be read, the old ones stay.
 - `kiwi-server prune <fleet>` does the same from your controller, where the
   secret store is. Without a control node, `kiwi-server prune <fleet> --every
   week` sets up a timer on that controller that does it.

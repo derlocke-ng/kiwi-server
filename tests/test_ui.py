@@ -26,6 +26,7 @@ def made_up_net(**more):
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
+                 "spare": {"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.example"},
                  "sshca": {"made": False}, "keys": "classic"}, **more)
 
 
@@ -88,24 +89,24 @@ def made_up_recovery(with_do=False):
     """A recovery report (recovery.report) of the shape `recovery --porcelain` gives: a gap, a check that cannot be
     told, a ready one; a scenario with a step on each side, one only Kiwi Server has, one only the page names."""
     from kiwiserver import recovery
-    gaps = [recovery._check("x", False, "a gap", "", do) for do in (
+    gaps = [recovery._check("x", False, ("A gap", ""), "a gap", "", do) for do in (
         (("Back up now", "backup-now"), ("Backup to file…", "backup-file")), (("Check now", "check:quince"), ("Apply", "apply:quince")),
         (("Protect", "protect"),), (("Add controller…", "add-controller"), ("Set up control node…", "control-setup")),
         (("NBDE settings", "/hosts/quince?tab=settings&section=base:NBDE"), ("Unlock disk", "run:unlock:quince")))] if with_do else []
     return {"looked": 1, "checks": gaps + [
-                                    {"id": "copy", "ok": False, "text": "No network backup yet", "fix": "Back up the network."},
-                                    {"id": "key", "ok": None, "text": "Recovery key unverified", "fix": "Find it."},
-                                    {"id": "data", "ok": True, "text": "quince backs up", "fix": ""}],
-            "cases": [{"id": "network", "title": "Network data lost", "by_itself": "Nothing.", "you": "Restore it.",
+                                    {"id": "copy", "ok": False, "title": "Network backup", "line": "None made yet", "fix": "Back up the network."},
+                                    {"id": "key", "ok": None, "title": "Recovery key", "line": "Check that you can find it", "fix": "Find it."},
+                                    {"id": "data", "ok": True, "title": "Backup of quince", "line": "5 hours ago, to lychee", "fix": ""}],
+            "cases": [{"id": "network", "title": "Network data lost", "auto": "Machines keep running",
                        "how": [{"label": "Restore network", "command": "x", "page": None, "app": "restore-copy"},
                                {"label": "Download network backup", "command": "x", "page": "/backups/network.tar", "app": "copy"}]},
-                      {"id": "machine", "title": "Machine lost", "by_itself": "Nothing.", "you": "Rebuild it.",
+                      {"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
                        "how": [{"label": "Rebuild quince", "command": "x", "page": "/hosts/quince#rebuild", "app": "rebuild:quince"},
                                {"label": "quince's app elsewhere", "command": "x", "page": "/hosts/quince?tab=services#move",
                                 "app": "move:quince"},
                                {"label": "Unlock quince", "command": "x", "page": "/hosts/quince", "app": "unlock:quince"},
                                {"label": "Restore on quince", "command": "x", "page": "/backups/quince", "app": "snapshots:quince"}]},
-                      {"id": "computer", "title": "Controller lost", "by_itself": "Nothing.", "you": "Remove it.",
+                      {"id": "computer", "title": "Controller lost", "auto": "Nothing",
                        "how": [{"label": "Controllers", "command": "x", "page": "/controllers", "app": None},
                                {"label": "Rotate keys", "command": "x", "page": "/controllers", "app": "rotate"},
                                {"label": "Devices", "command": "x", "page": "/devices", "app": "device"}]}]}
@@ -286,6 +287,9 @@ def places():
         yield ui.controllers(dict(net, side=side)), (side,)
         yield ui.controllers(made_up_net(sshca={"made": True, "fingerprint": "SHA256:x"}, side=side)), (side,)
         yield ui.controllers(made_up_net(locked=True, side=side)), (side,)
+        # the spare control node: the other one is not heard, and (Kiwi Server) the control node is silent
+        yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], holds="quince, the other control node, does not answer"))), (side,)
+        yield ui.controllers(made_up_net(side=side, spare=dict(net["spare"], silent=True, ready=True))), (side,)
     for side in ("app", "page"):
         for busy in (False, True):
             yield ui.rotate_keys(dict(net, side=side), made_up_rotation(busy)), (side,)
@@ -338,16 +342,16 @@ class PlacesTest(unittest.TestCase):
         """The research of 13 Dec 2026 (D7): Power on, Apply over IP address and Install and reboot now were the page's
         own HTML; Kiwi had none of them. Shared rows now; Apply over IP address a form with its `at` on the page's side."""
         net = made_up_net(checked=1)
-        m = dict(net["machines"][0], state="asleep", wol=True, notes=["suspended until 07:00"])
+        m = dict(net["machines"][0], state="asleep", wol=True, notes=["suspended until 07:00"], details=[{"title": "Suspended", "line": "Until 07:00", "info": ""}])
         rows = [r for p in ui.machine_overview(m) if p["kind"] == "group" for r in p["rows"]]
-        self.assertIn(("Suspended", "Suspended until 07:00", ["run:wake:%s" % m["name"]]),
+        self.assertIn(("Suspended", "Until 07:00", ["run:wake:%s" % m["name"]]),
                       [(r["title"], r.get("sub"), [b["do"] for b in r.get("buttons") or []]) for r in rows])
         m = dict(net["machines"][0], answered=True, ok=False, output="ssh: could not resolve hostname x", address="192.168.1.30/24")
         parts = ui.machine_overview(m)
         form = next(p for p in ui.for_side(parts, "page") if p["kind"] == "form")
         self.assertEqual((form["do"], form["fields"][0]["name"], form["fields"][0]["value"]), ("apply-at:%s" % m["name"], "at", "192.168.1.30"))
         self.assertTrue(any(p.get("title") == "Address" for p in ui.for_side(parts, "app") if p["kind"] == "group"))
-        m = dict(net["machines"][0], ok=True, firmware={"list": "BIOS 1.2", "needs_restart": True, "now": "it reboots at once"})
+        m = dict(net["machines"][0], ok=True, firmware={"list": "BIOS 1.2", "names": ["BIOS"], "needs_restart": True, "now": "it reboots at once"})
         acts = [r.get("go") for p in ui.machine_overview(m) if p["kind"] == "group" and p.get("title") == "Actions" for r in p["rows"]]
         self.assertIn("firmware-now:%s" % m["name"], acts)
 
@@ -362,12 +366,12 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((r["title"], r["sub"]), ("Silenced: systemd-ssh-generator", "Since 2026-12-18"))
         self.assertIn("“Failed to query local AF_VSOCK CID: Cannot assign requested address”", r["info"])
         self.assertIn("Re-tested at each apply", r["info"])
-        quiet = dict(sorbet, notes=[], facts=dict(sorbet["facts"], silenced=[]))
+        quiet = dict(sorbet, notes=[], details=[], facts=dict(sorbet["facts"], silenced=[]))
         self.assertFalse([p for p in ui.machine_overview(quiet) if p["kind"] == "group" and p["title"] == "Details"])
         # with a note of its own: one Details group, the note first
-        noted = dict(sorbet, notes=["an update is waiting for a reboot"])
+        noted = dict(sorbet, details=[{"title": "Waits for reboot", "line": "To finish an update", "info": ""}])
         rows = next(p for p in ui.machine_overview(noted) if p["kind"] == "group" and p["title"] == "Details")["rows"]
-        self.assertEqual([x["title"] for x in rows], ["An update is waiting for a reboot", "Silenced: systemd-ssh-generator"])
+        self.assertEqual([x["title"] for x in rows], ["Waits for reboot", "Silenced: systemd-ssh-generator"])
         # drawn on the page, with its ⓘ
         html = str(uihtml.draw([details], SheetCtx()))
         self.assertIn("Silenced: systemd-ssh-generator", html)
@@ -436,13 +440,27 @@ class PlacesTest(unittest.TestCase):
         # control page; a button for what helps, apart from the chevron that opens the machine)
         medlar = {side: next(r for g in ui.for_side(place["parts"], side) if g.get("title") == "Problems" for r in g["rows"]
                              if r["title"] == "medlar")["sub"] for side in ("app", "page")}
-        self.assertIn(ui.ON_VPN.strip(), medlar["app"])
-        self.assertNotIn("VPN", medlar["page"])
-        self.assertNotIn("(Unreachable", medlar["page"] + medlar["app"])
+        self.assertEqual(medlar, {"app": "Unreachable · Check its power and your VPN", "page": "Unreachable · Check power and network"})
         self.assertTrue(all(b["style"] != "flat" for r in problems["rows"] for b in r["buttons"] if b["label"] != "Mute"))
         # a standby master is its master's, not a machine of its own: counted nowhere, named under Network
         net = next(p for p in place["parts"] if p.get("title") == "Network")
         self.assertIn(("Standby master", "sorbet-b, 192.168.1.70"), [(r["title"], r.get("value")) for r in net["rows"]])
+
+    def test_the_spare_control_nodes_buttons(self):
+        spare = {"machine": "quince", "choices": ["quince"], "words": "last heard 5 min ago", "url": "https://control-spare.example"}
+
+        def drawn(**more):
+            return [(p["title"], [b["do"] for r in p.get("rows") or [] for b in r["buttons"]] + ([p["submit"]["do"]] if p["kind"] == "form" else []))
+                    for p in ui.spare_parts(dict(spare, **more))]
+        page, save = "https://control-spare.example", ("", ["spare-set"])
+        self.assertEqual(drawn(), [("Spare control node", [page]), save])
+        self.assertEqual(drawn(holds="quince may still run"), [("Automatic jobs", ["spare-gone"]), ("Spare control node", [page]), save])
+        # Take over only where the control node is silent and the spare has data it can use
+        self.assertEqual(drawn(silent=True, ready=True), [("Spare control node", [page]), ("Take over", ["spare-take"])])
+        self.assertEqual(drawn(silent=True, ready=False), [("Spare control node", [page])])
+        self.assertEqual(ui.spare_parts({"machine": "", "choices": []}), [])
+        ask = ui.spare_parts(dict(spare, holds="x"))[0]["rows"][0]["buttons"][0]["ask"]
+        self.assertIn("off or gone", ask[1])        # (it is a person's word that nothing checks: asked)
 
     def test_each_side_draws_its_own(self):
         place = ui.home(made_up_net())
@@ -455,7 +473,7 @@ class PlacesTest(unittest.TestCase):
         # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026), as he approved them
         # (PR 576): Add controller… in the heading, the controller keys a row of the list, descriptions behind the ⓘ
         # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
-        groups = ["Controllers", "Controller invites", "Network data", "This controller", "SSH CA"]
+        groups = ["Controllers", "Controller invites", "Network data", "Spare control node", "This controller", "SSH CA"]
         for side in ("app", "page"):
             ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
             drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]
@@ -538,7 +556,9 @@ class PlacesTest(unittest.TestCase):
                           ("3", "1 critical · 2 with warnings", "bad")])
         self.assertTrue(out["tiles"][0]["to"].startswith("/machines?q=state:"))     # a tile's way: a page path, a filter in it
         self.assertIn(("3", "devices on your VPN", "/devices"), [(t["value"], t["words"], t["to"]) for t in out["tiles"]])
-        self.assertIsNone(out["tiles"][-1]["to"])                                    # the secret store's: nowhere
+        self.assertNotIn("secret store", [t["words"] for t in out["tiles"]])         # open: nothing to do, no tile
+        closed = ui.home(dict(net, locked=True))["parts"]
+        self.assertEqual(next(p for p in closed if p["kind"] == "tiles")["tiles"][-1]["value"], "closed")
         self.assertEqual(out["down"], [{"title": "Nextcloud", "text": "It does not answer at cloud.papaya.example.",
                                         "machine": "papaya", "url": "https://cloud.papaya.example"}])
         rows = next(p for p in ui.for_side(place["parts"], "page") if p.get("title") == "Problems")["rows"]
@@ -573,6 +593,10 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([r["title"] for p in place["parts"] if p["kind"] == "group" for r in p["rows"] if r.get("link")],
                          [s["title"] for g in out["groups"] for s in g["services"]])
         self.assertEqual(ui.services_json(dict(net, machines=[]))["empty"]["title"], "No services yet")
+        none = lambda *ms: [(b["label"], b["do"]) for b in ui.services(dict(net, machines=list(ms)))["parts"][0]["buttons"]]    # noqa: E731
+        papaya = dict(next(m for m in net["machines"] if m["name"] == "papaya"), phase="build")
+        self.assertEqual(none(papaya), [("Apps of papaya…", "/hosts/papaya?tab=settings&section=parts")])      # where one gets them
+        self.assertEqual(none(), [("Add machine…", "add:machine")])
 
     def test_machine_table_beyond_the_counts_for_kiwi(self):
         net = dict(made_up_net(), desktops=[{"name": "anna-pc", "kind": "Desktop", "state": "on", "level": "ok", "system": "Fedora",
@@ -590,7 +614,7 @@ class PlacesTest(unittest.TestCase):
         groups = [p["title"] for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups[0], "Network backup")
         # every machine in one list with its ⓘ once (the UX review of 8 Dec 2026): Back up now beside it, Restore… under ⋮
-        self.assertEqual(groups, ["Network backup", "Machines"])
+        self.assertEqual(groups, ["Network backup", "Machines", "Backup servers"])
         rows = next(p for p in place["parts"] if p.get("title") == "Machines")["rows"]
         quince = next(r for r in rows if r["title"] == "quince")
         self.assertEqual([b["label"] for b in quince["buttons"]], ["Back up now"])
@@ -599,7 +623,14 @@ class PlacesTest(unittest.TestCase):
         more = quince["menu"][1:]
         self.assertTrue(1 <= len(more) <= 4, more)
         self.assertTrue(all(e["label"].startswith("Back up to ") and e["do"].endswith(":quince") and e["ask"] for e in more), more)
-        self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 2)
+        self.assertEqual(sum(1 for p in place["parts"] if p.get("info")), 3)
+        # where they are kept is a list of its own: whose backups, the space left, and the way to the offsite copy
+        kept = next(p for p in place["parts"] if p.get("title") == "Backup servers")["rows"]
+        self.assertEqual([r["title"] for r in kept], ["papaya", "Offsite copy of papaya", "lychee", "Offsite copy of lychee"])
+        self.assertEqual(kept[0]["sub"], "For lychee, kumquat\n590.0 GiB free")
+        self.assertEqual([(b["label"], b["do"]) for r in kept for b in r["buttons"]], [
+            ("Prune now", "prune:papaya"), ("Change…", "/hosts/papaya?tab=settings&section=mod:backup-server"),
+            ("Prune now", "prune:lychee"), ("Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server")])
         page = [r["title"] for r in ui.for_side(place["parts"], "page")[0]["rows"]]
         self.assertEqual(page, ["Network backup", "Backup to file", "Restore network"])
 
@@ -611,18 +642,18 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("checked 2 min ago", ready["desc"])
         self.assertEqual([r["icon"][:2] for r in ready["rows"]], [["dialog-warning-symbolic", "warn"],
                                                                   ["dialog-question-symbolic", "dim"], ["emblem-ok-symbolic", "ok"]])
-        self.assertEqual(ready["rows"][2]["sub"], "")            # (a ready check says no fix)
+        self.assertEqual((ready["rows"][2]["sub"], ready["rows"][2]["info"]), ("5 hours ago, to lychee", ""))     # (a ready check says no fix)
         self.assertEqual([r["title"] for r in cases["rows"]], ["Network data lost", "Machine lost", "Controller lost"])
         inside = cases["rows"][1]["expand"]
-        self.assertEqual([(r["title"], r.get("property")) for r in inside[:2]], [("Automatic", True), ("Your steps", True)])
-        self.assertEqual([b["do"] for r in inside[2:] for b in r["buttons"]],
+        self.assertEqual((inside[0]["title"], inside[0]["sub"], inside[0]["property"]), ("Automatic", "The other machines keep running", True))
+        self.assertEqual([b["do"] for r in inside[1:] for b in r["buttons"]],
                          ["rebuild:quince", "move-gone:quince", "run:unlock:quince", "snapshots:quince"])
         # Restore network: a button in Kiwi Server; the page says where it is done
         app = ui.for_side(place["parts"], "app")[1]["rows"][0]["expand"]
         page = ui.for_side(place["parts"], "page")[1]["rows"][0]["expand"]
-        self.assertEqual([b["label"] for b in app[2]["buttons"]], ["Restore network…"])
-        self.assertFalse(page[2].get("buttons"))
-        self.assertIn("Kiwi Server", page[2]["sub"])
+        self.assertEqual([b["label"] for b in app[1]["buttons"]], ["Restore network…"])
+        self.assertFalse(page[1].get("buttons"))
+        self.assertIn("Kiwi Server", page[1]["sub"])
         self.assertEqual(ui.recovery(None, "it broke")["parts"][0]["kind"], "status")
 
     def test_nbde_as_kiwi_server(self):
@@ -689,7 +720,7 @@ class PlacesTest(unittest.TestCase):
 
     def test_help_has_both_sides(self):
         place = ui.help_place("2.999.0")
-        self.assertEqual([p["title"] for p in place["parts"]], ["Read", "How do I…", "Build tools", "Glossary", "About"])
+        self.assertEqual([p["title"] for p in place["parts"]], ["Read", "How to", "Build tools", "Glossary", "About"])
         self.assertTrue(all(r["go"].startswith("https://") for r in place["parts"][0]["rows"]))
         page = ui.for_side(place["parts"], "page")
         self.assertIn("Login after restart", [r["title"] for r in page[1]["rows"]])
@@ -728,7 +759,7 @@ class PlacesTest(unittest.TestCase):
         pages = made_up_settings("quince")["parts"][0]
         keys = [it.get("heading") or it["key"] for it in pages["items"] if not it.get("off")]
         self.assertEqual(keys[:3], ["This machine", "base:Machine", "role"])
-        self.assertEqual(keys[keys.index("Its apps"):], ["Its apps", "parts", "mod:cloud", "mod:vault"])
+        self.assertEqual(keys[keys.index("Apps"):], ["Apps", "parts", "mod:cloud", "mod:vault"])
         self.assertIn("base:Advanced", keys)
         self.assertTrue(next(it for it in pages["items"] if it.get("key") == "mod:games")["off"])     # (the page shows it when ticked)
         machine = next(it for it in pages["items"] if it.get("key") == "base:Machine")["parts"][0]["rows"]
@@ -748,7 +779,7 @@ class PlacesTest(unittest.TestCase):
         # only what it sets itself: the rest hidden, and the sections left empty
         only = made_up_settings("quince", only=True)["parts"][0]
         self.assertEqual([it.get("heading") or it["key"] for it in only["items"]],
-                         ["This machine", "base:Machine", "role", "base:LAN", "Its apps", "mod:cloud"])
+                         ["This machine", "base:Machine", "role", "base:LAN", "Apps", "mod:cloud"])
         # what was typed wrong: its section is the one shown
         self.assertEqual(made_up_settings("quince", wrong={"network.dhcp": "yes or no"})["parts"][0]["at"], "base:LAN")
         # for every machine: Notifications with its test and the status page; Documents for audits
@@ -882,9 +913,10 @@ class PlacesTest(unittest.TestCase):
                   {"name": "sdc", "size": 32017047552, "model": "SanDisk Ultra", "tran": "usb", "is": "usb", "mounts": []}]
         g = ui.disks_group(drives)
         self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
-                         [("Samsung SSD 980 250GB", "250 GB · NVMe · /dev/nvme0n1", "system"),
-                          ("ST2000DM008", "2.0 TB · SATA · /var/mnt/data · /dev/sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA · /dev/sdb", "empty")])
+                         [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
+                          ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
+                          ("sdb", "4.0 TB · SATA", "empty")])
+        self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 
     def test_compliance_says_per_rule_how_much_holds_and_what_is_open_first(self):
@@ -971,14 +1003,88 @@ class PlacesTest(unittest.TestCase):
             self.assertEqual([e["label"] for e in first["menu"]][-1], "Log")
             self.assertTrue(first["menu"][0]["do"].startswith("container:restart:"))
         backups = ui.machine_place(made_up_tabs(net, m["name"]), m["name"], "backups")["parts"]
-        self.assertEqual(backups[0]["title"], "Backups")
+        self.assertEqual(backups[0]["title"], "Backups of %s" % m["name"])
         if m["ok"]:
             standby = next(p for p in backups if p.get("title") == "Warm standby")
-            self.assertEqual(standby["rows"][1]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
+            self.assertEqual(standby["rows"][0]["buttons"][0]["do"], "switch:cloud:%s" % m["name"])
             move = next(p for p in backups if p["kind"] == "form")
             self.assertEqual((move["where"], move["do"]), ("page", "move-plan:%s" % m["name"]))
         fresh = dict(m, new=True, sites={}, logins=[], facts={})
         self.assertEqual(ui.machine_services(fresh, net)[-1]["title"], "No services")
+
+    def test_a_backup_server_tells_its_own_backups_from_those_it_stores(self):
+        """The owner, 19 Dec 2026, on a backup server's Backups page: "whose backups are these?", Move app's two lists taken
+        for backup targets, and no way from there to the offsite copy's address."""
+        net = made_up_net()
+        both = lambda n, side="page": ui.for_side(ui.machine_place(made_up_tabs(net, n), n, "backups")["parts"], side)   # noqa: E731
+        for side in ("page", "app"):
+            parts = both("papaya", side)
+            self.assertEqual([p["title"] for p in parts if p.get("title")], ["Backups of papaya", "Stored on papaya", "Move app", "Warm standby"])
+            self.assertTrue(next(p for p in parts if p.get("title") == "Move app")["desc"].startswith("To another machine"))
+        stored = both("papaya")[1]["rows"]
+        self.assertEqual([r["title"] for r in stored], ["lychee", "kumquat", "Free space", "Offsite copy"])
+        self.assertEqual((stored[0]["sub"], stored[0]["go"]), ("2.1 GiB · 34 backups", "/hosts/lychee?tab=backups"))
+        self.assertEqual(stored[-1]["sub"], "Nightly at 05:30 to dav.offsite.example")
+        none = both("lychee")[1]["rows"][-1]
+        self.assertEqual((none["sub"], none["buttons"][0]["label"], none["buttons"][0]["do"]),
+                         ("None yet: a WebDAV or SFTP account", "Set up…", "/hosts/lychee?tab=settings&section=mod:backup-server"))
+        # one that stores nobody's: its own only, and nothing of a standby where none is kept ready
+        self.assertEqual([p.get("title") for p in ui.machine_backups(next(m for m in net["machines"] if m["name"] == "quince"), net)
+                          if p["kind"] == "group"], ["Backups of quince", "Move app"])
+
+    def test_the_list_says_where_an_offsite_copy_goes_and_never_its_account(self):
+        import types
+        from kiwiserver import cli
+        h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
+        self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
+                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
+
+    def test_no_text_says_snapshot_for_a_backup(self):
+        """One word for one thing (the owner, 19 Dec 2026: "We are calling it backups. Now it is called snapshots"). A
+        hosting provider's image of a server's disk is its server snapshot."""
+        found = []
+
+        def walk(x, where):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    if k in ("title", "sub", "desc", "info", "label", "line", "text", "tip", "hint", "help") and isinstance(v, str) \
+                            and re.search(r"(?<!server )snapshot", v, re.I):
+                        found.append((where, v))
+                    if k == "ask" and v:
+                        found.extend((where, w) for w in v if isinstance(w, str) and re.search(r"(?<!server )snapshot", w, re.I))
+                    walk(v, where)
+            elif isinstance(x, (list, tuple)):
+                for v in x:
+                    walk(v, where)
+        for place, _sides in places():
+            walk(place, place.get("key"))
+        self.assertEqual(found, [])
+
+    def test_an_age_has_no_zero_and_a_backup_says_where_it_went(self):
+        """The owner, 22 Dec 2026: "Backup 5 h 0 min ago" and "lychee 5 h 0 min ago" under it."""
+        self.assertEqual([ui.duration(s) for s in (40, 300, 5 * 3600, 5 * 3600 + 720, 3 * 86400, 3 * 86400 + 3600)],
+                         ["40 s", "5 min", "5 h", "5 h 12 min", "3 d", "3 d 1 h"])
+        b = {"last": 1, "age": 18000, "copies": [{"server": "backup.lychee.home", "age": 18060}, {"server": "backup.papaya.home", "age": 3 * 86400},
+                                                 {"server": "backup.fig.home", "age": None}]}
+        self.assertEqual(ui.copies_to(b), "To lychee, papaya (3 d ago)")
+        self.assertEqual(ui.copies_to({"age": 5, "copies": []}), "")
+        m = next(x for x in made_up_net()["machines"] if x["name"] == "papaya")
+        self.assertEqual([(r["title"], r["sub"]) for r in ui.backup_rows(m)], [("Backup 5 h ago", "To lychee")])
+        self.assertEqual(ui.backup_rows(m, listed=True)[0]["sub"], "Backup 5 h ago to lychee")
+
+    def test_an_apps_settings_keep_their_own_headings(self):
+        """A backup server's offsite fields stood in one row of thirteen, after the rare ones (the owner, 19 Dec 2026): what
+        a module groups under a heading is a group of its own, in the module's order; More last."""
+        import copy
+        schema = copy.deepcopy(SCHEMA)
+        schema["modules"][0]["settings"][1:1] = [{"key": "url", "type": "string", "label": "Offsite URL", "group": "Offsite copy"}]
+        pages = ui.settings(form.groups(schema, ["ucore"], copy.deepcopy(FLEET), "quince"), "quince")["parts"][0]
+        cloud = next(it for it in pages["items"] if it.get("key") == "mod:cloud")["parts"]
+        self.assertEqual([(p["title"], [r["title"] for r in p["rows"]]) for p in cloud[:3]],
+                         [("Files (Nextcloud)", ["Host name"]), ("Offsite copy", ["Offsite URL"]), ("", ["More"])])
 
     def test_a_vpn_group_is_changed_with_a_step_of_its_own(self):
         """The owner, 18 Dec 2026: a device's and a desktop's VPN group changed, as their traffic is. A device's on a page of
@@ -1135,7 +1241,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("Reinstall", uihtml.DESTRUCTIVE)
         kumquat = entry("kumquat")
         self.assertEqual((kumquat.get("off"), kumquat["line"]),
-                         (True, "No machine at its site (friend) runs the netboot app: add netboot to a node there"))
+                         (True, "No machine at its site runs the netboot app"))
         self.assertNotIn("ask", kumquat)
         self.assertIsNone(ui.netboot_banner(next(m for m in net["machines"] if m["name"] == "quince")))
         lime = ui.machine_overview(next(m for m in net["machines"] if m["name"] == "lime"))

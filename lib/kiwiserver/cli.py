@@ -23,7 +23,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod
+from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, thin, windows as windowsmod
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -436,6 +436,7 @@ class Renderer:
         self.reads = {}             # name -> what its render read of the other machines' parts
         self._records = []
         self._names = {}        # every name a host's sites answer for, its public ones too: {hostname: [name]}
+        self._waits = {}        # those of them it answers for only once it took over (spare.py): {hostname: [name]}
         self.skipped = {}       # the machines the name scan could not read: {name: why} (refuse_names_left_out)
         self._node_lan = []
         self._needs_ca = False
@@ -616,7 +617,7 @@ class Renderer:
                             "updating", "also_moving"))
 
     # and what it found of the network's names: each machine's fingerprint holds what it reads of them (names_print)
-    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin", "_words"))
+    _NAMES_FOUND = frozenset(("_records", "_node_lan", "_mesh_only", "_names", "aliases", "_admin", "_waits", "_words"))
 
     def scan_print(self, names=True):
         """A fingerprint of what the fleet-wide look found (records, masters, neighbours, relays…):
@@ -726,6 +727,11 @@ class Renderer:
                 # and never to what the network keeps for itself (the owner, 18 Nov 2026: "public IP!")
                 inside = "." + h.domain
                 self._names[h.hostname] = [n for n in names if "*" not in n]
+                # the control page's name at its spare: in the certificate and in its web server, and the records lead to
+                # the control node (docs/design/control-twice.md)
+                if sparemod.MODULE in h.modules:
+                    self._waits[h.hostname] = [(h.module_settings.get(sparemod.MODULE) or {}).get("control_hostname")]
+                    names = [n for n in names if n not in self._waits[h.hostname]]
                 for n in names:
                     if "*" not in n and (n == h.hostname or n.endswith(inside)) and (spec.vpn_ip, n) not in recs:
                         recs.append((spec.vpn_ip, n))
@@ -1978,7 +1984,8 @@ def cmd_list(args):
                      # two masters in use: its address on each (the configs each master issued); none with one master
                      "places": mesh_places(fleet, h, masters, mesh_ip),
                      # its sites, the public names too (those are not in the network's own DNS, 2.202.0)
-                     "sites": [n for n in (r._names.get(h.hostname) or []) if mesh_ip and n != h.hostname and n not in r.aliases],
+                     "sites": [n for n in (r._names.get(h.hostname) or []) if mesh_ip and n != h.hostname and n not in r.aliases
+                               and n not in r._waits.get(h.hostname, ())],
                      # what each site is, in words: the app and the page say the same
                      "site_labels": {n: healthmod.label(n) for n in (r._names.get(h.hostname) or [])
                                      if mesh_ip and n != h.hostname and n not in r.aliases},
@@ -2049,6 +2056,9 @@ def cmd_list(args):
                           # and the modules that sign people in with the network's accounts beyond the
                           # built-in ones (module.yaml)
                           "pages": pages,
+                          # the spare control node: where its page is, and the machines that can be it (spare.py)
+                          **({"spare_url": sparemod.url(fleet, ms), "spare_choices": sparemod.candidates(fleet, roles)}
+                             if sparemod.MODULE in ms.modules else {}),
                           "connectable": sorted({(m.name, m.accounts["label"]) for m in r.ms.modules.values()
                                                  if getattr(m, "accounts", None) and m.name not in CONNECTABLE}),
                           # modules beyond the built-in ones, and which source each came from
@@ -5545,6 +5555,37 @@ def activity_lines(out):
     return lines
 
 
+def control_spare(args, fleet_dir, key):
+    """control spare NETWORK [MACHINE|off]: on the control node where there is one, else in the network file here."""
+    from . import controlsync, partmove
+    want = None if args.link is None else "" if args.link in ("off", "none") else args.link
+    if to_control_node(fleet_dir):
+        got = controlsync.spare_api(fleet_dir, want, key)
+    else:
+        fleet, roles, ms = load(args)
+        for h in fleet.hosts.values():
+            settings_errors(roles, ms, h)       # (what is wrong with another setting is not this command's: the modules are known)
+        may, now = sparemod.candidates(fleet, roles), sparemod.machine(fleet)
+        if want is not None:
+            if want and want not in may:
+                raise KiwiError("%s cannot be the spare control node: %s" % (want, "it can be %s" % ", ".join(may) if may else
+                                                                             "that takes a second node with containers"))
+            if want != (now.name if now else ""):
+                if want and sparemod.MODULE not in ms.modules:
+                    raise KiwiError("these modules have no control-spare")
+                data = sparemod.chosen(fleet.raw, fleet, want)
+                namesmod.assign(config.Fleet(fleet.path, copy.deepcopy(data)), ms)       # (refuses what does not go)
+                partmove.write_fleet(fleet, data)
+        got = {"machine": want if want is not None else now.name if now else "", "choices": may}
+    if args.porcelain:
+        print(json.dumps(got))
+        return
+    if not got.get("machine"):
+        util.say("no spare control node%s" % (": it can be %s" % ", ".join(got["choices"]) if got.get("choices") else ""))
+    else:
+        util.say("%s is the spare control node%s" % (got["machine"], ": " + got["words"] if got.get("words") else ""))
+
+
 def cmd_control(args):
     """The fleet to the control node or back; or this computer asks to become a controller."""
     from . import controlsync
@@ -5632,6 +5673,22 @@ def cmd_control(args):
         else:
             n = controlsync.pull_dir(fleet_dir, fleet_name, folder, args.force, key, keep=getattr(args, "keep", None))
             util.say("nothing new there: the network data here is newer, kiwi-server control push %s sends it" % fleet_name if n is None else "%d files from %s: the network data here is the folder's now" % (n, folder) if n else "in sync with %s" % folder)
+        return
+    if args.action == "spare":          # the spare control node (spare.py): which machine, how old its data is; MACHINE or off
+        control_spare(args, fleet_dir, key)
+        return
+    if args.action == "spare-send":     # the control node's own, every minute (Control.spare_tick)
+        fleet, roles, ms = load(args)
+        h = sparemod.machine(fleet)
+        if h is None:
+            print(json.dumps({"machine": ""}))
+            return
+        settings_errors(roles, ms, h)
+        try:
+            did = sparemod.send(h, remote.reach(h, args.ssh), args.dir, agentmod.url(fleet, ms) or "", agentmod.control_host(fleet).name)
+            print(json.dumps({"machine": h.name, "did": did}))
+        except (KiwiError, OSError) as e:
+            print(json.dumps({"machine": h.name, "why": (str(e).strip().splitlines() or ["it does not answer"])[-1][:200]}))
         return
     if args.action == "invites":        # the invites that are out on the control node; --withdraw ID voids one
         out = controlsync.invites_api(fleet_dir, args.withdraw, key)
@@ -5942,6 +5999,12 @@ def cmd_serve_public(args):
 def cmd_serve(args):
     """The control node's pages and API (needs fastapi, uvicorn; the control image has them)."""
     from . import control as controlmod
+    if os.environ.get("KIWI_CONTROL_SPARE") and not args.set_password:      # the spare control node (spare.py): it waits
+        from . import spareweb
+        util.say("the spare control node: its page on http://%s" % args.listen)
+        sys.stdout.flush()
+        spareweb.serve(os.path.dirname(os.path.abspath(args.fleet)), args.listen)
+        return
     os.environ.pop(util.NAMES_ASKED, None)      # the node reads its jobs' output as it is said; a command asks itself
     c = controlmod.Control(args.fleet, kiwi_cmd=[sys.executable, "-m", "kiwiserver"],
                            status_minutes=args.status_minutes)
@@ -11314,17 +11377,17 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "invites", "controllers", "admins", "settings",
-                                      "scim"],
+                                      "scim", "spare", "spare-send"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; invites: the controller invites that are out; controllers: the "
                         "controllers the control node knows; settings: changed settings (JSON on stdin) saved there; "
-                        "scim: the SCIM token for Entra ID and Okta")
+                        "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
                                            "order, orders: the machine; add: phone, vpn (a device), desktop or managed; "
-                                           "scim: new (shown once) or withdraw")
+                                           "scim: new (shown once) or withdraw; spare: the machine, or off")
     s.add_argument("more", nargs="*", help="run: the machines; order: restart|start|stop CONTAINER, or update; add: the name")
     s.add_argument("--group", help="add: the VPN group of the device or desktop")
     s.add_argument("--manage", action="store_true", help="add: also a controller (a phone: one QR code for the Kiwi app; a desktop: a controller invite for Kiwi Server)")

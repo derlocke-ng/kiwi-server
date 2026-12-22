@@ -32,7 +32,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, iso as isomod, partmove, selfupdate, store as storemod, thin, util
+from . import VERSION, iso as isomod, partmove, selfupdate, spare, store as storemod, thin, util
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -485,6 +485,7 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._sums = {}                       # install media's SHA-256 by path, with the size and time they were taken at
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (admins_tick looks at these)
@@ -4031,6 +4032,94 @@ class Control:
             self.audit(user, "access rules changed", who=names)
             self.fleet_info(fresh=True)
         return names
+
+    # ---- the spare control node (spare.py, docs/design/control-twice.md) ---------------
+    SPARE_EVERY = 60        # seconds between two words to the spare; a change of the network data goes within SPARE_LOOK
+    SPARE_LOOK = 5
+
+    def spare_name(self):
+        """The spare control node's machine, or ""."""
+        if self.locked():
+            return ""
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])), "")
+
+    def spare_state(self):
+        """{machine, url, sent, none, why, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
+        info = self.fleet_info() or {}
+        name, got = self.spare_name(), dict(self._spare)
+        if got.get("machine") != name:
+            got = {}
+        out = {"spare": False, "machine": name, "url": info.get("spare_url") or "", "sent": got.get("sent") or 0,
+               "none": got.get("did") == "none", "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
+        out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
+        return out
+
+    def set_spare(self, name, user="admin"):
+        """Which machine is the spare ("": none), into the fleet file; the machines it concerns are applied. The job's id,
+        None when nothing changed."""
+        was = self.spare_name()
+        if name == was:
+            return None
+        with self.lock:
+            r = subprocess.run(list(self.kiwi) + ["control", "spare", self.fleet_path, name or "off", "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+            if r.returncode:
+                raise KiwiError(util.failed(r.stderr, "not saved"))
+            self.save_fleet()
+        self.audit(user, "the spare control node is %s" % (name or "none"), hosts=[n for n in (name, was) if n])
+        self.fleet_info(fresh=True)
+        return self.start("apply", [n for n in (name, was) if n], user=user)
+
+    def spare_tick(self):
+        """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
+        not sent: nobody could take over with it."""
+        name = self.spare_name()
+        if not name:
+            self._spare = {}
+            return
+        work = os.path.join(self.run, "spare")
+        os.makedirs(work, mode=0o700, exist_ok=True)
+        got = {}
+        try:
+            spare.stage(self.fleet_dir, work, self._key(), self.clock())
+            r = subprocess.run(list(self.kiwi) + ["control", "spare-send", self.fleet_path, "--dir", work], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+            got = json.loads(r.stdout) if r.returncode == 0 else {"why": util.failed(r.stderr, "it was not asked", 200)}
+        except (KiwiError, OSError, ValueError, subprocess.SubprocessError) as e:
+            got = {"why": (str(e).splitlines() or ["?"])[-1][:200]}
+        before = self._spare if self._spare.get("machine") == name else {}
+        now = {"machine": name, "did": got.get("did") or "", "why": str(got.get("why") or ""), "sent": before.get("sent") or 0}
+        if got.get("did") in ("kept", "sent"):
+            now["sent"] = int(self.clock())
+        if now["why"] and not before.get("why"):
+            util.warn("control: the spare control node %s: %s" % (name, now["why"]))
+        self._spare = now
+
+    def spare_loop(self, stop):
+        """The spare's own timer: the look at the machines may take minutes, and a change should not wait for it."""
+        seen, at = None, 0
+        while not stop.wait(self.SPARE_LOOK):
+            try:
+                if self.locked():
+                    continue
+                mark = self._rev_disk()
+                if mark != seen or time.monotonic() - at >= self.SPARE_EVERY:
+                    seen, at = mark, time.monotonic()
+                    self.spare_tick()
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: the spare control node: %s" % e)
+
+    def _rev_disk(self):
+        """The encrypted network data on this disk, by time and size."""
+        from . import controlsync
+        out = []
+        for name in controlsync.ON_NODE:
+            try:
+                st = os.stat(os.path.join(self.fleet_dir, name))
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append(None)
+        return out
 
     # ---- hidden services ---------------------------------------------------------------
     # ---- a part to another machine, and its standby (partmove.py, partstandby.py) ------

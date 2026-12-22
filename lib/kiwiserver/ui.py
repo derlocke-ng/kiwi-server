@@ -3102,6 +3102,25 @@ def controller_person_place(name, now, people, phone=False):
                        "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]}
 
 
+SPARE_INFO = "A second machine that can become the control node. It gets the network data, encrypted, and does nothing with it."
+
+
+def spare_parts(s):
+    """Controllers' Spare control node (docs/design/control-twice.md): which machine, and how old its network data is.
+    `s`: Control.spare_state(); None where there is no control node to ask."""
+    if not s or not (s.get("machine") or s.get("choices")):
+        return []
+    now, options = s.get("machine") or "", [(x, x) for x in s.get("choices") or []]
+    if now and now not in dict(options):
+        options.append((now, now))
+    rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
+                buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
+    return ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
+        {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
+         "submit": button("Save", "spare-set"),
+         "fields": [{"name": "machine", "label": "Machine", "kind": "choice", "options": [("", "None")] + options, "value": now}]}]
+
+
 def controllers(net):
     """The controllers and what to do about them, as the owner approved them (8 Dec 2026, PR 576): a group's heading has
     its title, its ⓘ and small flat buttons; every row is a name and what it is. The same groups in the same order on
@@ -3162,6 +3181,7 @@ def controllers(net):
                 row("Sync", net.get("synced") or "not synced yet", buttons=[button("Sync now", "sync")],
                     menu=[{"label": "Compare…", "line": "What differs, and who changed it", "do": "diff"}], mark=("for", "sync"))]
     parts.append(group("Network data", rows, info="Network settings and keys, synced automatically. Compare shows diffs and authors."))
+    parts += spare_parts(net.get("spare"))
     if side_page:
         me = net.get("viewer")          # (a controller that shows this place itself, Kiwi: no login of the page to end)
         parts.append(group("This controller", [row(me, "logged in with its controller key") if me else

@@ -683,6 +683,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `POST /api/accounts` with `{op: erase, name, parts}` | *Erase everywhere*'s button: the apps by their `key` (`cloud@papaya`), then the account; gives `{done, job}` |
 | `GET /api/scim/token` | the SCIM API's tenant URL and its token's state: `{url, made}`, `made` being `{made, by}` or `null`. Never the token |
 | `POST /api/scim/token` | a new SCIM token: `{token, url}`, shown once; only its hash is kept. It replaces the token before; it opens `/scim/v2` and nothing else. In the audit log. `DELETE /api/scim/token` withdraws it (`{dropped}`). [SCIM](accounts.md#from-entra-id-or-okta-scim) |
+| `GET /api/spare` | on the control node: `{spare: false, machine, url, sent, words, level, why, choices}`, `sent` being when the spare last had the newest data and `choices` the machines that can be the spare. On the spare, without a token: `{spare: true, machine, control, url, at, heard, old, wrong, ready}` |
+| `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
 | `GET /api/hosts/{name}/snapshots` | the snapshots of a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these snapshots by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
@@ -852,6 +854,30 @@ A controller reads the control node's with every sync and sends what it did itse
 from this controller, `power off`) with the next one. So Kiwi Server shows a machine as
 *Changes not applied yet* only when it really is behind, whoever applied it last. Only one
 sync of a fleet folder runs at a time; a second one waits for it.
+
+## A spare control node
+
+A second machine can keep the control node's data ready. It takes a node with containers, best one at another site. Choose it on the
+control page or in Kiwi Server under *Controllers*, *Spare control node*, or with
+
+```bash
+kiwi-server control spare ~/kiwi/fleet.yaml quince    # quince is the spare; off: none
+kiwi-server control spare ~/kiwi/fleet.yaml           # which machine, and how old its data is
+```
+
+Then the app *Spare control node* (`control-spare`) runs there. A network has one at most.
+
+- **What it gets:** the secret store, the network file and the linked networks as they lie encrypted on the control node, a few
+  seconds after a change. The audit log and the control page's other files go with a change too, otherwise every ten minutes. Each
+  minute the control node confirms that the spare has the newest.
+- **Whole or not at all:** the control node sends only what the control page's password opens. The spare checks each file's
+  SHA-256 and keeps the data from before until the new data is whole. The last two are kept.
+- **It waits:** it has no key and reads none of the data, starts no job, checks no machine and sends no notification.
+- **Its page,** `control-spare.<domain>`, shows whose spare it is, when it last heard from the control node, and whether its data
+  is damaged. *Controllers* shows the same, and why when it does not get the data.
+
+Whoever has the spare's disk can try passwords against the encrypted secret store, as with the control node's disk. Encrypt
+that disk, and use a long password for the control page.
 
 ## Erase a person everywhere
 

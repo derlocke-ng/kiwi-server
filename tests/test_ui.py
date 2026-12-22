@@ -26,6 +26,7 @@ def made_up_net(**more):
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
                                  {"name": "office-laptop", "words": "", "kind": "computer", "me": False, "removable": True}],
+                 "spare": {"machine": "quince", "choices": ["quince"], "words": "network data sent 10 s ago", "url": "https://control-spare.example"},
                  "sshca": {"made": False}, "keys": "classic"}, **more)
 
 
@@ -455,7 +456,7 @@ class PlacesTest(unittest.TestCase):
         # Controllers: the same groups in the same order on both sides (the owner, 8 Dec 2026), as he approved them
         # (PR 576): Add controller… in the heading, the controller keys a row of the list, descriptions behind the ⓘ
         # (a lost controller is rare: its steps behind a controller's ⋮, a group of their own only while a rotation waits)
-        groups = ["Controllers", "Controller invites", "Network data", "This controller", "SSH CA"]
+        groups = ["Controllers", "Controller invites", "Network data", "Spare control node", "This controller", "SSH CA"]
         for side in ("app", "page"):
             ctl = ui.controllers(made_up_net(side=side, invites=madeup.open_invites()))
             drawn = [p for p in ui.for_side(ctl["parts"], side) if p["kind"] == "group"]

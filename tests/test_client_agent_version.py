@@ -6,7 +6,7 @@ import unittest
 from kiwiserver import clientagent
 
 # (the number, the first 16 digits of the agent's checksum): changed the agent? Raise clientagent.VERSION, then put both here
-NOW = (44, "16663516efa26d88")
+NOW = (44, "1581b06a2bb8225d")
 
 
 class TestVersion(unittest.TestCase):

@@ -39,6 +39,9 @@ class NamedError(KiwiError):
         self.name = name
 
 
+NOT_INSTALLED = "not-installed"         # (a machine without its WireGuard config: its master has not issued it yet)
+
+
 class Worded(NamedError):
     """A KiwiError said two ways, with or without a name: the command line's `message`, which names a command, and the
     apps' `page`, which says the same in words, or names the app's button (NamedError's page). tests/test_page_words.py

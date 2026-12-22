@@ -954,7 +954,13 @@ clients:
   it on the desktop.
 - **User choice**: the person picks full or split tunnel in the kill switch, and nothing else there.
   This needs kiwi-killswitch 0.5.0 or later. An older one stays locked to the tunnel the admin
-  set. If the admin later sets another tunnel, a person who has picked one keeps it.
+  set.
+
+The person's pick belongs to the person, and the kill switch keeps it. While they may choose, it stays
+also when the admin sets another tunnel. When the admin takes the choice back, the desktop goes to the
+admin's tunnel as soon as it has the new profile, and the pick is kept but not used. When the choice is
+allowed again, the desktop returns to that pick at once, so a desktop on a full tunnel can go to split.
+The kill switch forgets the pick when the desktop no longer gets the network's file.
 
 The desktop's page shows the tunnel in force and whether its person may change it, from its last
 report (machine agent 46 or later). A changed setting reaches the desktop with *Apply profile*.

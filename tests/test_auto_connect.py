@@ -1881,6 +1881,33 @@ class TestTheAgent(Harness):
         self.look(1015)
         self.assertEqual(said(), (None, None))
 
+    def test_the_choice_taken_back_and_allowed_again(self):
+        """The kill switch keeps a person's pick (a stand-in for 0.5.0's rule: the pick counts while the file has the choice and
+        lists it, else the default). The file for each state, the VPN that follows, and the mode in force in the report."""
+        self.w("ks-status.sh", ("#!/bin/bash\necho 'version = 0.5.0'; echo 'network = home'; echo 'network_version = 2'; echo 'vpn = '\n"
+                                "f=T/sys/kiwi-killswitch/network.json; d=$(sed 's/.*\"default\": \"\\([a-z]*\\)\".*/\\1/' $f); c=False\n"
+                                "grep -q '\"choice\": true' $f && { c=True; [ -s T/pick ] && d=$(cat T/pick); }\n"
+                                "echo \"network_mode = $d\"; echo \"network_choice = $c\"\n").replace("T/", self.t + "/"), 0o755)
+        facts = (clientagent.FACTS % {"version": clientagent.VERSION}).replace("/var/lib/kiwi-client", self.t + "/state") \
+            .replace("/usr/local/sbin/kiwi-killswitchd", self.t + "/bin/kiwi-killswitchd")
+        both = ["full", "network"]
+        for n, (block, pick, file, mode, nd) in enumerate((
+                ({"tunnel_choice": True}, "", (both, "full", True), ("full", True), ("no", "yes")),
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")),     # the person picks split
+                ({}, "network", (["full"], "full", None), ("full", False), ("no", "yes")),                # taken back: the admin's, at once
+                ({"tunnel_choice": True}, "network", (both, "full", True), ("network", True), ("yes", "yes")))):   # allowed again: the pick
+            self.w("pick", pick)
+            self.give(clientagent.profile(network_folder(clients={"desk": dict(block, kind="managed")}), "desk", gateways=[MANGO]))
+            self.apply(fresh=True)
+            self.look(1000 + 15 * n)
+            p = self.policy()
+            self.assertEqual((p["modes"], p["default"], p.get("choice"), p["locked"]), file + (True,), n)
+            self.assertEqual([g["name"] for g in p["gateways"]], ["mango"])
+            r = subprocess.run(["bash", "-c", facts], env=dict(self.env(), d=self.t + "/agent"), capture_output=True, text=True, timeout=30)
+            got = clientagent.parse(r.stdout)
+            self.assertEqual((got.get("network_mode"), got.get("network_choice")), mode, n)
+            self.assertEqual(self.nd(), nd, n)
+
     def test_a_kill_switch_set_aside_is_said_and_not_undone_by_a_look(self):
         """`kiwi-killswitch panic` is root's way out of a file that locks a computer out: no protection until the network
         sends other settings (its status: network_aside). The agent does not end it: any other file would, also one that

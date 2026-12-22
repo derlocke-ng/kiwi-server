@@ -7462,8 +7462,31 @@ class TestMounts(Base):
         write(p, script)
         self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
         plain = self.render(self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}}), "x")
-        self.assertNotIn("ks_mounts", plain)                             # a machine with one disk: nothing to mount
+        self.assertNotIn("KS_MOUNTS", plain)                             # a machine with one disk: nothing to mount
+        self.assertNotIn("cryptsetup luksFormat", plain)
+        self.assertLess(plain.index("    ks_mounts\n"), plain.index("    ks_role_apply_role\n"))         # only to take away what was
         del h
+
+    def test_the_last_disk_leaves_the_boot_configuration_too(self):
+        t = os.path.join(self.tmp, "last")
+        for d in ("etc", "bin"):
+            os.makedirs(os.path.join(t, d))
+        write(os.path.join(t, "bin", "systemctl"), "#!/bin/bash\necho \"$*\" >> %s/said\n" % t)
+        os.chmod(os.path.join(t, "bin", "systemctl"), 0o755)
+        marks = "# kiwi-server mounts: begin (from the fleet file: change them there)\n%s\n# kiwi-server mounts: end\n"
+        write(os.path.join(t, "etc", "fstab"), "/dev/root / xfs defaults 0 0\n" + marks % "/dev/mapper/data /mnt/data auto nofail 0 2" + "/dev/own /mnt/own ext4 nofail 0 2\n")
+        write(os.path.join(t, "etc", "crypttab"), marks % "data UUID=1 /etc/kiwi-server/disks/data.key luks,nofail")
+        os.chmod(os.path.join(t, "etc", "crypttab"), 0o600)
+        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"))
+        script = "ks_say() { :; }\n" + "\n".join(rolesmod.mount_lines([])) + "\nks_mounts\n"
+        for _ in range(2):                                               # the second time there is nothing left to do
+            r = subprocess.run(["bash", "-euc", script], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(util.read_text(os.path.join(t, "etc", "fstab")), "/dev/root / xfs defaults 0 0\n/dev/own /mnt/own ext4 nofail 0 2\n")
+            self.assertEqual(util.read_text(os.path.join(t, "etc", "crypttab")), "")
+        self.assertEqual(oct(os.stat(os.path.join(t, "etc", "crypttab")).st_mode & 0o777), "0o600")
+        self.assertEqual(util.read_text(os.path.join(t, "said")), "daemon-reload\n")
+        self.assertEqual(sorted(os.listdir(os.path.join(t, "etc"))), ["crypttab", "fstab"])
 
     def test_a_disk_that_is_not_there_changes_nothing_in_the_boot_configuration(self):
         """The outside review of 20 Dec 2026, L2: the managed lines went first, and a stop at a missing disk left the

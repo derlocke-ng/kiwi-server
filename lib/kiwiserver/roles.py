@@ -151,6 +151,19 @@ def mount_lines(mounts, keys=None):
     ends the script with what to do: services writing into an empty folder on the system disk
     would look like lost data later."""
     keys = keys or {}
+    if not mounts:
+        return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
+                "ks_mounts() {",
+                "    local f etc=${KS_ETC:-/etc} left=",
+                "    for f in crypttab fstab; do",
+                "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
+                "        cp -p $etc/$f $etc/$f.kiwi-new",
+                "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/$f > $etc/$f.kiwi-new",
+                "        sync $etc/$f.kiwi-new 2>/dev/null",
+                "        mv -f $etc/$f.kiwi-new $etc/$f; left=1",
+                "    done",
+                "    [[ -z $left ]] || systemctl daemon-reload",
+                "}", ""]
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_mounts() {",
            "    local dev at fmt enc key real fs name kf src etc=${KS_ETC:-/etc}",
@@ -818,10 +831,12 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
         lines += mount_lines(mounts, keys)
         data += ["disk " + row for row in mount_rows(mounts, keys)]
+    else:
+        lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd"] + (["    ks_mounts"] if mounts else []) + (
+    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
         ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [

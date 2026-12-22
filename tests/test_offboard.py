@@ -461,13 +461,15 @@ class OffboardTest(WebBase):
         """The job only makes a desktop's new LUKS password; its agent gives it to the disk with its next report. Until
         that report the old one opens the disk."""
         self.disks()
-        code, v = self.call("annas-pixel", {"rotate": ["luks"]})
+        code, v = self.call("annas-pixel", {"rotate": ["seed", "luks"]})
         self.assertEqual(code, 200, v)
         rec = v["record"]
-        self.assertEqual((self.jobs["j1"]["hosts"], self.jobs["j1"]["at"]), (["carlas-laptop"], str(rec["begun"])))
-        self.assertEqual(self.c.argv("rotate-luks", ["a"], at=str(rec["begun"]))[-2:], ["--since", str(rec["begun"])])
         o = offboard.Offboarding(self.c)
-        self.done("j1")
+        self.done("j1")                                     # (the service secrets first: see test_6_…)
+        o.tick()
+        self.assertEqual((self.jobs["j2"]["hosts"], self.jobs["j2"]["at"]), (["carlas-laptop"], str(rec["begun"])))
+        self.assertEqual(self.c.argv("rotate-luks", ["a"], at=str(rec["begun"]))[-2:], ["--since", str(rec["begun"])])
+        self.done("j2")
         o.tick()
         step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
         self.assertEqual((step["state"], step["waits"]), ("begun", ["carlas-laptop"]))
@@ -478,14 +480,15 @@ class OffboardTest(WebBase):
         self.assertIn("carlas-laptop", row["sub"])
         self.behind = []                                    # its agent reported: its disk takes the new one
         o.tick()
-        self.assertEqual((o.under_way(), len(self.jobs)), ([], 1))
+        self.assertEqual((o.under_way(), len(self.jobs)), ([], 2))
 
     def test_1_a_desktop_that_does_not_report_fails_the_step_with_its_name(self):
         self.disks()
-        self.assertEqual(self.call("annas-pixel", {"rotate": ["luks"]})[0], 200)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["seed", "luks"]})[0], 200)
         o = offboard.Offboarding(self.c)
-        self.done("j1")
-        o.tick()
+        for jid in ("j1", "j2"):
+            self.done(jid)
+            o.tick()
         real = self.c.clock
         self.c.clock = lambda: real() + (offboard.DESK_DAYS - 1) * 86400
         o.tick()
@@ -497,7 +500,7 @@ class OffboardTest(WebBase):
         self.assertRegex(step["error"], r"carlas-laptop.*%d days" % offboard.DESK_DAYS)
         # Retry waits again: the new one is made already, and no machine gets a third
         self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"})[0], 200)
-        self.assertEqual((self.states()["luks"], len(self.jobs)), ("begun", 1))
+        self.assertEqual((self.states()["luks"], len(self.jobs)), ("begun", 2))
         self.behind = []
         o.tick()
         self.assertEqual(self.states()["luks"], "ok")
@@ -635,6 +638,56 @@ class OffboardTest(WebBase):
         o = offboard.Offboarding(self.c)
         o.tick()
         self.assertTrue(next(h for h in o.under_way("carla")["hand"] if h["key"] == "added:carlas-ipad")["done"])
+
+    def test_6_desktops_luks_passwords_never_without_the_service_secrets(self):
+        """A desktop's LUKS password is made from the seed. Who held the network's data works a new one out while the
+        seed is the old one: such a rotation would only look like one. So the service secrets go with it."""
+        self.disks()
+        v = offboard.Offboarding(self.c).view("carla")
+        seed = next(s for s in v["steps"] if s["key"] == "seed")
+        self.assertEqual((seed["with"], seed["why"]), ("luks", "Desktops' LUKS passwords derive from it. Some apps restart"))
+        self.assertLessEqual(len(seed["why"]), ui.TEXT_LIMITS["sub"])
+        fields = {f["name"]: f for p in ui.offboard_place(v)["parts"] for f in p.get("fields") or []}
+        self.assertEqual(fields["rotate:seed"]["with"], "rotate:luks")
+        body = self.ask("/accounts/offboard/carla")[1]
+        self.assertRegex(body, r'name="rotate:seed" value="1" checked onchange="[^"]*rotate:luks')      # the page keeps it on,
+        self.assertRegex(body, r'name="rotate:luks" value="1" checked onchange="[^"]*rotate:seed')      # and ticks it
+        # asked for without them (the API, the command line): put right, and said
+        code, v = self.call("annas-pixel", {"rotate": ["luks"]})
+        self.assertEqual((code, v["record"]["also"], self.states()["seed"]), (200, ["seed"], "running"))
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed"])
+        o = offboard.Offboarding(self.c)
+        self.done("j1", "failed")
+        o.tick()
+        self.assertEqual((self.states()["seed"], self.states()["luks"], len(self.jobs)), ("failed", "waiting", 1))    # never before them
+        # while they are on, the service secrets cannot be left out
+        self.assertIn("skip LUKS passwords first", self.call("annas-pixel", {"key": "seed", "what": "skip"})[1]["error"])
+        rows = {r["title"]: r for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"]}
+        self.assertEqual([e["label"] for e in rows["Service secrets"].get("menu") or []], [])
+        self.assertEqual([e["label"] for e in rows["LUKS passwords"]["menu"]], ["Skip"])
+        self.assertEqual(self.call("annas-pixel", {"key": "seed", "what": "retry"})[0], 200)
+        self.done("j2")
+        o.tick()
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-seed", "rotate-seed", "rotate-luks"])
+        # both left out, then LUKS passwords after all: the service secrets come back with them
+        self.people.append(person("dora", "admins"))
+        self.c.store.add("doras-pc", storemod.keygen(self.c.store.pq())[1])
+        self.c.set_person("doras-pc", "dora")
+        self.assertEqual(self.call("annas-pixel", {"rotate": []}, name="dora")[0], 200)
+        self.assertEqual((self.states("dora")["seed"], self.states("dora")["luks"]), ("skipped", "skipped"))
+        self.assertEqual(self.call("annas-pixel", {"key": "luks", "what": "retry"}, name="dora")[0], 200)
+        self.assertNotEqual(self.states("dora")["seed"], "skipped")
+
+    def test_6_who_only_saw_a_desktops_luks_password_needs_no_new_seed(self):
+        self.disks()
+        self.people.append(person("dora"))
+        self.c.audit("account:dora", "LUKS password shown", hosts=["carlas-laptop"])
+        v = offboard.Offboarding(self.c).view("dora")
+        self.assertEqual([(s["key"], s["on"], s.get("with")) for s in v["steps"] if s["key"] in ("seed", "luks")],
+                         [("seed", False, None), ("luks", True, None)])
+        code, v = self.call("annas-pixel", {"rotate": ["luks"]}, name="dora")
+        self.assertEqual((code, v["record"]["also"], self.states("dora")["seed"]), (200, [], "skipped"))
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-luks"])
 
     def test_7_the_audit_log_names_who_did_it(self):
         # (a) a controller that hands itself to somebody else did that as who it was

@@ -5672,6 +5672,9 @@ def cmd_control(args):
         if args.yes and not args.mark and not got.get("record"):
             chosen = [k for k in args.only.split(",") if k] if args.only is not None else [s["key"] for s in got.get("steps") or [] if s["on"]]
             got = controlsync.offboard_api(fleet_dir, name, {"rotate": chosen}, key)
+            for s in [s for s in (got.get("record") or {}).get("steps") or [] if s["key"] in ((got.get("record") or {}).get("also") or [])]:
+                if not args.porcelain:      # (what the control node added to what was asked for, and why)
+                    util.say("%s rotated too: %s" % (s["title"], s.get("why") or ""))
         if args.porcelain:
             print(json.dumps(got))
             return

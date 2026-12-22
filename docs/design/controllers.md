@@ -186,6 +186,11 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   is only made by the job: its agent gives it to the disk with its next report and says which one the disk takes
   (`Control.desks_behind`). The step is `begun` until then, and fails with the desktop's name after 7 days without
   that report; Retry waits again and makes no third one.
+- **No rotation that only looks like one.** A desktop's LUKS password is made from the seed, so who held the
+  network's data works a new one out while the seed is the old one. Then the seed's step carries `with: luks`: the
+  page and the app keep it on while LUKS passwords are, `begin` adds it to a request without it (the record's
+  `also` names what was added), it runs first, LUKS passwords wait while it has not ended well, and it cannot be
+  skipped before they are.
 - The state is `offboard.json` there: a step whose job the control node's own restart cut is started again,
   three times at most; a job a person stopped is not. A step that fails holds up no other. An account that was
   deleted meanwhile is done.

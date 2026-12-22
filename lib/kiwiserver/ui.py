@@ -2905,8 +2905,8 @@ def offboard_place(v):
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
                            desc="What only you can change. Listed until done."))
     parts.append({"kind": "form", "title": "Rotate", "do": "account-offboard-go:" + name, "info": OFFBOARD_INFO, "submit": go,
-                  "fields": [{"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]}
-                             for s in v["steps"]]})
+                  "fields": [dict({"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]},
+                                  **({"with": "rotate:" + s["with"]} if s.get("with") else {})) for s in v["steps"]]})
     return dict(head, title="Offboard %s" % name, parts=parts)
 
 
@@ -2928,7 +2928,7 @@ def _offboard_state(name, rec):
             buttons.append(button("Rotate", "offboard-retry:" + tag))
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
-        if s["state"] in ("failed", "waiting", "begun") and kindof != "account":
+        if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and s.get("with") not in going:
             menu.append({"label": "Skip", "line": "It stays as it is", "do": "offboard-skip:" + tag})
         whole = "Desktops that wait: %s" % ", ".join(s.get("waits") or []) if s["state"] == "begun" else s.get("error")
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=info_of(whole) if rest else "")
@@ -2942,6 +2942,7 @@ def _offboard_state(name, rec):
         else:
             first = [button("Open", h["do"], "flat")] if h.get("do") else []
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
+    going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
     parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
     if rec["hand"]:

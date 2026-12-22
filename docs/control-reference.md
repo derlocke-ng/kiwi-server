@@ -891,6 +891,12 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    *LUKS passwords* is *under way* until every desktop reported that its disk has the new
    one. Until then the old one still opens that disk. A desktop that does not report for
    7 days makes the step fail, with its name; **Retry** waits for it again.
+
+   A desktop's LUKS password is made from the network's seed. For somebody who held the
+   network's data, *Service secrets* (a new seed) therefore goes with *LUKS passwords*
+   whenever a desktop is among them: it is switched on with them, cannot be switched off
+   while they are on, and is rotated first. The command line and the API do the same and
+   say so in their answer.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
    **Remove…**), install media and a rescue password they fetched, a login that was shown

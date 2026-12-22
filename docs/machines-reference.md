@@ -163,7 +163,9 @@ machines).
 `updates.days: []` means any day; `updates.enabled: false` turns all of it
 off. Every apply brings a changed window to the machine: its reboot timer (or
 Zincati's settings) and the script that reboots it are written anew, and the
-timer is off while updates are. An older machine gets the current reboot rules
+timer is off while updates are. A window moved to an earlier day of the week
+does not reboot the machine when the change arrives: its next reboot is in the
+next window. An older machine gets the current reboot rules
 below on its next apply.
 
 **The apps' images** are updated once a week by a timer of their own

@@ -251,17 +251,22 @@ READS = {
     "renumber": lambda g, d: True,                  # a preview only
     "render": lambda g, d: True,                    # role scripts into the output folder here, no machine touched
     "script": lambda g, d: True,                    # prints a machine's script
-    "next": lambda g, d: "yes" not in d,            # without --yes it asks before each step itself
+    "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
     "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
-    "prune": lambda g, d: "dry_run" in d and "every" not in d,                    # says what would go
+    "prune": lambda g, d: "dry_run" in d,           # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
-    "power": lambda g, d: "yes" not in d,           # without --yes it only says what it means
-    "move": lambda g, d: "yes" not in d,            # without --yes: the plan
-    "switchover": lambda g, d: "yes" not in d,      # without --yes: the preview
-    "firmware": lambda g, d: "yes" not in d,        # without --yes: which updates fwupd offers
-    "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"},    # what it would do
+    # --dry-run only says, on every command that has it, also with --yes (cli.main)
+    "power": lambda g, d: "dry_run" in d or "yes" not in d,         # without --yes it only says what it means
+    "move": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes: the plan
+    "switchover": lambda g, d: "dry_run" in d or "yes" not in d,    # without --yes: the preview
+    "firmware": lambda g, d: "dry_run" in d or "yes" not in d,      # without --yes: which updates fwupd offers
+    "netboot": lambda g, d: not d & {"yes", "restart", "cancel", "out", "queue", "book"}     # what it would do
+                            or ("dry_run" in d and not d & {"restart", "cancel", "out", "queue", "book"}),
+    "remove": lambda g, d: "dry_run" in d,          # says that it would leave
+    "apply": lambda g, d: "dry_run" in d,           # the preview
+    "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
     "unlock": lambda g, d: not g and not d & {"boot_keys", "accept_boot_key", "window", "manual", "boot_key"},  # = nbde
@@ -271,18 +276,18 @@ READS = {
     "access": lambda g, d: not g and not d & {"new", "add", "remove", "lan", "exit", "peers", "internet", "admin"},
     "sources": lambda g, d: (g or ["list"])[0] == "list",               # list (--check asks the repositories)
     "secrets": lambda g, d: g[:1] in (["show"], ["status"]),            # prints a password, the store's state
-    "vps": lambda g, d: g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
+    "vps": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["probe"]) or (g[:1] == ["snapshots"] and "delete" not in d),
     "desktop": lambda g, d: g[:1] == ["list"],
     "device": lambda g, d: g[:1] == ["seen"],       # its last handshake
     "container": lambda g, d: g[-1:] == ["logs"],   # a container's log
     "ai": lambda g, d: g[:1] in (["key"], ["models"]) or (g[:1] == ["connect"] and "apply" not in d),
-    "accounts": lambda g, d: g[:1] in (["list"], ["requests"], ["where"]),
+    "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
                              or (g[:1] == ["controllers"] and "remove" not in d)),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
-ASKS = {"add", "remove", "apply", "update", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
+ASKS = {"add", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
         "enroll", "backup", "wake", "ring", "notify", "bundle",
         "old-data"}         # (the control node's job: a moved app's old data off the machine it left)
 

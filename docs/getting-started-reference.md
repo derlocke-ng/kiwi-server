@@ -199,6 +199,34 @@ machines that are set up, one after the other. Without a control node,
 the control node's own machine last. `kiwi-server update papaya` takes only the
 machines you name.
 
+## Look before a change
+
+`--dry-run` makes a command say what it would do. Nothing is changed, also
+when `--yes` stands beside it. `--yes` does a step without asking first. Both
+stand on the same commands:
+
+| Command | With `--dry-run` it says |
+|---|---|
+| `apply`, `update` | what would change on each machine, as `preview` does |
+| `next` | the next step |
+| `remove` | that the machine would leave the network |
+| `move`, `switchover` | the plan for the app |
+| `power` | what a power-off or a reboot means for the machine |
+| `firmware` | which firmware updates fwupd offers |
+| `netboot` | which machine would install it again |
+| `prune` | which old backups would go |
+| `runbook` | what the runbooks of unreachable machines allow |
+| `vps` | what would be done to the server at netcup |
+| `accounts` | what would be done to the account; lists run as they are |
+
+```bash
+kiwi-server apply ~/kiwi/fleet.yaml papaya --dry-run
+kiwi-server remove ~/kiwi/fleet.yaml fig --dry-run
+```
+
+With the fleet file left out, a command with `--dry-run` runs straight away,
+as the commands that read do.
+
 ## Install a machine
 
 Boot the machine from its install media (an ISO file). **It wipes the

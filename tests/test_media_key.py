@@ -9,7 +9,7 @@ import time
 import unittest
 
 from kiwiserver import config, control as controlmod, machineagent as agent, pieces
-from test_kiwiserver import StoreBase, have
+from test_kiwiserver import StoreBase, _have_web, have, serve_app
 
 AGE = have("age") and have("age-keygen")
 OPENSSL = have("openssl")
@@ -220,6 +220,69 @@ class TestAgentFirstKey(unittest.TestCase):
         self.assertIn('"kiwi-media "*)', install)
         self.assertIn("media-key", install)
         self.assertIn("rm -f %(dir)s/media-key %(dir)s/media-id", install)
+
+
+@unittest.skipUnless(AGE and OPENSSL and have("curl") and _have_web(), "age, openssl, curl or the web parts not installed")
+class TestInstalledFromMedia(StoreBase):
+    """The whole way, nothing stood in for but systemd: what the media carry goes through the agent's install script, the
+    agent asks a real control node over TLS (its name gives no connection: the LAN way), gets the machine's key, reports."""
+    def setUp(self):
+        super().setUp()
+        from kiwiserver import web
+        self.init()
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "print('{}')"], run_dir=os.path.join(self.tmp, "ram"))
+        self.fleet = config.Fleet.load(self.f.path)
+        self.crt, key = os.path.join(self.tmp, "tls.crt"), os.path.join(self.tmp, "tls.key")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=control.test",
+                        "-addext", "subjectAltName=DNS:control.test", "-keyout", key, "-out", self.crt], check=True, capture_output=True)
+        _s, self.port = serve_app(self, web.make_app(self.c), log_level="error", ssl_certfile=self.crt, ssl_keyfile=key)
+
+    def machine(self, name, given):
+        """A machine of its own folder: the agent installed with `given` (what the media carry), then run once."""
+        t = os.path.join(self.tmp, name)
+        for d in ("bin", "state", "run", "units"):
+            os.makedirs(os.path.join(t, d))
+        for stub, body in {"systemctl": "exit 0", "logger": 'echo "$*" >> %s/logged' % t}.items():
+            with open(os.path.join(t, "bin", stub), "w") as f:
+                f.write("#!/bin/bash\n%s\n" % body)
+            os.chmod(os.path.join(t, "bin", stub), 0o755)
+        with open(self.crt) as f:
+            ca = f.read()
+        script = agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test:%d" % self.port, "name": "a", "ca": ca,
+                                  "lan": "control.test:%d:127.0.0.1" % self.port, "salt": "s", "facts": "echo kernel=test",
+                                  "path": t + "/bin/kiwi-agent", "script": agent.SCRIPT, "unit": agent.UNIT, "service": agent.SERVICE,
+                                  "timer": agent.TIMER, "last": agent.LAST_SERVICE}
+        env = dict(os.environ, PATH=t + "/bin:" + os.environ["PATH"], KIWI_AGENT_DIR=t + "/agent", KIWI_AGENT_STATE=t + "/state",
+                   KIWI_AGENT_RUN=t + "/run", KIWI_ENGINE_DIR=t + "/engine", KIWI_STACK_BIN=t + "/no-kiwi-stack")
+        r = subprocess.run(["bash", "-c", script.replace("/etc/systemd/system", t + "/units")], input=given, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(t + "/agent/key"))                       # the media bring none
+        self.assertEqual(oct(os.stat(t + "/agent/media-key").st_mode & 0o777), "0o600")
+        r = subprocess.run([t + "/bin/kiwi-agent"], env=env, capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        logged = ""
+        if os.path.exists(t + "/logged"):
+            with open(t + "/logged") as f:
+                logged = f.read()
+        return t, logged
+
+    def test_a_new_machine_gets_its_key_and_reports_and_the_same_media_never_again(self):
+        given = agent.media_install_key(self.fleet, self.fleet.hosts["a"])
+        t, logged = self.machine("first", given)
+        self.assertIn("its own key came", logged)
+        with open(t + "/agent/key") as f:
+            self.assertEqual(f.read(), agent.key(self.fleet, self.fleet.hosts["a"]))
+        self.assertFalse(os.path.exists(t + "/agent/media-key"))
+        with open(os.path.join(self.c.reports_dir, "a.txt")) as f:               # and its report was taken, signed with it
+            self.assertIn("kernel=test", f.read())
+        self.assertEqual(self.c._media_open, set())
+        self.assertEqual(self.c.odd("laptop"), [])
+        # the stick in the drawer, months later: nothing for whoever has it, and it is said
+        t, logged = self.machine("second", given)
+        self.assertFalse(os.path.exists(t + "/agent/key"))
+        self.assertIn("used already", logged)
+        self.assertEqual([x["text"] for x in self.c.odd("laptop")], ["Somebody used a's install media again after it was set up"])
 
 
 if __name__ == "__main__":

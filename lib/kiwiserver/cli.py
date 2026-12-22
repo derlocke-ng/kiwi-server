@@ -1916,6 +1916,14 @@ def cmd_validate(args):
         sys.exit(EXIT_INVALID)
 
 
+def disk_opens(fleet, h):
+    """How a machine's disk opens at boot (unlock._way). A CoreOS or uCore machine that was never applied has no Tang server and
+    no LUKS password on record yet, while its media encrypt the disk (with the TPM until the first apply): "not installed yet"."""
+    way = unlock._way(h)
+    fresh = not (fleet_state(fleet).get("applied") or {}).get(h.name)
+    return "not installed yet" if way == "not encrypted" and fresh and h.target in ("coreos", "ucore") and atrestmod.written(h) else way
+
+
 def cmd_list(args):
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
@@ -1955,7 +1963,7 @@ def cmd_list(args):
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
-                     "opens": unlock._way(h), "unlock_ssh": unlock.takes_password(h),
+                     "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
                      "over_vpn": joinmod.wanted(h),         # installed over the VPN: it comes by itself, no address to look up

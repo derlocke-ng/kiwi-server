@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Joining, prepared and still off:** a new controller waits until a device that is already in allows it, with a fingerprint to compare on both screens. The same code used a second time shows as a second request beside the first. It is switched on once a Kiwi that knows it is out (docs/design/controllers.md).
 - **Settings, a refused save** no longer forgets a password the secret store keeps, and a password the store did not take is not saved (it stayed in the fleet file while the page said saved). From the outside review of 20 Dec 2026.
 - **Data disks:** one that is not there changes nothing in the boot configuration; before, the disks after it were gone from it at the next start, and their apps started on empty folders.
 - **Desktops:** the disk the network unlocks is the one the system starts from, kept by its UUID; it was the first encrypted disk the system listed, which could be a stick. A join code that is too old no longer spends the good one on the install stick.

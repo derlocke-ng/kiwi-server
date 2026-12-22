@@ -49,28 +49,21 @@ def _finished(state, key, began):
     state.setdefault("began", {})[key] = began or ""
 
 
-def _seconds(stamp):
-    try:
-        return int(time.mktime(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S")))
-    except ValueError:
-        return 0            # (no time on record: older than anything)
-
-
-def times(state, key, ca_under_way=False):
-    """(open, done) for `key` (ssh, seed, ca, ring:NAME, wireguard:MASTER): when the rotation that is under way began,
-    and when the last finished one began; seconds, None where there is none. 0: no time on record (a rotation
-    finished by an older release did not keep when it began). `ca_under_way`: the CA's files say so
+def marks(state, key, ca_under_way=False):
+    """(open, done) for `key` (ssh, seed, ca, ring:NAME, wireguard:MASTER): what tells the rotation that is under way from
+    any other (when it began, as it is written), and the same of the last finished one ([when it began, when it ended]);
+    None where there is none. For telling rotations apart, never for comparing times: the stamps have no time zone, and
+    this file is network data that any controller writes (offboard.py). `ca_under_way`: the CA's files say so
     (certs.under_way), whatever the state says."""
     kind, _c, name = key.partition(":")
     now = {"ssh": state.get("ssh"), "seed": state.get("seed"), "ca": state.get("ca"),
            "ring": (state.get("rings") or {}).get(name), "wireguard": (state.get("wireguard") or {}).get(name)}.get(kind)
-    began = None
+    under = done = None
     if now or (kind == "ca" and ca_under_way):
-        began = _seconds((now or {}).get("started") or (now or {}).get("begun") or "")
-    done = None
+        under = str((now or {}).get("started") or (now or {}).get("begun") or "?")
     if (state.get("last") or {}).get(key):
-        done = _seconds((state.get("began") or {}).get(key) or "")
-    return began, done
+        done = [str((state.get("began") or {}).get(key) or ""), str(state["last"][key])]
+    return under, done
 
 
 def fleet_keys(fleet):

@@ -38,7 +38,7 @@ class WordsTest(unittest.TestCase):
         self.assertEqual([r["sub"] for r in rows], ["Kiwi app", "Kiwi Server · shared", "Kiwi Server", "Kiwi Server · anna", "Recovery key (paper)"])
         self.assertEqual([[b["do"] for b in r.get("buttons") or []] for r in rows], [["controller-person:pixel"], [], [], [], []])
         self.assertEqual([[m["label"] for m in r.get("menu") or []] for r in rows],
-                         [["Person…", "Lost or stolen…", "Remove…"], ["Person…"], ["Person…"], ["Person…"], []])
+                         [["Person…", "Lost or stolen…", "Remove…"], [], ["Person…"], ["Person…"], []])     # (not one's own)
         net["admins"] = {"state": "none"}                           # no accounts in this network: nothing to choose from
         rows = next(p for p in ui.controllers(net)["parts"] if p.get("title") == "Controllers")["rows"]
         self.assertEqual([m["label"] for m in rows[0]["menu"]], ["Lost or stolen…", "Remove…"])
@@ -97,7 +97,8 @@ class PersonTest(WebBase):
         self.assertEqual(self.c.controller_persons(), {})
 
     def test_a_shared_computer_says_who_is_logged_in(self):
-        self.assertEqual(self.call("lime", "POST", "/api/controllers/lime/person", {"person": "*"}, "bert")[0], 200)
+        self.assertEqual(self.call("lime", "POST", "/api/controllers/lime/person", {"person": "*"}, "bert")[0], 400)   # not its own
+        self.assertEqual(self.call("pixel", "POST", "/api/controllers/lime/person", {"person": "*"})[0], 200)
         self.assertEqual(self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "anna"}, "bert")[0], 200)
         self.assertEqual(self.last(), [("lime", "bert", "pixel: anna's")])
         self.call("lime", "POST", "/api/controllers/pixel/person", {"person": "-"})             # (it says nobody: its own name)

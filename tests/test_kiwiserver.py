@@ -18546,8 +18546,13 @@ class TestWeb(WebBase):
         new = "another long password"
         self.assertIn("not the same", self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new + "x", "csrf": tok})[1])
         self.assertIn("current password", self.ask("/controllers/password", {"old": "wrong wrong wrong", "new": new, "again": new, "csrf": tok})[1])
-        self.assertIn("The password is changed", self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new, "csrf": tok})[1])
-        self.assertEqual(self.ask("/controllers")[0], 200)                        # still logged in
+        # the logins made with the old password end; who changed it gets a new one, and the page anew with its forms
+        code, where = self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new, "csrf": tok})
+        self.assertEqual((code, where), (303, "/controllers?changed=1"))
+        code, body = self.ask(where)
+        self.assertEqual(code, 200)                                               # still logged in
+        self.assertIn("The password is changed", body)
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', body).group(1)
         code, where = self.ask("/run", {"action": "rotate", "csrf": tok})
         self.assertEqual(code, 303)
         for _ in range(100):

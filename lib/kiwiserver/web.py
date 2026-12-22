@@ -8950,7 +8950,8 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         removed = request.query_params.get("removed") or ""
-        return controllers_page(request, removed=removed if re.match(r"^[A-Za-z0-9._-]{1,64}$", removed) else "")
+        return controllers_page(request, removed=removed if re.match(r"^[A-Za-z0-9._-]{1,64}$", removed) else "",
+                                **({"changed": True} if request.query_params.get("changed") else {}))
 
     @app.post("/restored/publish")
     def restored_publish(request: Request, csrf: str = Form("")):
@@ -9048,9 +9049,15 @@ def make_app(control: Control):
             if what == "password":
                 if new != again:
                     raise KiwiError("the two new passwords are not the same")
-                # (the logins made with the old password end; this one, when it is one of them, stays)
-                control.change_password(old, new, u, keep=request.cookies.get(COOKIE) if u == "admin" else None)
-                return controllers_page(request, changed=True)
+                control.change_password(old, new, u)
+                if u != "admin":
+                    return controllers_page(request, changed=True)
+                # the logins made with the old password ended, this one too: a new one for who changed it, and the
+                # page anew (its forms carry the login's mark)
+                r = RedirectResponse("/controllers?changed=1", status_code=303)
+                secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+                r.set_cookie(COOKIE, control.again_token(), httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
+                return r
         except KiwiError as e:
             return controllers_page(request, error=str(e))
         return RedirectResponse("/controllers", status_code=303)
@@ -9289,7 +9296,12 @@ def make_app(control: Control):
         # the account logged in there: counts where that controller is shared (Control.person_of), for this request
         said = (request.headers.get("x-kiwi-person") or "").strip().lower()
         SAID_PERSON.set(said if PERSON.fullmatch(said) else "")
-        return control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        who = control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        # being offboarded: a shared controller, which names whoever says to be logged in there, is no way in for them.
+        # (Only there: Kiwi Server sends this computer's login name from every controller, and that can be any word.)
+        if who and said and said in control.barred()[1] and control.controller_persons().get(who) == control.SHARED:
+            return None
+        return who
 
     @app.get("/api/controllers/waiting")
     async def api_joining(request: Request):

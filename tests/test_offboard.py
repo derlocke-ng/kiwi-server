@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import luks, offboard, remote, rotate, store as storemod, ui  # noqa: E402
+from kiwiserver import control as controlmod, luks, offboard, remote, rotate, store as storemod, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"name": "papaya"}]}
@@ -90,17 +90,27 @@ class WordsTest(unittest.TestCase):
             self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
             self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
 
-    def test_a_rotation_counts_by_when_it_began(self):
-        """(1): what a finished rotation made new is as old as its beginning, which the state keeps."""
+    def test_a_rotation_is_told_from_another_by_its_marks(self):
+        """(1): what tells one rotation from another, as the state keeps it. Never a time to compare: the stamps have no
+        time zone, and the file is network data any controller writes."""
         state = {"ssh": {"started": "2026-12-20T10:00:00", "done": []}, "last": {"seed": "2026-12-21T10:00:00", "ca": "2026-12-01T10:00:00"},
                  "began": {"seed": "2026-12-20T10:00:00"}, "rings": {"home": {"begun": "2026-12-22T10:00:00", "pending": ["fig"]}}}
-        at = lambda stamp: int(time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")))
-        self.assertEqual(rotate.times(state, "ssh"), (at("2026-12-20T10:00:00"), None))
-        self.assertEqual(rotate.times(state, "seed"), (None, at("2026-12-20T10:00:00")))
-        self.assertEqual(rotate.times(state, "ring:home"), (at("2026-12-22T10:00:00"), None))
-        self.assertEqual(rotate.times(state, "ca"), (None, 0))                 # finished by an older release: from before
-        self.assertEqual(rotate.times(state, "ca", ca_under_way=True), (0, 0))  # its files say under way, the state not when
-        self.assertEqual(rotate.times(state, "wireguard:papaya"), (None, None))
+        self.assertEqual(rotate.marks(state, "ssh"), ("2026-12-20T10:00:00", None))
+        self.assertEqual(rotate.marks(state, "seed"), (None, ["2026-12-20T10:00:00", "2026-12-21T10:00:00"]))
+        self.assertEqual(rotate.marks(state, "ring:home"), ("2026-12-22T10:00:00", None))
+        self.assertEqual(rotate.marks(state, "ca"), (None, ["", "2026-12-01T10:00:00"]))
+        self.assertEqual(rotate.marks(state, "ca", ca_under_way=True)[0], "?")      # its files say under way, the state not since when
+        self.assertEqual(rotate.marks(state, "wireguard:papaya"), (None, None))
+        self.assertFalse(hasattr(rotate, "times"))
+
+    def test_a_desktop_they_added_is_listed(self):
+        """The second review (A6)."""
+        log = [{"time": "2026-12-21T09:00:00+0100", "user": "account:carla", "what": "added the managed desktop desk-2 (enrolment code made)"},
+               {"time": "2026-12-20T09:00:00+0100", "user": "account:carla", "what": "added the desktop desk-1"}]
+        seen = offboard.knew("carla", [], log)
+        self.assertEqual(seen["desktops"], {"desk-1": "2026-12-20", "desk-2": "2026-12-21"})
+        hand = offboard.by_hand(False, seen, False, [], False, False, desks={"desk-1": "2026-12-20"})
+        self.assertEqual([(h["key"], h["do"]) for h in hand], [("desk:desk-1", "/desktops/desk-1")])
 
     def test_the_place_keeps_to_the_short_texts(self):
         seen = dict(offboard.knew("carla", ["carlas-pc"], self.LOG), signed="2026-12-02", recovery="2026-12-02", onion="2026-12-02", scim="2026-12-02",
@@ -157,47 +167,33 @@ class RenewTest(unittest.TestCase):
         self.disk = {new}
         return b"swapped /dev/vda3\n"
 
-    def test_a_password_made_before_they_left_is_not_the_new_one(self):
+    def test_a_password_that_waited_when_they_left_is_not_the_new_one(self):
         """A run that was cut off leaves the password it made on record, to go on with. Whoever read the network's data
-        until they left knows that one too: it is finished with (the disk may have it already), then another follows."""
-        self.put("renew", "made-before")
-        self.put("made", "1000")
-        self.disk = {"made-before"}                     # the run was cut off after the disk took it
+        until they left knows that one, or put it there: it is finished with (the disk may have it already), then
+        another follows. No file says since when it lies there: they write the files (the second review, B3)."""
+        self.put("renew", "theirs")
+        self.put("made", "4070908800")                  # (the year 2099: such a file counts for nothing)
         with mock.patch.object(remote, "run", self.machine):
-            luks.renew(self.h, "core@fig", since=2000)
+            luks.renew(self.h, "core@fig", anew=True)
         new = luks.current_key(self.h)
-        self.assertNotIn(new, ("old-one", "made-before"))
-        self.assertEqual((self.disk, self.asked), ({new}, [("old-one", "made-before"), ("made-before", new)]))
-        self.assertFalse(self.has("renew") or self.has("made"))
+        self.assertNotIn(new, ("old-one", "theirs"))
+        self.assertEqual((self.disk, self.asked), ({new}, [("old-one", "theirs"), ("theirs", new)]))
+        self.assertFalse(self.has("renew"))
 
-    def test_one_without_a_time_is_from_before(self):
-        self.put("renew", "made-before")                # (no mark: nobody knows since when it lies there)
+    def test_the_disk_had_it_already(self):
+        self.put("renew", "theirs")
+        self.disk = {"theirs"}                          # the run was cut off after the disk took it
         with mock.patch.object(remote, "run", self.machine):
-            luks.renew(self.h, "core@fig", since=2000)
-        self.assertEqual(len(self.asked), 2)
-        self.assertNotIn(luks.current_key(self.h), ("old-one", "made-before"))
+            luks.renew(self.h, "core@fig", anew=True)
+        new = luks.current_key(self.h)
+        self.assertEqual((self.disk, self.asked), ({new}, [("old-one", "theirs"), ("theirs", new)]))
 
-    def test_one_made_since_goes_on_as_before(self):
-        """The same offboarding's job, cut off by the control node's restart and started again: the same new one."""
-        self.put("renew", "made-since")
-        self.put("made", "3000")
+    def test_one_that_waits_goes_on_as_before(self):
+        """New LUKS password in a machine's menu, cut off and asked for again: the same new one."""
+        self.put("renew", "by-hand")
         with mock.patch.object(remote, "run", self.machine):
-            luks.renew(self.h, "core@fig", since=2000)
-            self.assertEqual((luks.current_key(self.h), self.asked), ("made-since", [("old-one", "made-since")]))
-            self.put("renew", "by-hand")                # New LUKS password in its menu, cut off: no `since`, as it was
             luks.renew(self.h, "core@fig")
-        self.assertEqual(luks.current_key(self.h), "by-hand")
-
-    def test_a_new_one_says_when_it_was_made(self):
-        def cut(tgt, script, data=None, **kw):
-            raise KiwiError("fig: the connection broke")
-        t0 = int(time.time())
-        with mock.patch.object(remote, "run", cut), self.assertRaises(KiwiError):
-            luks.renew(self.h, "core@fig", since=t0)
-        with open(os.path.join(self.tmp, "secrets", "luks", "fig.made")) as fh:
-            self.assertGreaterEqual(int(fh.read()), t0)
-        self.assertTrue(self.has("renew"))              # nobody knows which one counts: both are kept
-        self.assertEqual(luks.current_key(self.h), "old-one")
+        self.assertEqual((luks.current_key(self.h), self.asked), ("by-hand", [("old-one", "by-hand")]))
 
 
 def stamp(ago=0):
@@ -281,7 +277,7 @@ class OffboardTest(WebBase):
                "rotate-wireguard": "wireguard:" + job["module"]}.get(job["action"])
         if state != "ok" or key is None:
             return
-        open_since = rotate.times(self.state(), key)[0]
+        open_since = rotate.marks(self.state(), key)[0]
         if open_since is None:
             self.under_way(key)
         if not key.startswith(("ca", "wireguard")):
@@ -467,8 +463,7 @@ class OffboardTest(WebBase):
         o = offboard.Offboarding(self.c)
         self.done("j1")                                     # (the service secrets first: see test_6_…)
         o.tick()
-        self.assertEqual((self.jobs["j2"]["hosts"], self.jobs["j2"]["at"]), (["carlas-laptop"], str(rec["begun"])))
-        self.assertEqual(self.c.argv("rotate-luks", ["a"], at=str(rec["begun"]))[-2:], ["--since", str(rec["begun"])])
+        self.assertEqual((self.jobs["j2"]["hosts"], self.jobs["j2"]["at"], rec["name"]), (["carlas-laptop"], "", "carla"))
         self.done("j2")
         o.tick()
         step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "luks")
@@ -598,24 +593,30 @@ class OffboardTest(WebBase):
         self.assertEqual(self.states()["seed"], "waiting")
         o = offboard.Offboarding(self.c)
         for user in ("account:carla", "carlas-pc"):         # not oneself, by whatever is left of one's access
-            with self.assertRaisesRegex(KiwiError, "This is you"):
+            with self.assertRaisesRegex(KiwiError, "This is you|being offboarded yourself"):
                 o.mark("carla", "seed", "skip", user)
-        self.assertIn("This is you", self.call("office-pc", {"key": "seed", "what": "skip"}, logged_in="carla")[1]["error"])
+        self.assertEqual(self.call("office-pc", {"key": "seed", "what": "skip"}, logged_in="carla")[0], 401)    # (test_a1_…)
         self.assertEqual(self.call("office-pc", {"key": "seed", "what": "skip"}, logged_in="anna")[0], 200)
         self.assertEqual(self.states()["seed"], "skipped")
 
     def test_4_a_new_network_password_ends_the_logins_by_the_old_one(self):
-        other = self.c.login(self.PW)                       # the same password, logged in somewhere else
+        """Also one made in the same second as the login that changes it: a session token says who and when, nothing
+        per login, so that one is the same token (the second review, A4). Who changes it gets a new login."""
+        was = self.cookie.split("=", 1)[1]
+        other = self.c._token("admin", self.c._parts(was)[1])      # the old password, somewhere else, in that second
         self.assertEqual(self.c.session(other), "admin")
         new = "another long password"
-        time.sleep(1.1)                                     # (a login of another second than the one that changes it)
-        self.cookie = ""
-        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         body = self.ask("/controllers")[1]
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        self.assertIn("The password is changed", self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new, "csrf": csrf})[1])
+        code, where = self.ask("/controllers/password", {"old": self.PW, "new": new, "again": new, "csrf": csrf})
+        self.assertEqual(code, 303, where)
         self.assertIsNone(self.c.session(other))
-        self.assertEqual(self.ask("/controllers")[0], 200)  # who changed it stays in, with the forms of its pages
+        self.assertIsNone(self.c.session(was))
+        self.assertNotEqual(self.cookie.split("=", 1)[1], was)     # who changed it stays in, with a login of its own
+        code, body = self.ask(where)
+        self.assertEqual(code, 200)
+        self.assertIn("The password is changed", body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         self.assertEqual(self.ask("/controllers/password-mode", {"emergency_only": "", "csrf": csrf}), (303, "/controllers"))
         self.assertIsNone(self.c.login(self.PW))
         self.assertEqual(self.c.session(self.c.login(new)), "admin")       # (in the same second: not ended with the old ones)
@@ -690,10 +691,10 @@ class OffboardTest(WebBase):
         self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate-luks"])
 
     def test_7_the_audit_log_names_who_did_it(self):
-        # (a) a controller that hands itself to somebody else did that as who it was
-        self.c.set_person("carlas-pc", "anna", "carlas-pc")
-        self.assertEqual((self.c.audit_tail(1)[0]["what"], self.c.audit_tail(1)[0]["person"]), ("carlas-pc: anna's", "carla"))
-        self.c.set_person("carlas-pc", "carla", "annas-pixel")
+        # (a) whose a controller is, changed: said as who did it (and nobody changes their own: test_a3_…)
+        self.c.set_person("office-pc", "carla", "annas-pixel")
+        self.assertEqual((self.c.audit_tail(1)[0]["what"], self.c.audit_tail(1)[0]["person"]), ("office-pc: carla's", "anna"))
+        self.c.set_person("office-pc", "*", "annas-pixel")
         # (b) what an offboarding removes and starts is done for who began it: also from the control node's loop, hours
         # later, and from the click of somebody else at another shared computer
         self.people.append(person("bert", "admins"))
@@ -767,6 +768,152 @@ class OffboardTest(WebBase):
             self.assertEqual(self.call("annas-pixel", {"key": h["key"], "what": "done"})[0], 200)
         code, v = self.call("annas-pixel", {"key": "account", "what": "retry"})
         self.assertEqual((code, v.get("ended"), o.under_way()), (200, True, []))
+
+    # ---- the second review, 22 Dec 2026 ----
+    def test_b_what_the_rotations_file_said_when_they_left_counts_for_nothing(self):
+        """secrets/rotation.json is network data that any controller writes, and its stamps have no time zone. A rotation
+        they made up before they left, and one a computer in another time zone wrote half an hour ago, both read as
+        "rotated since": every step was done at once, with no new key (B1, B2)."""
+        def plant(st):
+            st["last"] = {"ssh": "2099-01-01T00:00:00", "seed": stamp(-1800)}
+            st["began"] = dict(st["last"])
+            st["rings"] = {"home": {"begun": stamp(-600), "pending": []}}      # "under way", as begun in ten minutes
+        self.state(plant)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["ssh", "seed", "ring:home"]})[0], 200)
+        o = offboard.Offboarding(self.c)
+        self.assertEqual((self.states()["ssh"], [j["action"] for j in self.jobs.values()]), ("running", ["rotate"]))
+        self.done("j1")
+        o.tick()
+        self.assertEqual((self.states()["ssh"], self.states()["seed"]), ("ok", "running"))
+        self.done("j2")
+        o.tick()
+        self.assertEqual((self.states()["seed"], self.states()["ring:home"]), ("ok", "running"))
+        self.done("j3")                                     # its job finished the one they left under way: their keys
+        o.tick()
+        self.assertEqual((self.states()["ring:home"], [j["action"] for j in self.jobs.values()][3:]), ("running", ["rotate-ring"]))
+        self.done("j4")
+        o.tick()
+        self.assertEqual((self.states()["ring:home"], len(self.jobs)), ("ok", 4))
+
+    def test_b_a_machines_new_luks_password_that_waited_when_they_left(self):
+        """B3: the job is told which machines had one waiting; it does not ask a file since when."""
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": "a"}, {"name": "fig"}]}
+        self.c.machine_password = lambda n: "on-record"
+        d = os.path.join(self.c.fleet_dir, "secrets", "luks")
+        os.makedirs(d, exist_ok=True)
+        for name, text in (("fig.renew", "theirs"), ("fig.made", "4070908800")):
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        self.assertEqual(self.call("annas-pixel", {"rotate": ["luks"]})[0], 200)
+        self.assertEqual((self.jobs["j1"]["hosts"], self.jobs["j1"]["at"]), (["a", "fig"], "fig"))
+        self.assertEqual(self.c.argv("rotate-luks", ["a", "fig"], at="fig")[-4:], ["a", "fig", "--anew", "fig"])
+        with self.assertRaises(KiwiError):
+            self.c.argv("rotate-luks", ["a"], at="--yes")
+
+    def test_a1_a_shared_controller_is_no_way_in_for_who_is_being_offboarded(self):
+        self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="carla"), 200)
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="carla"), 401)
+        self.assertEqual(self.call("office-pc", {"key": "password", "what": "done"}, logged_in="carla")[0], 401)
+        self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="anna"), 200)    # the computer is not: others work on
+        # and a controller that is one person's is theirs, whatever its computer's login name is (it may be "carla" too)
+        self.assertEqual(self.get("/api/fleet", "annas-pixel", logged_in="carla"), 200)
+
+    def test_a2_an_invite_they_made_at_a_shared_controller_is_void(self):
+        url = "https://control.papaya.example"
+        token = controlmod.SAID_PERSON.set("carla")
+        try:
+            hers = self.c.new_invite(url, "office-pc").split("#join=")[1]
+        finally:
+            controlmod.SAID_PERSON.reset(token)
+        token = controlmod.SAID_PERSON.set("anna")
+        try:
+            annas = self.c.new_invite(url, "office-pc").split("#join=")[1]
+        finally:
+            controlmod.SAID_PERSON.reset(token)
+        self.assertEqual(len(self.c.invites_out()), 2)
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual(len(self.c.invites_out()), 1)
+        self.assertIsNone(self.c.join(hers, "new-phone", storemod.keygen(self.c.store.pq())[1], address="10.8.0.50"))
+        self.assertEqual(self.c.join(annas, "annas-laptop", storemod.keygen(self.c.store.pq())[1], address="10.8.0.51"), "annas-laptop")
+
+    def test_a3_nobody_changes_whose_their_own_controller_is(self):
+        """carlas-pc made itself anna's: the offboarding listed and barred no controller, and the log named anna."""
+        for user, said in (("carlas-pc", ""), ("office-pc", "carla"), ("account:carla", "")):
+            token = controlmod.SAID_PERSON.set(said)
+            try:
+                with self.assertRaisesRegex(KiwiError, "own controller"):
+                    self.c.set_person("carlas-pc", "anna", user)
+            finally:
+                controlmod.SAID_PERSON.reset(token)
+        self.assertEqual(self.c.controller_persons()["carlas-pc"], "carla")
+        self.c.store.add("thinkpad", storemod.keygen(self.c.store.pq())[1])
+        with self.assertRaisesRegex(KiwiError, "own controller"):
+            self.c.set_person("thinkpad", "anna", "thinkpad")           # nor the first time
+        # one that an admin gave to somebody else since: listed, for an admin to judge
+        self.assertEqual(self.get("/api/fleet", "carlas-pc"), 200)
+        self.c.set_person("carlas-pc", "anna", "annas-pixel")
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertEqual(([c["name"] for c in v["controllers"]], [c["name"] for c in v["named"]]), ([], ["carlas-pc"]))
+        self.assertIn("carlas-pc", json.dumps(ui.offboard_place(v)))
+
+    def test_a5_their_vpn_device_is_off_at_once_also_while_a_job_runs(self):
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "carlas-pc.conf"), "w") as fh:
+            fh.write("[Interface]\n")
+        cut = []
+        self.c.device_cut = lambda name: cut.append(name) or {"papaya": True}
+        go, inside = threading.Event(), threading.Event()
+
+        def job():
+            with self.c.lock.machines({"fig"}):
+                inside.set()
+                go.wait(60)
+        threading.Thread(target=job, daemon=True).start()
+        self.addCleanup(go.set)
+        inside.wait(10)
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        self.assertEqual((cut, self.states()["device:carlas-pc"]), (["carlas-pc"], "waiting"))
+        rows = {r["title"]: r for p in ui.offboard_place(offboard.Offboarding(self.c).view("carla"))["parts"] for r in p["rows"]}
+        self.assertIn("Off the VPN", rows["carlas-pc"]["sub"] + " ".join(r["sub"] for t, r in rows.items() if t == "carlas-pc"))
+        go.set()
+
+    def test_a5_the_masters_drop_the_key(self):
+        from kiwiserver import cli
+        ran = []
+        fleet = types.SimpleNamespace(masters=lambda: [types.SimpleNamespace(name="papaya"), types.SimpleNamespace(name="sorbet")])
+
+        def run(tgt, script, **kw):
+            ran.append((tgt, script))
+            if tgt == "sorbet":
+                raise KiwiError("sorbet does not answer")
+            return b""
+        with mock.patch.object(cli, "device_public_key", lambda f, n: "K" * 43 + "="), mock.patch.object(remote, "reach", lambda m: m.name):
+            self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run), {"papaya": True, "sorbet": False})
+        self.assertRegex(ran[0][1], r"wg set wg0 peer '?%s'? remove" % ("K" * 43 + "="))
+
+    def test_c_two_who_offboard_each_other(self):
+        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+        o = offboard.Offboarding(self.c)
+        for user in ("account:carla", "carlas-pc"):
+            with self.assertRaisesRegex(KiwiError, "being offboarded"):
+                o.begin("anna", [], user)
+        self.assertIsNone(o.under_way("anna"))
+
+    def test_c_the_last_admin_while_the_password_is_for_emergencies(self):
+        self.people = [person("anna"), person("carla", "admins")]
+        self.c.password_emergency = lambda: True
+        from kiwiserver import cli
+        v = offboard.Offboarding(self.c).view("carla")
+        self.assertTrue(v["last_admin"])
+        self.assertIn("Last admin", json.dumps(ui.offboard_place(v)))
+        self.assertIn("last admin", "\n".join(cli.offboard_lines(v)).lower())
+        self.c.password_emergency = lambda: False
+        self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])
+        self.people = [person("anna", "admins"), person("carla", "admins")]
+        self.c.password_emergency = lambda: True
+        self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])
 
     def test_10_the_command_says_what_the_page_says(self):
         from kiwiserver import cli

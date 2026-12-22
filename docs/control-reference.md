@@ -597,6 +597,8 @@ the controller asking, the control node's own key or the recovery key.
 **Whose a controller is.** With the accounts app, each controller has a person: ⋮,
 **Person…**, or **Set person…** in its row until it is set. Choose an account, *Shared*
 (a computer several people use: it names the account that is logged in there) or *Nobody*.
+Nobody sets whose their own controller is: another admin does it, from another controller
+or from the control page.
 The audit log, jobs and planned restarts then name the person, and the controller is
 behind the ⓘ. Entries from before keep the controller's name. On the command line:
 `kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
@@ -868,13 +870,17 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
 
 1. **Access** ends at once: the account's logins at the control page end and it cannot log
    in there again, and the control node refuses its controllers from that moment, also
-   while a job runs. Then the account is disabled and no longer an admin, its controllers
-   and their VPN devices are removed, and the controller invites it made are void. A
-   controller's key leaves the secret store after the job that runs; until then its row
-   says *waiting*. A controller counts as theirs when it was set under Controllers,
-   *Person…*. The page lists the controllers without a person, so that you can set whose
-   they are first. The person's files stay: see
-   [Erase a person everywhere](#erase-a-person-everywhere).
+   while a job runs and also at a shared controller where the person is still logged in.
+   The controller invites the person made are void, and the VPN devices of their
+   controllers are taken off the masters' VPN servers. Then the account is disabled and no
+   longer an admin, and the controllers and their VPN devices are removed from the
+   network's data. That removal waits for the job that runs; until then the row says
+   *waiting*. A controller counts as theirs when it was set under Controllers, *Person…*.
+   The page lists the controllers without a person, and the ones the audit log names the
+   person at that are somebody else's now, so that you can set whose they are first. It
+   also says when the person is the last admin while the network password is for
+   emergencies only: then no login at the control page is left. The person's files stay:
+   see [Erase a person everywhere](#erase-a-person-everywhere).
 2. **Rotate** renews what they could know, as jobs of the control node, one after the
    other. A restart of the control node does not stop them. What is switched on beforehand:
    - They had a controller, worked at a shared one, or downloaded a network backup:
@@ -883,10 +889,12 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    - They had only a login at the control page: what the audit log says was shown to them,
      such as the LUKS password of one machine.
 
-   A rotation counts when it began after the offboarding did and is finished. One that
-   was under way before is finished first, and then done again: its keys were made while
-   the person could still read them. The same holds for a machine's new LUKS password
-   that an earlier run made and did not finish with. The CA certificate and a master's
+   A rotation counts when it is finished and the control node had not seen it in any
+   form when the offboarding began. One that was under way then is finished first, and
+   then done again: its keys were made while the person could still read them. What the
+   network's data says about earlier rotations is not believed, because the person could
+   write it. The same holds for a machine's new LUKS password that was waiting from an
+   earlier run. The CA certificate and a master's
    WireGuard key take a day or longer, because every machine has to take the new one
    first. Their rows say *under way* until then, with **Rotate keys** for who they wait
    for.
@@ -903,7 +911,7 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    say so in their answer.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
-   **Remove…**), install media and a rescue password they fetched, a login that was shown
+   **Remove…**), desktops they added, install media and a rescue password they fetched, a login that was shown
    to them, the hosting provider's API token, and shared controllers, which keep their
    data. **Done** ticks one off.
 
@@ -919,7 +927,7 @@ An app may keep somebody logged in until its own session ends. Remove their sess
 the app if it has to be at once.
 
 Changing the network password (Controllers, *Change the password*) ends every login that
-was made with the old one. Whoever changed it stays logged in.
+was made with the old one. Whoever changed it gets a new login with the answer.
 
 ## Erase a person everywhere
 

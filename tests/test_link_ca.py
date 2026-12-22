@@ -297,6 +297,17 @@ class TestLinkedCa(unittest.TestCase):
         one.hears(two)
         self.assertIn("two", one.waits())
 
+    def test_without_a_control_node_a_machine_shows_it_once_it_was_applied(self):
+        one, two = self.one, self.two
+        self.settle((one, two), (two, one))
+        self.rotate(one)
+        self.settle((one, two), (two, one))
+        came = os.path.getmtime(os.path.join(two.ca, "hosts", "web.home", "alias-one.pem"))
+        for at, waits in ((came - 60, True), (came + 60, False)):
+            write(os.path.join(two.dir, ".kiwi-state.json"), json.dumps({"applied": {"web": at}}))
+            one.hears(two)
+            self.assertEqual("two" in one.waits(), waits)
+
     def test_many_machines_follow_one_another(self):
         """More than one report holds: some at a time, the next ones when these are taken."""
         one, two = self.one, self.two

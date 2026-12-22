@@ -60,7 +60,7 @@ public: certificates, certificate requests and fingerprints.
 | `trusts` | the fingerprint of the linked network's CA this network knows |
 | `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
 | `signed`, `chain` | the certificates this network's CA signed for the other side's requests, those it does not have yet |
-| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report) |
+| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report; without a control node, whether the machine was applied since) |
 
 A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
 are taken, so a rotation reaches 100 machines within minutes.

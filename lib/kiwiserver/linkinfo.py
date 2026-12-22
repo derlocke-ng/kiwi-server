@@ -117,11 +117,14 @@ def _missing(fleet, name, entry):
 def _serves(fleet, name):
     """{machine: the mark of the certificate it shows the linked network's devices}, as its last report says. One that shows
     none, or another linked network's, counts as up to date: those devices lose nothing with it. One that has not reported
-    since the control node started is not in it. Without a control node nobody says: what is held here."""
-    from . import machineagent, rotate
+    since the control node started is not in it. Without a control node nobody reports: a machine shows what is held here once
+    it was applied after that came (one never applied shows nothing)."""
+    from . import fleetstate, machineagent, rotate
     marks = {m: short_mark(c) for m, c in held(fleet, name).items()}
     if machineagent.control_host(fleet) is None:
-        return marks
+        applied = fleetstate.read(fleet.dir).get("applied") or {}
+        return {m: marks[m] for m, (h, _key) in _machines(fleet).items() if m in marks and (
+            h.name not in applied or float(applied[h.name] or 0) > os.path.getmtime(alias_path(fleet, name, m)))}
     reports = os.environ.get("KIWI_AGENT_REPORTS")
     if not reports:
         return {}

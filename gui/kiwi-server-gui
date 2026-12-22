@@ -4053,10 +4053,10 @@ class LockDialog(Adw.Dialog):
                                              "asked once each time it opens. Forgotten: the recovery key still opens it.")
         if st.get("password"):
             p.add(plain_row("set", "this controller's key opens only with its password"))
-            change = Adw.ButtonRow(title="Change the password…")
+            change = Adw.ButtonRow(title="Change password…")
             change.connect("activated", lambda *_: self.password(change=True))
             p.add(change)
-            off = Adw.ButtonRow(title="Remove the password")
+            off = Adw.ButtonRow(title="Remove password")
             off.connect("activated", lambda *_: self.password(off=True))
             p.add(off)
         else:
@@ -10738,7 +10738,7 @@ class Window(Adw.ApplicationWindow):
                     lambda: LockDialog(self).present(self))
         parts.append(g)
         g = Adw.PreferencesGroup(title="Lost controller")
-        self.go_row(g, "Rotate its keys", "every machine gets new ones; the lost controller's stop working",
+        self.go_row(g, "Rotate keys", "every machine gets new ones; the lost controller's stop working",
                     "Open…", self.rotate_dialog)
         parts.append(g)
         return parts + self.sshca_groups()

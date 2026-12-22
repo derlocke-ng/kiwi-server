@@ -661,7 +661,7 @@ the secret store after every reboot of this machine.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
 {% if errors.get("password") %}<p class="bad">{{ errors.password }}</p>{% endif %}
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
-<div class="actions"><button class="primary">Start the network</button></div>{% endif %}
+<div class="actions"><button class="primary">Start network</button></div>{% endif %}
 </div>{% endfor %}</form>
 <script>
 (function () {
@@ -779,7 +779,7 @@ nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
 <input id="pw" type="password" name="password" autocomplete="new-password">
 <label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Set the password and log in</button></div></form>{% endblock %}""",
+<div class="actions"><button class="primary">Set password</button></div></form>{% endblock %}""",
     "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
@@ -1857,7 +1857,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <form class="inline" method="post" action="/run">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Back to the old key</button></form>{% endif %}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 <details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Control page password</b><small>The password of this page</small></span><span class="go">›</span></summary><div class="lb">
@@ -1865,7 +1865,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
 <input type="password" name="new" placeholder="New password (12 characters or more)" autocomplete="new-password" minlength="12" required>
 <input type="password" name="again" placeholder="New password again" autocomplete="new-password" minlength="12" required>
-<button>Change the password</button></form></div></details></div>
+<button>Change password</button></form></div></details></div>
 <p class="muted small">Not rotated yet by the control page: database and admin passwords of the
 apps, and the WireGuard keys of the machines. That comes in a later version.</p>
 <details><summary>Removing a controller</summary><p class="muted">It can no longer open the secret store or get
@@ -1936,7 +1936,7 @@ it: for one that is lost, or seen by someone.</p>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
-onsubmit="return confirm('Close the secret store? Automation stops until the next login.')">{{ tok }}<button>Close the secret store now</button></form></div>
+onsubmit="return confirm('Close the secret store? Automation stops until the next login.')">{{ tok }}<button>Close store</button></form></div>
 {% endblock %}""",
 
     "joined.html": """{% extends "base.html" %}{% set bar = {"title": "Adopted by " ~ network} %}{% block main %}
@@ -2436,8 +2436,8 @@ RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><str
                    "what they run until the restored network is published: a network backup can be older than they are. "
                    "Check first whether an app was moved or a machine was added since that network backup.<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
-                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish the "
-                   "restored network</button></form></div>{% endif %}")
+                   "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}<button class=\"primary\">Publish network</button>"
+                   "</form></div>{% endif %}")
 TEMPLATES["notices.html"] = (RESTORED_BANNER + "{% if looking or not looked %}" + _cut("index.html", "{% elif looking or not looked %}", "{% elif bad %}", False)
                              .replace('<div class="banner warn">Checking your machines… this takes a minute.</div>', "")
                              + "{% endif %}" + re.sub(r"\{% for (e in emergencies or \[\]|s in silent) %\}.*?\{% endfor %\}", "",
@@ -9126,7 +9126,7 @@ def make_app(control: Control):
     @app.post("/api/store/lock")
     @app.post("/api/store/close")          # the word list's verb (the secret store: open, close)
     def api_store_lock(request: Request):
-        """-> {closed: true}: *Close the secret store now*, as the page's button (POST /lock): after the running job,
+        """-> {closed: true}: *Close store*, as the page's button (POST /lock): after the running job,
         audited under the controller asking. Automation stops until the next login."""
         who = bearer(request)
         if not who:
@@ -9137,7 +9137,7 @@ def make_app(control: Control):
     # ---- Controllers' forms as JSON (Kiwi): the page's own functions, checks and words ------------------------
     @app.post("/api/control/password")
     async def api_control_password(request: Request):
-        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change the password*
+        """{old, new, again?} -> {changed: true}: the control page's password, as Controllers' *Change password*
         (control.change_password: the same checks and words; `again`, when given, must be `new`). Audited under the
         controller asking; neither password goes into a log, the audit log or an answer."""
         who = bearer(request)

@@ -8,7 +8,7 @@
 # CHECKOUT: the kiwi-server checkout whose code is pictured (default: this one), to take the same pictures of an
 # earlier commit (an export or a worktree) with this checkout's drivers. OUT/app, OUT/app-dark, OUT/page, OUT/page-dark:
 # 01-overview, 02-machine-disk-unlock, 03-disk-unlock, 04-settings, 05-find, 06-activity, 07-recovery-plan, 08-help,
-# 09-runbook; OUT/page-whole: the long places whole;
+# 09-runbook, 10-notifications, 11-network-disk-unlock, 12-add-phone, 13-machine-menu, 14-move-app, 15-setup-steps; OUT/page-whole: the long places whole;
 # OUT/side/NN-PLACE.png: Kiwi Server left, the page right; OUT/menu.png: the menu of both, light and dark.
 # --sheets: BEFORE and AFTER (two OUTs) side by side into OUT, one sheet per place and one of the menus.
 # KIWI_SHOTS_FIND: what is typed into Find (disk unlock). Nothing reaches a network: app-preview.sh, podman --network none.
@@ -77,6 +77,8 @@ sec=base:NBDE; grep -q '^    ("Disk unlock", \[' "$src/lib/kiwiserver/form.py" &
 places="overview=/|machine-disk-unlock=/hosts/quince/settings?section=$sec|disk-unlock=/unlock|settings=/settings|find=/find?q=${find// /%20}"
 book=base:Machine%20gone; grep -q '^    ("Runbook", \[' "$src/lib/kiwiserver/form.py" && book=base:Runbook
 places="$places|activity=/activity|recovery-plan=/recovery|help=/help|runbook=/settings?section=$book"
+places="$places|notifications=/settings?section=base:Notifications|network-disk-unlock=/settings?section=$sec|add-phone=/add?kind=phone"
+places="$places|machine-menu=/hosts/quince|move-app=/hosts/papaya/move?part=cloud&to=lychee|setup-steps=/hosts/guava"
 podman run --rm --network none -v "$src":/src:ro,z -v "$work/html":/out:z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \
     -e KIWI_SERVER_HOME=/src -e KIWI_UI=shared -e KIWI_SHOTS_NBDE=1 -e "KIWI_SHOTS_PLACES=$places" ghcr.io/derlocke-ng/kiwi-server-control:2 \
     tests/drills/shared-ui-files.py /out page >"$work/page.log" 2>&1 || { tail -n 20 "$work/page.log" >&2; exit 1; }
@@ -84,7 +86,8 @@ podman run --rm --network none -v "$src":/src:ro,z -v "$work/html":/out:z -w /sr
 python3 - "$work/html" "$work/page" "$work/dark" "$work/whole" "$find" <<'PY'
 import html, json, os, re, sys
 d, page, dark, whole, typed = sys.argv[1:6]
-names = ("overview", "machine-disk-unlock", "disk-unlock", "settings", "find", "activity", "recovery-plan", "help", "runbook")
+names = ("overview", "machine-disk-unlock", "disk-unlock", "settings", "find", "activity", "recovery-plan", "help", "runbook",
+         "notifications", "network-disk-unlock", "add-phone", "machine-menu", "move-app", "setup-steps")
 texts = {n: open(os.path.join(d, "%02d-page-%s.html" % (i, n))).read() for i, n in enumerate(names, 1) if n != "find"}
 found = json.load(open(os.path.join(d, "05-page-find.json"))).get("found") or []
 rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
@@ -95,6 +98,8 @@ texts["find"] = texts["overview"].replace('<aside class="side adw-side"', '<asid
     '<div class="adw-found" role="listbox" aria-label="Found"></div>',
     '<div class="adw-found" role="listbox" aria-label="Found">%s</div>' % (rows or none), 1).replace(
     'placeholder="Find…  (Ctrl+K)"', 'placeholder="Find…  (Ctrl+K)" value="%s"' % html.escape(typed), 1)
+texts["machine-menu"] = texts["machine-menu"].replace('<details class="pm flat" data-menu="machine">',
+                                                     '<details open class="pm flat" data-menu="machine">', 1)
 print("names-shots: Find, %r: %d found on the page" % (typed, len(found)))
 for i, n in enumerate(names, 1):
     name = "%02d-%s.html" % (i, n)

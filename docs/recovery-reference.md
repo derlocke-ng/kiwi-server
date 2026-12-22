@@ -293,7 +293,7 @@ a network backup you downloaded before.
 
 Then, on the new machine's page:
 
-1. **Publish the restored network** (Overview's banner): the machines follow it only
+1. **Publish network** (Overview's banner): the machines follow it only
    then. First check whether an app was moved or a machine added since that
    network backup.
 2. **Set up**, on the card *This machine takes the place of …*: it gets the

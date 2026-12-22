@@ -18216,7 +18216,7 @@ class TestWeb(WebBase):
         path = os.path.realpath(self.c.fleet_path)
         util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {}}), 0o600)
         clientagent.keep(self.c.reports_dir, "desk", b"os Bluefin\nvpn kiwi-home 10.8.0.40/32\nvpn kiwi-home-b 10.8.0.40/32\n"
-                                                     b"exit b\nexit_via 10.9.0.2\nagent 38\n")
+                                                     b"exit b\nexit_via 10.9.0.2\nagent 42\n")
         devices = self.ask("/devices")[1]
         self.assertIn('<code class="sm">10.8.5.4</code> <span class="sm">gate, gate-b</span>', devices)
         self.assertRegex(devices, r'Full tunnel <span class="sm" title="[^"]*">exit gate</span>')

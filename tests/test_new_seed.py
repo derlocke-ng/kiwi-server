@@ -286,6 +286,7 @@ class TestDesktop(StoreBase):
         key, other = self.desk.read("agent/answers.pub"), os.path.join(self.tmp, "other.pem")
         self.desk.w(other, desktop_keys.pair("other")[0])
         self.rotate()
+        self.c._client_keys()                       # (the new pair for its answers is made when it hears of a desktop next)
         fleet = self.fleet_now()
         pins, facts = fleet.pins(), self.c._desk_facts(NAME)
         body = ("os Other\ndisk %s\n" % clientagent.disk_sum(clientagent.disk_password(fleet, NAME))).encode()
@@ -589,6 +590,12 @@ class TestDesktop(StoreBase):
         self.start()
         return [p for p in passwords if self.c.login(p)]
 
+    def new_recovery(self):
+        """A new recovery key as the page puts it in place."""
+        key = self.c.recovery_key()
+        self.assertTrue(self.c.recovery_set(PW, typed=key[-8:]))
+        return key
+
     def test_a_controller_carries_the_private_half_and_cannot_use_it(self):
         self.minute()
         secret, public = storemod.keygen(self.c.store.pq())
@@ -635,8 +642,7 @@ class TestDesktop(StoreBase):
         """Whichever password the control node has then: it signs with the pair the desktops know."""
         self.minute()
         now, replace, public = PW, os.replace, answers.public(self.fleet_now())
-        recovery = self.c.store.new_recovery(keep=lambda _s: True)
-        self.c.store.sync()
+        recovery = self.new_recovery()
         for n in range(1, 40):
             seen, new, me = [0], "another long password %d" % n, threading.current_thread()
 
@@ -681,6 +687,10 @@ class TestDesktop(StoreBase):
                     there.store.lock()
                 for f in ("secrets.age", "secrets.recipients", "control/salt"):
                     shutil.copy(os.path.join(away, f), os.path.join(self.dir, f))
+                for f in controlmod.FLEET_FILES:            # (a controller sends them encrypted for the same keys)
+                    path = self.c._fleet_file(f)
+                    if os.path.isfile(path):
+                        util.write_bytes(path + ".age", storemod.encrypt_bytes(self.c.store.recipients, util.read_bytes(path)), 0o600)
                 self.assertEqual(self.c.reload_if_pushed(), "locked")
                 if power:
                     self.start()
@@ -693,9 +703,8 @@ class TestDesktop(StoreBase):
 
     def test_the_recovery_key_opens_it_and_a_new_recovery_key_too(self):
         self.minute()
-        new = self.c.store.new_recovery(keep=lambda _s: True)
+        new = self.new_recovery()
         self.assertEqual(self.opens_answers(new), sorted(self.c.answers.held()))
-        self.c.store.sync()
         self.assertEqual(self.starts_again(), [])
         self.assertTrue(self.c.reset_password(new, "a password after the reset"))
         self.works()

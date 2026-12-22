@@ -2204,6 +2204,9 @@ def desktop_overview(v, said, now):
     clock = clientagent.clock_words(rep)
     if clock:
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
+    if f.get("killswitch") == "old":        # (its agent needs kiwi-killswitch 0.4.4: an older one takes no network policy)
+        rows.append(row("Kill switch", "Too old: update kiwi-killswitch on it", property=True, lines=0, dot="warn",
+                        info="Its machine agent needs kiwi-killswitch 0.4.4 or later for the network's policy."))
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: it is under Devices."))
@@ -2216,6 +2219,11 @@ def desktop_overview(v, said, now):
                            desc=DESK_LUKS_WAITS if v.get("luks_waits") else "",
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     return parts
+
+
+# (the classic drawing of Kiwi Server says the same)
+AUTO_CONNECT_INFO = ("Within seconds after a Wi-Fi, cable, resume or a new kill switch mode; the network's gateway only on a LAN "
+                     "it checked. Off: once a minute.")
 
 
 def desk_apps(block):
@@ -2234,12 +2242,10 @@ def desktop_settings(v):
             row("On the VPN", " · ".join(x for x in (place.get("address"), place.get("group")) if x) if place and place.get("address")
                 else ("yes, as %s" % name) if v.get("on_vpn") else ("its report shows the tunnel %s" % v["links"])
                 if v.get("links") else "none", property=True, lines=0)]
-    # Auto-connect (backlog 196, 18 Dec 2026): with two masters in use, or while it is off (to be turned on again)
+    # Auto-connect (backlog 196, 18 Dec 2026): with a place on the VPN, or while it is off (to be turned on again)
     auto = block.get("auto_connect", True) is not False
-    if (v.get("masters") or 0) > 1 or not auto:
-        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is",
-                       info="Within seconds after a Wi-Fi, cable or resume: through the master that answers, or the gateway of a "
-                            "checked LAN. Off: once a minute."),
+    if v.get("on_vpn") or not auto:
+        rows += [field("Auto-connect", "auto_connect", "switch", auto, sub="Its VPN follows where it is", info=AUTO_CONNECT_INFO),
                  field("", "auto_shown", "hidden", "1")]
     inner = [group("This desktop", rows, desc="Save, then Apply profile brings it to the desktop.")]
     if managed:

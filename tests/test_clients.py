@@ -83,6 +83,7 @@ class TestClientProfileAndOrders(unittest.TestCase):
         # every path of the system the script touches lies in the test's folder
         self.script = ((clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL})
                        .replace("/var/lib/kiwi-client", self.t + "/state")
+                       .replace("/var/lib/kiwi-updater", self.t + "/updater")
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
                        .replace("/usr/local/share/ca-certificates", self.t + "/no-certificates")
                        .replace("/etc/default/grub.d", self.t + "/grub.d")
@@ -131,7 +132,10 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.run_agent()
         self.assertEqual(self.read("anchors/kiwi-home.pem").strip(), self.ca)        # the CA, trusted by the system
         self.assertIn("updated", self.read("trust"))
-        self.assertEqual(self.read("imported"), self.conf)                           # the VPN, imported as kiwi-home
+        # the VPN, imported as kiwi-home: its connection is the agent's (agent 39), which lets the Internet into it or not
+        # (never-default), and its master is kept answering (the keepalive)
+        self.assertEqual(self.read("imported"), self.conf.replace("AllowedIPs = 10.9.0.0/16\n",
+                                                                  "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\nPersistentKeepalive = 25\n"))
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50", nm)
         self.assertIn("connection up kiwi-home", nm)
@@ -291,64 +295,6 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
         self.run_agent()
         self.assertIn("connection delete kiwi-home-b", self.read("nm"))
-
-    def test_two_masters_the_internet_goes_through_the_one_that_answers(self):
-        """docs/design/two-masters.md: everything through the VPN, two masters. The second connection can carry the
-        Internet but does not (never-default); when the first master does not answer through its own connection and
-        the second does, the agent moves the Internet there, and back when the first answers again."""
-        import base64
-        import hashlib
-        conf_a = self.conf.replace("AllowedIPs = 10.9.0.0/16", "AllowedIPs = 10.9.0.0/16, 0.0.0.0/0")
-        conf_b = self.conf.replace("10.9.0.40/32", "10.10.0.40/32").replace("10.9.0.0/16", "10.10.0.0/16")
-        body = self.profile.decode().replace(base64.b64encode(self.conf.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
-            .replace("vpn_mode split", "vpn_mode full\nvpn_b " + base64.b64encode(conf_b.encode()).decode()).encode()
-        self.w("profile", body.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
-        self.answer("profile " + hashlib.sha256(body).hexdigest())
-        self.w("bin/ip", 'case "$*" in *"dev kiwi-home-b"*) echo "10.10.0.0/16 proto static scope link metric 50" ;;'
-                         ' *"dev kiwi-home"*) echo "10.9.0.0/16 proto static scope link metric 50"; echo "default proto static" ;; esac\n', 0o755)
-        self.w("bin/ping", 'for a; do last=$prev; prev=$a; done\ngrep -qx "$last $prev" %s/answering\n' % self.t, 0o755)
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")
-        self.run_agent()
-        self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0", self.read("imported"))      # B can carry it
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", self.read("nm"))   # but does not
-        self.assertIn("connection modify kiwi-home ipv4.never-default no", self.read("nm"))
-        self.assertEqual(self.read("state/exit"), "")
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")                                    # A is gone
-        self.w("nm", "")
-        self.run_agent()
-        nm = self.read("nm")
-        self.assertIn("connection modify kiwi-home ipv4.never-default yes\nnmcli connection modify kiwi-home-b ipv4.never-default no", nm)
-        self.assertNotIn("device reapply", nm)                                 # it drops the preshared key
-        self.assertEqual(self.read("state/exit"), "b\n")
-        self.assertIn("its first master (10.9.0.1) does not answer: its Internet goes through the second (10.10.0.1) now",
-                      self.read("logged"))
-        self.w("nm", "")
-        self.run_agent()                                                                  # still gone: nothing anew
-        self.assertNotIn("never-default", self.read("nm"))
-        self.w("answering", "kiwi-home 10.9.0.1\nkiwi-home-b 10.10.0.1\n")               # A is back
-        self.run_agent()
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes\nnmcli connection modify kiwi-home ipv4.never-default no",
-                      self.read("nm"))
-        self.assertEqual(self.read("state/exit"), "")
-        self.assertIn("its first master (10.9.0.1) answers again", self.read("logged"))
-        # its group's exit becomes B while A does not answer: the profile flips its connections, and the Internet
-        # goes through the new first one (B) at once, not through the second (A, gone) until the next watch (agent 18)
-        self.w("answering", "kiwi-home-b 10.10.0.1\n")
-        self.run_agent()
-        self.assertEqual(self.read("state/exit"), "b\n")
-        flipped = body.decode().replace(base64.b64encode(conf_a.encode()).decode(), "A-CONF") \
-            .replace(base64.b64encode(conf_b.encode()).decode(), base64.b64encode(conf_a.encode()).decode()) \
-            .replace("A-CONF", base64.b64encode(conf_b.replace("10.10.0.0/16", "10.10.0.0/16, 0.0.0.0/0").encode()).decode()).encode()
-        self.w("profile", flipped.decode())
-        self.w("profile.sign", clientagent.profile_signature(KEY, "desk", flipped))
-        self.answer("profile " + hashlib.sha256(flipped).hexdigest())
-        self.w("nm", "")
-        self.run_agent()
-        self.assertEqual(self.read("state/exit"), "")
-        nm = self.read("nm")
-        self.assertIn("connection modify kiwi-home ipv4.never-default no", nm)
-        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes", nm)
 
     def test_the_status_for_the_app_holds_no_secret(self):
         self.answer()
@@ -846,56 +792,46 @@ class TestClientProfileAndOrders(unittest.TestCase):
             with self.assertRaises(KiwiError):
                 clientagent.dconf_files(bad)
 
-    def test_the_kill_switch_policy(self):
-        conf = "[Interface]\nAddress = 10.9.0.40/32\nDNS = 10.9.0.1\n[Peer]\nAllowedIPs = 10.9.0.0/16, 10.20.0.0/16\n"
-        gws = [{"name": "lime or papaya", "ip": "192.168.2.69", "macs": ["aa:bb:cc:dd:ee:01"]}]
-        p = clientagent.killswitch_policy("home", "kiwi-home", {}, conf, gws, ["home"])
-        self.assertEqual(p, {"version": 1, "network": "home", "vpn": "kiwi-home", "modes": ["full", "network", "off"],
-                             "default": "network", "locked": False, "gateways": gws, "dns": ["10.9.0.1"],
-                             "mesh": ["10.9.0.0/16", "10.20.0.0/16"], "domains": ["home"]})
-        full = conf.replace("10.9.0.0/16, 10.20.0.0/16", "0.0.0.0/0")
-        self.assertEqual(clientagent.killswitch_policy("h", "k", {}, full, [], [])["default"], "full")      # added with --full
-        m = clientagent.killswitch_policy("home", "kiwi-home", {"kind": "managed"}, full, [], ["home"])
-        self.assertEqual((m["modes"], m["default"], m["locked"], m["mesh"]), (["full"], "full", True, ["10.9.0.0/16"]))
-        # a managed one runs with the mode the network sets, locked; its people change nothing
-        m = clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "network"}, conf, [], [])
-        self.assertEqual((m["modes"], m["default"], m["locked"]), (["network"], "network", True))
-        with self.assertRaisesRegex(KiwiError, "killswitch_mode"):
-            clientagent.killswitch_policy("h", "k", {"kind": "managed", "killswitch_mode": "split"}, conf, [], [])
-        # a person's own computer is theirs: what an older file says to limit it is not read
-        got = clientagent.killswitch_policy("h", "k", {"killswitch_modes": ["off"], "killswitch_mode": "off"}, conf, [], [])
-        self.assertEqual((got["modes"], got["default"], got["locked"]), (["full", "network", "off"], "network", False))
-        self.assertIsNone(clientagent.killswitch_policy("h", "k", {}, "", [], []))
-
     def test_the_networks_gateways_with_every_mac_of_the_moving_address(self):
         hosts = [("papaya", ["gateway", "vip"], "192.168.2.30", "192.168.2.69"), ("lime", ["gateway", "vip"], "192.168.2.64", "192.168.2.69"),
                  ("quince", ["gateway"], "192.168.2.62", ""), ("sorbet", ["vpn-server"], "", ""), ("medlar", ["gateway"], "192.168.2.63", "")]
         macs = {"papaya": "AA:00:00:00:00:30", "lime": "aa:00:00:00:00:64", "quince": "aa:00:00:00:00:62", "medlar": "nonsense"}
         got = clientagent.gateways_of(hosts, macs.get)
         self.assertEqual(got[-1], {"name": "lime or papaya", "ip": "192.168.2.69",
-                                   "macs": ["aa:00:00:00:00:30", "aa:00:00:00:00:64"]})
-        self.assertIn({"name": "quince", "ip": "192.168.2.62", "macs": ["aa:00:00:00:00:62"]}, got)
+                                   "macs": ["aa:00:00:00:00:30", "aa:00:00:00:00:64"], "pages": []})
+        self.assertIn({"name": "quince", "ip": "192.168.2.62", "macs": ["aa:00:00:00:00:62"], "pages": []}, got)
+        # (one with a reverse proxy answers there with its own name: the agent's second place to check, gateway_checks)
+        self.assertEqual(clientagent.gateways_of([("quince", ["gateway", "reverse-proxy"], "192.168.2.62", "")], macs.get)[0]["pages"], ["quince"])
         self.assertFalse(any(set(g["name"]) & set("'<>&`") for g in got))      # kiwi-killswitch refuses those
         self.assertNotIn("medlar", str(got))                               # no MAC known: not trusted
 
-    def test_the_agent_writes_the_kill_switchs_policy_and_leaves_it_the_routing(self):
+    def test_the_agent_writes_the_kill_switchs_file_and_keeps_the_routing_itself(self):
+        """kiwi-killswitch's network file version 2: it changes none of the masters' connections (agent 39; the agent's
+        looks: tests/test_auto_connect.py)."""
         import base64
         import hashlib
         import json
-        policy = {"version": 1, "network": "home", "vpn": "kiwi-home", "modes": ["full", "network"], "default": "network"}
-        body = self.profile.decode().replace("network home", "network home\nkillswitch " +
+        policy = {"version": 2, "network": "home", "modes": ["full", "network", "off"], "default": "network", "locked": False,
+                  "masters": [{"name": "crumble", "vpn": "kiwi-home", "mesh": ["10.9.0.0/16"], "dns": ["10.9.0.1"], "domains": []}],
+                  "prefer": "crumble", "gateways": []}
+        body = self.profile.decode().replace("network home", "network home\nmaster a crumble 10.9.0.1 home\nkillswitch " +
                                               base64.b64encode(json.dumps(policy).encode()).decode(), 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", clientagent.profile_signature(KEY, "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         os.makedirs(os.path.join(self.t, "sys"), exist_ok=True)
-        self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)               # installed: it owns the routing
+        self.w("bin/kiwi-killswitchd", "exit 0\n", 0o755)
+        self.w("bin/kiwi-killswitch", "echo 'network_mode = network'; echo 'network_gateway = '; echo 'vpn = '\n", 0o755)
+        self.w("bin/systemctl", "exit 0\n", 0o755)
         self.run_agent()
         self.assertEqual(json.loads(self.read("sys/kiwi-killswitch/network.json")), policy)
         self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
-        self.assertNotIn("ipv4.never-default", self.read("nm"))            # the agent leaves the routing to it
-        self.assertIn("connection up kiwi-home", self.read("nm"))
-        self.assertIn("AllowedIPs = 0.0.0.0/0\n", self.read("imported"))  # the tunnel takes all; its modes pick
+        nm = self.read("nm")
+        self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
+                      "ipv6.method disabled wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+        self.assertNotIn("ipv4.never-default no", nm)                      # the kill switch says network: never the Internet
+        self.assertIn("connection up kiwi-home", nm)
+        self.assertIn("AllowedIPs = 10.9.0.0/16, 0.0.0.0/0\n", self.read("imported"))
 
     def test_a_note_on_the_way_leaves_the_json_clean(self):
         import contextlib
@@ -1128,7 +1064,7 @@ class TestClientAgent(unittest.TestCase):
         self.assertIsNone(said())                                       # one master
         self.assertEqual(said(vpn_mode="full\n", **{"vpn-b_sum": "x\n"}), "a")
         self.assertEqual(said(exit="b\n"), "b")
-        self.assertIsNone(said(vpn_mode="split\n"))                     # only the network through the VPN
+        self.assertIsNone(said(exit="none\n"))                          # only the network through the VPN: no master carries it
         self.assertEqual(clientagent.parse("exit c\nexit a\n").get("exit"), "a")      # nothing else is taken
 
     def test_a_request_is_checked_before_its_signature_is(self):

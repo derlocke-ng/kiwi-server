@@ -204,6 +204,33 @@ properly enable the VPN and change the kill switch properly". Backlog 196.
 
 Tested against stand-ins (`tests/test_auto_connect.py`); not tried on machines yet.
 
+### Version 2 only, with one master too (22 December 2026)
+
+Version 1 of the kill switch's file let a gateway stand in for the VPN by its address and MAC
+address, which any LAN can copy (the security scan's K1 and K3). Machine agent 39 writes version
+2 for every desktop on the VPN, with one master as with two, and no version 1. What the points
+above say about version 1, about a kill switch that refuses version 2, and about a profile that
+differs with one master no longer holds:
+
+- **The profile** carries `killswitch` (the file version 2), `master a|b NAME DNS DOMAIN`,
+  `gateway IP MACS CHECKS NAME`, and `auto_connect off` when the desktop's block says so.
+- **The masters' connections are the agent's** in every case, also without kiwi-killswitch:
+  each routes its master's VPN subnet and may carry the Internet, and `never-default` decides
+  whether it does.
+- **kiwi-killswitch 0.4.4 is needed.** The agent tells an older one by its status (no
+  `network_gateway`) or by the version kiwi installed, says so in its journal and its report
+  (`killswitch old`), and writes no `verified` for it.
+- **Auto-connect off** stops the watch. The minute's report looks instead: the mode, the exit,
+  the LAN.
+- **The kill switch's status** is read when the kill switch signals (`Changed` on the system
+  bus, or its bus name with a new owner), every 5 minutes, and with every look while `busctl
+  monitor` does not run.
+- **The gateway carries the Internet** only after the kill switch's status says `trusted`. The
+  master keeps the default route until then, so there is no moment without either.
+- **A second place to check:** the gateway's own page, `ADDRESS:443=NAME` in the profile's
+  `gateway` line, where NAME is the name its certificate carries.
+- **`leave`** removes the kill switch's file.
+
 ### The exit per group (8 December 2026)
 
 A group names the master its Internet goes through; without it, the network's first master:

@@ -6483,7 +6483,24 @@ class TestGatewaysForTheKillSwitch(Base):
         self.assertNotIn("gateway", hosts["fig"][1])
         from kiwiserver import clientagent
         got = clientagent.gateways_of(list(hosts.values()), {"mango": "52:54:00:aa:bb:cc", "fig": "52:54:00:aa:bb:cd"}.get)
-        self.assertEqual(got, [{"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:aa:bb:cc"]}])
+        # (its preset brings a reverse proxy: its own page is a place to check its LAN, clientagent.gateway_checks)
+        self.assertEqual(got, [{"name": "mango", "ip": "10.79.0.30", "macs": ["52:54:00:aa:bb:cc"], "pages": ["mango"]}])
+
+    def test_validate_says_what_is_over_the_kill_switchs_limits(self):
+        """More gateways than kiwi-killswitch takes in a desktop's file (32 in 0.4.4): the file is written with the
+        desktop's own first, and the network is told (the kill switch's session, 22 Dec 2026)."""
+        nodes = {"g%d" % n: {"role": "node", "network": {"dhcp": False, "address": "10.79.%d.30/24" % n, "gateway": "10.79.%d.1" % n},
+                             "node": {"preset": "gateway", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}} for n in range(33)}
+        f = self.fleet({"defaults": self.base_defaults(), "clients": {"desk": {}}, "hosts": dict(
+            {"gate": {"role": "master", "target": "debian", "master": self.master()}}, **nodes)})
+        said = [w for w in config.Fleet.load(f.path).warnings if "kiwi-killswitch" in w]
+        self.assertEqual(len(said), 1)
+        self.assertIn("the network has 33 gateways", said[0])
+        self.assertIn("kiwi-killswitch takes 32 in a desktop's file", said[0])
+        del nodes["g32"]                    # at the limit: nothing to say (`validate` prints the fleet's warnings)
+        f = self.fleet({"defaults": self.base_defaults(), "clients": {"desk": {}}, "hosts": dict(
+            {"gate": {"role": "master", "target": "debian", "master": self.master()}}, **nodes)})
+        self.assertEqual([w for w in config.Fleet.load(f.path).warnings if "kiwi-killswitch" in w], [])
 
 
 class TestCheck(Base):

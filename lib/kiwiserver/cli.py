@@ -1928,6 +1928,7 @@ def cmd_list(args):
     pages = healthmod.sites_of(r.ms)       # what each site is called, from its module (and a source's modules)
     healthmod.register(pages)
     r.scan()                        # the fleet-wide facts the rows below read
+    from . import bootrelay as relaymod
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     for h in fleet.hosts.values():
@@ -2057,7 +2058,7 @@ def cmd_list(args):
                           "master_ip": master_ip, "groups": groups, "exits": exits,
                           # the masters in use, each with its range and its own address (the page and the app
                           # show them with two)
-                          "masters": masters, "hosts": rows}, indent=2))
+                          "masters": masters, "vpn_dns": relaymod.names_address(fleet), "hosts": rows}, indent=2))
         return
     fmt = "%-12s %-24s %-7s %-11s %-16s %s"
     print(fmt % ("NAME", "HOSTNAME", "OS", "ROLE", "ADDRESS", "OUTPUT"))

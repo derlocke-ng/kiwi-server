@@ -139,10 +139,11 @@ def _address_in(path):
 
 
 def address_problems(fleet):
-    """Each master has a VPN address nobody else has (docs/design/one-address.md): what is wrong with that, in sentences. A
-    second master written into the fleet file by hand gets the address after the first one's, which a machine may have."""
-    from . import cli
-    out, had, taken = [], {}, None
+    """Each master has a VPN address nobody else has, and nobody has one in the boot names' range (docs/design/one-address.md):
+    what is wrong with that, in sentences. A second master written into the fleet file by hand gets the address after the
+    first one's, which a machine may have."""
+    from . import bootrelay, cli
+    out, had, taken, boot = [], {}, None, bootrelay.boot_range(fleet)
     for m in fleet.masters():
         a = cli.master_address(fleet, m)
         if not a:
@@ -154,6 +155,14 @@ def address_problems(fleet):
             out.append("%s and %s have the same VPN address, %s: give %s another one (hosts.%s.master.vpn-server.server_ip%s)"
                        % (m.name, " and ".join(others), a, m.name, m.name, ", for example %s" % free if free else ""))
         had.setdefault(a, m.name)
+    for a, who in sorted(list((taken or {}).items()) + [(a, [m]) for a, m in had.items()]) if boot is not None else []:
+        try:
+            inside = ipaddress.ip_address(a) in boot
+        except ValueError:
+            continue
+        if inside:
+            out.append("%s has the VPN address %s, which lies in %s: there machines that wait at boot and the masters' DNS "
+                       "servers answer. Give it another one" % (" and ".join(who), a, boot))
     return out
 
 
@@ -169,7 +178,7 @@ def refuse_address(fleet, name, address):
         raise KiwiError("--address %s is not in the VPN subnet %s" % (ip, net))
     boot = bootrelay.boot_range(fleet)
     if boot is not None and ip in boot:
-        raise KiwiError("--address %s lies in %s, where machines that wait at boot answer: choose one outside it" % (ip, boot))
+        raise KiwiError("--address %s lies in %s, where machines that wait at boot and the masters' DNS servers answer: choose one outside it" % (ip, boot))
     whose = [m.name for m in fleet.masters() if cli.master_address(fleet, m) == str(ip)] \
         + [n for n in addresses(fleet).get(str(ip), []) if n != name]
     if whose:

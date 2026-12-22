@@ -13,7 +13,7 @@ computer's own network:
 
 NETNS_SSH: the ssh command with its options (a key, a jump host), "ssh -o BatchMode=yes" when it is not set. This tree
 is copied to a temporary folder there and removed again. The VM has python3 with jinja2 and PyYAML, iproute with tc,
-wireguard-tools, iptables-nft, nftables, iputils, diffutils, openssl and tar.
+wireguard-tools, iptables-nft, nftables, iputils, diffutils, openssl, dnsmasq, dig and tar.
 
 The network: gate (10.8.0.1) and gate-b (10.8.0.2; 10.9.0.0/16 for phones) on the Internet, the sites home and office,
 each behind a router that masquerades. lime starts at home, where kumquat is; nashi is at the office; the phone starts
@@ -173,13 +173,13 @@ class Drill:
 
     # ---- the network's data: kiwi-server's part ----
     def network(self):
-        from kiwiserver import cli, config, modules as modmod, roles as rolesmod, util
+        from kiwiserver import bootrelay, cli, config, modules as modmod, roles as rolesmod, util, zone
         self.net = os.path.join(self.w, "net")
         self.put("net/secrets/seed", "S" * 32 + "\n")
         vpn = {"wg_easy": False, "groups": {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}}}
         client = {"wireguard_private_key": "k", "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"}
         hosts = {n: {"role": "master", "target": "debian", "master": dict(
-            {"modules": ["vpn-client", "vpn-server"], "vpn-client": client, "vpn-server": {"wg_host": ip}},
+            {"modules": ["vpn-client", "vpn-server", "dns"], "vpn-client": client, "vpn-server": {"wg_host": ip}},
             **({"mesh_subnet": "10.9.0.0/16"} if n == "gate-b" else {}))} for n, ip in MASTERS.items()}
         for n in START:
             hosts[n] = {"role": "node", "network": {"dhcp": True},
@@ -216,6 +216,8 @@ class Drill:
                 with open(p, "wb") as f:
                     f.write(content if isinstance(content, bytes) else content.encode())
                 os.chmod(p, mode)
+        self.names = [ln.split("\t") for ln in zone.make(fleet, roles, ms, r).splitlines() if ln.startswith("A\t")]
+        self.vpn_dns = bootrelay.names_address(fleet)
         from unittest import mock
         from kiwiserver import control
         mock.patch.object(control.Control, "locked", lambda _self: False).start()
@@ -262,6 +264,13 @@ class Drill:
               "iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE" % (gw, own))
         at(n, "ip addr add %s/24 dev eth0; ip link set eth0 up; ip route add default via %s; sysctl -qw net.ipv4.ip_forward=1" % (own, gw))
         at(n, "mkdir -p /etc/wireguard; mount --bind %s /etc/wireguard; mount -t tmpfs none /run; wg-quick up /etc/wireguard/wg0.conf" % d)
+        # its DNS server (Pi-hole's part): the zone's names as kiwi-stack's view of it has them for this master, and who it is
+        i = list(MASTERS).index(n)
+        self.put("%s/names/zone.hosts" % n, "".join("%s %s\n" % (a, x[1]) for x in self.names for a in dict.fromkeys([x[5], x[5 + i]])), 0o644)
+        os.chmod(os.path.join(self.w, n, "names"), 0o755)
+        self.procs.append(subprocess.Popen(inside(n, ["dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--no-resolv", "--no-hosts", "--user=root",
+            "--hostsdir=" + os.path.join(self.w, n, "names"), "--localise-queries", "--local-ttl=30", "--txt-record=who.home," + n]),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def machine(self, n):
         env = {"PATH": self.bin + ":" + os.environ["PATH"], "KIWI_MESH_NETWORKD": os.path.join(self.w, n, "network"),
@@ -328,6 +337,31 @@ class Drill:
         got = p.communicate()[0].split()
         same(got[0], "same", what + ": the connection")
         under(float(got[2]), longest, what + ": its longest silence, s")
+
+    def ask(self, ns, name="lime.home", kind="A"):
+        return at(ns, "dig +short +time=1 +tries=1 -t %s @%s %s" % (kind, self.vpn_dns, name), check=False).split()
+
+    def asking(self, ns, seconds):
+        """Asks for lime every 0.3 s: (the answers there were, the longest time without one)."""
+        code = ("import subprocess, sys, time\nend = time.time() + %d; last = time.time(); gap = 0; had = set()\n"
+                "while time.time() < end:\n"
+                "    got = subprocess.run(['dig', '+short', '+time=1', '+tries=1', '@%s', 'lime.home'], capture_output=True, text=True)\n"
+                "    if got.returncode == 0 and got.stdout.strip(): gap = max(gap, time.time() - last); last = time.time(); had.add(got.stdout.strip())\n"
+                "    time.sleep(0.3)\n"
+                "print(','.join(sorted(had)), '%%.1f' %% max(gap, time.time() - last))" % (seconds, self.vpn_dns))
+        return subprocess.Popen(inside(ns, [sys.executable, "-c", code]), stdout=subprocess.PIPE, text=True)
+
+    def asked(self, p, longest, what):
+        had, gap = p.communicate()[0].split()
+        same(had, self.address["lime"], what + ": the one answer")
+        under(float(gap), longest, what + ": longest time without one, s")
+
+    def carries(self, n):
+        """The phone as Kiwi has it: the VPN subnet goes to this master's peer (the same interface, address and DNS server)."""
+        keys = re.findall(r"^PublicKey = (\S+)", self.phone, re.M)
+        ranges = [["10.8.0.0/16"], ["10.9.0.0/16"]] if n == "gate" else [[], ["10.8.0.0/16", "10.9.0.0/16"]]
+        for k, r in zip(keys, ranges):
+            at("phone", "wg set wg0 peer %s allowed-ips '%s'" % (k, ",".join(r)))
 
     def link(self, h, state):
         at(h, "ip link set inet " + state)
@@ -401,6 +435,37 @@ def main():
     d.read(back, 8, "nashi reads from lime")
     d.read(phone, 1, "the phone reads from lime through gate-b")
     d.one_address("gate back")
+
+    print("== 2b one DNS server address, while the first master goes away and comes back")
+    same(d.vpn_dns, "10.8.254.53", "every master answers names at")
+    same((d.ask("lime", "who.home", "TXT"), d.ask("phone", "who.home", "TXT")), (['"gate"'], ['"gate"']), "asked by lime and the phone, the first master answers")
+    who = lambda ns, m: until(lambda: d.ask(ns, "who.home", "TXT") == ['"%s"' % m], 8)      # noqa: E731
+    names, names_p, far = d.asking("lime", 24), d.asking("phone", 24), d.reading("phone", a["lime"], 24)
+    time.sleep(3)
+    d.link("h1", "down")
+    time.sleep(2)               # (Kiwi sees that gate does not answer)
+    d.carries("gate-b")
+    under(who("phone", "gate-b"), 8, "gate gone: the second one answers the phone at the same address after, s")
+    under(who("lime", "gate-b"), 8, "and lime")
+    d.one_address("gate gone")
+    time.sleep(3)
+    d.link("h1", "up")
+    under(who("lime", "gate"), 8, "gate back: it answers lime again after, s")
+    same(d.ask("phone", "who.home", "TXT"), ['"gate-b"'], "the phone stays with the second one, which answers it")
+    d.asked(names, 6, "lime asks for a name all the while")
+    d.asked(names_p, 6, "the phone, as Kiwi carries it")
+    d.read(far, 8, "the phone reads from lime all the while, at its one address")
+    same(d.seen("lime")[-1], a[PHONE], "lime sees it come from")
+    # back to the first master while the second answers: a connection on which the phone only receives stops. The machine
+    # answers through the master it last heard the phone through, and WireGuard takes a sender from one peer only. (So an
+    # app goes back when nothing is open, or stays; docs/design/one-address.md)
+    far = d.reading("phone", a["lime"], 10)
+    time.sleep(2)
+    d.carries("gate")
+    time.sleep(3)
+    at("phone", "ping -c 1 -W 2 " + a["lime"], check=False)     # (another connection: it does not help this one)
+    same(far.communicate()[0].split()[0], "stalled", "the phone goes back while it only receives: the connection")
+    same(d.reading("phone", a["lime"], 1).communicate()[0].split()[0], "same", "a new one, through the first master")
 
     print("== 3 lime moves from home to the office, connections open")
     left, far, back = d.reading("lime", a["kumquat"], 30), d.reading("lime", a["nashi"], 30), d.reading("nashi", a["lime"], 30)

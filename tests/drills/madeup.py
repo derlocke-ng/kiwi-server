@@ -390,7 +390,7 @@ def answers():
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
-    masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "sorbet.example"}]
+    masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "dns": "10.9.0.1", "wg_host": "sorbet.example"}]
     if TWO:             # a second master in use: every machine has a place on both
         name, mesh, addr, asked = SECOND
         sorbet = next(h for h in hosts if h["name"] == "sorbet")

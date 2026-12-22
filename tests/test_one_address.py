@@ -1,5 +1,8 @@
 """One address per machine and device (docs/design/one-address.md), what kiwi-server works out for it: where each master is
 reached, the free address a second master gets, the range the boot names have, and what GET /api/devices/NAME says."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -9,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import access, bootrelay, cli, control, masters, remote, util, wgeasy, wgplain  # noqa: E402
+from kiwiserver import modules  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 
@@ -74,8 +78,12 @@ class TestNobodyElseHasIt(OneAddress):
     FAMILY = {"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}, "far": {"subnet": "10.8.6.0/24", "reach": ["all"], "exit": "gate-b"}}
 
     def enroll(self, f, *argv):
-        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn"):
-            cli.main(["enroll", f.path] + list(argv))
+        err = io.StringIO()
+        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn"), \
+                contextlib.redirect_stderr(err):
+            rc = cli.main(["enroll", f.path] + list(argv))
+        if rc:
+            raise KiwiError(err.getvalue())
 
     def address(self, f, stem):
         return cli._conf_address(f, stem)
@@ -158,6 +166,25 @@ class TestTheBootRange(OneAddress):
         self.assertIsNone(bootrelay.boot_range(f))
         self.assertEqual((f._boot_range_problems(), bootrelay.boot_address(f.hosts["fig"])), ([], ""))
 
+    def test_every_master_answers_names_at_one_address_in_it(self):
+        f = self.network()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["list", f.path, "--porcelain"])
+        self.assertEqual(json.loads(out.getvalue())["vpn_dns"], "10.8.254.53")
+        self.assertEqual(modules.names_address("10.8.0.0/16"), "10.8.254.53")               # (as kiwi-modules' vpn-server has it)
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        for h in fleet.hosts.values():
+            cli.settings_errors(roles, ms, h)
+        self.assertEqual(bootrelay.names_address(fleet), "10.8.254.53")
+        fleet.hosts["gate-b"].module_settings["dns"]["network_mode"] = ""                   # one that does not: none
+        self.assertEqual(bootrelay.names_address(fleet), "")
+
+    def test_nobody_has_an_address_there(self):
+        f = self.network(two=False)
+        write(f.resolve_path("secrets/devices/phone.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.254.53/24\n")
+        self.assertEqual(len(f._address_problems()), 1)
+        self.assertIn("phone has the VPN address 10.8.254.53, which lies in 10.8.240.0/20", f._address_problems()[0])
+
     def test_a_new_group_is_given_no_range_there(self):
         self.assertEqual(access.next_range({"a": {"subnet": "10.8.1.0/24"}}, "10.8.0.0/16"), "10.8.2.0/24")
         full = {"g%d" % i: {"subnet": "10.8.%d.0/24" % i} for i in range(1, 240)}
@@ -177,13 +204,13 @@ class TestWhatADeviceIsTold(OneAddress):
         class C:
             device_vpn_next = lambda self, conf: []        # noqa: E731
             device_config = lambda self, name: config if name == "annas-phone" else None      # noqa: E731
-            fleet_info = lambda self: {"mesh": "10.8.0.0/16", "masters": json.loads(json.dumps(cli.masters_seen(f)))}     # noqa: E731
+            fleet_info = lambda self: {"mesh": "10.8.0.0/16", "vpn_dns": "10.8.254.53", "masters": json.loads(json.dumps(cli.masters_seen(f)))}     # noqa: E731
         return control.Control.device_info(C(), "annas-phone")
 
     def test_one_address_and_a_peer_per_master(self):
         got = self.info(self.network(), self.CONFIG % "10.8.0.0/16")
-        self.assertEqual(sorted(got), ["address", "config", "masters", "name", "split", "sum", "vpn_next", "vpn_subnet"])
-        self.assertEqual((got["address"], got["vpn_subnet"], got["split"]), ("10.8.5.4", "10.8.0.0/16", True))
+        self.assertEqual(sorted(got), ["address", "config", "masters", "name", "split", "sum", "vpn_dns", "vpn_next", "vpn_subnet"])
+        self.assertEqual((got["address"], got["vpn_subnet"], got["split"], got["vpn_dns"]), ("10.8.5.4", "10.8.0.0/16", True, "10.8.254.53"))
         self.assertEqual(got["masters"], [
             {"name": "gate", "public_key": A_KEY, "endpoint": "vpn.example.org:51820", "address": "10.8.0.1", "dns": "10.8.0.1",
              "range": "10.8.0.0/16", "translated": False},

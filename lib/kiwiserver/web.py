@@ -7652,7 +7652,7 @@ def make_app(control: Control):
 
     @app.get("/api/devices/{name}")
     def api_device(request: Request, name: str):
-        """{name, config, split, sum, vpn_next, address, vpn_subnet, masters}: a device's WireGuard config, for the Kiwi app
+        """{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns}: a device's WireGuard config, for the Kiwi app
         that carries the phone's VPN; `sum` changes with the config, so a look tells whether it has to be taken again. The
         fields: docs/control-reference.md (wgeasy.described, Control.device_vpn_next)."""
         if not bearer(request):

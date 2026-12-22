@@ -8292,9 +8292,10 @@ class Control:
         return got
 
     def device_info(self, name):
-        """{name, config, split, sum, address, vpn_subnet, masters} of a device, or None: what the Kiwi app carries as
-        the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
-        config is, in plain fields (wgeasy.described): one address, a peer per master in use."""
+        """{name, config, split, sum, address, vpn_subnet, masters, vpn_dns} of a device, or None: what the Kiwi app carries
+        as the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
+        config is, in plain fields (wgeasy.described): one address, a peer per master in use. `vpn_dns`: where every
+        master answers names (bootrelay.names_address), None where they do not."""
         from . import wgeasy
         config = self.device_config(name)
         if config is None:
@@ -8307,7 +8308,8 @@ class Control:
         masters = [x for x in info.get("masters") or [] if isinstance(x, dict) and x.get("name")]
         plain = wgeasy.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
         return dict({"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
-                     "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config)}, **plain)
+                     "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config),
+                     "vpn_dns": info.get("vpn_dns") or None}, **plain)
 
     PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
     PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)

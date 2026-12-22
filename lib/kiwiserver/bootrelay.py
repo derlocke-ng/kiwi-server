@@ -214,6 +214,19 @@ def boot_range(fleet):
     return list(net.subnets(new_prefix=BOOT_BITS))[-1]
 
 
+def names_address(fleet):
+    """Where every master in use answers names, the same address on each (docs/design/one-address.md): 254.53 in the boot
+    range (10.8.0.0/16: 10.8.254.53), after the last boot name and before the linked networks' /24 (kiwi-modules' vpn-server
+    has it on its wg0). "" where the VPN subnet has no such range, or a master has no DNS server on its VPN. Once the
+    masters' settings are resolved."""
+    rng = boot_range(fleet)
+    for m in fleet.masters():
+        dns = (getattr(m, "module_settings", None) or {}).get("dns") or {}
+        if "dns" not in (m.modules or []) or dns.get("network_mode") != "vpn-server":
+            return ""
+    return str(rng.network_address + 14 * 256 + 53) if rng is not None and fleet.masters() else ""
+
+
 def boot_address(host):
     """Where this machine's boot system answers through a master while it waits: the place in the boot range that its
     tunnel's port has after BASE (kiwi-modules' vpn-server passes port 22 there to that port). "" without a port."""

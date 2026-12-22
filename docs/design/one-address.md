@@ -117,9 +117,34 @@ PersistentKeepalive = 25
 Endpoint = vpn-b.example.org:51820
 ```
 
-`GET /api/devices/NAME` says the same in plain fields beside the config: `address`, `vpn_subnet`, and
-`masters`, the peers in the config's order, each with `name`, `public_key`, `endpoint`, `address` (the
+`GET /api/devices/NAME` says the same in plain fields beside the config: `address`, `vpn_subnet`, `vpn_dns`
+(below), and `masters`, the peers in the config's order, each with `name`, `public_key`, `endpoint`, `address` (the
 master's own), `dns` (where the device asks it), `range` (what the config sends to it) and `translated`.
+
+## One address for the DNS server
+
+Every master answers names at 10.8.254.53 too, the same address on each: whoever asks there is answered by
+the master its VPN goes through. Android ends every connection of a VPN when anything of it changes, the
+name servers included (tried by the Kiwi app's session, Android 16, December 2026), so with one VPN address
+the name server has to stay the same as well.
+
+- The address lies in the last /20 of the VPN subnet, after the last boot name and before the linked networks'
+  /24: no machine, device or group has a place there (`validate`).
+- Each master has it on its own WireGuard interface; no master sends it on. It answers names and ping, for every
+  group; the master's other ports are refused there.
+- It has the records the master's own address answers with, also before the master's agent holds the zone.
+- A site's gateway answers its LAN itself and has nothing to do with it. A machine reaches it as it reaches the
+  VPN subnet.
+- The plain WireGuard app's config keeps a DNS server per master: its peer for the second one carries another
+  range. Desktops too.
+- When a master's DNS server fails while its VPN goes on, nothing answers there until it is started again (its
+  health check does that within minutes). With two name servers the other master's was asked meanwhile.
+
+An app that carries the phone's VPN itself moves the VPN subnet to the other master's peer when its own
+does not answer. **It does not go back at once when the first one is there again.** A machine answers
+through the master it last heard the phone through, and WireGuard on the phone takes the VPN subnet from one
+peer only: a connection on which the phone only receives stops when the phone goes back while both masters
+answer. It stays with the second one, which carries everything too, or goes back when no connection is open.
 
 ## A name while it waits: NAME-boot
 
@@ -192,6 +217,8 @@ renders and whose neighbours it names from their reports.
 | The first master goes away and comes back, four connections open | every address stays; through the second after 2.6 s; the connections go on, longest silence 3.9 s |
 | A machine moves to another site, connections open to both sites | the same address and connections; 3.4 s of silence to the site it left, 0.3 s to the one it came to; direct there 1.2 s after its report |
 | It moves back while the first master is away | the same connection, 3.4 s |
+| A machine and a phone ask 10.8.254.53 all the while the first master goes away and comes back, the phone moved to the second master as Kiwi does it | the same answer at the same address, at most 3.0 s without one; the phone's open connection goes on, 3.5 s |
+| The phone goes back to the first master while the second still answers | a connection on which it only receives stops; a new one works |
 | A phone with the plain app moves from the Internet to a site | the same address and connection, once it sent its next packet (at the latest its keepalive after 25 s) |
 
 The first version of the check asked a neighbour at its normal address. Once both sides had given the

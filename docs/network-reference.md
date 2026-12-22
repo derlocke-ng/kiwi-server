@@ -295,8 +295,10 @@ When a machine reports from another site than its fleet file says, the control n
 that site in the network's state (`.kiwi-state.json`, `reported`). Four things then go by
 the site the machine reports from: Wake-on-LAN (a machine at that site sends the signal),
 unlocking its disk over the LAN, the runbook's `site:` lines with the check whether a whole
-site is unreachable, and the backup checks (a copy elsewhere, a backup over the LAN). Its
-disk's binding to a Tang server takes the new site at its next apply; until then the master
+site is unreachable, and the backup checks (a copy elsewhere, a backup over the LAN). The
+machines' bundles are made again then: the resolver and the LAN addresses a machine uses, and its
+disk's binding to a Tang server, take the new site within minutes. Where its old Tang servers no longer
+answer, the binding takes it at the machine's next apply; until then the master
 also forwards the Tang port its old binding names. The moving address, the cache and the
 time servers keep going by the site in the fleet file. After a day, the machine's page
 shows *Reports from office*, and *Take office* writes that site into its settings.

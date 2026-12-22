@@ -178,7 +178,9 @@ Above the table:
   machine* and *Make all media…* (install media for every machine). The **+** on top of the
   sidebar opens *Add machine* from any place.
 
-Ticking machines shows *Check now*, *Preview* and *Apply* for the ticked ones.
+Ticking machines shows *Check now*, *Preview*, *Reboot* and *Apply* for the ticked ones.
+*Reboot* restarts them one after the other, the control node last
+([in which order](control-reference.md#the-machines-table)).
 
 ## A machine
 

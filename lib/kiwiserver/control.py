@@ -5303,10 +5303,10 @@ class Control:
     def _say_guard(self):
         """What the guard of this node's own update did while no page answered (kiwi-own-guard on its machine: the image
         before started again, or why it was not), in the audit log."""
-        text = shapemod.said(self.dir)
-        if text:
+        result, text = shapemod.said(self.dir)
+        if result:
             with contextlib.suppress(OSError, ValueError):
-                self.audit("control", "update", hosts=[os.environ.get("KIWI_CONTROL_HOST") or ""], result="went back", error=text)
+                self.audit("control", "update", hosts=[os.environ.get("KIWI_CONTROL_HOST") or ""], result=result, error=text)
 
     def _say_cut(self):
         """The jobs this node's restart cut, in the audit log (the log that outlives it): "restarted", with the machines

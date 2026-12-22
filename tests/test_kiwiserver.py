@@ -51,6 +51,7 @@ from kiwiserver import wake as wakemod  # noqa: E402
 from kiwiserver import join as joinmod  # noqa: E402
 from kiwiserver import asleep as asleepmod  # noqa: E402
 from kiwiserver import selfupdate as selfupdatemod  # noqa: E402
+from kiwiserver import shape  # noqa: E402
 from kiwiserver import watchdog as watchdogmod  # noqa: E402
 from kiwiserver import access as accessmod  # noqa: E402
 from kiwiserver import fleettext, onion as onionmod  # noqa: E402
@@ -1687,7 +1688,8 @@ class TestAdopt(Base):
                   'case "$1" in\n ps) echo kn-control ;;\n'
                   ' inspect) case "$3" in *Image}}) cat %(w)s/image ;; *ImageName}}) echo ghcr.io/x/kiwi-server-control:2.1.0 ;;\n'
                   '   *StartedAt*) cat %(w)s/started ;; *Mounts*) echo %(w)s/fleet ;; esac ;;\n'
-                  ' exec) case "$*" in *shape*) cat %(w)s/reads 2>/dev/null ;; *) [ -e %(w)s/answers ] ;; esac ;;\n'
+                  ' exec) case "$*" in *shape*) [ ! -e %(w)s/no-answer ] || exit 125; cat %(w)s/reads 2>/dev/null || echo 0 ;; '
+                  '*) [ -e %(w)s/answers ] ;; esac ;;\n'
                   ' image) [ ! -e %(w)s/old-gone ] ;;\nesac\n' % {"w": work})
         brings = ('[ ! -e %(w)s/%(f)s ] || { cp %(w)s/%(f)s %(w)s/image; [ -e %(w)s/long-ago ] || date +%%s > %(w)s/started; %(more)s }\n')
         for name, text in (("podman", podman),
@@ -1710,22 +1712,24 @@ class TestAdopt(Base):
                       + cli.UPDATE_OWN_GUARDED.replace(cli.UPDATE_IMAGES, "kiwi-stack-update") + "\n}")
         note = os.path.join(work, "note")
         env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"], KIWI_GUARD_LIMIT="2", KIWI_GUARD_STEP="1",
-                   KIWI_QUADLET_DIR=os.path.join(work, "units"), KIWI_OWN_NOTE=note)
+                   KIWI_QUADLET_DIR=os.path.join(work, "units"), KIWI_OWN_NOTE=note, KIWI_UPTIME=os.path.join(work, "uptime"))
+        write(os.path.join(work, "uptime"), "8640000.00 1.00\n")                 # (up for a hundred days)
 
         public = os.path.join(work, "units", "kn-control-public.container")
         said = os.path.join(work, "fleet", "control", "own-update.said")
         os.makedirs(os.path.dirname(said))
 
-        def run(script, answers, role=None, update=None, long_ago=False, gone=False, reads="", shape=""):
+        def run(script, answers, role=None, update=None, long_ago=False, gone=False, reads="", shape="", asked=True):
             write(os.path.join(work, "image"), "old\n")
             write(unit, "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.1.0\nContainerName=kn-control\n")
             write(public, "[Container]\nImage=ghcr.io/x/kiwi-server-control:2.1.0\nContainerName=kn-control-public\n")
             write(os.path.join(work, "started"), "%d\n" % (time.time() - (600 if long_ago else 0)))
             for f in ("did", "answers", "role-brings", "update-brings", "long-ago", "old-gone", "reads", "fleet/control/data-shape",
-                      "fleet/control/own-update.said"):
+                      "fleet/control/own-update.said", "no-answer"):
                 if os.path.exists(os.path.join(work, f)):
                     os.unlink(os.path.join(work, f))
-            for f, what in (("old-gone", "" if gone else None), ("reads", reads or None), ("fleet/control/data-shape", shape or None)):
+            for f, what in (("old-gone", "" if gone else None), ("reads", reads or None), ("fleet/control/data-shape", shape or None),
+                            ("no-answer", None if asked else "")):
                 if what is not None:
                     write(os.path.join(work, f), what + "\n")
             for f, what in (("answers", "" if answers else None), ("role-brings", role), ("update-brings", update), ("long-ago", "" if long_ago else None)):
@@ -1748,7 +1752,7 @@ class TestAdopt(Base):
         self.assertLess(did.index("podman tag"), did.index("systemctl restart kn-control.service"))
         self.assertIn("the one before runs again", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
-        self.assertIn("the one before runs again", util.read_text(said))        # (for the Audit log, once a page answers)
+        self.assertTrue(util.read_text(said).startswith("back the new control image did not"), util.read_text(said))     # (for the Audit log, once a page answers)
         # the public page shares the image: its unit names the one before again too, and it starts with it
         self.assertIn("Image=ghcr.io/x/kiwi-server-control:2.1.0\n", util.read_text(public))
         self.assertIn("systemctl try-restart kn-control-public.service", did)
@@ -1761,14 +1765,27 @@ class TestAdopt(Base):
         did = run(whole, answers=False, update="rebuilt", gone=True)             # under the same name: nothing to go back to
         self.assertNotIn("systemctl restart kn-control", did)
         self.assertIn("nothing to go back to", util.read_text(said))
+        self.assertTrue(util.read_text(said).startswith("gone the control page does not answer"), util.read_text(said))
         # never to a release that cannot read the folder: the newer one raised its shape above what the one before reads
-        did = run(whole, answers=False, role="new", reads="1", shape="2")
+        did = run(whole, answers=False, role="new", reads="1", shape="2 2.500.0")
         self.assertNotIn("podman tag", did)
         self.assertNotIn("systemctl restart kn-control", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
         self.assertIn("it cannot read what the newer release wrote into the control node's folder (shape 2, it reads 1)", util.read_text(said))
-        did = run(whole, answers=False, role="new", reads="2", shape="2")        # the same shape: back, as ever
+        self.assertTrue(util.read_text(said).startswith("unread the control page does not answer"), util.read_text(said))
+        did = run(whole, answers=False, role="new", reads="2", shape="2 2.500.0")        # the same shape: back, as ever
         self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        # the image before gave no answer (its container starting, podman failing): that is not "it reads 0". The folder
+        # says it: as the image before had it, back; changed by the newer release since, not, with that as the reason
+        did = run(whole, answers=False, role="new", shape="1 2.1.0", asked=False)
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertEqual(named(), "2.1.0")
+        did = run(whole.replace("the-role;", "the-role; echo '2 2.500.0' > %s/fleet/control/data-shape;" % work),
+                  answers=False, role="new", shape="1 2.1.0", asked=False)
+        self.assertNotIn("podman tag", did)
+        self.assertEqual(named(), "2.2.0")
+        self.assertIn("(shape 2, it was 1), and the one before could not be asked whether it reads that", util.read_text(said))
+        self.assertNotIn("it reads 0", util.read_text(said))
         did = run(whole, answers=False, role="new", long_ago=True)                # five minutes from its restart: over already
         self.assertNotIn("sleep", did[:did.index("podman tag")])
         did = run(whole, answers=False, update="rebuilt")                         # the same release built anew, taken by the update
@@ -1783,7 +1800,7 @@ class TestAdopt(Base):
         self.assertFalse(os.path.exists(note))
         # a power cut after the role: what ran is on the disk, and the machine's start finishes the look
         did = run(before, answers=False, role="new", reads="1")
-        self.assertEqual(util.read_text(note), "kn-control old ghcr.io/x/kiwi-server-control:2.1.0 1 %s/fleet\n" % work)
+        self.assertEqual(util.read_text(note), "kn-control old ghcr.io/x/kiwi-server-control:2.1.0 1 0 %s/fleet\n" % work)
         self.assertNotIn("podman tag", did)
         self.assertIn("systemctl enable -q kiwi-own-guard.timer", did)
         self.assertIn("systemctl restart kiwi-own-guard.timer", did)             # (its condition: the note is there now)
@@ -1811,6 +1828,15 @@ class TestAdopt(Base):
         self.assertNotIn("podman tag", did)
         self.assertNotIn("systemctl restart kn-control", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.2.0", False))
+        # as old, but from before this start of the machine (off for hours, or its disk waited for its password): that is
+        # what the note is on the disk for. Its hour is counted from the start
+        run(before, answers=False, role="new")
+        os.utime(note, (time.time() - 7200, time.time() - 7200))
+        write(os.path.join(work, "uptime"), "120.50 1.00\n")
+        did = timer()
+        self.assertIn("podman tag old ghcr.io/x/kiwi-server-control:2.1.0\n", did)
+        self.assertNotIn("was left behind", did)
+        self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
         # in what the control node's machine runs: noted before the role, looked at after it however it ended, and after the update
         cmd = cli.self_apply(True, role="the-role")
         look = cli.OWN_LOOK
@@ -12539,6 +12565,48 @@ class TestManage(Base):
         with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)):
             rc, out, err = self.run_cli("apply", f.path, "d", "--ssh", "core@1.2.3.4")
         return rc, err, calls
+
+    def test_no_older_control_page_goes_onto_a_newer_folder(self):
+        """A controller whose kiwi-server reads less than the control node's folder carries (shape.py): its apply is
+        refused before anything of the machine changes, with the release that is needed (the review of 22 Dec 2026: the
+        docs said so, and only the own update's guard kept to it)."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "m": {"role": "master", "target": "debian", "master": self.master()},
+            "d": {"role": "node", "target": "debian", "node": {"modules": ["vpn-client", "reverse-proxy", "control"]}}}})
+        write(os.path.join(self.tmp, "secrets", "d.kiwi.conf"),
+              "[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n")
+
+        def go(mark, *flags):
+            calls = []
+
+            def fake_run(tgt, script, data=None, runner=None, **kw):
+                calls.append((script, data))
+                if "/kn-control/control/data-shape" in script:
+                    return mark.encode()
+                return b"kiwi-disk luks\n" if script == atrest.PROBE else b""
+            with mock.patch.object(remote, "run", fake_run), mock.patch.object(remote, "run_apart", apart(lambda *a, **k: 0)):
+                rc, out, err = self.run_cli("apply", f.path, "d", "--ssh", "core@1.2.3.4", *flags)
+            return rc, err, calls
+        rc, err, calls = go("%d 99.1.0\n" % (shape.SHAPE + 1))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("was written by kiwi-server 99.1.0", err)
+        self.assertIn("needs kiwi-server 99.1.0 or later: update kiwi-server here first", err)
+        self.assertFalse(self.sent_role(calls))
+        self.assertEqual(len(calls), 1, calls)                              # asked, and nothing else done there
+        rc, err, calls = go("%d\n" % (shape.SHAPE + 1))                     # a mark that does not say whose it is
+        self.assertEqual(rc, 1)
+        self.assertIn("a newer kiwi-server", err)
+        for mark in ("", "%d %s\n" % (shape.SHAPE, "99.1.0"), "not a number\n"):    # none yet, the same shape
+            rc, err, calls = go(mark)
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(self.sent_role(calls))
+        # the control node's own update to a release that is late enough brings the page that reads it
+        host = types.SimpleNamespace(name="d", modules=["control"], role_settings={},
+                                     module_settings={"control": {"image": "ghcr.io/derlocke-ng/kiwi-server-control:99.2.0"}})
+        with mock.patch.object(remote, "run", lambda *a, **k: ("%d 99.1.0\n" % (shape.SHAPE + 1)).encode()):
+            cli.refuse_older_page(host, "core@1.2.3.4")
+            host.module_settings["control"]["image"] = "ghcr.io/derlocke-ng/kiwi-server-control:99.0.0"
+            self.assertRaises(KiwiError, cli.refuse_older_page, host, "core@1.2.3.4")
 
     def test_no_role_script_goes_to_a_plain_disk(self):
         """The gate of docs/security.md, Encrypted disks: the machine is asked what its disk is before its role

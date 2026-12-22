@@ -2952,10 +2952,10 @@ def make_app(control: Control):
         (tests/test_page_answers.py). The words stay here under a token in the address (?answer=): a link that carried them
         would let anyone put a sentence of their own on this page. They are for the login or controller that sent the form
         (`who`: the one a new login is for), and for the first page asked with the token (came). A controller goes the same
-        way: the place at Location has them as `said`; why not it gets at once, as {error}. `drawn`: the page has a row of
+        way: the place at Location has them as `said`; when nothing was done it gets why at once, as {error}. `drawn`: the page has a row of
         its own for it, so only a controller gets the words. `more`: what the page itself makes of it."""
         say, error = plain(say)[:400], why(error)[:400]
-        if error and wants_json(request):
+        if error and not say and wants_json(request):
             return JSONResponse({"error": error}, status_code=status)
         now = time.time()
         for k in [k for k, a in list(answers.items()) if a["until"] < now]:
@@ -4285,7 +4285,7 @@ def make_app(control: Control):
             time.sleep(1)
             return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
         control.look()
-        r = went(request, "/", "The new password is set. Log in with it from now on.", who=(control.session(token), ""))
+        r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         r.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure, max_age=12 * 3600)
         return r
@@ -4528,7 +4528,7 @@ def make_app(control: Control):
 
     def added(request, name):
         """To a new machine's page, which shows its next step."""
-        return went(request, "/hosts/" + name, "%s is added. Its next step is below." % name)
+        return went(request, "/hosts/" + name, "%s is added: its next step is below." % name)
 
     @app.post("/machines/take-in")
     async def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
@@ -5298,7 +5298,7 @@ def make_app(control: Control):
 
     def in_group(name, group):
         """A desktop moved to another VPN group: its machine agent takes the new config with its next report."""
-        return "%s is in the VPN group %s now. Its machine agent takes the new WireGuard config next." % (name, group)
+        return "%s is in the VPN group %s now: its machine agent takes the new WireGuard config next." % (name, group)
 
     def ordered_words(name, what):
         """What a desktop was told to do: its machine agent takes it with its next report."""
@@ -5317,7 +5317,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         page_of = "/desktops/" + urllib.parse.quote(name)
-        saved = "Saved. Apply profile brings it to %s." % name
+        saved = "Saved: Apply profile brings it to %s." % name
         try:
             if what in ("update", "profile", "restart"):
                 control.order(name, what, user=u)
@@ -5344,7 +5344,7 @@ def make_app(control: Control):
                 return went(request, page_of, MEDIA_GONE % name)
             if what == "managed":
                 control.set_computer_kind(name, managed == "yes", user=u)
-                return went(request, page_of + "?tab=settings", "%s is %s. Apply profile brings it there." % (
+                return went(request, page_of + "?tab=settings", "%s is %s: Apply profile brings it there." % (
                     name, "a managed desktop now" if managed == "yes" else "no managed desktop any more"))
             if what == "settings":
                 form = await request.form()
@@ -5920,7 +5920,7 @@ def make_app(control: Control):
             control.add_data_disk(name, line, user=u)
         except KiwiError as e:
             return went(request, "/hosts/%s/disks" % name, error=e)
-        return went(request, "/hosts/%s/disks" % name, "%s is a data disk now. Apply mounts it." % line.split()[0], disk=line)
+        return went(request, "/hosts/%s/disks" % name, "%s is a data disk now: Apply mounts it." % line.split()[0], disk=line)
 
     @app.get("/hosts/{name}/settings")
     def host_settings(request: Request, name: str):
@@ -6139,6 +6139,8 @@ def make_app(control: Control):
     ORDERED_MANY = {"desk-update": "Within a minute, the OS is updated on %s.", "desk-profile": "Within a minute, the profile is applied on %s.",
                     "desk-restart": "Within a minute, or 5 minutes after a warning if somebody is logged in: a restart of %s."}
 
+    ORDERED_SOME = {"desk-update": "OS update", "desk-profile": "Profile", "desk-restart": "Restart"}
+
     @app.post("/run-many")
     async def run_many(request: Request):
         """One action on the ticked machines (after Foreman): check, preview, apply, update or reboot."""
@@ -6150,17 +6152,23 @@ def make_app(control: Control):
         if action in ("desk-update", "desk-profile", "desk-restart"):      # the ticked desktops: an order for each one's agent
             need(request, maymod.order_needs(action.split("-", 1)[1]))
             desks = list(dict.fromkeys(str(h) for h in form.getlist("desk")))[:1000]
-            took, wrong = [], []
+            took, wrong = [], []            # wrong: "not for NAME: why"
             for name in desks:
                 try:
                     control.order(name, action.split("-", 1)[1], user=u)
                     took.append(name)
                 except KiwiError as e:
-                    wrong.append("%s: %s" % (name, e) if not str(e).startswith(name) else str(e))
+                    why_not = re.sub(r"[.!] (?=[A-Z])", "; ", plain(e)).rstrip(".")
+                    wrong.append(why_not if why_not.startswith(name + " ") else "not for %s: %s" % (name, why_not))
             if not desks:
                 return went(request, "/machines", error="Nothing was selected.")
-            return went(request, "/machines", ORDERED_MANY[action] % facts.listed(took) if took else "",
-                        " ".join(x if x.endswith(".") else x + "." for x in wrong))
+            refused = "; ".join(wrong[:3] + (["%d more" % (len(wrong) - 3)] if len(wrong) > 3 else []))
+            if not took:
+                return went(request, "/machines", error="Nothing was ordered: %s." % refused)
+            # (some took it: that is no failure, or the person orders it again; and it says for whom it was not done)
+            return went(request, "/machines", "%s ordered for %s; %s." % (
+                ORDERED_SOME[action], took[0] if len(took) == 1 else "%d desktops" % len(took), refused) if wrong else
+                ORDERED_MANY[action] % facts.listed(took))
         hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))
         if action not in MANY or not hosts:
             return went(request, "/machines", error="Nothing was selected.")
@@ -6252,7 +6260,7 @@ def make_app(control: Control):
         need_job_of(request, jid)
         if not control.stop(jid, user=u):
             return went(request, "/jobs/" + jid, error="Nothing was stopped: this job had ended.")
-        return went(request, "/jobs/" + jid, "This job stops now. What it changed until now stays.")
+        return went(request, "/jobs/" + jid, "This job stops now: what it changed until now stays.")
 
     @app.post("/jobs/{jid}/again")
     def job_again(request: Request, jid: str, csrf: str = Form(""), skip: str = Form("")):

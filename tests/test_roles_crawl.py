@@ -125,7 +125,8 @@ class CrawlTest(WebBase):
         paths = ["/", "/machines", "/services", "/devices", "/access", "/federation", "/backups", "/recovery", "/unlock", "/compliance",
                  "/activity", "/help", "/hosts/lime", "/hosts/plum", "/hosts/lime/server", "/hosts/lime/inspect", "/hosts/lime/install-media",
                  "/hosts/lime?tab=services", "/hosts/lime?tab=backups", "/hosts/lime?tab=history", "/desktops/office-pc"]
-        paths += [p + ("&" if "?" in p else "?") + "look=classic" for p in paths]
+        # (both looks by name: the tests' own default is the classic one)
+        paths = [p + ("&" if "?" in p else "?") + "look=" + look for look in ("shared", "classic") for p in paths]
         offered = {}
         for who in ("anna", "olga", "vik"):
             headers, forms, links = page(who), set(), set()

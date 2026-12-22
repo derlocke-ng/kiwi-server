@@ -592,7 +592,7 @@ ks_now() {      # STAT: the kill switch's status (GetStatus, by its own command)
     # look without the watch reads each time. Nothing without a kill switch here, or while it does not answer
     if [ ! -x /usr/local/sbin/kiwi-killswitchd ]; then STAT=; rm -f "$st/ks.ok" "$st/ks.old"; return 0; fi
     if [ -z "${KS_LISTENS:-}" ] || [ -n "${KS_NEW:-}" ] || [ -z "${KS_STAT:-}" ] || [ $((SECONDS - ${KS_AT:-0})) -ge "${KIWI_KS_POLL:-300}" ]; then
-        KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=
+        KS_STAT=$(ks_status); KS_AT=$SECONDS; KS_NEW=; KS_WAIT=
     fi
     STAT=$KS_STAT; ks_seen "$STAT"
 }
@@ -919,11 +919,14 @@ looked() {      # [quick]: the look itself, by whoever holds the lock
             masters_set yes
             rec=$(cat "$vrec" 2>/dev/null); home=$(home_check)
             # The gateway carries the Internet only once the kill switch says that it trusts it (its status after it read
-            # the record; its signal brings the watch here again). The master keeps the default route until then: no moment
-            # without either, and no lock-out when the kill switch does not take the record. (Without the watch its status
-            # is read once more, after a new record)
-            if [ -n "$home" ] && [ -z "${KS_LISTENS:-}" ] && [ "$(cat "$vrec" 2>/dev/null)" != "$rec" ]; then sleep 2; ks_now; fi
-            [ "$(printf '%%s\n' "$STAT" | ks_key network_gateway)" = trusted ] || home=
+            # the record). The master keeps the default route until then: no moment without either, and no lock-out when
+            # the kill switch does not take the record. A record of this very look it has not read yet: what the watch
+            # keeps of its status is of before (another LAN's gateway, trusted) and waits (KS_WAIT) until it is read
+            # again, which its signal brings about; without the watch its status is read once more
+            if [ -n "$home" ] && [ "$(cat "$vrec" 2>/dev/null)" != "$rec" ]; then
+                if [ -n "${KS_LISTENS:-}" ]; then KS_WAIT=1; else sleep 2; ks_now; fi
+            fi
+            [ -z "${KS_WAIT:-}" ] && [ "$(printf '%%s\n' "$STAT" | ks_key network_gateway)" = trusted ] || home=
             if [ -n "$home" ]; then want=gw; prefer_set "$(pick prefer)"
             elif [ "$mode" = network ]; then want=none; prefer_set "$(pick prefer)"
             else want=$(pick exit); prefer_set "$want"; fi ;;

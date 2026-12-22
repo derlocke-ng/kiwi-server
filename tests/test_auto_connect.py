@@ -815,6 +815,20 @@ class TestTheAgent(Harness):
         self.look(1030)
         self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))
 
+    def test_the_watch_waits_for_the_kill_switchs_word_on_a_record_of_this_very_look(self):
+        """What the watch keeps of the kill switch's status is of before the record: `trusted` there is another LAN's."""
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ks-status", FULL.replace("not checked", "trusted"))             # (it says so whatever the file says)
+        self.at_home()
+        self.monitor()
+        self.watching(4)
+        self.assertEqual(self.policy()["verified"]["gateway"], "mango")
+        self.assertEqual((self.read("state/exit"), self.nd()), ("", ("no", "yes")))    # no signal came: the master keeps it
+        self.w("act.enp1s0", ACT + "8\n")                                      # the next LAN: checked, and now it signals
+        self.watching(4, lambda: self.w("ks-signal", ""))
+        self.assertEqual((self.read("state/exit"), self.nd()), ("gw\n", ("yes", "yes")))
+
     def test_the_gateways_own_page_is_asked_with_its_own_name(self):
         """Backlog 217: the second place to check, where the control node is not on the gateway's LAN."""
         f = network_folder()

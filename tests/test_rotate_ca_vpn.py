@@ -780,9 +780,9 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         rotate._save(self.f, st)
         with mock.patch.object(self.c, "fleet_info", lambda: {"hosts": [{"name": "deb2"}, {"name": "ctl"}]}):
             self.assertEqual(self.c.rotation()["machine_pending"], ["deb2"])
-        self.report("deb2", "kiwi-engine agent 6", "kiwi-engine own O=")
+        self.report("deb2", "kiwi-engine agent 7", "kiwi-engine own O=")
         self.assertNotIn("job", self.c._machine_keys_tick(st, self.now))        # its restart waits for the window
-        self.report("deb2", "kiwi-engine agent 6", "kiwi-engine own N=")
+        self.report("deb2", "kiwi-engine agent 7", "kiwi-engine own N=")
         self.assertEqual(self.c._machine_keys_tick(st, self.now), ["job"])
         self.assertEqual((self.started[-1][0], self.started[-1][3]), ("rotate-machine-key", "control"))
         self.assertEqual(self.c._machine_keys_tick(st, self.now + 60), [])      # one that failed: every half hour

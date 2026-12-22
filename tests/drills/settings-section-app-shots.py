@@ -26,7 +26,7 @@ TAG = os.environ.get("KIWI_SHOTS_TAG", "after")
 # a section's name in the app's list, now and before the word list
 NAMES = {"nbde": ("base:NBDE", "base:Disk unlock"), "machine": ("base:Machine",), "lan": ("base:LAN", "base:Network"),
          "updates": ("base:OS updates", "base:Updates"), "advanced": ("base:Advanced",), "role": ("role",),
-         "gone": ("base:When a machine is gone",), "notify": ("base:Notifications", "base:Messages when something is wrong")}
+         "gone": ("base:Runbook", "base:Machine gone", "base:When a machine is gone"), "notify": ("base:Notifications", "base:Messages when something is wrong")}
 
 
 def with_nbde():

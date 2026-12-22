@@ -313,7 +313,7 @@ def table(p, ctx):
             asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"])
             if b["do"] == "ticked:apply" else "", esc(b["label"])) for b in bar["machines"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s">%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"])))
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), esc(b["label"])) for b in bar["desktops"]))) if bar else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:

@@ -1,16 +1,20 @@
 """The agent on a person's computer (docs/design/clients.md): a desktop, a laptop, a pentest system
 on a portable SSD. Once a minute it tells the control node how the computer is: the box it runs on
 (a sum of the board's id, salted for this network), its system, its VPN, its disk, its updates.
-Signed with a key of its own that derives from the seed by the client's name, sent over the
-network's own HTTPS. Nothing listens on the computer. A client is the installed system, not the
+Signed with a key pair of its own, made on the computer: the control node has the public half only
+(from the first contact after an enrolment code). Sent over the network's own HTTPS. Nothing
+listens on the computer. A client is the installed system, not the
 box: the same SSD booted on two machines is one client on two boxes.
 
 This is its first step: it reports. Its profile (CA, VPN, DNS mode) and its orders come next.
 """
+import base64
 import hashlib
 import hmac
 import os
 import re
+import subprocess
+import tempfile
 import time
 
 from . import machineagent, unitsh, util
@@ -122,11 +126,11 @@ CIL = """(type kanidm_unixd_var_run_t)
 
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this computer's agent (docs/design/clients.md). Every minute it tells the control
-# node how this computer is. Signed with a key of its own, sent over the network's own HTTPS. Away
-# from the network it says nothing and tries again a minute later. The control node's answer says
-# which profile is this computer's (the network's CA, its VPN, how names are asked) and may carry
-# orders, both signed with the same key: update the system now, apply the profile now. Nothing
-# else: never a command.
+# node how this computer is. Signed with a key pair of its own (sign.pem, which never leaves it), sent
+# over the network's own HTTPS. Away from the network it says nothing and tries again a minute later.
+# The control node's answer says which profile is this computer's (the network's CA, its VPN, how
+# names are asked) and may carry orders, both signed with the key it has for this computer (key):
+# update the system now, apply the profile now. Nothing else: never a command.
 d=%(dir)s
 VERSION=%(version)s
 . "$d/conf" || exit 0
@@ -259,7 +263,15 @@ else
     exec 9>/run/kiwi-client-agent.lock; flock -n 9 || exit 0
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
-hmac() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
+held=$(cat "$d/key" 2>/dev/null)        # what the control node's answers are signed with; another one comes with the profile
+hs=$(printf 'kiwi-answers\n%%s' "$held" | sha256sum | cut -c1-16)
+hmac() { openssl dgst -sha256 -hmac "$held" -r 2>/dev/null | cut -d' ' -f1; }
+asks() {        # WHAT [SUM OF THE BODY]: a request's headers (hdr), signed with this computer's own key. They say which key it
+    # checks the answer with
+    local when sig; when=$(date +%%s)
+    sig=$(printf 'client-%%s\n%%s\n%%s\n%%s\n%%s' "$1" "$NAME" "$when" "$hs" "${2:--}" | openssl dgst -sha256 -sign "$d/sign.pem" 2>/dev/null | base64 | tr -d '\n')
+    hdr=(-H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $when" -H "X-Kiwi-Answers: $hs" -H "X-Kiwi-Sign: $sig"); [ -n "$sig" ]
+}
 say() { logger -t kiwi-client-agent "$*"; }
 # NAME FILE: its VPN connection anew from FILE, beside the one it has, which carries the computer until the new one is in;
 # then the old one goes, by its UUID, and NetworkManager takes the new one at once. The old one went first, and an import
@@ -992,8 +1004,11 @@ disksay() {     # WORDS: said once, not with every report while it is tried agai
     [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
     printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
 }
-newkey() {      # DEVICE NEW: its disk's LUKS password made NEW with the one it has ($st/disk.key), which opens it no longer
+newkey() {      # DEVICE NEW: its disk takes the LUKS password NEW beside the one it has ($st/disk.key). That one goes to
+    # $st/disk.old and opens the disk until the control node took a report with the new one's sum (oldkey_gone): the
+    # password it shows opens the disk at any moment, also when the power goes out in between
     local dev=$1 new                # (the Clevis binding has a key of its own: it stays)
+    [ ! -s "$st/disk.old" ] || return 1         # (one from before still has to go)
     new=$(mktemp /run/kiwi-disk.XXXXXX) || return 1
     printf '%%s' "$2" > "$new"
     if cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then :     # it has it (cut off after adding it)
@@ -1003,25 +1018,41 @@ newkey() {      # DEVICE NEW: its disk's LUKS password made NEW with the one it 
             || ! cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then
         rm -f "$new"; disksay "its disk did not take its new LUKS password: $(tail -n 1 "$err" | cut -c1-120)"; return 1
     fi
-    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 \
-            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.key" >/dev/null 2>"$err"; then
-        say "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"
+    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then
+        ( umask 077; cat "$st/disk.key" > "$st/disk.old.new" ) && put "$st/disk.old" || { rm -f "$new"; return 1; }
     fi
+    rm -f "$st/disk.sum"            # (cut off here: the next run works it out from the password it finds)
+    ( umask 077; cat "$new" > "$st/disk.key.new" ) && put "$st/disk.key" || { rm -f "$new"; return 1; }
     disksum "$new" > "$st/disk.sum"; rm -f "$new" "$st/disk.said"
     say "its disk has its new LUKS password"
+    AGAIN=1                         # (its next report says so at once)
+}
+put() { sync "$1.new" 2>/dev/null; mv -f "$1.new" "$1" && { sync -f "$1" 2>/dev/null || true; }; }     # FILE.new becomes FILE in one step, for good
+oldkey_gone() { # the report just taken named the LUKS password in $st/disk.key: the one from before opens the disk no longer
+    local dev; dev=$(luks); [ -n "$dev" ] && [ -s "$st/disk.key" ] || return 0
+    grep -qx "disk $(disksum "$st/disk.key")" "$body" || return 0
+    cmp -s "$st/disk.old" "$st/disk.key" && { rm -f "$st/disk.old"; return 0; }
+    cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 || return 0
+    if cryptsetup open --test-passphrase --key-file "$st/disk.old" "$dev" >/dev/null 2>&1 \
+            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.old" >/dev/null 2>"$err"; then
+        disksay "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"; return 0
+    fi
+    rm -f "$st/disk.old" "$st/disk.said"
 }
 disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
     local key dev pw="$st/disk.key" boot
     dev=$(luks)
     if [ -n "${1:-}" ]; then        # (kept inside the encrypted disk itself, for a bind after the next start)
         key=$(sed -n 's/^disk_password //p' "$1" | head -n 1)
-        if [ -z "$key" ]; then rm -f "$pw" "$st/disk.sum"; return 0; fi
+        if [ -z "$key" ]; then rm -f "$pw" "$st/disk.sum" "$st/disk.old"; return 0; fi
         # a new one (New LUKS password, or a desktop of its name was removed before): its disk takes it first, with the
         # one it has; until it did, that one stays here, and the profile counts as not applied: tried with every report
         if [ -s "$pw" ] && [ "$(cat "$pw")" != "$key" ]; then
-            if [ -z "$dev" ] || ! newkey "$dev" "$key"; then DISK_WAITS=1; return 0; fi
-        fi
-        ( umask 077; printf '%%s' "$key" > "$pw" )
+            if [ -n "$dev" ] && newkey "$dev" "$key"; then :
+            # (no encrypted disk, or one the network's password never opened: nothing waits for it)
+            elif [ -z "$dev" ] || [ "$(cat "$st/disk.sum" 2>/dev/null)" = unknown ]; then return 0
+            else DISK_WAITS=1; return 0; fi
+        elif [ ! -s "$pw" ]; then ( umask 077; printf '%%s' "$key" > "$pw.new" ) && put "$pw"; fi
     fi
     [ -s "$pw" ] || return 0
     [ -n "$dev" ] || return 0
@@ -1205,31 +1236,30 @@ every_way() {   # FILE: a master's config: its ranges and the Internet (never-de
     grep -q '^[[:space:]]*AllowedIPs[[:space:]]*=.*0\.0\.0\.0/0' "$1" || sed -i 's|^\([[:space:]]*AllowedIPs[[:space:]]*=.*\)$|\1, 0.0.0.0/0|' "$1"
     grep -qi '^[[:space:]]*PersistentKeepalive' "$1" || sed -i 's|^[[:space:]]*AllowedIPs[[:space:]]*=.*$|&\nPersistentKeepalive = 25|' "$1"
 }
-renew() {       # VERSION: a newer agent from the control node, signed with this computer's key, installs itself
-    local p h when sig code got sum
-    p=$(mktemp); h=$(mktemp); when=$(date +%%s)
-    sig=$(printf 'client-agent\n%%s\n%%s' "$NAME" "$when" | hmac)
-    code=$(curl -sS "${lan_opt[@]}" --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
-        -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $sig" "$URL/api/client/agent" 2>/dev/null)
+renew() {       # VERSION: a newer agent from the control node, signed for this computer, installs itself
+    local p h code got sum hdr
+    p=$(mktemp); h=$(mktemp); asks agent
+    code=$(curl -sS "${lan_opt[@]}" --max-time 30 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/agent" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its new agent ($1): $code"
     elif [ -z "$got" ] || [ "$got" != "$(printf 'agent\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its new agent is not signed by the control node: left"
-    elif sh "$p" < "$d/key" > "$err" 2>&1; then
+    elif sh "$p" < /dev/null > "$err" 2>&1; then           # (it keeps the keys it has)
         say "its agent is version $1 now (it was $VERSION)"
         rm -f "$st/profile.sum"     # the new agent applies the profile once more: what it does better counts at once
     else say "its new agent did not install: $(tail -n 2 "$err" | tr '\n' ' ' | cut -c1-160)"; fi
     rm -f "$p" "$h"
 }
-profile() {     # the profile from the control node, signed with this computer's key; applied when it is new
-    local p h when sig code got sum
-    p=$(mktemp); h=$(mktemp); when=$(date +%%s)
-    sig=$(printf 'client-profile\n%%s\n%%s' "$NAME" "$when" | hmac)
-    code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' -H "X-Kiwi-Client: $NAME" \
-        -H "X-Kiwi-Time: $when" -H "X-Kiwi-Sign: $sig" "$URL/api/client/profile" 2>/dev/null)
+profile() {     # the profile from the control node, signed for this computer; applied when it is new
+    local p h code got sum hdr ak
+    p=$(mktemp); h=$(mktemp); asks profile
+    code=$(curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$p" -D "$h" -w '%%{http_code}' "${hdr[@]}" "$URL/api/client/profile" 2>/dev/null)
     got=$(sed -n 's/^[Xx]-[Kk]iwi-[Ss]ign: *//p' "$h" | tr -d '\r\n'); sum=$(sha256sum < "$p" | cut -d' ' -f1)
     if [ "$code" != 200 ]; then say "its profile: $code"
     elif [ -z "$got" ] || [ "$got" != "$(printf 'profile\n%%s\n%%s' "$NAME" "$sum" | hmac)" ]; then say "its profile is not signed by the control node: left"
     else
+        # the service secrets were rotated: another key for the control node's answers, from the next run on, and that at once
+        ak=$(sed -n 's/^answers_key //p' "$p" | head -n 1 | tr -cd 'A-Za-z0-9')
+        if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/key.new") && put "$d/key" && AGAIN=1; fi
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
         if apply "$p" && [ -z "${DISK_WAITS:-}" ]; then echo "$sum" > "$st/profile.sum"; say "its profile is applied (${sum:0:12})"; fi
         av=$(sed -n 's/^agent_version //p' "$p" | tr -cd '0-9')
@@ -1314,18 +1344,43 @@ d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 [ -s "$st/told" ] && cat "$st/told" >> "$body"          # what its orders came to, since the last report taken
 now=$(date +%%s)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
-sign=$(printf 'client\n%%s\n%%s\n%%s' "$NAME" "$now" "$sum" | hmac)
-send() {
-    curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST \
-        -H "Content-Type: text/plain" -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Sign: $sign" \
-        -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
+send() {        # its report: the answer's code
+    asks report "$sum" || { echo "no signature (is openssl there?)"; return 0; }
+    curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
+        "${hdr[@]}" -H "X-Kiwi-Orders: 1" --data-binary @"$body" "$URL/api/client/report" 2>"$err"
 }
-if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-by send
-# refused: the control node's reason with it (a clock that is off, a key that is not this client's);
+first() {       # the first contact, with its public half ($pub), signed with the one-time key its enrolment code brought: the answer's code
+    curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
+        -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Sign: $(printf 'client-first-key\n%%s\n%%s' "$NAME" "$pub" | openssl dgst -sha256 -hmac "$(cat "$d/first")" -r 2>/dev/null | cut -d' ' -f1)" \
+        --data-binary "$pub" "$URL/api/client/first-key" 2>"$err"
+}
+enrolled() {    # does it have a signing key the control node knows? An enrolment code brought a one-time key ($d/first): a new
+    # pair is made here (sign.next, on the disk before its public half goes out), and counts (sign.pem) once the control node
+    # has it. Cut off anywhere, the next minute goes on with the same pair; the one it had signs until then
+    local pub
+    if [ -s "$d/first" ]; then
+        [ -s "$d/sign.next" ] || { (umask 077; openssl ecparam -name prime256v1 -genkey -noout -out "$d/sign.next.new" 2>/dev/null) && put "$d/sign.next"; }
+        pub=$(openssl ec -in "$d/sign.next" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')
+        if [ -z "$pub" ]; then out="no signing key could be made (is openssl there?)"; rm -f "$d/sign.next"
+        else by first; fi
+        case $out in
+            200) rm -f "$d/first"; sync "$d" 2>/dev/null ;;
+            410) rm -f "$d/sign.next"; rm -f "$d/first"             # (that pair counts nowhere)
+                 say "its enrolment code is used up or too old: a new one is needed" ;;
+        esac
+    fi
+    if [ ! -e "$d/first" ] && [ -s "$d/sign.next" ]; then
+        mv -f "$d/sign.next" "$d/sign.pem" && { sync -f "$d/sign.pem" 2>/dev/null; say "it is enrolled: the control node knows its signing key"; }
+    fi
+    [ -s "$d/sign.pem" ]
+}
+out=
+if enrolled; then by send
+elif [ -z "$out" ]; then out="no signing key: this computer needs an enrolment code (the control page, its page, Enrolment code)"; fi
+# refused: the control node's reason with it (a clock that is off, a key that is not this client's, a code used up);
 # not reached: curl's own (no name, no route, a certificate it does not trust)
-case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
-fi
+case $out in 200) ;; 000|"") out="000 $(tr '\n' ' ' < "$err" | cut -c1-160)" ;; no*) ;;
+    *) out="$out $(head -c 160 "$resp" | tr -d '\n')" ;; esac
 [ "$out" = "$(cat /run/kiwi-client-agent.last 2>/dev/null)" ] || { say "report to $URL: $out"; echo "$out" > /run/kiwi-client-agent.last; }
 wg_next() {     # a master's new WireGuard key, announced in the profile (docs/design/rotate-ca-vpn.md): while the master
     # does not answer through its connection for 150 s, the connection takes the other of the two keys (in its own
@@ -1390,6 +1445,7 @@ systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
 joined_over_vpn
 if [ "$out" = 200 ]; then
     : > "$st/told"
+    [ -s "$st/disk.old" ] && oldkey_gone
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile
     # (every five minutes: what comes after it, a new agent too, has its turn in between)
@@ -1408,8 +1464,8 @@ if [ "$out" = 200 ]; then
     fi
     orders "$resp"
     roles_again
-    # an order ran: what came of it goes at once, not with the next minute's report (once)
-    if [ -s "$st/told" ] && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
+    # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
+    if { [ -s "$st/told" ] || [ -n "${AGAIN:-}" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
@@ -1424,13 +1480,18 @@ TIMER = ("[Unit]\nDescription=kiwi-server: report to the control node every minu
 WATCH = ("[Unit]\nDescription=kiwi-server: Auto-connect, the VPN follows where this computer is\n"
          "After=NetworkManager.service\n\n[Service]\nExecStart=%s watch\nExecStopPost=%s forget\nRestart=always\nRestartSec=10\n\n"
          "[Install]\nWantedBy=multi-user.target\n" % (SCRIPT_PATH, SCRIPT_PATH))
-# the key comes on stdin: it is never part of a command line, nor of a file on the computer that installs it
+# on stdin what an enrolment brings: "ONE-TIME-KEY KEY-OF-THE-ANSWERS", never part of a command line; the computer makes its own
+# signing key with it (enrolled). Nothing: a newer agent on a computer that is enrolled, which keeps its keys
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 for t in curl openssl sha256sum flock ip lsblk base64; do command -v "$t" >/dev/null || { echo "this computer has no $t" >&2; exit 3; }; done
 install -d -m 0700 %(dir)s
 key=$(cat)
 umask 077
-printf '%%s' "$key" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
+if [ -n "$key" ]; then
+    printf '%%s' "${key#* }" > %(dir)s/key.new && mv %(dir)s/key.new %(dir)s/key
+    rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
+    printf '%%s' "${key%%%% *}" > %(dir)s/first.new && mv %(dir)s/first.new %(dir)s/first
+fi
 cat > %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
@@ -1483,10 +1544,71 @@ def names(fleet):
     return out
 
 
-def key(fleet, name):
-    """The client's own key for its reports and its profile: from the seed, by its name, and another one for each desktop
-    that gets the name of a removed one (config.Fleet.name_mark)."""
+SIGNING = ".signing-key/desktop/%s"     # in secrets/pins.json: the public half of a desktop's signing key
+ENROL = ".enrol/desktop/%s"             # and the one-time key of its enrolment code, with the time it ends
+P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")      # how a P-256 public key begins (DER)
+CODE_USED = "this enrolment code is used up, too old or unknown: make a new one on the control page (the desktop's page, Enrolment code)"
+
+
+def answers_key(fleet, name):
+    """What the control node's answers to a desktop are signed with (its profile, its orders, a new agent): from the seed, by
+    its name, and another one for each desktop that gets the name of a removed one (config.Fleet.name_mark). After a new
+    seed its profile brings it the new one; until it has that, its answers are signed with the one it has. The desktop's
+    requests are signed with its own key (SIGNING), never with this one."""
     return fleet.derive_secret("client", name, "key", *fleet.name_mark("desktop", name))
+
+
+def held_sum(key_text):
+    """How a desktop's requests name the key it checks the answers with: a sum, not the key."""
+    return hashlib.sha256(("kiwi-answers\n%s" % key_text).encode()).hexdigest()[:16]
+
+
+def public_key(text):
+    """A signing key's public half as it is kept (one line of base64), or None for anything but a P-256 one."""
+    try:
+        raw = base64.b64decode((text.decode("ascii") if isinstance(text, bytes) else str(text)).strip(), validate=True)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return base64.b64encode(raw).decode() if len(raw) == len(P256) + 64 and raw.startswith(P256) else None
+
+
+def first_signature(one_time, name, public):
+    """What signs the first contact after an enrolment code: with the code's one-time key, the public half it registers."""
+    return hmac.new(one_time.encode(), ("client-first-key\n%s\n%s" % (name, public)).encode(), hashlib.sha256).hexdigest()
+
+
+def enrol_begin(fleet, name, until):
+    """A one-time key for the desktop that uses its enrolment code now, good until `until`; an earlier one ends."""
+    import secrets as pysecrets
+    one_time = pysecrets.token_hex(32)
+
+    def begin(pins):
+        for k in [k for k, v in pins.items() if k.startswith(ENROL % "") and int(v.split(" ")[0]) < time.time()]:
+            del pins[k]
+        pins[ENROL % name] = "%d %s" % (until, one_time)
+    fleet.change_pins(begin)
+    return one_time
+
+
+def enrol(fleet, name, public, sign, now):
+    """The first contact: the public half of the desktop's new signing key takes the place of the one before. None when it is
+    kept, also for the same one again (its answer went missing); else why not. The one-time key is used up with it."""
+    public, why = public_key(public), []
+    if public is None:
+        return "that is no signing key"
+
+    def take(pins):
+        until, _, one_time = str(pins.get(ENROL % name) or "").partition(" ")
+        if pins.get(SIGNING % name) == public:
+            return
+        good = first_signature(one_time, name, public).encode()
+        if not one_time or int(until) < now or not hmac.compare_digest(good, str(sign or "").strip().lower().encode()):
+            why.append(CODE_USED)
+            return
+        pins[SIGNING % name] = public
+        del pins[ENROL % name]
+    fleet.change_pins(take)
+    return why[0] if why else None
 
 
 def salt(fleet):
@@ -1494,29 +1616,52 @@ def salt(fleet):
     return fleet.derive_secret("box", "salt", length=16)
 
 
-def signature(key_text, name, when, body):
-    """'client' first: a client's report can never pass for a machine's, nor the other way round."""
-    text = "client\n%s\n%s\n%s" % (name, when, hashlib.sha256(body).hexdigest())
-    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+def request_text(what, name, when, held, body=None):
+    """What a desktop signs (`what`: report, profile, agent): 'client-' first, so it never passes for a machine's; `held`: which
+    key it checks the answer with (held_sum)."""
+    return "client-%s\n%s\n%s\n%s\n%s" % (what, name, when, held, "-" if body is None else hashlib.sha256(body).hexdigest())
 
 
-def check(key_text, name, when, sign, body, now=None):
-    """None when the report is this client's and of now; else why not."""
+def signed(public, text, sign):
+    """Is `sign` (base64) the signature of `text` by the key pair with this public half (public_key)?"""
+    try:
+        raw = base64.b64decode(str(sign or "").strip(), validate=True)
+    except ValueError:
+        return False
+    if not public or not 8 <= len(raw) <= 80:       # (a P-256 signature: two numbers of up to 33 bytes)
+        return False
+    with tempfile.TemporaryDirectory(prefix="kiwi-sign-") as d:
+        key, sig = os.path.join(d, "key"), os.path.join(d, "sign")
+        util.write_text(key, "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n"
+                        % "\n".join(public[i:i + 64] for i in range(0, len(public), 64)), 0o600)
+        util.write_bytes(sig, raw, 0o600)
+        try:
+            r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", key, "-signature", sig], input=text.encode(),
+                               capture_output=True, timeout=20)
+        except FileNotFoundError:
+            raise KiwiError("openssl is required to check a desktop's signature")
+        except subprocess.TimeoutExpired:
+            return False
+    return r.returncode == 0
+
+
+def check(public, what, name, when, held, sign, body=None, now=None):
+    """None when the request is this client's and of now; else why not."""
     try:
         t = int(when)
     except (TypeError, ValueError):
         return "no time"
     if abs((now if now is not None else time.time()) - t) > SKEW:
         return "its clock and this one's are more than %d minutes apart" % (SKEW // 60)
-    if len(body) > LIMIT:
+    if len(body or b"") > LIMIT:
         return "too big"
-    if not hmac.compare_digest(signature(key_text, name, when, body), str(sign or "").strip().lower()):
+    if not signed(public, request_text(what, name, when, held, body), sign):
         return "the signature is not this client's"
     return None
 
 
 def install_script(fleet, name, url, ca):
-    """The script that puts the agent on the computer, run there as root; the key goes on its stdin."""
+    """The script that puts the agent on the computer, run there as root; what an enrolment brings goes on its stdin (INSTALL)."""
     if not url:
         raise KiwiError("the network has no control node: a desktop reports to one")
     if not ca.strip():
@@ -1529,7 +1674,7 @@ def install_script(fleet, name, url, ca):
                       "watch_unit": WATCH_UNIT, "watch": WATCH}
 
 
-def clock_off(key_text, name, when, sign, body, now=None):
+def clock_off(public, name, when, held, sign, body, now=None):
     """Seconds this client's clock is ahead (or behind, below 0) when its report is its own and refused for its clock
     only; else 0. It was "Away" then, with nothing that said why (the owner, 15 Dec 2026: proper time everywhere)."""
     try:
@@ -1537,7 +1682,7 @@ def clock_off(key_text, name, when, sign, body, now=None):
     except (TypeError, ValueError):
         return 0
     return off if abs(off) > SKEW and len(body) <= LIMIT \
-        and hmac.compare_digest(signature(key_text, name, when, body), str(sign or "").strip().lower()) else 0
+        and signed(public, request_text("report", name, when, held, body), sign) else 0
 
 
 def clock_path(folder, name):
@@ -1628,27 +1773,10 @@ def rows(folder, clients, boxes=None, now=None):
     return out
 
 
-def request_signature(key_text, name, when, what="profile"):
-    """What signs a client's request for its profile (or its new agent): its name and the time."""
-    return hmac.new(key_text.encode(), ("client-%s\n%s\n%s" % (what, name, when)).encode(), hashlib.sha256).hexdigest()
-
-
 def agent_signature(key_text, name, body):
     """What signs a new agent for the client, as profile_signature a profile."""
     text = "agent\n%s\n%s" % (name, hashlib.sha256(body).hexdigest())
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
-
-
-def check_request(key_text, name, when, sign, now=None, what="profile"):
-    try:
-        t = int(when)
-    except (TypeError, ValueError):
-        return "no time"
-    if abs((now if now is not None else time.time()) - t) > SKEW:
-        return "its clock and this one's are more than %d minutes apart" % (SKEW // 60)
-    if not hmac.compare_digest(request_signature(key_text, name, when, what), str(sign or "").strip().lower()):
-        return "the signature is not this client's"
-    return None
 
 
 def profile_signature(key_text, name, body):
@@ -1999,12 +2127,39 @@ def disk_password(fleet, name, step=None, first=False):
     Made from the seed, its name, what tells it from an earlier desktop of that name (config.Fleet.name_mark)
     and how often it got a new one (disk_step): by its name alone, a desktop added under the name of a removed
     one had that one's password (17 Dec 2026). `first`: by its name alone, as agents before 27 have it."""
-    parts = ()
-    if not first:
-        n = disk_step(fleet, name) if step is None else step
-        parts = tuple(fleet.name_mark("desktop", name)) + (("n%d" % n,) if n else ())
-    raw = hashlib.sha256(fleet.derive_secret(name, "client-disk", "luks", *parts).encode()).digest()
+    parts = (name, "client-disk", "luks") if first else _disk_parts(fleet, name, disk_step(fleet, name) if step is None else step)
+    return _disk_text(fleet.derive_secret(*parts))
+
+
+def _disk_text(derived):
+    raw = hashlib.sha256(derived.encode()).digest()
     return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
+
+
+def disk_aside(pins, keys):
+    """Kept LUKS passwords (disk_kept) that no disk should need any more: under removed/ with the date, as they are typed."""
+    for k in keys:
+        pins["removed/%s/%s" % (time.strftime("%Y-%m-%d"), k)] = _disk_text(pins.pop(k))
+
+
+def disk_kept(fleet, name):
+    """{pin: value}: the password the network wants on its disk now, kept (secrets/pins.json) before it wants another one or
+    gets a new seed, until its agent said that its disk has a newer one (Control._has_new). So the oldest one kept is the one its
+    disk had when it last said so."""
+    parts = _disk_parts(fleet, name, disk_step(fleet, name))
+    return {"/".join(parts): fleet.derive_secret(*parts)}
+
+
+def disk_older(fleet, name, disk):
+    """The pins of the LUKS passwords that are older than the one with this sum (disk_sum), which a signed report says its disk
+    takes: [] for a sum that is none of the network's."""
+    step = disk_step(fleet, name)
+    has = next((n for n in range(step, -1, -1) if disk_sum(disk_password(fleet, name, n)) == disk), 0)
+    return ["/".join(_disk_parts(fleet, name, n)) for n in range(has)]
+
+
+def _disk_parts(fleet, name, step):
+    return (name, "client-disk", "luks") + tuple(fleet.name_mark("desktop", name)) + (("n%d" % step,) if step else ())
 
 
 def disk_sum(password):
@@ -2021,15 +2176,20 @@ def disk_password_for(fleet, name, agent=None):
 def disk_password_now(fleet, name, facts=None):
     """(the LUKS password that opens its disk as far as the network knows, whether that is the one the network wants on
     it). By its last report: the sum of the one its disk takes (agent 27), else an older agent's by its name alone; no
-    report yet: the one its install media set. A sum the network does not know (an earlier desktop of that name had the
-    disk): (the network's one, False), which its agent gives the disk at its next report."""
+    report here (the control node started since): the oldest one from before that is still kept (disk_kept), else the one
+    its install media set. A sum the network does not know (an earlier desktop of that name had the disk): (the network's
+    one, False), which its agent gives the disk at its next report."""
     want, facts = disk_password(fleet, name), facts or {}
+    before = range(disk_step(fleet, name))
     if facts.get("disk"):
-        n = disk_step(fleet, name)
-        for pw in [want] + ([disk_password(fleet, name, n - 1)] if n else []) + [disk_password(fleet, name, first=True)]:
+        for pw in [want] + [disk_password(fleet, name, n) for n in before] + [disk_password(fleet, name, first=True)]:
             if disk_sum(pw) == facts["disk"]:
                 return pw, pw == want
         return want, False
+    kept = fleet.pins() if not facts else {}
+    for n in before:
+        if "/".join(_disk_parts(fleet, name, n)) in kept:
+            return disk_password(fleet, name, n), False
     agent = str(facts.get("agent") or "")
     if agent.isdigit() and int(agent) < DISK_AGENT:
         first = disk_password(fleet, name, first=True)
@@ -2039,11 +2199,8 @@ def disk_password_now(fleet, name, facts=None):
 
 def disk_renew(fleet, name):
     """New LUKS password: the next one (disk_step + 1); its agent gives its disk that one, with the one it has."""
-    import json
-    path, pins = fleet.resolve_path("secrets/pins.json"), fleet.pins()
-    pins[".luks/desktop/%s" % name] = str(disk_step(fleet, name) + 1)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
+    kept, step = disk_kept(fleet, name), str(disk_step(fleet, name) + 1)
+    fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
 
 
 def disk_by_network(block):
@@ -2098,13 +2255,13 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
     goes through it: `split` only the network, `full` everything (the config's own AllowedIPs say
     which); every name is asked at the network's DNS in both. `place`: where it reports from (own_first)."""
-    import base64
     from . import connect as connectmod
     domain = str(fleet.defaults.get("domain") or "home")
     tls = fleet.defaults.get("tls") or {}
     ca_path = os.path.join(fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"), "kiwiCA.pem")
     lines = ["profile 1", "network %s" % re.sub(r"[^a-z0-9-]", "", domain.split(".")[0].lower()),
-             "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION]
+             "connection %s" % connectmod.connection_name(domain), "agent_version %d" % VERSION,
+             "answers_key " + answers_key(fleet, name)]
     if os.path.isfile(ca_path):
         lines.append("ca " + base64.b64encode(util.read_bytes(ca_path)).decode())
     conf = vpn_conf_path(fleet, name)
@@ -2189,14 +2346,14 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, gateways=(), agen
     return ("\n".join(lines) + "\n").encode()
 
 
-def join_script(fleet, name, url, ca):
-    """The install script with the client's key in it, for a computer that joins by a one-time code:
-    it goes through the pipe into `sudo sh` and lies on no disk."""
-    secret = key(fleet, name)
-    if not re.fullmatch(r"[A-Za-z0-9]+", secret):
-        raise KiwiError("the desktop's key is not of letters and digits")
+def join_script(fleet, name, url, ca, one_time):
+    """The install script for a computer that joins by a one-time code, with that code's one-time key (enrol_begin) in it: it
+    goes through the pipe into `sudo sh` and lies on no disk. The computer makes its signing key itself."""
+    brings = "%s %s" % (one_time, answers_key(fleet, name))
+    if not re.fullmatch(r"[A-Za-z0-9]+ [A-Za-z0-9]+", brings):
+        raise KiwiError("the desktop's keys are not of letters and digits")
     script = install_script(fleet, name, url, ca)
-    return script.replace("key=$(cat)\n", "key='%s'\n" % secret, 1)
+    return script.replace("key=$(cat)\n", "key='%s'\n" % brings, 1)
 
 
 # ---- the join code: what a person types (or pastes) into Kiwi Agent, instead of a command -------

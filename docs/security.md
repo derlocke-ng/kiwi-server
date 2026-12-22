@@ -70,7 +70,8 @@ What a role does not do:
   **Controllers**, the ⋮ at their phone or computer, **Lost or stolen…**.
 - **A change needs a moment.** A role changed in the accounts app itself counts within ten minutes, or within an hour when that person
   was away. Changed on the control page it counts at once.
-- **While the accounts are down,** viewers and operators keep their role for twelve hours, admins until the accounts are back.
+- **While the accounts are down,** viewers and operators keep their role for twelve hours, admins for seven
+  days. After that, log in with the network password or the recovery key.
 - **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
 - **A shared computer** counts as an operator's at most, unless an admin turns on **Admin here** for it.
 

@@ -161,6 +161,7 @@ class NetworksTest(unittest.TestCase):
                 self.assertFalse(levels(got["parts"]) & {"bad", "warn", "down"}, name)
             home, body = net.json("/")["place"], net.html("/")
             self.assertFalse(levels(home["parts"]) & {"bad", "down"})
+            self.assertEqual({b["state"] for b in net.json("/api/home")["map"]["boxes"]}, {"new"})       # (the network map: no red dot)
             for text in (json.dumps(home), body, net.html("/hosts/papaya")):
                 self.assertNotRegex(text, "Unreachable|Check power|Recovery…")
             self.assertNotIn("Not installed: ", net.html("/hosts/papaya"))          # (the page has the card Next step)

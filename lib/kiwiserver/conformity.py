@@ -7,7 +7,7 @@ The facts are compliance.gather()'s, the same the documents for audits are writt
 (a setting of a part) is read from the machines it resolved. Each check: {key, title, line, state, rules, info, go}.
 `state`: ok, partly, open, or unknown where there is nothing to judge yet (never met); `rules`: [(family, where)] with the families of FAMILIES.
 """
-from . import baseline, privacy
+from . import baseline, privacy, timeline
 
 # the rule families, as their own names (German law under its German names: they are the terms)
 CRC = "DIN SPEC 27076"           # (the CyberRisikoCheck, 27 points: cyberrisiko.py)
@@ -139,7 +139,7 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=()):
     elif audit["broken"]:
         state, line = "open", "Changed: %d lines do not match" % len(audit["broken"])
     elif audit["chained"]:
-        state, line = "ok", "Chained and signed since %s" % audit["since"][:10]
+        state, line = "ok", "Chained and signed since %s" % timeline.said_at(audit["since"], "%Y-%m-%d")
     else:
         state, line = "partly", "Kept %s; chained from its next entry" % kept
     add("audit", "Audit log", state, line, [("GoBD", "Rz. 107–111"), ("BSI", "OPS.1.1.5"), ("NIS2", "§30 (2)")],

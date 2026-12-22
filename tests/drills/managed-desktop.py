@@ -44,6 +44,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
 from kiwiserver import controlsync, util  # noqa: E402
+from deskvm import Vm, until  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("fleet")
@@ -81,42 +82,8 @@ def api(method, path, body=None, timeout=300):
     return got.call(method, path, body, timeout=timeout) if body is not None else got.call(method, path, timeout=timeout)
 
 
-def host(cmd, data=None, timeout=120):
-    """A command on VMHOST."""
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, cmd], input=data, capture_output=True, text=data is None or isinstance(data, str),
-                          timeout=timeout).stdout
-
-
-def virsh(args, **kw):
-    return host("virsh -c qemu:///system " + args, **kw)
-
-
-def desk(cmd, timeout=90):
-    """A command on the desktop, as the network's admin (the key on its media)."""
-    ip = re.search(r"(\d+\.\d+\.\d+\.\d+)/", virsh("domifaddr %s" % vm) or "")
-    if not ip:
-        return ""
-    try:        # (bootc status waits while an update is being written: no answer is "not yet", not an end)
-        r = subprocess.run(["ssh", "-n", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
-                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
-                            "kiwi@" + ip.group(1), cmd], capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return ""
-    return r.stdout
-
-
-def desk_in(cmd, data, timeout=90):
-    """A command on the desktop with DATA on its stdin (a password: never on a command line)."""
-    ip = re.search(r"(\d+\.\d+\.\d+\.\d+)/", virsh("domifaddr %s" % vm) or "")
-    if not ip:
-        return ""
-    try:
-        r = subprocess.run(["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=8",
-                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % a.vmhost,
-                            "kiwi@" + ip.group(1), cmd], input=data, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return ""
-    return r.stdout
+dvm = Vm(a.vmhost, vm, key, shots)         # commands on VMHOST and on the desktop, its keyboard and its screen (deskvm.py)
+host, virsh, desk, desk_in, press, typed, shot = dvm.host, dvm.virsh, dvm.desk, dvm.desk_in, dvm.press, dvm.typed, dvm.shot
 
 
 def person(cmd, timeout=90):
@@ -124,35 +91,11 @@ def person(cmd, timeout=90):
     return desk("sudo systemd-run --user --machine=%s@.host --quiet --wait --pipe bash -c %s" % (a.person, shlex.quote(cmd)), timeout)
 
 
-KEYS = {"-": ["KEY_MINUS"], ".": ["KEY_DOT"], " ": ["KEY_SPACE"]}
-
-
-def press(*names):
-    virsh("send-key %s %s" % (vm, " ".join(names)))
-
-
-def typed(text):
-    """Typed on the VM's keyboard (US layout), then Enter. The text goes to VMHOST on stdin, never on a command line."""
-    prog = ("import subprocess,sys,time\nK=%r\n"
-            "def s(*k): subprocess.run(['virsh','-c','qemu:///system','send-key',%r,*k],stdout=subprocess.DEVNULL); time.sleep(.07)\n"
-            "for c in sys.stdin.read(): s(*(K.get(c) or (['KEY_LEFTSHIFT'] if c.isupper() else [])+['KEY_'+c.upper()]))\n"
-            "s('KEY_ENTER')" % (KEYS, vm))
-    host("python3 -c %s" % shlex.quote(prog), data=text)
-
-
-def shot(name):
-    raw = subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, "f=$(mktemp); virsh -c qemu:///system screenshot %s $f >/dev/null 2>&1; cat $f; rm -f $f" % vm],
-                         capture_output=True).stdout
-    with open(os.path.join(shots, name + (".png" if raw[:4] == b"\x89PNG" else ".ppm")), "wb") as f:
-        f.write(raw)
-
-
 def password_step():
     """GDM waits for a password: the user's name under the picture, where the user name step shows nothing. Read off the
     screen, because GDM logs the user only after the password (backlog 188: a password once went into the user name
     field and so into the journal)."""
-    raw = subprocess.run(["ssh", "-o", "BatchMode=yes", a.vmhost, "f=$(mktemp); virsh -c qemu:///system screenshot %s $f >/dev/null 2>&1; cat $f; rm -f $f" % vm],
-                         capture_output=True).stdout
+    raw = dvm.screen()
     try:
         from PIL import Image          # (virsh gives PNG or PPM; without PIL nothing is typed)
         im = Image.open(io.BytesIO(raw)).convert("L")
@@ -162,16 +105,6 @@ def password_step():
     w, h = im.size
     y = int(h * 0.469)                  # the name's line, below the picture (1280x800: 363-387)
     return max(im.getpixel((x, r)) for r in range(y - 12, y + 12, 2) for x in range(int(w * 0.42), int(w * 0.58), 2)) > 180
-
-
-def until(what, seconds, every=10):
-    end = time.time() + seconds
-    while time.time() < end:
-        got = what()
-        if got:
-            return got
-        time.sleep(every)
-    return None
 
 
 def listed():

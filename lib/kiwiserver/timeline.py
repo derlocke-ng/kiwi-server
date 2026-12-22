@@ -14,7 +14,7 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import auditwords
+from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
@@ -22,7 +22,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "rotate-seed": "Rotated the service secrets",
-         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "backup-to": "Set where backups go:", "prune": "Removed old backups",
+         "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "start-anyway": "Started without all of its data on", "backup-to": "Set where backups go:", "prune": "Removed old backups",
          "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
@@ -59,7 +59,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "ring-window": "Opening an unlock window:",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
         "old-data": "Removing old data",
-        "start-new": "Backing up without restoring:", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
+        "start-new": "Backing up without restoring:", "start-anyway": "Starting without all of its data on", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
@@ -69,7 +69,7 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "old-data": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "update": "update",
            "self-update": "update",
-           "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "backup-to": "change", "reboot": "start", "wake": "start",
+           "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "unlock": "start", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change"}
 FILTERS = (("all", "All"), ("changes", "Changes"), ("backups", "Backups"), ("problems", "Problems"))
@@ -77,7 +77,7 @@ SAME = 900          # seconds: the control node's record and the machine's own o
 
 
 def _ts(s):
-    """Epoch seconds of an ISO time, with or without its offset (without: this computer's time)."""
+    """Epoch seconds of an ISO time, with or without its offset (without one, as an old journalctl's list of starts has it: the network's time)."""
     s = str(s or "").strip()
     if not s:
         return 0.0
@@ -92,7 +92,13 @@ def _ts(s):
             return float(s)
         except ValueError:
             return 0.0
-    return d.timestamp()
+    return (d if d.tzinfo else d.replace(tzinfo=util.zone())).timestamp()
+
+
+def said_at(iso, form="%Y-%m-%d %H:%M"):
+    """A stored ISO time as people read it (util.at)."""
+    t = _ts(iso)
+    return util.at(t, form) if t else str(iso or "")
 
 
 def _own(e):
@@ -232,10 +238,10 @@ def keep(items, which):
 
 def by_day(items, now=None):
     """[(day's name, [entries])]: Today, Yesterday, then the weekday and the date."""
-    now = datetime.fromtimestamp(now if now is not None else time.time())
+    now = util.local(now if now is not None else time.time())
     out = []
     for i in items:
-        d = datetime.fromtimestamp(i["ts"]).date() if i["ts"] else None
+        d = util.local(i["ts"]).date() if i["ts"] else None
         name = ("Today" if d == now.date() else "Yesterday" if d == (now - timedelta(days=1)).date()
                 else d.strftime("%A, %d %B") if d else "Earlier")
         if not out or out[-1][0] != name:
@@ -245,8 +251,8 @@ def by_day(items, now=None):
 
 
 def clock(i):
-    """The time of day of an entry, HH:MM, in this computer's time."""
-    return datetime.fromtimestamp(i["ts"]).strftime("%H:%M") if i["ts"] else ""
+    """The time of day of an entry, HH:MM."""
+    return util.at(i["ts"]) if i["ts"] else ""
 
 
 STATE_WORDS = {"failed": "did not work", "running": "running", "waiting": "waiting",

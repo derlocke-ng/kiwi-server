@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import types
 import unittest
@@ -623,6 +624,37 @@ class TestMoveThroughTheNode(Moves, StoreBase):
                                         "--password-stdin")
         return rc, out, said + err.getvalue()
 
+    def test_a_new_recovery_key_made_on_a_controller_is_the_control_nodes_at_once(self):
+        """Kiwi Server and the command line: the old one opened the control node until the next change was sent there."""
+        key = store.keygen(False)[0]
+        rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 0, out + err)
+        self.c.reload_if_pushed()
+        self.assertFalse(self.c.locked())
+        for name in ("secrets.age", "fleet.yaml.age"):
+            store.decrypt_file(key, os.path.join(self.tmp, name))
+            with self.assertRaises(KiwiError):
+                store.decrypt_file(self.recovery, os.path.join(self.tmp, name))
+        self.c.lock_store()
+        self.assertIsNone(self.c.reset_password(self.recovery, "a password after the reset"))
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_a_new_recovery_key_made_while_the_control_node_does_not_answer(self):
+        with mock.patch.object(controlsync, "push_api", side_effect=KiwiError("no answer")):
+            rc, out, err = self.cli_in(store.keygen(False)[0] + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("still opens with the old recovery key, until the next sync (no answer)", out + err)
+
+    def test_a_new_recovery_key_made_on_the_control_node_itself(self):
+        key = store.keygen(False)[0]
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "node"}):
+            rc, out, err = self.cli_in(key + "\n", "secrets", "recovery", self.c.fleet_path, "--key-stdin")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        store.decrypt_file(key, os.path.join(self.tmp, "fleet.yaml.age"))
+        self.c.lock_store()
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
     def hold_node(self, fail=None):
         """The node's move, held once begun (the computer's id noted, the node's lock taken) until the test
         sets node_go; then it moves, or fails on the way (`fail`). node_out: the node has said how it ended.
@@ -983,12 +1015,20 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(st.old_files(), [])
         self.assertNotIn("Pre-rekey store", self.ask("/controllers")[1])
 
+    def encrypted(self):
+        """The network's file as it lies on a control node: encrypted beside the store, not in the clear."""
+        util.write_bytes(self.f.path + ".age", store.encrypt_bytes(self.c.store.recipients, util.read_bytes(self.f.path)), 0o600)
+        os.remove(self.f.path)
+
     def test_a_new_recovery_key_on_the_page(self):
         """The research of 13 Dec 2026 (D2), the owner's yes: a new recovery key only in Kiwi Server; a network started
         with a phone had none. Shown, typed back with the page password, then in place; the old one opens the old
         backups only."""
+        self.encrypted()
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         st = self.c.store
+        before = self.c.recovery_key()                      # (the one it has now: its secret is known here)
+        self.assertTrue(self.c.recovery_set(self.PW, typed=before[-8:]))
         old = dict(st.ways())["recovery"]
         body = self.ask("/controllers?look=shared")[1]
         self.assertIn('href="/controllers/recovery"', body)
@@ -1012,6 +1052,73 @@ class TestStoreMovePage(Moves, WebBase):
         self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st._tree()))
         self.assertIn("a new recovery key", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         self.assertIsNone(self.c.recovery_pending())
+        self.only_the_new_one_opens(key, before, self.c)
+
+    def only_the_new_one_opens(self, key, old, c):
+        """Every encrypted file on the control node's disk, what goes to its spare, and a network backup made now; then the
+        control node starts again and the password is forgotten."""
+        from kiwiserver import backup, spare
+        folder, work = c.fleet_dir, os.path.join(self.tmp, "to-the-spare")
+        spare.stage(folder, work)
+        copy = os.path.join(self.tmp, "copy.tar")
+        data = backup.create_copy(config.Fleet.load(c.fleet_path))
+        util.write_bytes(copy, data, 0o600)
+        with tarfile.open(copy) as tar:
+            tar.extractall(os.path.join(self.tmp, "copy"), filter="data")
+            manifest = json.loads(tar.extractfile(backup.MANIFEST).read())
+        self.assertIsNone(backup.check_signature(manifest, key))
+        found = [os.path.join(folder, n) for n in ("secrets.age", "fleet.yaml.age")] + [
+            os.path.join(base, f) for d in (work, os.path.join(self.tmp, "copy")) for base, _d, fs in os.walk(d) for f in fs if f.endswith(".age")]
+        self.assertGreaterEqual(len(found), 6)
+        for path in found:
+            store.decrypt_file(key, path)
+            with self.assertRaises(KiwiError, msg=path):
+                store.decrypt_file(old, path)
+        c.lock_store()
+        self.assertIsNone(c.reset_password(old, "a password after the reset"))
+        self.assertTrue(c.reset_password(key, "a password after the reset"))
+
+    def test_a_new_recovery_key_and_the_power_goes_before_the_settings_are_encrypted_for_it(self):
+        self.encrypted()
+        self.assertTrue(self.c.login(self.PW))
+        key = self.c.recovery_key()
+        with mock.patch.object(self.c, "_for_the_keys_now", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.c.recovery_set(self.PW, typed=key[-8:])
+        self.c.store.lock()
+        self.c = self.control()
+        self.assertTrue(self.c.login(self.PW))                                  # (the next login finishes it)
+        self.c.lock_store()
+        self.assertTrue(self.c.reset_password(key, "a password after the reset"))
+
+    def test_a_change_of_the_password_cut_off_leaves_one_that_works(self):
+        """The power goes at each write: a password that opens the store logs in again and can be changed. (Between the store's
+        two writes none opens it: the recovery key sets one.)"""
+        self.encrypted()
+        self.assertTrue(self.c.login(self.PW))
+        key = self.c.recovery_key()
+        self.c.recovery_set(self.PW, typed=key[-8:])
+        now, replace, n, seen = self.PW, os.replace, 0, [1]
+        while seen[0] >= n:
+            n, seen, new = n + 1, [0], "another long password %d" % (n + 1)
+
+            def moved(a, b):
+                seen[0] += 1
+                if seen[0] >= n:
+                    raise KeyboardInterrupt
+                return replace(a, b)
+            with mock.patch("os.replace", moved), mock.patch.object(self.c, "arm_auto"), contextlib.suppress(KeyboardInterrupt):
+                self.c.change_password(now, new)
+            self.c.store.lock()
+            self.c = self.control()
+            works = next((p for p in (now, new) if self.c.login(p)), None)
+            if works is None:
+                works = new
+                self.assertTrue(self.c.reset_password(key, new), n)
+            self.assertTrue(self.c.login(works), n)                             # open now: the same password counts
+            now = works
+            self.assertLess(n, 40)
+        self.assertEqual(now, new)
+        self.assertGreater(n, 5)
 
     def test_the_key_page_is_kept_by_no_cache_and_the_key_not_kept_past_its_time(self):
         self.needs_pq()

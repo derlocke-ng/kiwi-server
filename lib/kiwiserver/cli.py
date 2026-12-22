@@ -4646,12 +4646,16 @@ def secrets_store(args):
             st.unlock(st.identity(args.identity))
         if args.key_stdin:              # the one the app showed and saw typed back
             st.new_recovery(secret=sys.stdin.readline().strip())
-            util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
-                     "the old one opens only the network backups made before today")
-            return
-        st.new_recovery(keeper(getattr(args, "out", None)))
+        else:
+            st.new_recovery(keeper(getattr(args, "out", None)))
         util.say("the secret store opens with the new recovery key, and network backups are signed with it from now on; "
                  "the old one opens only the network backups made before today")
+        # the control node opens with the old one until it has the store: at once, not with the next change of a setting
+        controlsync.seal(st.dir, os.path.basename(args.fleet), st)
+        try:
+            share(args.fleet, "push")
+        except KiwiError as e:
+            raise KiwiError("the control node still opens with the old recovery key, until the next sync (%s)" % e)
     elif args.action == "password":
         # optional: this computer's key in the keyring only together with a password
         sid = st.store_id()

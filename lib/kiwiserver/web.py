@@ -4349,7 +4349,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         if control.recovery_kept(typed, csrf, u, address(request)):
-            return went(request, "/", "The recovery key is kept. Your network starts here.")
+            return went(request, "/", "The recovery key is kept: your network starts here.")
         key = control.recovery_again(csrf)
         if not key:         # shown more than a quarter of an hour ago: if it was not kept, a new one takes its place
             return recovery_page(request, error="The recovery key is no longer shown. Not kept? Make a new one here.")

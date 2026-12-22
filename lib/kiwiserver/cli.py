@@ -10962,7 +10962,7 @@ def cmd_device(args):
         return 0
     if args.action == "cut":
         if not args.name:
-            raise KiwiError("which device? kiwi-server device cut <network> <name>")
+            raise util.Worded("which device? kiwi-server device cut <network> <name>", "Which device?")
         fleet, _roles, _ms = load(args)
         cut = device_cut(fleet, args.name.strip().lower())
         if args.porcelain:

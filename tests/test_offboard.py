@@ -795,6 +795,23 @@ class OffboardTest(WebBase):
         o.tick()
         self.assertEqual((self.states()["ring:home"], len(self.jobs)), ("ok", 4))
 
+    def test_b_how_the_rotations_stand_is_taken_once_they_are_out(self):
+        """The marks are kept after the record's write, which is what refuses their controllers; a restart between the
+        two leaves a record without them, and the next tick takes them before it starts anything."""
+        o = offboard.Offboarding(self.c)
+        seen = []
+        real = o._marks
+        o._marks = lambda key: seen.append(bool(o.under_way("carla"))) or real(key)
+        o.begin("carla", ["ssh"], "annas-pixel")
+        self.assertTrue(seen and all(seen))                 # (asked only once the record was there)
+        rec = o.under_way("carla")
+        self.assertEqual(sorted(rec["rotated"]), ["ca", "ring:home", "seed", "ssh", "wireguard:papaya"])
+        rec["rotated"] = None                               # as a restart between the write and the marks leaves it
+        self.state(lambda st: st.update(last={"ssh": "2099-01-01T00:00:00"}, began={"ssh": "2099-01-01T00:00:00"}))
+        o._write(rec)
+        o.tick()
+        self.assertEqual((self.states()["ssh"], o.under_way("carla")["rotated"]["ssh"][1]), ("running", ["2099-01-01T00:00:00"] * 2))
+
     def test_b_a_machines_new_luks_password_that_waited_when_they_left(self):
         """B3: the job is told which machines had one waiting; it does not ask a file since when."""
         self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": "a"}, {"name": "fig"}]}
@@ -862,8 +879,8 @@ class OffboardTest(WebBase):
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "carlas-pc.conf"), "w") as fh:
             fh.write("[Interface]\n")
-        cut = []
-        self.c.device_cut = lambda name: cut.append(name) or {"papaya": True}
+        cut, off = [], {"papaya": True}
+        self.c.device_cut = lambda name: cut.append(name) or dict(off)
         go, inside = threading.Event(), threading.Event()
 
         def job():
@@ -875,9 +892,27 @@ class OffboardTest(WebBase):
         inside.wait(10)
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
         self.assertEqual((cut, self.states()["device:carlas-pc"]), (["carlas-pc"], "waiting"))
-        rows = {r["title"]: r for p in ui.offboard_place(offboard.Offboarding(self.c).view("carla"))["parts"] for r in p["rows"]}
-        self.assertIn("Off the VPN", rows["carlas-pc"]["sub"] + " ".join(r["sub"] for t, r in rows.items() if t == "carlas-pc"))
+        o = offboard.Offboarding(self.c)
+        sub = lambda: [r["sub"] for p in ui.offboard_place(o.view("carla"))["parts"] for r in p["rows"]       # noqa: E731
+                       if r["title"] == "carlas-pc" and "VPN" in r["sub"]]
+        self.assertEqual(sub(), ["Off the VPN. Removed after the job that runs"])
+        # the VPN server loads its file again when it changes or starts anew, and has the key back: the loop cuts with
+        # every look while the removal waits, without waiting for the tick that is at work, and says what it found
+        o.cut()
+        o.cut()
+        self.assertEqual(cut, ["carlas-pc"] * 3)
+        off["papaya"] = False                               # the master does not answer just now
+        o.cut()
+        self.assertEqual(sub(), ["Still on the VPN: a master did not answer"])
+        off["papaya"] = True
         go.set()
+        for _ in range(100):
+            if self.states()["device:carlas-pc"] == "ok":
+                break
+            time.sleep(0.1)
+        n = len(cut)
+        o.cut()
+        self.assertEqual((self.states()["device:carlas-pc"], len(cut)), ("ok", n))      # removed: nothing left to cut
 
     def test_a5_the_masters_drop_the_key(self):
         from kiwiserver import cli

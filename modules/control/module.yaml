@@ -89,6 +89,11 @@ nginx:
     - path: "^~ /api/pieces/"
       proxy: true
       config: "allow all; client_max_body_size 1m;"
+    # a machine from bare install media asks for its own key with the media's (kiwi-server's machineagent.first_key):
+    # signed with the media's key, taken once; it has no place on the VPN yet, as for its report
+    - path: "= /api/agent/first-key"
+      proxy: true
+      config: "allow all; client_max_body_size 1k;"
   servers:
     # the status page: how the network is, for everyone on it, without a login. Whatever is asked
     # for at this name, the control part is asked for /status and nothing else. It is no admin

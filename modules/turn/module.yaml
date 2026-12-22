@@ -91,6 +91,18 @@ settings:
     label: Calls per login at once
     help: "Sessions one login may have at the same time (a call between two is two). Everyone uses the one login, so this is the hub's limit too."
     default: 40
+  - key: session_kbps
+    type: int
+    group: Advanced
+    label: Bandwidth per call session (kbit/s)
+    help: "At most this much each way for one session; a video call needs about 1500 to 2500. It keeps one holder of the login, which every visitor of the hub has, from taking the uplink."
+    default: 3000
+  - key: total_mbps
+    type: int
+    group: Advanced
+    label: Bandwidth of all calls (Mbit/s)
+    help: "At most this much each way for all sessions together, a share of this machine's uplink. 0: no limit but the one per session."
+    default: 0
   - key: image
     group: Advanced
     label: Image

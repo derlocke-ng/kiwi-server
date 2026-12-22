@@ -17,6 +17,13 @@ user-quota={{ user_quota }}
 total-quota={{ user_quota }}
 stale-nonce=600
 
+# bandwidth: whoever has the login (every visitor of the hub) gets no more than a call needs per session, so one cannot
+# take the master's uplink (the security scan of kiwi-framework, December 2026). Bytes per second, each way
+max-bps={{ (session_kbps | int) * 125 }}
+{% if total_mbps | int > 0 %}
+bps-capacity={{ (total_mbps | int) * 125000 }}
+{% endif %}
+
 # plain UDP and TCP only: the media inside are encrypted end to end by the browsers (DTLS-SRTP)
 # (DTLS and its command line are off by default)
 no-tls

@@ -4,10 +4,11 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import access, bootrelay, cli, control, masters, wgeasy  # noqa: E402
+from kiwiserver import access, bootrelay, cli, control, masters, remote, util, wgeasy, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 
@@ -46,6 +47,25 @@ class TestTheMasters(OneAddress):
         write(f.resolve_path("secrets/fig.kiwi.conf"), "[Interface]\nPrivateKey = k\nAddress = 10.8.0.2/24\n")
         write(f.resolve_path("secrets/devices/annas-phone.conf"), "[Interface]\nPrivateKey =\nAddress = 10.8.0.3/32\n")
         self.assertEqual(masters.free_address(f, gate), "10.8.0.4")
+
+
+class TestAMasterThatIsAway(OneAddress):
+    def test_a_phone_is_added_while_no_master_is_reached(self):
+        """Plain WireGuard keeps its peers in the network's data: a master that is away gets a new one with its next
+        update, and the phone has its one key, its one address and both masters in its config meanwhile."""
+        f = self.network(groups={"family": {"subnet": "10.8.5.0/24", "reach": ["all"]}}, wg_easy=False)
+        self.assertEqual(f.errors, [])
+        with mock.patch.object(remote, "reach", side_effect=KiwiError("no way there")), mock.patch.object(util, "warn") as warned:
+            cli.main(["enroll", f.path, "annas-phone", "--group", "family", "--split"])
+        self.assertEqual(len([c for c in warned.call_args_list if "with its next update" in c.args[0]]), 2)
+        text = util.read_text(f.resolve_path("secrets/devices/annas-phone.conf"))
+        self.assertEqual((text.count("[Peer]"), text.count("Address = 10.8.5.")), (2, 1))
+        public = wgeasy.public_key(wgeasy.private_key(text))
+        for m in ("gate", "gate-b"):
+            peer = wgplain.Peers(f, f.hosts[m]).client("annas-phone")
+            self.assertEqual(peer["publicKey"], public, m)
+            self.assertIn("Address = %s/" % peer["address"], text, m)
+            self.assertIn(public, util.read_text(wgplain.conf_path(f, m)), m)
 
 
 class TestTheBootRange(OneAddress):

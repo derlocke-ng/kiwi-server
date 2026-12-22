@@ -6749,7 +6749,7 @@ def cmd_status(args):
 
 def mesh_settings(fleet, host):
     """The mesh part's settings from the fleet (docs/design/one-address.md): the network's VPN subnet, and with a second
-    master in use the config it issued (secrets/<hostname>@<master>.conf: the same key and address), its own address in
+    master in use the config it issued (secrets/<hostname>@<master>.conf: the same address), its own address in
     that subnet and its range for phones with the plain WireGuard app. What the fleet file says wins."""
     raw = host.role_settings_raw or {}
     if "mesh" not in (raw.get("modules") or []):
@@ -7117,6 +7117,11 @@ def cmd_enroll(args):
             util.warn("%s: wg-easy wrote the WireGuard keys of %s over with the ones it made, and they were not given again (%s): "
                       "kiwi-server device add %s NAME --reuse-peer gives each one back" % (master.name, names, e, typed_path(fleet.path)))
 
+    def way():
+        """The way to the master for a key given on it; None for plain WireGuard: the key is in the network's data, and
+        keep_identity brings it onto the master at the end, or its next update when it is not reached now."""
+        return None if wgplain.plain(master) else remote.reach(master, args.ssh)
+
     def told(how, who):
         """What became of a key given on this master (backup.give_key): on the running VPN server, or it was started again."""
         if how == "restarted":
@@ -7208,7 +7213,7 @@ def cmd_enroll(args):
         # goes into its state file, as the second master's copy of a key does (give_key), with no private key
         # beside it; the config handed out has an empty PrivateKey line, which the phone fills in
         try:
-            how = backupmod.give_key(master, remote.reach(master, args.ssh), client_name, "", own)
+            how = backupmod.give_key(master, way(), client_name, "", own)
             if how:
                 util.say("%s: %s has the WireGuard key made on it; %s keeps no private key of it" % (master.name, name, master.name))
                 told(how, name)
@@ -7232,13 +7237,13 @@ def cmd_enroll(args):
             mine = owned().get(name)
             if mine:                    # and its key on this master, in case it was written over there
                 try:
-                    told(backupmod.give_key(master, remote.reach(master, args.ssh), client_name, "", mine), name)
+                    told(backupmod.give_key(master, way(), client_name, "", mine), name)
                 except KiwiError as e:
                     util.warn("%s: whether it still has the WireGuard key %s made was not seen (%s)" % (master.name, name, e))
     same = getattr(args, "same_key", None)
     if same and not host and wgeasy.private_key(text) != same:
         # the key it has on the network's first master (its one config reaches both)
-        told(backupmod.give_key(master, remote.reach(master, args.ssh), client_name, same, wgeasy.public_key(same)), name)
+        told(backupmod.give_key(master, way(), client_name, same, wgeasy.public_key(same)), name)
         text = wgeasy.with_key(text, same)
         util.say("%s: %s has the same WireGuard key as on the first master" % (master.name, name))
     if args.split:

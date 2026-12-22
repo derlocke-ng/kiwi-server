@@ -182,6 +182,17 @@ Internet.
 | `x-boot`, port 22 | the control node and an admin phone through either master; refused for another group, another machine, a machine that does not wait, another port |
 | The control node reads from a machine in a group that reaches nothing while the first master goes away | the same connection, 0.3 s; without the TCP rule it stops |
 
+`tests/drills/one-address-netns.py` (22 December 2026) is the same kernel with kiwi-server's side
+real too: a made-up network whose machines and phone kiwi-server puts on both masters, whose files it
+renders and whose neighbours it names from their reports.
+
+| | Result |
+|---|---|
+| The first master goes away and comes back, four connections open | every address stays; through the second after 2.6 s; the connections go on, longest silence 3.9 s |
+| A machine moves to another site, connections open to both sites | the same address and connections; 3.4 s of silence to the site it left, 0.3 s to the one it came to; direct there 1.2 s after its report |
+| It moves back while the first master is away | the same connection, 3.4 s |
+| A phone with the plain app moves from the Internet to a site | the same address and connection, once it sent its next packet (at the latest its keepalive after 25 s) |
+
 The first version of the check asked a neighbour at its normal address. Once both sides had given the
 direct connection up, each answered through a master, and it never came back. The second had no IPv4
 address on `kiwi-mesh-site`: what a container or a LAN client behind a gateway sent to a neighbour left

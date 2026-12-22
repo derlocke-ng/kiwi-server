@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **kiwi-stack 0.9.84, weekly image update emptied means never:** a machine that had its timer went on updating every week.
 - **Network backup:** what `backup.extra` names and is not there is said, when the backup is made and under Recovery; it was left out without a word. One larger than the control page takes (64 MB) says how it is restored.
 - **Restoring a network** that was cut off, by a full disk or a power cut, goes on with the same command. It refused, for its own half-written files.
 - **Install media that cannot encrypt the disk** say what helps: with too little memory they told people to switch the TPM on.

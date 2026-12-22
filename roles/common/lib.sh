@@ -2448,6 +2448,15 @@ FixedRandomDelay=true
 WantedBy=timers.target
 UNIT
         ks_enable --now kiwi-stack-update.timer
+    else
+        # the setting emptied: never. Its timer and a retry that waits go too; the machine went on updating every week
+        # (the outside review of 20 Dec 2026, U4)
+        if [[ -f ${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-stack-update.timer ]]; then
+            ks_disable --now kiwi-stack-update.timer
+            rm -f "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/kiwi-stack-update.{timer,service}
+            KS_RELOAD_DUE=1
+        fi
+        systemctl stop 'kiwi-stack-update-again*.timer' >/dev/null 2>&1 || true
     fi
 }
 

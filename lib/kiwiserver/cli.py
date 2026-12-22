@@ -4677,10 +4677,17 @@ UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-s
 NOT_UP = 76
 # the control node updating its own machine: the page it runs on is in this update. When the new control
 # image does not answer /healthz within five minutes, the one before is tagged back and started (podman's
-# units name the image by its tag). Nothing else is put back: the rest of the update stays
+# units name the image by its tag). Nothing else is put back: the rest of the update stays.
+# The tag is the one its unit starts, read from the unit: a container keeps the name it was made with when an apply only
+# gave its unit another name of the same image (kiwi-stack restarts nothing then), and tagged back under that one the
+# restart started the new image again
 UPDATE_OWN_GUARDED = r"""c=$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-control$' | head -n 1)
 old=''; name=''
-if [ -n "$c" ]; then old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null); name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null); fi
+if [ -n "$c" ]; then
+    old=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null)
+    name=$(sed -n 's/^Image=//p' "${KIWI_QUADLET_DIR:-/etc/containers/systemd}/$c.container" 2>/dev/null | head -n 1)
+    [ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
+fi
 %(update)s
 if [ -n "$c" ] && [ -n "$old" ] && [ -n "$name" ]; then
     ok=0
